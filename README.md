@@ -65,6 +65,7 @@ environment.
 | Are the labeled cells in this section clustered, dispersed or oriented, and at what scale? Where are the hotspots? | `marklab analyze` |
 | How does the pattern differ between a section before treatment and one after? | `marklab prepost` |
 | Are all cells, regardless of label, clustered or regular? (Ripley's K and L functions, nearest-neighbor and empty-space distances) | `marklab classical`, `marklab nearest-space` |
+| What can I measure in H&E nuclei and the tissue around them? | [Nuclear shape, spacing and stain texture](docs/qupath-import.md#extracting-nuclear-measurements) from contours, or a [tissue Euler curve](docs/structure-descriptors.md#he-hematoxylin-euler-curve-example) directly from RGB pixels |
 | What does an H&E section and an IHC section of the same tissue show together? | `marklab multimodal` |
 | Do patient groups differ, counting each patient once rather than each cell? | `marklab cohort`, `marklab study` |
 | How do cell types co-occur with distance, or differ from fixed-count random labeling? | `marklab numerics categorical-co-occurrence`, `marklab numerics categorical-enrichment` |

@@ -226,7 +226,7 @@
         "GeoJSON windows",
         "Steinbock intensity/regionprops joins",
         "MCMICRO MCQuant tables",
-        "QuPath PUMA-compatible classified nucleus polygons",
+        "QuPath PUMA-compatible classified nucleus polygons, optional shape, spacing and registered H&E pixel measurements",
         "QuPath architecture annotation layers",
         "Generic float32 row-major NPY vectors",
         "Optional normalized CellViT CSV/NPY and bundle profiles"
@@ -841,7 +841,8 @@
         "Patient-group persistence-diagram comparisons",
         "Topology stability under declared perturbations",
         "Distance-threshold connectivity transitions",
-        "Binary-mask area/perimeter/Euler and morphology curves"
+        "Binary-mask area/perimeter/Euler and morphology curves",
+        "Hematoxylin superlevel Euler curves on a bounded RGB H&E tile (Python example)"
       ],
       "input": "Physical points or persistence diagrams with patient labels; masks/pixel size/connectivity; declared filtrations, landmarks and perturbations.",
       "output": "Simplices and birth/death pairs, diagram summaries/comparisons, stability distances, mask morphology or connectivity transitions.",
