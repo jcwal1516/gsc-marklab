@@ -1,5 +1,5 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use std::io;
 
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
@@ -131,12 +131,7 @@ impl WorkflowNode for InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs.iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
+        crate::workflow_node::verify_inputs(&self.inputs, current)
     }
 
     fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
@@ -446,8 +441,4 @@ fn subset_pattern(pattern: &Pattern, rows: &[usize]) -> io::Result<Pattern> {
         );
     }
     Ok(subset)
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

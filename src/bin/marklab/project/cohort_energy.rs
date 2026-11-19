@@ -4,7 +4,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use marklab_cohort::{
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::cli_schema::{CohortEnergyLimits, CohortEnergyProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-fingerprints-csv;version=1";
@@ -64,7 +64,7 @@ pub(super) fn run(args: CohortEnergyProjectArgs) -> Result<(), CliError> {
         ));
     }
     let metric_kind = metric.into();
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort energy input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let parsed = read_fingerprints(input_bytes.as_slice())?;
     let requirements = preflight(&parsed, &group_a, &group_b, permutations, limits)?;
@@ -115,18 +115,6 @@ pub(super) fn run(args: CohortEnergyProjectArgs) -> Result<(), CliError> {
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish("cohort-energy", &output_path, &run.output, run.cache_status)
-}
-
-fn read_bounded(path: &Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cohort energy input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
 }
 
 #[derive(Clone, Copy)]

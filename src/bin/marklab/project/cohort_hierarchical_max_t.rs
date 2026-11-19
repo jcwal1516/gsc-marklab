@@ -1,6 +1,6 @@
 use crate::codecs::hierarchical_max_t::{read_input, Input, Output};
 
-use std::{borrow::Cow, collections::HashSet, io, path::Path};
+use std::{borrow::Cow, collections::HashSet, io};
 
 use marklab_cohort::{
     hierarchical_gatekeeping_max_t, MaxTCorrection, MaxTPermutationSpec, OrderedEndpointFamily,
@@ -12,7 +12,7 @@ use marklab_workflow::NodeError;
 use super::cli_schema::{CohortHierarchicalMaxTLimits, CohortHierarchicalMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str =
@@ -62,7 +62,7 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "hierarchical Max-T input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let input = read_input(input_bytes.as_slice())?;
     let requirements = preflight(&input, &group_a, &group_b, permutations, alpha, limits)?;
@@ -134,18 +134,6 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "hierarchical Max-T input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 

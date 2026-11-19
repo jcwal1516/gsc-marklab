@@ -21,7 +21,7 @@ use super::{
     profile::{footprint_schema, overlap_schema},
 };
 use crate::columnar::{
-    multiscale::{validate_footprint_domain, validate_overlap_domain},
+    multiscale::{decoded_spatial_chunk_bytes, validate_footprint_domain, validate_overlap_domain},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
@@ -190,7 +190,7 @@ fn footprint_estimates(footprints: &PatchFootprintSet) -> Result<WriterEstimates
                         .checked_add(row.patch_id().as_str().len())
                         .ok_or(ColumnarError::SizeOverflow)
                 })?;
-                chunk_bytes(chunk.len(), 1, text, 2)
+                decoded_spatial_chunk_bytes(chunk.len(), 1, text, 2)
             }),
     )
 }
@@ -203,7 +203,7 @@ fn overlap_estimates(overlap: &PatchOverlapGraph) -> Result<WriterEstimates, Col
                 .and_then(|value| value.checked_add(edge.right_patch_id().as_str().len()))
                 .ok_or(ColumnarError::SizeOverflow)
         })?;
-        chunk_bytes(chunk.len(), 2, text, 0)
+        decoded_spatial_chunk_bytes(chunk.len(), 2, text, 0)
     }))
 }
 
@@ -228,33 +228,6 @@ fn estimate_chunks(
         decoded_bytes: decoded,
         maximum_batch_bytes: maximum,
     })
-}
-
-fn chunk_bytes(
-    rows: usize,
-    utf8_columns: usize,
-    text_bytes: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .and_then(|value| value.checked_mul(utf8_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .checked_mul(size_of::<i64>())
-        .and_then(|value| value.checked_mul(i64_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| value.checked_add(offsets))
-        .and_then(|value| value.checked_add(text_bytes))
-        .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 fn enforce_writer_estimates(
@@ -312,7 +285,10 @@ mod tests {
     #[test]
     fn scalar_batch_oracles_drive_exact_and_one_short_budget_edges() {
         let footprint_decoded = 3 + 4 * 4 + 3 * 14 + 3 * 16;
-        assert_eq!(chunk_bytes(3, 1, 3 * 14, 2), Ok(footprint_decoded));
+        assert_eq!(
+            decoded_spatial_chunk_bytes(3, 1, 3 * 14, 2),
+            Ok(footprint_decoded)
+        );
         let footprint_batch = footprint_decoded + 7 * (ALIGNMENT - 1) + MAXIMUM_MESSAGE_BYTES;
         let footprint = WriterEstimates {
             decoded_bytes: footprint_decoded as u64,
@@ -321,7 +297,10 @@ mod tests {
         assert_exact_and_one_short(3, footprint);
 
         let overlap_decoded = 2 + 2 * 3 * 4 + 4 * 14;
-        assert_eq!(chunk_bytes(2, 2, 4 * 14, 0), Ok(overlap_decoded));
+        assert_eq!(
+            decoded_spatial_chunk_bytes(2, 2, 4 * 14, 0),
+            Ok(overlap_decoded)
+        );
         let overlap_batch = overlap_decoded + 7 * (ALIGNMENT - 1) + MAXIMUM_MESSAGE_BYTES;
         let overlap = WriterEstimates {
             decoded_bytes: overlap_decoded as u64,

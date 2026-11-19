@@ -159,6 +159,19 @@ use hierarchical_models::{
     run_ordinal_group_site_hierarchy, run_student_t_hierarchy,
 };
 
+/// Read a project input within the command's memory budget and the shared file limit.
+fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
+    let maximum = MAXIMUM_INPUT_BYTES.min(memory_bytes as u64);
+    crate::input_file::read_regular_file(
+        path,
+        maximum,
+        &format!(
+            "{label} must be a regular file within {maximum} bytes: {}",
+            path.display()
+        ),
+    )
+}
+
 pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {
     match command {
         ProjectCommand::NegativeBinomialHierarchy(args) => negative_binomial_hierarchy::run(args),
@@ -299,4 +312,32 @@ pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {
 
 pub(crate) fn execute(command: ProjectCommand) -> marklab::Result<()> {
     run_cli(command).map_err(bayes::into_marklab_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_input_respects_both_size_limits() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("input.csv");
+        std::fs::write(&path, b"abc").expect("fixture");
+        assert_eq!(read_bounded(&path, 3, "points").unwrap(), b"abc");
+        for (length, budget, limit) in [
+            (3, 2, 2),
+            (MAXIMUM_INPUT_BYTES + 1, usize::MAX, MAXIMUM_INPUT_BYTES),
+        ] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(length)
+                .unwrap();
+            assert!(matches!(
+                read_bounded(&path, budget, "points"), Err(CliError::Input(message))
+                    if message == format!("points must be a regular file within {limit} bytes: {}", path.display())
+            ));
+        }
+    }
 }

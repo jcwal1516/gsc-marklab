@@ -19,7 +19,10 @@ use super::{
 };
 use crate::{
     columnar::{
-        multiscale::{enforce_file_budget, enforce_retained_budget},
+        multiscale::{
+            enforce_file_budget, enforce_retained_budget, footprint_dependencies,
+            overlap_dependencies,
+        },
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
     multiscale::physical::{record_matches_encoding, SpatialArtifactRole, SpatialPhysicalEncoding},
@@ -432,7 +435,6 @@ fn decode_arrow<R: Read + Seek>(
     }
     Ok(())
 }
-
 fn string_column(
     batch: &arrow::record_batch::RecordBatch,
     index: usize,
@@ -481,26 +483,4 @@ fn validate_identity(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-fn footprint_dependencies(footprints: &PatchFootprintSet) -> Vec<marklab_project::ArtifactId> {
-    let mut dependencies = vec![
-        footprints.expected_patches_artifact_id(),
-        footprints.patch_context_artifact_id(),
-    ];
-    dependencies.sort_unstable();
-    dependencies
-}
-
-fn overlap_dependencies(
-    footprints: &PatchFootprintSet,
-    overlap: &PatchOverlapGraph,
-) -> Vec<marklab_project::ArtifactId> {
-    let mut dependencies = vec![
-        overlap.expected_patches_artifact_id(),
-        footprints.patch_context_artifact_id(),
-        overlap.patch_footprints_artifact_id(),
-    ];
-    dependencies.sort_unstable();
-    dependencies
 }

@@ -1,4 +1,4 @@
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{NodeAnalysis, TypedNode};
 use std::io;
 
@@ -285,8 +285,4 @@ fn valid_vector(values: &[f64], classes: usize) -> bool {
             .iter()
             .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
         && (values.iter().sum::<f64>() - 1.0).abs() <= 1e-5
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

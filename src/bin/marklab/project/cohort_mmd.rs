@@ -20,7 +20,7 @@ use crate::cohort::CliMmdKernel;
 use super::cli_schema::{CohortMmdLimits, CohortMmdProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-fingerprints-csv;version=1";
@@ -76,7 +76,7 @@ pub(super) fn run(args: CohortMmdProjectArgs) -> Result<(), CliError> {
     let estimator_value = estimator.into();
     let input_path_json = serde_json::to_vec(&input_path)
         .map_err(|error| CliError::Input(format!("input path is not serializable: {error}")))?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort MMD input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let parsed = read_fingerprints(input_bytes.as_slice())?;
     let requirements = preflight(
@@ -132,18 +132,6 @@ pub(super) fn run(args: CohortMmdProjectArgs) -> Result<(), CliError> {
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish("cohort-mmd", &output_path, &run.output, run.cache_status)
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cohort MMD input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
 }
 
 #[derive(Clone)]

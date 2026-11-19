@@ -15,7 +15,7 @@ use super::{
     profile::{arrow_failure, expected_schema, validate_flatbuffer_schema, SpatialArrowProfile},
 };
 use crate::columnar::{
-    multiscale::{enforce_decoded_budget, enforce_file_budget},
+    multiscale::{decoded_spatial_chunk_bytes, enforce_decoded_budget, enforce_file_budget},
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
@@ -516,7 +516,7 @@ fn decoded_bytes(
                 })?;
                 total = total
                     .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 1, text, 2)?)
+                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 1, text, 2)?)
                             .map_err(|_| ColumnarError::SizeOverflow)?,
                     )
                     .ok_or(ColumnarError::SizeOverflow)?;
@@ -535,7 +535,7 @@ fn decoded_bytes(
                 })?;
                 total = total
                     .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 2, text, 0)?)
+                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 2, text, 0)?)
                             .map_err(|_| ColumnarError::SizeOverflow)?,
                     )
                     .ok_or(ColumnarError::SizeOverflow)?;
@@ -543,31 +543,6 @@ fn decoded_bytes(
         }
     }
     Ok(total)
-}
-
-fn decoded_chunk(
-    rows: usize,
-    utf8_columns: usize,
-    text: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    validity_bytes(rows)?
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| {
-            value.checked_add(
-                rows.checked_add(1)?
-                    .checked_mul(size_of::<i32>())?
-                    .checked_mul(utf8_columns)?,
-            )
-        })
-        .and_then(|value| value.checked_add(text))
-        .and_then(|value| {
-            value.checked_add(
-                rows.checked_mul(size_of::<i64>())?
-                    .checked_mul(i64_columns)?,
-            )
-        })
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 #[cfg(test)]

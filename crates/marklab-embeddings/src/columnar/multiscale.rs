@@ -1,4 +1,4 @@
-use marklab_project::ContentDigest;
+use marklab_project::{ArtifactId, ContentDigest};
 
 mod cell_patch;
 pub(crate) mod matrix;
@@ -18,6 +18,55 @@ pub(crate) use patch_region::{
     patch_region_decoded_bytes, patch_region_dependencies, patch_region_fields,
     patch_region_metadata, validate_patch_region_domain, PATCH_REGION_METADATA_KEYS,
 };
+
+pub(crate) fn decoded_spatial_chunk_bytes(
+    rows: usize,
+    utf8_columns: usize,
+    text_bytes: usize,
+    i64_columns: usize,
+) -> Result<usize, ColumnarError> {
+    let validity = rows
+        .checked_add(7)
+        .map(|value| value / 8)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let offsets = rows
+        .checked_add(1)
+        .and_then(|value| value.checked_mul(size_of::<i32>()))
+        .and_then(|value| value.checked_mul(utf8_columns))
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let values = rows
+        .checked_mul(size_of::<i64>())
+        .and_then(|value| value.checked_mul(i64_columns))
+        .ok_or(ColumnarError::SizeOverflow)?;
+    validity
+        .checked_mul(utf8_columns + i64_columns)
+        .and_then(|value| value.checked_add(offsets))
+        .and_then(|value| value.checked_add(text_bytes))
+        .and_then(|value| value.checked_add(values))
+        .ok_or(ColumnarError::SizeOverflow)
+}
+
+pub(crate) fn footprint_dependencies(footprints: &crate::PatchFootprintSet) -> Vec<ArtifactId> {
+    let mut dependencies = vec![
+        footprints.expected_patches_artifact_id(),
+        footprints.patch_context_artifact_id(),
+    ];
+    dependencies.sort_unstable();
+    dependencies
+}
+
+pub(crate) fn overlap_dependencies(
+    footprints: &crate::PatchFootprintSet,
+    overlap: &crate::PatchOverlapGraph,
+) -> Vec<ArtifactId> {
+    let mut dependencies = vec![
+        overlap.expected_patches_artifact_id(),
+        footprints.patch_context_artifact_id(),
+        overlap.patch_footprints_artifact_id(),
+    ];
+    dependencies.sort_unstable();
+    dependencies
+}
 
 /// Exact encoded identity emitted by one canonical spatial-table writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

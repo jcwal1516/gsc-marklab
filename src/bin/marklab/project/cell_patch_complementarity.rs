@@ -13,7 +13,7 @@ use super::cli_schema::TestCellPatchComplementarityProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 use crate::bayes::complementarity::{self, IncrementComparison};
 
@@ -45,9 +45,10 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
     let repository = marklab::backend::python_backend_assets_root()?;
     let lock_path = repository.join("workers/python/uv.lock");
     let worker_path = repository.join("workers/python").join(WORKER_NAME);
-    let input_bytes = read_bounded(&input_path, memory_bytes, "input")?;
-    let lock_bytes = read_bounded(&lock_path, memory_bytes, "environment lock")?;
-    let worker_bytes = read_bounded(&worker_path, memory_bytes, "worker")?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "complementarity input")?;
+    let lock_bytes =
+        super::read_bounded(&lock_path, memory_bytes, "complementarity environment lock")?;
+    let worker_bytes = super::read_bounded(&worker_path, memory_bytes, "complementarity worker")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(lock_bytes.len())
@@ -154,22 +155,6 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(
-    path: &std::path::Path,
-    memory_bytes: usize,
-    label: &str,
-) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "complementarity {label} must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 

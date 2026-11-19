@@ -1,5 +1,5 @@
 use crate::result_vocabulary::{EdgeCorrection, VariogramInferenceStatus, VariogramMultiplicity};
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{NodeAnalysis, TypedNode};
 use std::{collections::BTreeSet, io, str::FromStr};
 
@@ -590,8 +590,4 @@ fn parse_conditioning(value: &str) -> io::Result<ScalarVariogramConditioning> {
 
 fn to_usize(value: u64) -> io::Result<usize> {
     usize::try_from(value).map_err(|_| invalid("scalar variogram count exceeds usize"))
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

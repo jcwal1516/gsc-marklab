@@ -20,8 +20,8 @@ use super::super::physical::{
 use super::profile::{metadata_entries, SpatialParquetProfile};
 use crate::columnar::{
     multiscale::{
-        enforce_decoded_budget, enforce_file_budget, enforce_retained_budget,
-        validate_footprint_domain, validate_overlap_domain,
+        decoded_spatial_chunk_bytes, enforce_decoded_budget, enforce_file_budget,
+        enforce_retained_budget, validate_footprint_domain, validate_overlap_domain,
     },
     parquet::{
         preflight::footer_compact_limits_with_metadata,
@@ -609,7 +609,7 @@ fn decoded_bytes(
                 })?;
                 total = total
                     .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 1, text, 2)?)
+                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 1, text, 2)?)
                             .map_err(|_| ColumnarError::SizeOverflow)?,
                     )
                     .ok_or(ColumnarError::SizeOverflow)?;
@@ -628,7 +628,7 @@ fn decoded_bytes(
                 })?;
                 total = total
                     .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 2, text, 0)?)
+                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 2, text, 0)?)
                             .map_err(|_| ColumnarError::SizeOverflow)?,
                     )
                     .ok_or(ColumnarError::SizeOverflow)?;
@@ -636,30 +636,6 @@ fn decoded_bytes(
         }
     }
     Ok(total)
-}
-
-fn decoded_chunk(
-    rows: usize,
-    utf8_columns: usize,
-    text: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| {
-            value.checked_add(
-                rows.checked_add(1)?
-                    .checked_mul(4)?
-                    .checked_mul(utf8_columns)?,
-            )
-        })
-        .and_then(|value| value.checked_add(text))
-        .and_then(|value| value.checked_add(rows.checked_mul(8)?.checked_mul(i64_columns)?))
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 #[cfg(test)]

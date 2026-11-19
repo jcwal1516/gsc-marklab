@@ -12,8 +12,8 @@ use super::profile::{footprint_schema, overlap_schema, writer_properties, Spatia
 use super::writer_resources::enforce_footer_bound;
 use crate::columnar::{
     multiscale::{
-        enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
-        validate_footprint_domain, validate_overlap_domain,
+        decoded_spatial_chunk_bytes, enforce_decoded_budget, enforce_retained_budget,
+        enforce_row_group_budget, validate_footprint_domain, validate_overlap_domain,
     },
     parquet::{
         profile::{PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
@@ -220,7 +220,7 @@ fn footprint_estimates(footprints: &PatchFootprintSet) -> Result<WriterEstimates
                     .checked_add(row.patch_id().as_str().len())
                     .ok_or(ColumnarError::SizeOverflow)
             })?;
-            let decoded_bytes = decoded_chunk(rows.len(), 1, text, 2)?;
+            let decoded_bytes = decoded_spatial_chunk_bytes(rows.len(), 1, text, 2)?;
             let uncompressed_value_bytes = rows
                 .len()
                 .checked_mul(20)
@@ -246,7 +246,7 @@ fn overlap_estimates(overlap: &PatchOverlapGraph) -> Result<WriterEstimates, Col
                     .and_then(|value| value.checked_add(row.right_patch_id().as_str().len()))
                     .ok_or(ColumnarError::SizeOverflow)
             })?;
-            let decoded_bytes = decoded_chunk(rows.len(), 2, text, 0)?;
+            let decoded_bytes = decoded_spatial_chunk_bytes(rows.len(), 2, text, 0)?;
             let uncompressed_value_bytes = rows
                 .len()
                 .checked_mul(8)
@@ -320,33 +320,6 @@ fn estimate_writer(
         row_group_bytes,
         retained_bytes,
     })
-}
-
-fn decoded_chunk(
-    rows: usize,
-    utf8_columns: usize,
-    text_bytes: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .and_then(|value| value.checked_mul(utf8_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .checked_mul(size_of::<i64>())
-        .and_then(|value| value.checked_mul(i64_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| value.checked_add(offsets))
-        .and_then(|value| value.checked_add(text_bytes))
-        .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 fn enforce_writer_estimates(

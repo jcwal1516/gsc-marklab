@@ -1,5 +1,5 @@
 use crate::result_vocabulary::{MarkNormalization, ProbabilityRowNullModel};
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{NodeAnalysis, TypedNode};
 use std::io;
 
@@ -263,8 +263,4 @@ fn same_option(left: Option<f64>, right: Option<f64>) -> bool {
         (None, None) => true,
         _ => false,
     }
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

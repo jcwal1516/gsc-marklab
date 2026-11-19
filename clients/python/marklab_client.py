@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 MAXIMUM_RECIPE_BYTES = 16 * 1024 * 1024
+_MAXIMUM_CELL_VALUES = 8_000_000
 
 
 class MarklabError(RuntimeError):
@@ -77,7 +78,7 @@ def cell_table_slide(
     observations = {name: [] for name in names}
     seen = set()
     for row in rows:
-        if len(source_ids) >= maximum_cells or (len(source_ids) + 1) * len(names) > 8_000_000:
+        if len(source_ids) >= maximum_cells or (len(source_ids) + 1) * len(names) > _MAXIMUM_CELL_VALUES:
             raise ValueError("cell table exceeds the cell/marker materialization limit")
         if not required.issubset(row):
             raise ValueError("cell table is missing a declared column")
@@ -139,59 +140,16 @@ def run_study(
         or through_slides <= 0
     ):
         raise ValueError("through_slides must be a positive integer")
-    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        raise ValueError("timeout_seconds must be finite and positive")
-    with tempfile.TemporaryDirectory(prefix="marklab-client-") as temporary:
-        source = Path(temporary) / "recipe.json"
-        source.write_bytes(encoded)
-        command = [
-            str(binary),
-            "study",
-            "run",
-            "--recipe",
-            str(source),
-            "--project",
-            str(project),
-            "--out",
-            str(out),
-        ]
-        if through_slides is not None:
-            command.extend(["--through-slides", str(through_slides)])
-        try:
-            completed = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise MarklabError(
-                f"native study launch/execution failed: {error}; durable progress may be resumed"
-            ) from error
-        if completed.returncode:
-            raise MarklabError(
-                f"native study exited {completed.returncode}: {completed.stderr.strip()}"
-            )
+    arguments = ["--project", str(project), "--out", str(out)]
+    if through_slides is not None:
+        arguments.extend(["--through-slides", str(through_slides)])
+    _run_native_recipe(
+        encoded, binary, ("study", "run"), arguments, timeout_seconds, "study",
+        failure_suffix="; durable progress may be resumed",
+    )
     if through_slides is not None:
         return None
-    result_path = Path(out) / "result.json"
-    try:
-        with result_path.open("rb") as stream:
-            result = stream.read(MAXIMUM_RECIPE_BYTES + 1)
-        if len(result) > MAXIMUM_RECIPE_BYTES:
-            raise MarklabError("native result exceeds the admitted output profile")
-        document = json.loads(result)
-    except (OSError, ValueError) as error:
-        raise MarklabError(
-            f"cannot read native result {result_path}: {error}"
-        ) from error
-    if (
-        document.get("format") != "marklab.multiplex_study_result"
-        or document.get("version") != 1
-    ):
-        raise MarklabError("native result has an unsupported study profile")
-    return document
+    return _read_native_result(out, MAXIMUM_RECIPE_BYTES, "marklab.multiplex_study_result", "study")
 
 
 def run_pathology_architecture(
@@ -212,34 +170,67 @@ def run_pathology_architecture(
     encoded = json.dumps(recipe, allow_nan=False, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
     )
+    _run_native_recipe(
+        encoded, binary, ("pathology", "architecture"), ["--out", str(out)],
+        timeout_seconds, "architecture",
+    )
+    return _read_native_result(
+        out, None, "marklab.pathology_architecture_result", "architecture"
+    )
+
+
+def _run_native_recipe(
+    encoded: bytes,
+    binary: str | Path,
+    command_words: Sequence[str],
+    arguments: Sequence[str],
+    timeout_seconds: float,
+    operation: str,
+    *,
+    failure_suffix: str = "",
+) -> None:
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be finite and positive")
     with tempfile.TemporaryDirectory(prefix="marklab-client-") as temporary:
         source = Path(temporary) / "recipe.json"
         source.write_bytes(encoded)
-        command = [
-            str(binary), "pathology", "architecture", "--recipe", str(source), "--out", str(out),
-        ]
+        command = [str(binary), *command_words, "--recipe", str(source), *arguments]
         try:
             completed = subprocess.run(
-                command, check=False, capture_output=True, text=True, timeout=timeout_seconds
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise MarklabError(f"native architecture launch/execution failed: {error}") from error
+            raise MarklabError(
+                f"native {operation} launch/execution failed: {error}{failure_suffix}"
+            ) from error
         if completed.returncode:
             raise MarklabError(
-                f"native architecture exited {completed.returncode}: {completed.stderr.strip()}"
+                f"native {operation} exited {completed.returncode}: {completed.stderr.strip()}"
             )
+
+
+def _read_native_result(
+    out: str | Path, maximum_bytes: int | None, expected_format: str, operation: str
+) -> dict[str, Any]:
     result_path = Path(out) / "result.json"
     try:
-        document = json.loads(result_path.read_bytes())
+        with result_path.open("rb") as stream:
+            encoded = stream.read(-1 if maximum_bytes is None else maximum_bytes + 1)
+        if maximum_bytes is not None and len(encoded) > maximum_bytes:
+            raise MarklabError("native result exceeds the admitted output profile")
+        document = json.loads(encoded)
     except (OSError, ValueError) as error:
         raise MarklabError(f"cannot read native result {result_path}: {error}") from error
     if (
-        document.get("format") != "marklab.pathology_architecture_result"
+        not isinstance(document, dict)
+        or document.get("format") != expected_format
         or document.get("version") != 1
     ):
-        raise MarklabError("native result has an unsupported architecture profile")
+        raise MarklabError(f"native result has an unsupported {operation} profile")
     return document
 
 
@@ -278,7 +269,7 @@ def anndata_slide(
     if (
         not isinstance(maximum_matrix_values, int)
         or isinstance(maximum_matrix_values, bool)
-        or not 0 < maximum_matrix_values <= 8_000_000
+        or not 0 < maximum_matrix_values <= _MAXIMUM_CELL_VALUES
     ):
         raise ValueError("materialization limit must be in 1..=8000000 values")
     if not channels or len(channels) > 64:

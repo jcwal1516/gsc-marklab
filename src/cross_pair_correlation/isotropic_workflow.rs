@@ -121,12 +121,7 @@ impl WorkflowNode for IsotropicCategoricalCrossPairCorrelationAnalysisNode<'_> {
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs[..4].iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
+        crate::workflow_node::verify_inputs(&self.inputs[..4], current)
     }
     fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
         CacheKeyMaterial {

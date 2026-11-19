@@ -1,6 +1,6 @@
 use crate::codecs::graph_signal::{read_edges, read_stratified_nodes as read_nodes};
 
-use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, io};
 
 use marklab_graph::{
     graph_smoothness_permutation_test, summarize_graph_signal_input, GraphLaplacian,
@@ -16,7 +16,7 @@ use super::cli_schema::{
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const NODES_KIND: &str = "application/vnd.marklab.source.stratified-graph-signals-csv;version=1";
@@ -58,8 +58,8 @@ pub(super) fn run(args: GraphSmoothnessPermutationTestProjectArgs) -> Result<(),
         ));
     }
     let laplacian_value = GraphLaplacian::parse(&laplacian).map_err(map_error)?;
-    let node_bytes = read_bounded(&nodes_path, memory_bytes)?;
-    let edge_bytes = read_bounded(&edges_path, memory_bytes)?;
+    let node_bytes = super::read_bounded(&nodes_path, memory_bytes, "graph source")?;
+    let edge_bytes = super::read_bounded(&edges_path, memory_bytes, "graph source")?;
     let source_bytes = node_bytes
         .len()
         .checked_add(edge_bytes.len())
@@ -138,18 +138,6 @@ pub(super) fn run(args: GraphSmoothnessPermutationTestProjectArgs) -> Result<(),
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "graph source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 

@@ -103,7 +103,7 @@ pub(crate) fn read_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(
         record.content().byte_len(),
         SpatialArtifactRole::Footprint,
         footprints.row_count(),
-        multiscale::reader::footprint_dependencies(&footprints),
+        crate::columnar::multiscale::footprint_dependencies(&footprints),
     )?;
     match_metadata(
         &prepared.metadata,
@@ -144,7 +144,7 @@ pub(crate) fn read_patch_overlap_graph_parquet_reader<R: Read + Seek + ?Sized>(
         record.content().byte_len(),
         SpatialArtifactRole::Overlap,
         count,
-        multiscale::reader::overlap_dependencies(context.footprints, &overlap),
+        crate::columnar::multiscale::overlap_dependencies(context.footprints, &overlap),
     )?;
     match_metadata(
         &prepared.metadata,

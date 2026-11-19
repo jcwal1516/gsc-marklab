@@ -1,4 +1,4 @@
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{NodeAnalysis, TypedNode};
 use std::io;
 
@@ -315,8 +315,4 @@ impl<'a> SummaryCheck<'a> {
             && value.mean_absolute_distance_um.to_bits()
                 == ((self.absolute_sum + self.correction) / self.count as f64).to_bits()
     }
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

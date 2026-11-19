@@ -1,4 +1,4 @@
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{NodeAnalysis, TypedNode};
 use std::io;
 
@@ -303,8 +303,4 @@ fn binary_entropy(probability: f64) -> f64 {
     } else {
         value
     }
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

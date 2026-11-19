@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::cli_schema::{CohortMaxTLimits, CohortMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-endpoint-vectors-csv;version=1";
@@ -71,7 +71,7 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
     }
     let input_path_json = serde_json::to_vec(&input_path)
         .map_err(|error| CliError::Input(format!("input path is not serializable: {error}")))?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort Max-T input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let parsed = read_patients(&input_bytes)?;
     let requirements = preflight(&parsed, &group_a, &group_b, permutations, alpha, limits)?;
@@ -120,18 +120,6 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish("cohort-max-t", &output_path, &run.output, run.cache_status)
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cohort Max-T input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
 }
 
 #[derive(Debug, Deserialize)]

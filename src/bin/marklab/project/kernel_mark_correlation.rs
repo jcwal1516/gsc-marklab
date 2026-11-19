@@ -18,7 +18,7 @@ use super::cli_schema::{KernelMarkCorrelationLimits, KernelMarkCorrelationProjec
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.kernel-embedding-points-csv;version=1";
@@ -61,8 +61,8 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
         ));
     }
     let kernel_kind = EmbeddingKernelKind::parse(&kernel).map_err(map_error)?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
-    let bins_bytes = read_bounded(&bins_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "kernel source")?;
+    let bins_bytes = super::read_bounded(&bins_path, memory_bytes, "kernel source")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(bins_bytes.len())
@@ -141,18 +141,6 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "kernel source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 

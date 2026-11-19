@@ -92,12 +92,7 @@ impl WorkflowNode for PiecewiseCompartmentPairCorrelationAnalysisNode<'_> {
             partition_artifact(self.partition)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs.iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
+        crate::workflow_node::verify_inputs(&self.inputs, current)
     }
 
     fn cache_key_material(&self) -> CacheKeyMaterial<'_> {

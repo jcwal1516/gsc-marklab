@@ -15,7 +15,7 @@ use super::cli_schema::{
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str =
@@ -67,7 +67,7 @@ pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cluster-covariate input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let records = read_records_from_bytes(&input_bytes)
         .map_err(|error| CliError::Input(error.to_string()))?;
@@ -148,18 +148,6 @@ fn validate_declared_limits(
         ));
     }
     Ok(())
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cluster-covariate input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
 }
 
 #[derive(Clone)]

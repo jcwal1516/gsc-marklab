@@ -1,5 +1,5 @@
 use crate::result_vocabulary::{EdgeCorrection, MarkNullModel, MarkPermutationUnit};
-use crate::workflow_codec::invalid;
+use crate::workflow_codec::{invalid, invalid_owned};
 use std::io;
 
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
@@ -96,12 +96,7 @@ impl WorkflowNode for CategoricalCrossPairCorrelationAnalysisNode<'_> {
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs.iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
+        crate::workflow_node::verify_inputs(&self.inputs, current)
     }
     fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
         CacheKeyMaterial {
@@ -294,8 +289,4 @@ fn validate(
         return Err(invalid("cross-g inference is inconsistent or non-finite"));
     }
     Ok(())
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

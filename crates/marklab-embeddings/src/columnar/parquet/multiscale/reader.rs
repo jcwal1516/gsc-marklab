@@ -29,7 +29,10 @@ use super::{
 };
 use crate::{
     columnar::{
-        multiscale::{enforce_file_budget, enforce_retained_budget, enforce_row_group_budget},
+        multiscale::{
+            enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
+            footprint_dependencies, overlap_dependencies,
+        },
         parquet::{profile::ROW_GROUP_ROWS, reader::RowGroupWindow},
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
@@ -556,30 +559,6 @@ fn validate_identity(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-pub(in crate::columnar::parquet) fn footprint_dependencies(
-    footprints: &PatchFootprintSet,
-) -> Vec<marklab_project::ArtifactId> {
-    let mut dependencies = vec![
-        footprints.expected_patches_artifact_id(),
-        footprints.patch_context_artifact_id(),
-    ];
-    dependencies.sort_unstable();
-    dependencies
-}
-
-pub(in crate::columnar::parquet) fn overlap_dependencies(
-    footprints: &PatchFootprintSet,
-    overlap: &PatchOverlapGraph,
-) -> Vec<marklab_project::ArtifactId> {
-    let mut dependencies = vec![
-        overlap.expected_patches_artifact_id(),
-        footprints.patch_context_artifact_id(),
-        overlap.patch_footprints_artifact_id(),
-    ];
-    dependencies.sort_unstable();
-    dependencies
 }
 
 pub(crate) fn verify_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(

@@ -11,7 +11,7 @@ use super::cli_schema::EmbeddingCrossCovarianceByDistanceProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.embedding-points-csv;version=1";
@@ -51,8 +51,8 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
     }
 
     let sources = Source::identify_all([input_path, bins_path], &[INPUT_KIND, BINS_KIND])?;
-    let input_bytes = read_bounded(sources[0].path(), memory_bytes)?;
-    let bins_bytes = read_bounded(sources[1].path(), memory_bytes)?;
+    let input_bytes = super::read_bounded(sources[0].path(), memory_bytes, "embedding source")?;
+    let bins_bytes = super::read_bounded(sources[1].path(), memory_bytes, "embedding source")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(bins_bytes.len())
@@ -118,18 +118,6 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "embedding source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 
