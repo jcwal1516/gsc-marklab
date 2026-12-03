@@ -1,18 +1,14 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_simulation::{summary_matching_loss, SimulationError, SummaryMatchingSpec};
 
-use crate::{MarklabError, Result};
+use crate::{cli::project_output::write_new_file, MarklabError, Result};
 
 pub(crate) fn run(input_path: PathBuf, output_path: PathBuf) -> Result<()> {
     let bytes = super::read_input(&input_path, "summary-matching")?;
     let spec: SummaryMatchingSpec = serde_json::from_slice(&bytes)?;
     let result = summary_matching_loss(spec).map_err(map)?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-    }
-    fs::write(&output_path, serde_json::to_vec_pretty(&result)?)
-        .map_err(|source| MarklabError::io(&output_path, source))
+    write_new_file(&output_path, &serde_json::to_vec_pretty(&result)?)
 }
 
 fn map(error: SimulationError) -> MarklabError {

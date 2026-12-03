@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use crate::{
     geom::{mask::TumorMask, window::ObservationWindowLimits},
     output::{NearestSpaceOutputContext, NearestSpaceOutputWriter},
-    spatial::{NearestSpaceAnalysisNode, NearestSpaceConfig, NearestSpaceLimits},
+    spatial::{
+        NearestSpaceAnalysisNode, NearestSpaceConfig, NearestSpaceError, NearestSpaceLimits,
+    },
     workflow::{
         execute_algorithm, ArtifactRef, ArtifactSchema, DurableProject, DurableProjectLimits,
         LocalScheduler, MarklabProject, NodeId, SchedulerLimits, WorkflowGraph,
@@ -115,11 +117,24 @@ fn prepare(request: &NearestSpaceRequest) -> Result<PreparedNearestSpace> {
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
     let mask = TumorMask::from_geojson_str(&window_text)?;
-    let pattern = PatternLoader::new(&mask).load_classical(&request.cells)?;
+    let maximum_points = (memory_bytes / (2 * std::mem::size_of::<f64>())).max(1);
+    // The analysis refuses more points than the budget admits; refuse them while loading.
+    let admit = |observed: usize| {
+        if observed > maximum_points {
+            return Err(MarklabError::Compute(
+                NearestSpaceError::PointLimitExceeded {
+                    observed,
+                    maximum: maximum_points,
+                }
+                .to_string(),
+            ));
+        }
+        Ok(())
+    };
+    let pattern = PatternLoader::new(&mask).load_classical(&request.cells, &admit)?;
     let radii = (1..=request.r_steps)
         .map(|index| request.r_max_um * (index as f64 / request.r_steps as f64))
         .collect::<Vec<_>>();
-    let maximum_points = (memory_bytes / (2 * std::mem::size_of::<f64>())).max(1);
     let maximum_probes = request
         .probe_grid_x
         .checked_mul(request.probe_grid_y)

@@ -1,5 +1,5 @@
 #[cfg(feature = "cli")]
-use std::{fs, path::Path};
+use std::path::Path;
 
 use crate::{
     common::finite::validate_serializable_finite,
@@ -134,5 +134,9 @@ pub(crate) fn read_result_document_path_or_dir(path: &Path) -> Result<ResultDocu
     } else {
         path.to_path_buf()
     };
-    ResultDocument::from_json(&fs::read_to_string(result_path)?)
+    ResultDocument::from_json(&crate::io::read_bounded_text(
+        &result_path,
+        crate::io::MAXIMUM_SPECIFICATION_BYTES,
+        "result document",
+    )?)
 }

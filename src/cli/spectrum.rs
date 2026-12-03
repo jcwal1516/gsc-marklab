@@ -2,7 +2,7 @@
 //! spectra, and collect binned spectra into feature tables.
 
 use std::{
-    fs::{self, File},
+    fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
 };
@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use super::feature_table::{
     check_id, is_name, write_feature_table, write_new_json, FeatureTable, FeatureTableMeta,
 };
-use crate::{MarklabError, Result};
+use crate::{
+    bounded_file::{self, BoundedFileError, BoundedReader},
+    MarklabError, Result,
+};
 
 const MAXIMUM_PREPROCESS_RESULT_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -243,29 +246,66 @@ pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
 }
 
 fn read_binned_result(path: &Path) -> Result<BinnedResult> {
-    let io_error = |source| MarklabError::io(path, source);
-    let unusable = || {
-        MarklabError::Validation(format!(
-            "{}: a preprocess result must be a regular file of at most 512 MiB",
-            path.display()
-        ))
-    };
-    // Check before opening: opening a FIFO would block.
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        return Err(unusable());
+    let reader =
+        bounded_file::open_stream(path, MAXIMUM_PREPROCESS_RESULT_BYTES).map_err(|error| {
+            match error {
+                BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+                    unusable_binned_result(path)
+                }
+                BoundedFileError::Io(source) => MarklabError::io(path, source),
+            }
+        })?;
+    parse_binned_result(path, reader)
+}
+
+/// Parse a preprocess result, reporting a source that grew past its limit as unusable rather
+/// than as the JSON error its truncation would cause.
+fn parse_binned_result(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<BinnedResult> {
+    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
+    if reader.exceeded() {
+        return Err(unusable_binned_result(path));
     }
-    let file = File::open(path).map_err(io_error)?;
-    if file.metadata().map_err(io_error)?.len() > MAXIMUM_PREPROCESS_RESULT_BYTES {
-        return Err(unusable());
-    }
-    let reader = BufReader::new(file.take(MAXIMUM_PREPROCESS_RESULT_BYTES));
-    serde_json::from_reader(reader)
-        .map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
+    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
+}
+
+fn unusable_binned_result(path: &Path) -> MarklabError {
+    MarklabError::Validation(format!(
+        "{}: a preprocess result must be a regular file of at most 512 MiB",
+        path.display()
+    ))
 }
 
 fn into_marklab(error: SpectrumError) -> MarklabError {
     match error {
         SpectrumError::Io { path, source } => MarklabError::io(path, source),
         other => MarklabError::Validation(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::parse_binned_result;
+    use crate::bounded_file::BoundedReader;
+
+    #[test]
+    fn a_preprocess_result_that_grows_past_the_limit_is_rejected_as_too_large() {
+        // The size check passed; the source then yields more than the limit, and truncating it
+        // at the limit would leave invalid JSON.
+        let source = br#"{"format":"marklab.spectrum.preprocess","version":1}"#.to_vec();
+        let reader = BoundedReader::new(Cursor::new(source), 12);
+
+        let Err(error) = parse_binned_result(Path::new("binned.json"), reader) else {
+            panic!("a source over the limit must be rejected");
+        };
+        let error = error.to_string();
+
+        assert!(
+            error.contains(
+                "binned.json: a preprocess result must be a regular file of at most 512 MiB"
+            ),
+            "{error}"
+        );
     }
 }

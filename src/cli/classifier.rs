@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, File},
     io::{BufReader, Read},
     path::{Path, PathBuf},
 };
@@ -15,7 +14,10 @@ use marklab_prediction::{
 use serde::{Deserialize, Serialize};
 
 use super::feature_table::{read_feature_table, write_new_json, FeatureTable};
-use crate::{MarklabError, Result};
+use crate::{
+    bounded_file::{self, BoundedFileError, BoundedReader},
+    MarklabError, Result,
+};
 
 const MODEL_FORMAT: &str = "marklab.classifier";
 const MAXIMUM_MODEL_BYTES: u64 = 1024 * 1024 * 1024;
@@ -460,17 +462,16 @@ fn schema_of(table: &FeatureTable) -> FeatureSchema {
 }
 
 fn read_model(path: &Path) -> Result<ClassifierModel> {
-    let io_error = |source| MarklabError::io(path, source);
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        bail!("{}: a model must be a regular file", path.display());
-    }
-    let file = File::open(path).map_err(io_error)?;
-    if file.metadata().map_err(io_error)?.len() > MAXIMUM_MODEL_BYTES {
-        bail!("{}: a model may be at most 1 GiB", path.display());
-    }
-    let reader = BufReader::new(file.take(MAXIMUM_MODEL_BYTES));
-    let model: ClassifierModel = serde_json::from_reader(reader)
-        .map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))?;
+    let reader =
+        bounded_file::open_stream(path, MAXIMUM_MODEL_BYTES).map_err(|error| match error {
+            BoundedFileError::NotRegular => MarklabError::Validation(format!(
+                "{}: a model must be a regular file",
+                path.display()
+            )),
+            BoundedFileError::TooLarge { .. } => model_too_large(path),
+            BoundedFileError::Io(source) => MarklabError::io(path, source),
+        })?;
+    let model = parse_model(path, reader)?;
     if model.format != MODEL_FORMAT || model.version != 1 {
         bail!("{}: not a version 1 `{MODEL_FORMAT}` file", path.display());
     }
@@ -481,6 +482,20 @@ fn read_model(path: &Path) -> Result<ClassifierModel> {
         );
     }
     Ok(model)
+}
+
+/// Parse a model, reporting a source that grew past its limit as too large rather than as the
+/// JSON error its truncation would cause.
+fn parse_model(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<ClassifierModel> {
+    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
+    if reader.exceeded() {
+        return Err(model_too_large(path));
+    }
+    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
+}
+
+fn model_too_large(path: &Path) -> MarklabError {
+    MarklabError::Validation(format!("{}: a model may be at most 1 GiB", path.display()))
 }
 
 fn logistic_error(error: LogisticError) -> MarklabError {
@@ -601,4 +616,30 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
         bail!("label table: no row has a listed label value");
     }
     Ok((labelled, summary))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::parse_model;
+    use crate::bounded_file::BoundedReader;
+
+    #[test]
+    fn a_model_that_grows_past_the_limit_is_too_large_not_a_json_error() {
+        // The size check passed; the source then yields more than the limit, and truncating it
+        // at the limit would leave invalid JSON.
+        let source = br#"{"format":"marklab.classifier","version":1}"#.to_vec();
+        let reader = BoundedReader::new(Cursor::new(source), 12);
+
+        let Err(error) = parse_model(Path::new("model.json"), reader) else {
+            panic!("a source over the limit must be rejected");
+        };
+        let error = error.to_string();
+
+        assert!(
+            error.contains("model.json: a model may be at most 1 GiB"),
+            "{error}"
+        );
+    }
 }

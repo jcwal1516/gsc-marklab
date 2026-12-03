@@ -1,9 +1,9 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_simulation::{evolve_interface_level_set, LevelSetSpec, SimulationError};
 use serde::Deserialize;
 
-use crate::{MarklabError, Result};
+use crate::{cli::project_output::write_new_file, MarklabError, Result};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,11 +75,7 @@ pub(crate) fn run(args: EvolveInterfaceArgs) -> Result<()> {
         maximum_reinitialization_distance_visits,
     })
     .map_err(map)?;
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-    }
-    fs::write(&out, serde_json::to_vec_pretty(&result)?)
-        .map_err(|source| MarklabError::io(&out, source))
+    write_new_file(&out, &serde_json::to_vec_pretty(&result)?)
 }
 
 fn map(error: SimulationError) -> MarklabError {

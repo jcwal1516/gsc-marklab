@@ -4,6 +4,17 @@
 
 ### Scientific and serialized contracts
 
+- Input files must be regular files: a directory or FIFO is rejected instead of blocking or
+  failing obscurely. Configuration, manifests, result documents and masks are capped at 16 MiB,
+  and cell tables read without a memory budget at 1 GiB. A file that grows past its limit while
+  being read is reported as too large instead of being truncated. `analyze`, `classical` and
+  `nearest-space` stop reading a cell table as soon as the cells kept exceed the memory budget.
+
+- Commands never overwrite an existing output. The simulation commands, `profile`,
+  `inspect-slide`, `smoke` and the `analyze` timing and trace files now fail with
+  "output already exists: <path>" and publish each file complete or not at all, as every other
+  command already did.
+
 - Add `pathology regional-assay` for registered capture membership, gated summaries, reference geometry, patient-held-out regional evaluation and frozen H&E-only scoring.
 
 - Add `bayes fit-uncertain-multitype-mark`: coherent class-probability fields feed label

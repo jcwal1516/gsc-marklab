@@ -1,5 +1,6 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
+use super::project_output::write_new_file;
 use crate::Result;
 
 pub(super) fn run(workload: &str, out: PathBuf) -> Result<()> {
@@ -50,9 +51,5 @@ cargo bench --bench patch_embeddings
 "#
     );
 
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(out, text)?;
-    Ok(())
+    write_new_file(&out, text.as_bytes())
 }

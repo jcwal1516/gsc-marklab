@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use crate::Result;
+use crate::{
+    bounded_file,
+    io::{bounded_input_error, MAXIMUM_SPECIFICATION_BYTES},
+    Result,
+};
 #[cfg(feature = "parallel")]
 use crate::{AnalysisConfig, MarklabError, ThreadSetting};
 
@@ -62,7 +66,9 @@ pub(super) fn run(
 }
 
 fn read_manifest_rows(manifest: &Path) -> Result<Vec<ManifestRow>> {
-    let mut reader = ::csv::Reader::from_path(manifest)?;
+    let bytes = bounded_file::read(manifest, MAXIMUM_SPECIFICATION_BYTES)
+        .map_err(|error| bounded_input_error(manifest, "batch manifest", error))?;
+    let mut reader = ::csv::Reader::from_reader(bytes.as_slice());
     let mut rows = Vec::new();
     for row in reader.deserialize::<ManifestRow>() {
         rows.push(row?);

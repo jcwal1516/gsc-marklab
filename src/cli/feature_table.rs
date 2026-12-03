@@ -82,7 +82,6 @@ pub(super) fn write_new_json(out: &Path, value: &impl Serialize) -> Result<()> {
 mod parquet_table {
     use std::{
         collections::{HashMap, HashSet},
-        fs::{self, File},
         path::Path,
         sync::Arc,
     };
@@ -96,7 +95,11 @@ mod parquet_table {
     use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
 
     use super::{check_id, is_name, FeatureTable, FeatureTableMeta, METADATA_KEY};
-    use crate::{output::publish_exclusive_file, MarklabError, Result};
+    use crate::{
+        bounded_file::{self, BoundedFileError},
+        output::publish_exclusive_file,
+        MarklabError, Result,
+    };
 
     const MAXIMUM_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     const BATCH_ROWS: usize = 1024;
@@ -106,14 +109,11 @@ mod parquet_table {
         let invalid = |message: String| {
             MarklabError::Validation(format!("feature table {}: {message}", path.display()))
         };
-        // Check before opening: opening a FIFO would block.
-        if !fs::metadata(path).map_err(io_error)?.is_file() {
-            return Err(invalid("not a regular file".to_owned()));
-        }
-        let file = File::open(path).map_err(io_error)?;
-        if file.metadata().map_err(io_error)?.len() > MAXIMUM_FILE_BYTES {
-            return Err(invalid("larger than 4 GiB".to_owned()));
-        }
+        let file = bounded_file::open(path, MAXIMUM_FILE_BYTES).map_err(|error| match error {
+            BoundedFileError::NotRegular => invalid("not a regular file".to_owned()),
+            BoundedFileError::TooLarge { .. } => invalid("larger than 4 GiB".to_owned()),
+            BoundedFileError::Io(source) => io_error(source),
+        })?;
         let builder = ParquetRecordBatchReaderBuilder::try_new(file)
             .map_err(|error| invalid(error.to_string()))?;
         let schema = builder.schema().clone();

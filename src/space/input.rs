@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +12,7 @@ use super::raster::{
 use super::{
     invalid, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
 };
+use crate::bounded_file::{self, BoundedFileError};
 #[cfg(feature = "cli")]
 use crate::multimodal::load_cellvit_he_cell_table_csv;
 use crate::multiplex_study::model::{
@@ -837,30 +837,46 @@ fn resolve(base: Option<&Path>, path: &Path) -> Result<PathBuf, SpaceError> {
     }
 }
 
+#[cfg(feature = "cli")]
 fn check_regular_file(path: &Path, maximum: u64, what: &str) -> Result<(), SpaceError> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| SpaceError::Io(format!("{what} {}: {error}", path.display())))?;
-    if !metadata.is_file() || metadata.len() > maximum {
-        return Err(SpaceError::Io(format!(
-            "{what} {} must be a regular file within {maximum} bytes",
-            path.display()
-        )));
-    }
-    Ok(())
+    bounded_file::open(path, maximum)
+        .map(drop)
+        .map_err(|error| bounded_file_error(path, maximum, what, error))
 }
 
 pub(super) fn read_bounded(path: &Path, maximum: u64, what: &str) -> Result<Vec<u8>, SpaceError> {
-    check_regular_file(path, maximum, what)?;
+    let mut reader = bounded_file::open_stream(path, maximum)
+        .map_err(|error| bounded_file_error(path, maximum, what, error))?;
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(maximum + 1).read_to_end(&mut bytes))
-        .map_err(|error| SpaceError::Io(format!("{what} {}: {error}", path.display())))?;
-    if bytes.len() as u64 > maximum {
-        return Err(SpaceError::Io(format!(
+    match reader.read_to_end(&mut bytes) {
+        Ok(_) => Ok(bytes),
+        Err(_) if reader.exceeded() => Err(SpaceError::Io(format!(
             "{what} grew beyond {maximum} bytes"
-        )));
+        ))),
+        Err(error) => Err(SpaceError::Io(format!(
+            "{what} {}: {error}",
+            path.display()
+        ))),
     }
-    Ok(bytes)
+}
+
+fn bounded_file_error(
+    path: &Path,
+    maximum: u64,
+    what: &str,
+    error: BoundedFileError,
+) -> SpaceError {
+    match error {
+        BoundedFileError::Io(error) => {
+            SpaceError::Io(format!("{what} {}: {error}", path.display()))
+        }
+        BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+            SpaceError::Io(format!(
+                "{what} {} must be a regular file within {maximum} bytes",
+                path.display()
+            ))
+        }
+    }
 }
 
 fn validate_limits(limits: SpaceLimits) -> Result<(), SpaceError> {

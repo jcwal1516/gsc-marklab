@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use super::project_output::write_new_file;
 use crate::{
     synthetic_smoke::{
         run_multimodal_synthetic_smoke, run_synthetic_smoke, MultimodalSyntheticSmokeSummary,
@@ -12,9 +13,9 @@ pub(super) fn run(suite: &str, replicates: usize, out: PathBuf) -> Result<()> {
     match suite {
         "synthetic" => {
             let summary = run_synthetic_smoke(replicates)?;
-            fs::write(
-                out.join("smoke.json"),
-                serde_json::to_string_pretty(&summary)?,
+            write_new_file(
+                &out.join("smoke.json"),
+                serde_json::to_string_pretty(&summary)?.as_bytes(),
             )?;
             let failed = summary
                 .results
@@ -30,9 +31,9 @@ pub(super) fn run(suite: &str, replicates: usize, out: PathBuf) -> Result<()> {
         }
         "multimodal" => {
             let summary = run_multimodal_synthetic_smoke(replicates, 123)?;
-            fs::write(
-                out.join("smoke.json"),
-                serde_json::to_string_pretty(&summary)?,
+            write_new_file(
+                &out.join("smoke.json"),
+                serde_json::to_string_pretty(&summary)?.as_bytes(),
             )?;
             let failed = failed_multimodal_generators(&summary);
             if !failed.is_empty() {

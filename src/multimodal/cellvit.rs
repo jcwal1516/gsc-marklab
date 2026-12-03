@@ -7,6 +7,7 @@ use crate::errors::{MarklabError, Result};
 use super::{
     cell_validation::{validate_cell_id, validate_probability, validate_xy, validation_error},
     cells::HeCell,
+    csv_input::read_bounded_csv,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -29,54 +30,53 @@ pub(crate) fn load_cellvit_he_cell_table_csv(
         ));
     }
 
-    let mut reader = csv::Reader::from_path(path).map_err(|err| {
-        MarklabError::Schema(format!("failed to read CellViT H&E cell CSV: {err}"))
-    })?;
-    let mut cells = Vec::new();
-    for (index, row) in reader.deserialize().enumerate() {
-        let row_number = index + 2;
-        let row: CellVitHeCell =
-            row.map_err(|err| MarklabError::Schema(format!("invalid CellViT H&E row: {err}")))?;
-        validate_cell_id(path, row_number, &row.cell_id)?;
-        validate_xy(
-            path,
-            row_number,
-            Some(&row.cell_id),
-            row.x_centroid_um,
-            row.y_centroid_um,
-        )?;
-        validate_probability(
-            path,
-            row_number,
-            Some(&row.cell_id),
-            Some(row.class_probability),
-            "class_probability",
-        )?;
-        if row.class_probability < min_probability {
-            return Err(validation_error(
+    read_bounded_csv(path, "CellViT H&E cell CSV", |mut reader| {
+        let mut cells = Vec::new();
+        for (index, row) in reader.deserialize().enumerate() {
+            let row_number = index + 2;
+            let row: CellVitHeCell =
+                row.map_err(|err| MarklabError::Schema(format!("invalid CellViT H&E row: {err}")))?;
+            validate_cell_id(path, row_number, &row.cell_id)?;
+            validate_xy(
                 path,
                 row_number,
                 Some(&row.cell_id),
-                "class_probability is below configured CellViT minimum probability",
-            ));
+                row.x_centroid_um,
+                row.y_centroid_um,
+            )?;
+            validate_probability(
+                path,
+                row_number,
+                Some(&row.cell_id),
+                Some(row.class_probability),
+                "class_probability",
+            )?;
+            if row.class_probability < min_probability {
+                return Err(validation_error(
+                    path,
+                    row_number,
+                    Some(&row.cell_id),
+                    "class_probability is below configured CellViT minimum probability",
+                ));
+            }
+            let cell_type = normalize_class(&row.predicted_class).ok_or_else(|| {
+                validation_error(
+                    path,
+                    row_number,
+                    Some(&row.cell_id),
+                    "unknown CellViT predicted_class",
+                )
+            })?;
+            cells.push(HeCell {
+                cell_id: row.cell_id,
+                x_um: row.x_centroid_um,
+                y_um: row.y_centroid_um,
+                cell_type: Some(cell_type.to_owned()),
+                cell_type_probability: Some(row.class_probability),
+            });
         }
-        let cell_type = normalize_class(&row.predicted_class).ok_or_else(|| {
-            validation_error(
-                path,
-                row_number,
-                Some(&row.cell_id),
-                "unknown CellViT predicted_class",
-            )
-        })?;
-        cells.push(HeCell {
-            cell_id: row.cell_id,
-            x_um: row.x_centroid_um,
-            y_um: row.y_centroid_um,
-            cell_type: Some(cell_type.to_owned()),
-            cell_type_probability: Some(row.class_probability),
-        });
-    }
-    Ok(cells)
+        Ok(cells)
+    })
 }
 
 fn normalize_class(label: &str) -> Option<&'static str> {

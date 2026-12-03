@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    bounded_file::{self, BoundedFileError},
     workflow::{
         ArtifactRef, ContentDigest, DurableProject, DurableRecoveryAction, NativeRuntimeProvenance,
     },
@@ -15,7 +16,13 @@ use crate::{
 const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<ArtifactRef> {
-    let mut file = File::open(path).map_err(|source| MarklabError::io(path, source))?;
+    // The whole source is hashed, so only its kind is checked; opening a FIFO would block.
+    let mut file = bounded_file::open(path, u64::MAX).map_err(|error| match error {
+        BoundedFileError::Io(source) => MarklabError::io(path, source),
+        BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+            MarklabError::Validation(format!("source {} must be a regular file", path.display()))
+        }
+    })?;
     let mut digest = ContentDigest::builder();
     let copied =
         std::io::copy(&mut file, &mut digest).map_err(|source| MarklabError::io(path, source))?;
@@ -115,19 +122,27 @@ pub(super) fn report_recovery(project: &DurableProject) {
 }
 
 pub(super) fn read_bounded_utf8(path: &std::path::Path, maximum_bytes: usize) -> Result<String> {
-    let file = File::open(path).map_err(|source| MarklabError::io(path, source))?;
     let limit = u64::try_from(maximum_bytes)
         .ok()
-        .and_then(|value| value.checked_add(1))
+        .filter(|value| value.checked_add(1).is_some())
         .ok_or_else(|| MarklabError::Validation("window byte limit is too large".into()))?;
-    let mut text = String::new();
-    file.take(limit)
-        .read_to_string(&mut text)
-        .map_err(|source| MarklabError::io(path, source))?;
-    if text.len() > maximum_bytes {
-        return Err(MarklabError::Geometry(format!(
+    let bytes = bounded_file::read(path, limit).map_err(|error| match error {
+        BoundedFileError::NotRegular => MarklabError::Validation(format!(
+            "window GeoJSON {} must be a regular file",
+            path.display()
+        )),
+        BoundedFileError::TooLarge { .. } => MarklabError::Geometry(format!(
             "window GeoJSON has more than {maximum_bytes} bytes"
-        )));
-    }
-    Ok(text)
+        )),
+        BoundedFileError::Io(source) => MarklabError::io(path, source),
+    })?;
+    String::from_utf8(bytes).map_err(|_| {
+        MarklabError::io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            ),
+        )
+    })
 }

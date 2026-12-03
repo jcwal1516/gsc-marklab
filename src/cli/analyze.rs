@@ -1,12 +1,12 @@
 use std::{
-    fs,
     path::Path,
     time::{Duration, Instant},
 };
 
 use crate::{
-    geom::mask::TumorMask,
-    io::{intermediates::write_analysis_intermediates, PatternLoader},
+    geom::{mask::TumorMask, window::ObservationWindowLimits},
+    io::{intermediates::write_analysis_intermediates, read_bounded_text, PatternLoader},
+    memory_budget::{estimate_peak_memory, MemoryEstimate, MemoryInputs},
     output::{RunManifestContext, RunManifestExecution, RunManifestInputs},
     AnalysisConfig, AnalysisEngine, MarkedPatternResult, OutputWriter, Result, ThreadSetting,
     TimingStage,
@@ -15,7 +15,7 @@ use crate::{
 #[cfg(not(all(feature = "dhat-heap", not(feature = "allocator-mimalloc"))))]
 use crate::MarklabError;
 
-use super::{AnalyzeRequest, LogLevel, ObservabilityOptions};
+use super::{project_output::write_new_file, AnalyzeRequest, LogLevel, ObservabilityOptions};
 
 #[cfg(all(feature = "dhat-heap", not(feature = "allocator-mimalloc")))]
 fn start_heap_profiler(path: Option<&Path>) -> Result<Option<dhat::Profiler>> {
@@ -23,7 +23,7 @@ fn start_heap_profiler(path: Option<&Path>) -> Result<Option<dhat::Profiler>> {
         return Ok(None);
     };
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)?;
     }
     Ok(Some(dhat::Profiler::builder().file_name(path).build()))
 }
@@ -61,9 +61,18 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
     }
 
     let mask_path = mask;
-    let mask_text = fs::read_to_string(&mask_path)?;
+    let mask_text = read_bounded_text(
+        &mask_path,
+        ObservationWindowLimits::default().maximum_input_bytes as u64,
+        "mask GeoJSON",
+    )?;
     let mask = TumorMask::from_geojson_str(&mask_text)?;
-    let load_result = PatternLoader::new(&mask).load_with_diagnostics(&cells)?;
+    let memory_budget_mib = config.performance.memory_budget_mib;
+    // The analysis refuses a pattern whose estimated peak memory exceeds the budget. The
+    // points retained so far are a lower bound on that estimate, so refuse them while loading.
+    let admit =
+        |retained: usize| retained_points_estimate(retained).enforce_budget_mib(memory_budget_mib);
+    let load_result = PatternLoader::new(&mask).load_within(&cells, &admit)?;
     drop(load_enter);
     let load_elapsed = load_start.elapsed();
     let pattern = load_result.pattern;
@@ -125,6 +134,25 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
         write_observability_outputs(&observability, timings)?;
     }
     Ok(())
+}
+
+/// The point storage of `points` retained cells, the part of the peak-memory estimate known
+/// before the pattern is complete.
+fn retained_points_estimate(points: usize) -> MemoryEstimate {
+    estimate_peak_memory(MemoryInputs {
+        n_points: points,
+        optional_point_bytes: 0,
+        raster_pixels: 0,
+        raster_bytes_per_pixel: 0,
+        active_raster_buffers: 0,
+        n_shells: 0,
+        n_outputs: 0,
+        n_permutations: 0,
+        n_scalar_stats: 0,
+        k_chunk_modes: 0,
+        scratch_per_mode_bytes: 0,
+        worker_threads: 0,
+    })
 }
 
 fn init_logging(log: Option<LogLevel>) {
@@ -210,7 +238,7 @@ fn write_observability_outputs(
 ) -> Result<()> {
     if let Some(path) = observability.timings.as_deref() {
         let timings_text = serde_json::to_string(&serde_json::json!({"stages": timings}))?;
-        write_with_parent(path, &timings_text)?;
+        write_new_file(path, timings_text.as_bytes())?;
     }
 
     if let Some(path) = observability.trace_json.as_deref() {
@@ -225,16 +253,8 @@ fn write_observability_outputs(
             jsonl.push_str(&serde_json::to_string(&event)?);
             jsonl.push('\n');
         }
-        write_with_parent(path, &jsonl)?;
+        write_new_file(path, jsonl.as_bytes())?;
     }
 
-    Ok(())
-}
-
-fn write_with_parent(path: &Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, text)?;
     Ok(())
 }

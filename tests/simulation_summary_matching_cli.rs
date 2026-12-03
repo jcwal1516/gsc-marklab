@@ -41,8 +41,11 @@ fn soft_pair_histogram_matches_the_gaussian_oracle_and_is_permutation_invariant(
         .collect::<Vec<_>>()
         .into();
     fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
-    run(&input, &output);
-    let identical: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    // Outputs are never replaced, so the permuted run publishes its own result.
+    let permuted_output = directory.path().join("permuted-result.json");
+    run(&input, &permuted_output);
+    let identical: serde_json::Value =
+        serde_json::from_slice(&fs::read(permuted_output).unwrap()).unwrap();
     assert!(identical["loss"]["total"].as_f64().unwrap().abs() < 1e-15);
 }
 

@@ -9,7 +9,7 @@ use marklab_data::CellId;
 
 use super::{
     checked_finite, checked_positive, checked_probability, row::DecodedCellRow,
-    PatternLoadDiagnostics, PatternLoadResult,
+    PatternLoadDiagnostics, PatternLoadResult, RetainedCellAdmission, MAXIMUM_CELL_TABLE_BYTES,
 };
 
 #[derive(Debug, Default)]
@@ -181,9 +181,11 @@ pub(crate) struct PatternBuilder<'a> {
     histologic_compartment_strata: CategoricalStratumEncoder,
     stain_batch_strata: CategoricalStratumEncoder,
     allow_sparse: bool,
+    admit: Option<RetainedCellAdmission<'a>>,
 }
 
 impl<'a> PatternBuilder<'a> {
+    #[cfg(test)]
     pub(crate) fn new(mask: &'a TumorMask, source_name: &'static str) -> Self {
         Self::with_sparse_policy(mask, source_name, false)
     }
@@ -216,6 +218,26 @@ impl<'a> PatternBuilder<'a> {
             histologic_compartment_strata: CategoricalStratumEncoder::default(),
             stain_batch_strata: CategoricalStratumEncoder::default(),
             allow_sparse,
+            admit: None,
+        }
+    }
+
+    /// Stop the load with the caller's budget error as soon as a retained cell is refused.
+    pub(crate) fn with_retained_admission(
+        mut self,
+        admit: Option<RetainedCellAdmission<'a>>,
+    ) -> Self {
+        self.admit = admit;
+        self
+    }
+
+    /// The largest source file to read: a memory budget bounds what the load retains, so only
+    /// an unbudgeted load caps the file itself.
+    pub(crate) fn maximum_input_bytes(&self) -> u64 {
+        if self.admit.is_some() {
+            u64::MAX
+        } else {
+            MAXIMUM_CELL_TABLE_BYTES
         }
     }
 
@@ -261,6 +283,9 @@ impl<'a> PatternBuilder<'a> {
             self.observe_meta(&row)?;
         }
 
+        if let Some(admit) = self.admit {
+            admit(self.x.len() + 1)?;
+        }
         self.x.push(row.x_um);
         self.y.push(row.y_um);
         self.marks.push(row.mark);

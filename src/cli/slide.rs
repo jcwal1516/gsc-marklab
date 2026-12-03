@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use super::project_output::write_new_file;
 use crate::{MarklabError, RegionRequest, Result, SlideOpenOptions, SlideReader};
 
 const MAX_CLI_REGION_PIXELS: u64 = 16_777_216;
@@ -50,10 +51,7 @@ pub fn inspect(slide_path: PathBuf, output: Option<PathBuf>) -> Result<()> {
     let slide = SlideReader::open(&slide_path)?;
     let json = serde_json::to_string_pretty(slide.metadata())?;
     if let Some(output) = output {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(output, json)?;
+        write_new_file(&output, json.as_bytes())?;
     } else {
         println!("{json}");
     }

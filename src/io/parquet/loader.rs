@@ -1,37 +1,35 @@
-use std::{fs::File, path::Path};
+use std::path::Path;
 
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
+#[cfg(test)]
+use crate::geom::mask::TumorMask;
 use crate::{
+    bounded_file,
     errors::{MarklabError, Result},
-    geom::mask::TumorMask,
-    io::{pattern_builder::PatternBuilder, PatternLoadResult},
+    io::{bounded_input_error, pattern_builder::PatternBuilder, PatternLoadResult},
 };
 
+#[cfg(test)]
 pub fn load_pattern_parquet_with_diagnostics(
     path: impl AsRef<Path>,
     mask: &TumorMask,
 ) -> Result<PatternLoadResult> {
-    load_pattern_parquet_with_builder(path.as_ref(), mask, false)
+    load_pattern_parquet_with_builder(path.as_ref(), PatternBuilder::new(mask, "Parquet"))
 }
 
 pub(crate) fn load_pattern_parquet_with_builder(
     path: &Path,
-    mask: &TumorMask,
-    allow_sparse: bool,
+    mut pattern_builder: PatternBuilder<'_>,
 ) -> Result<PatternLoadResult> {
-    let file = File::open(path).map_err(|source| MarklabError::io(path, source))?;
+    let file = bounded_file::open(path, pattern_builder.maximum_input_bytes())
+        .map_err(|error| bounded_input_error(path, "cell table", error))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|error| MarklabError::Schema(error.to_string()))?;
     let reader = builder
         .build()
         .map_err(|error| MarklabError::Schema(error.to_string()))?;
 
-    let mut pattern_builder = if allow_sparse {
-        PatternBuilder::with_sparse_policy(mask, "Parquet", true)
-    } else {
-        PatternBuilder::new(mask, "Parquet")
-    };
     let decode_and_filter_span =
         tracing::info_span!("marklab_stage", stage_name = "decode_and_filter");
     let decode_and_filter_enter = decode_and_filter_span.enter();

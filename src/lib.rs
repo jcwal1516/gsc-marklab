@@ -15,6 +15,7 @@ mod algorithm_tests;
 mod api;
 mod arbitrary_window_ipp;
 mod binary_nucleus_area_contrast;
+mod bounded_file;
 mod categorical_cooccurrence;
 mod categorical_enrichment;
 mod categorical_input;

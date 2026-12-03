@@ -1,13 +1,9 @@
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 use marklab_simulation::{simulate_phase_field, PhaseFieldSpec};
 use serde::Deserialize;
 
-use crate::{MarklabError, Result};
+use crate::{cli::project_output::write_new_file, MarklabError, Result};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,18 +67,7 @@ pub(crate) fn run(args: PhaseFieldArgs) -> Result<()> {
         maximum_cell_steps,
     })
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-    }
-    let bytes = serde_json::to_vec_pretty(&result)?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&out)
-        .map_err(|source| MarklabError::io(&out, source))?;
-    output
-        .write_all(&bytes)
-        .and_then(|()| output.write_all(b"\n"))
-        .and_then(|()| output.sync_all())
-        .map_err(|source| MarklabError::io(&out, source))
+    let mut bytes = serde_json::to_vec_pretty(&result)?;
+    bytes.push(b'\n');
+    write_new_file(&out, &bytes)
 }

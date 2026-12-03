@@ -1,18 +1,42 @@
 use std::path::Path;
 
 use crate::{
+    bounded_file::{self, BoundedFileError},
     errors::{MarklabError, Result},
-    io::row::{ArtifactFlags, DecodedCellRow, InternalControlState, NonviableFlags},
+    io::{
+        bounded_input_error,
+        row::{ArtifactFlags, DecodedCellRow, InternalControlState, NonviableFlags},
+    },
 };
 
 use super::schema::CellRow;
 
+/// Decode the cell table at `path`, a regular file of at most `maximum_bytes`.
 pub(super) fn visit_decoded_rows(
     path: &Path,
+    maximum_bytes: u64,
+    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+) -> Result<()> {
+    let mut stream = bounded_file::open_stream(path, maximum_bytes)
+        .map_err(|error| bounded_input_error(path, "cell table", error))?;
+    let visited = visit_rows(path, ::csv::Reader::from_reader(&mut stream), visit);
+    if stream.exceeded() {
+        return Err(bounded_input_error(
+            path,
+            "cell table",
+            BoundedFileError::TooLarge {
+                limit: maximum_bytes,
+            },
+        ));
+    }
+    visited
+}
+
+fn visit_rows(
+    path: &Path,
+    mut reader: ::csv::Reader<impl std::io::Read>,
     mut visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
 ) -> Result<()> {
-    let mut reader =
-        ::csv::Reader::from_path(path).map_err(|error| MarklabError::io(path, error.into()))?;
     let headers = reader
         .headers()
         .map_err(|error| MarklabError::Schema(format!("{} headers: {error}", path.display())))?
@@ -93,7 +117,7 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
         )
         .expect("write fixture");
 
-        let error = visit_decoded_rows(&path, |_row, _row_number| {
+        let error = visit_decoded_rows(&path, u64::MAX, |_row, _row_number| {
             Err(MarklabError::Compute("stop after first row".into()))
         })
         .expect_err("visitor should stop decoding");

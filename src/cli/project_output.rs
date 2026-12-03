@@ -1,6 +1,41 @@
-use std::{io::Write, path::Path};
+use std::{fs::File, io::Write, path::Path};
 
-use crate::{output::publish_exclusive_file, workflow::CacheStatus, MarklabError, Result};
+use crate::{
+    exclusive_file_output::{self, ExclusiveFileError},
+    output::publish_exclusive_file,
+    workflow::CacheStatus,
+    MarklabError, Result,
+};
+
+/// Publish `bytes` as a new file at `path`, creating missing parent directories.
+pub(super) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    publish_new_file(path, |file| {
+        file.write_all(bytes)
+            .map_err(|source| MarklabError::io(path, source))
+    })
+}
+
+/// Publish what `write` produces as a new file at `path`, creating missing parent directories.
+/// The file appears complete or not at all; if `path` exists the command fails and the existing
+/// file is left untouched.
+pub(super) fn publish_new_file(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    exclusive_file_output::publish_exclusive_file(path, "file-output", true, write).map_err(
+        |error| match error {
+            ExclusiveFileError::OutputExists => {
+                MarklabError::Validation(format!("output already exists: {}", path.display()))
+            }
+            ExclusiveFileError::OutputMustNameFile => MarklabError::Validation(format!(
+                "output path must name a file: {}",
+                path.display()
+            )),
+            ExclusiveFileError::Io { path, source } => MarklabError::io(path, source),
+            ExclusiveFileError::Write(error) => error,
+        },
+    )
+}
 
 pub(super) fn write_output(
     path: &Path,
