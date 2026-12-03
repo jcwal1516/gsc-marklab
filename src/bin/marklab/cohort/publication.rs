@@ -1,19 +1,24 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
+use super::super::exclusive_json_output::{self, JsonPublicationError};
 use super::CohortError;
 
+impl JsonPublicationError for CohortError {
+    fn invalid_output(message: String) -> Self {
+        Self::Input(message)
+    }
+
+    fn output_io(path: PathBuf, source: std::io::Error) -> Self {
+        Self::Output { path, source }
+    }
+
+    fn serialization(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
 pub(super) fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CohortError> {
-    publish_pretty_json(path, result, "cohort").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CohortError::Input(format!("output already exists: {}", path.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CohortError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CohortError::Output { path, source },
-        ExclusiveJsonOutputError::Json(error) => CohortError::Json(error),
-    })
+    exclusive_json_output::publish_json(path, result, "cohort")
 }

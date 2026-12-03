@@ -1,11 +1,13 @@
 use std::{
     ffi::OsString,
+    fmt::Display,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
 
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::input_file::read_specification;
 use clap::Subcommand;
 use marklab_graph::{
     cellular_complex_workflow, graph_chebyshev_heat_workflow, graph_diffusion_wavelet_workflow,
@@ -16,17 +18,9 @@ use marklab_graph::{
     graph_spectral_workflow, graph_spectrum_null_test, graph_wavelet_workflow,
     heterogeneous_graph_message_workflow, hypergraph_signal_workflow, simplicial_hodge_workflow,
     typed_triangle_motif_summary_workflow, typed_triangle_motif_workflow,
-    validate_graph_mathematics_suite, CellularComplexSpec, GraphChebyshevHeatSpec,
-    GraphDiffusionWaveletSpec, GraphGroupCentralitySpec, GraphHeatSpec, GraphScatteringSpec,
-    GraphSparseRadiusBasisSpec, GraphSparseRadiusDiffusionWaveletSpec,
-    GraphSparseRadiusFourierEnergySpec, GraphSparseRadiusHeatSpec,
-    GraphSparseRadiusHeatStabilitySpec, GraphSparseRadiusScatteringSpec, GraphSpectralSpec,
-    GraphSpectrumNullSpec, GraphWaveletSpec, HeterogeneousMessageSpec, HypergraphSignalSpec,
-    SimplicialHodgeSpec, TypedTriangleMotifSpec,
+    validate_graph_mathematics_suite,
 };
-use serde::Serialize;
-
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+use serde::{de::DeserializeOwned, Serialize};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum GraphCommand {
@@ -220,34 +214,58 @@ pub(crate) enum GraphCommand {
 
 pub(crate) fn run_cli(command: GraphCommand) -> Result<(), CliError> {
     match command {
-        GraphCommand::Spectral { input, out } => run(input, out),
-        GraphCommand::Heat { input, out } => run_heat(input, out),
-        GraphCommand::Wavelet { input, out } => run_wavelet(input, out),
-        GraphCommand::SpectrumNull { input, out } => run_spectrum_null(input, out),
-        GraphCommand::ChebyshevHeat { input, out } => run_chebyshev_heat(input, out),
-        GraphCommand::SparseRadiusHeat { input, out } => run_sparse_radius_heat(input, out),
-        GraphCommand::SparseRadiusBasis { input, out } => run_sparse_radius_basis(input, out),
+        GraphCommand::Spectral { input, out } => run_spec(&input, &out, graph_spectral_workflow),
+        GraphCommand::Heat { input, out } => run_spec(&input, &out, graph_heat_workflow),
+        GraphCommand::Wavelet { input, out } => run_spec(&input, &out, graph_wavelet_workflow),
+        GraphCommand::SpectrumNull { input, out } => {
+            run_spec(&input, &out, graph_spectrum_null_test)
+        }
+        GraphCommand::ChebyshevHeat { input, out } => {
+            run_spec(&input, &out, graph_chebyshev_heat_workflow)
+        }
+        GraphCommand::SparseRadiusHeat { input, out } => {
+            run_spec(&input, &out, graph_sparse_radius_heat_workflow)
+        }
+        GraphCommand::SparseRadiusBasis { input, out } => {
+            run_spec(&input, &out, graph_sparse_radius_basis_workflow)
+        }
         GraphCommand::SparseRadiusFourierEnergy { input, out } => {
-            run_sparse_radius_fourier_energy(input, out)
+            run_spec(&input, &out, graph_sparse_radius_fourier_energy_workflow)
         }
         GraphCommand::SparseRadiusHeatStability { input, out } => {
-            run_sparse_radius_heat_stability(input, out)
+            run_spec(&input, &out, graph_sparse_radius_heat_stability_workflow)
         }
         GraphCommand::SparseRadiusDiffusionWavelet { input, out } => {
-            run_sparse_radius_diffusion_wavelet(input, out)
+            run_spec(&input, &out, graph_sparse_radius_diffusion_wavelet_workflow)
         }
         GraphCommand::SparseRadiusScattering { input, out } => {
-            run_sparse_radius_scattering(input, out)
+            run_spec(&input, &out, graph_sparse_radius_scattering_workflow)
         }
-        GraphCommand::GroupCentrality { input, out } => run_group_centrality(input, out),
-        GraphCommand::DiffusionWavelet { input, out } => run_diffusion_wavelet(input, out),
-        GraphCommand::Scattering { input, out } => run_scattering(input, out),
-        GraphCommand::HeterogeneousMessage { input, out } => run_heterogeneous(input, out),
-        GraphCommand::Hypergraph { input, out } => run_hypergraph(input, out),
-        GraphCommand::MotifTriangle { input, out } => run_motif(input, out),
-        GraphCommand::MotifTriangleSummary { input, out } => run_motif_summary(input, out),
-        GraphCommand::Hodge { input, out } => run_hodge(input, out),
-        GraphCommand::CellularComplex { input, out } => run_cellular_complex(input, out),
+        GraphCommand::GroupCentrality { input, out } => {
+            run_spec(&input, &out, graph_group_centrality_workflow)
+        }
+        GraphCommand::DiffusionWavelet { input, out } => {
+            run_spec(&input, &out, graph_diffusion_wavelet_workflow)
+        }
+        GraphCommand::Scattering { input, out } => {
+            run_spec(&input, &out, graph_scattering_workflow)
+        }
+        GraphCommand::HeterogeneousMessage { input, out } => {
+            run_spec(&input, &out, heterogeneous_graph_message_workflow)
+        }
+        GraphCommand::Hypergraph { input, out } => {
+            run_spec(&input, &out, hypergraph_signal_workflow)
+        }
+        GraphCommand::MotifTriangle { input, out } => {
+            run_spec(&input, &out, typed_triangle_motif_workflow)
+        }
+        GraphCommand::MotifTriangleSummary { input, out } => {
+            run_spec(&input, &out, typed_triangle_motif_summary_workflow)
+        }
+        GraphCommand::Hodge { input, out } => run_spec(&input, &out, simplicial_hodge_workflow),
+        GraphCommand::CellularComplex { input, out } => {
+            run_spec(&input, &out, cellular_complex_workflow)
+        }
         GraphCommand::Validate { out } => run_validation(out),
     }
 }
@@ -258,171 +276,16 @@ fn run_validation(out: PathBuf) -> Result<(), CliError> {
     publish_json(&out, &result)
 }
 
-fn run_cellular_complex(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: CellularComplexSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        cellular_complex_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_hodge(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: SimplicialHodgeSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        simplicial_hodge_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_motif(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: TypedTriangleMotifSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        typed_triangle_motif_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_motif_summary(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: TypedTriangleMotifSpec = serde_json::from_slice(&bytes)?;
-    let result = typed_triangle_motif_summary_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_hypergraph(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: HypergraphSignalSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        hypergraph_signal_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_heterogeneous(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: HeterogeneousMessageSpec = serde_json::from_slice(&bytes)?;
-    let result = heterogeneous_graph_message_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_scattering(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphScatteringSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        graph_scattering_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_diffusion_wavelet(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphDiffusionWaveletSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_diffusion_wavelet_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_chebyshev_heat(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphChebyshevHeatSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        graph_chebyshev_heat_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_heat(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusHeatSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_heat_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_basis(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusBasisSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_basis_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_fourier_energy(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusFourierEnergySpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_fourier_energy_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_heat_stability(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusHeatStabilitySpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_heat_stability_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_diffusion_wavelet(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusDiffusionWaveletSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_diffusion_wavelet_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_sparse_radius_scattering(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSparseRadiusScatteringSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_sparse_radius_scattering_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_group_centrality(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphGroupCentralitySpec = serde_json::from_slice(&bytes)?;
-    let result = graph_group_centrality_workflow(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_spectrum_null(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSpectrumNullSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        graph_spectrum_null_test(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_wavelet(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphWaveletSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        graph_wavelet_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_heat(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphHeatSpec = serde_json::from_slice(&bytes)?;
-    let result = graph_heat_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(&input)?;
-    let spec: GraphSpectralSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        graph_spectral_workflow(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn read_input(input: &Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        input,
-        MAXIMUM_INPUT_BYTES,
-        "input must be a regular file within 16 MiB",
-    )
+/// Parse the JSON specification at `input`, analyze it and publish the result to `out`.
+fn run_spec<S: DeserializeOwned, R: Serialize, E: Display>(
+    input: &Path,
+    out: &Path,
+    analyze: impl FnOnce(S) -> Result<R, E>,
+) -> Result<(), CliError> {
+    let bytes = read_specification(input)?;
+    let spec: S = serde_json::from_slice(&bytes)?;
+    let result = analyze(spec).map_err(|error| CliError::Input(error.to_string()))?;
+    publish_json(out, &result)
 }
 
 fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {

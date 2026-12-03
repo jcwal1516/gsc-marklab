@@ -42,6 +42,15 @@ pub(crate) fn read_regular_file(
     Ok(bytes)
 }
 
+/// Read a JSON specification: a regular file of at most 16 MiB.
+pub(crate) fn read_specification(path: &Path) -> Result<Vec<u8>, CliError> {
+    read_regular_file(
+        path,
+        16 * 1024 * 1024,
+        "input must be a regular file within 16 MiB",
+    )
+}
+
 /// Read a file that ships with Marklab, such as a worker script or the environment lock.
 pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, CliError> {
     fs::read(path).map_err(|source| io_error(path, source))

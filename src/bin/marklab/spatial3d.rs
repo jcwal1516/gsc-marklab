@@ -8,11 +8,10 @@ use marklab_spatial3d::{
 };
 use serde::Serialize;
 
-use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
+use super::exclusive_json_output;
+use super::input_file::read_specification;
 use super::spatial3d_registered;
 use crate::cli_error::{into_marklab_error, CliError};
-
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Spatial3dCommand {
@@ -98,14 +97,14 @@ pub(crate) fn run_cli(command: Spatial3dCommand) -> Result<(), CliError> {
 }
 
 fn run_voxel(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let spec: VoxelWindowK3dSpec = serde_json::from_slice(&bytes)?;
     let result = voxel_window_k3d(spec).map_err(|error| CliError::Input(error.to_string()))?;
     publish_json(&out, &result)
 }
 
 fn run_registered_serial(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let prepared = spatial3d_registered::prepare(&bytes)
         .map_err(|error| CliError::Input(error.to_string()))?;
     let result = spatial3d_registered::execute(&prepared)
@@ -114,7 +113,7 @@ fn run_registered_serial(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 }
 
 fn run_registered_longitudinal(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let prepared = spatial3d_registered::longitudinal::prepare(&bytes)
         .map_err(|error| CliError::Input(error.to_string()))?;
     let result = spatial3d_registered::longitudinal::execute(&prepared)
@@ -123,52 +122,35 @@ fn run_registered_longitudinal(input: PathBuf, out: PathBuf) -> Result<(), CliEr
 }
 
 fn run_inhomogeneous(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let spec: InhomogeneousK3dSpec = serde_json::from_slice(&bytes)?;
     let result = inhomogeneous_k3d(spec).map_err(|error| CliError::Input(error.to_string()))?;
     publish_json(&out, &result)
 }
 
 fn run_cross(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let spec: DirectedCrossK3dSpec = serde_json::from_slice(&bytes)?;
     let result = directed_cross_k3d(spec).map_err(|error| CliError::Input(error.to_string()))?;
     publish_json(&out, &result)
 }
 
 fn run_graph(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let spec: SpatialGraph3dSpec = serde_json::from_slice(&bytes)?;
     let result = build_spatial_graph3d(spec).map_err(|error| CliError::Input(error.to_string()))?;
     publish_json(&out, &result)
 }
 
-fn read_input(input: PathBuf) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        &input,
-        MAXIMUM_INPUT_BYTES,
-        "input must be a regular file within 16 MiB",
-    )
-}
-
 fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_input(input)?;
+    let bytes = read_specification(&input)?;
     let spec: HomogeneousK3dSpec = serde_json::from_slice(&bytes)?;
     let result = homogeneous_k3d(spec).map_err(|error| CliError::Input(error.to_string()))?;
     publish_json(&out, &result)
 }
 
 fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    publish_pretty_json(path, result, "spatial3d").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CliError::Input(format!("output already exists: {}", path.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    })
+    exclusive_json_output::publish_json(path, result, "spatial3d")
 }
 
 pub(crate) fn execute(command: Spatial3dCommand) -> marklab::Result<()> {

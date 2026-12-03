@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use marklab_bayes::{BayesError, BayesError::InvalidSpec};
 use thiserror::Error;
 
+use crate::exclusive_json_output::JsonPublicationError;
+
 #[derive(Debug, Error)]
 pub(crate) enum CliError {
     #[error("invalid input: {0}")]
@@ -26,6 +28,20 @@ pub(crate) enum CliError {
 impl From<marklab::backend::PythonBackendRuntimeError> for CliError {
     fn from(error: marklab::backend::PythonBackendRuntimeError) -> Self {
         Self::Backend(error.to_string())
+    }
+}
+
+impl JsonPublicationError for CliError {
+    fn invalid_output(message: String) -> Self {
+        Self::Input(message)
+    }
+
+    fn output_io(path: PathBuf, source: std::io::Error) -> Self {
+        Self::Io { path, source }
+    }
+
+    fn serialization(error: serde_json::Error) -> Self {
+        Self::Json(error)
     }
 }
 

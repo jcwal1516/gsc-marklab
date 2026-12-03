@@ -1,11 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use marklab::marks::categorical_cooccurrence_from_json;
 
-use super::{
-    exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError},
-    input_file::read_regular_file,
-};
+use super::{exclusive_json_output::publish_json, input_file::read_regular_file};
 use crate::cli_error::CliError;
 
 const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -29,18 +26,5 @@ pub(crate) fn run(args: Arguments) -> Result<(), CliError> {
     let result = categorical_cooccurrence_from_json(&bytes)
         .map_err(|error| CliError::Input(error.to_string()))?;
     drop(bytes);
-    publish(&args.out, &result)
-}
-
-fn publish(path: &Path, result: &impl serde::Serialize) -> Result<(), CliError> {
-    publish_pretty_json(path, result, "categorical-cooccurrence").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CliError::Input(format!("output already exists: {}", path.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    })
+    publish_json(&args.out, &result, "categorical-cooccurrence")
 }

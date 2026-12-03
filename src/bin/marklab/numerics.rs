@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fmt::Display,
     path::{Path, PathBuf},
 };
 
@@ -7,7 +7,7 @@ use clap::Subcommand;
 use marklab_numerics::{evaluate_stable_primitives, StablePrimitivesSpec};
 use serde::Serialize;
 
-use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
+use super::exclusive_json_output;
 use crate::cli_error::{into_marklab_error, CliError};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -130,139 +130,95 @@ pub(crate) enum NumericsCommand {
 
 pub(crate) fn run_cli(command: NumericsCommand) -> Result<(), CliError> {
     match command {
-        NumericsCommand::PartialInformationDecomposition { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "partial information input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::marks::partial_information_decomposition_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::NematicOrientation { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "nematic input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::nematic_orientation_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
+        NumericsCommand::PartialInformationDecomposition { input, out } => run_request(
+            &input,
+            &out,
+            "partial information input must be a regular file within 16 MiB",
+            marklab::marks::partial_information_decomposition_from_json,
+        ),
+        NumericsCommand::NematicOrientation { input, out } => run_request(
+            &input,
+            &out,
+            "nematic input must be a regular file within 16 MiB",
+            marklab::structure::nematic_orientation_from_json,
+        ),
         NumericsCommand::CategoricalCoOccurrence(args) => super::co_occurrence::run(args),
-        NumericsCommand::CategoricalEnrichment { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "categorical enrichment input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::marks::categorical_enrichment_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            drop(bytes);
-            publish_json(&out, &result)
-        }
+        NumericsCommand::CategoricalEnrichment { input, out } => run_request(
+            &input,
+            &out,
+            "categorical enrichment input must be a regular file within 16 MiB",
+            marklab::marks::categorical_enrichment_from_json,
+        ),
         NumericsCommand::StablePrimitives { input, out } => run(input, out),
         NumericsCommand::LocalMultivariateMoran(args) => {
             super::local_multivariate::run_direct(args)
         }
-        NumericsCommand::BondOrientationalOrder { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "bond-orientational order input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::bond_orientational_order_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::Hyperuniformity { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "hyperuniformity input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::hyperuniformity_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::OrdinaryKriging { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "kriging input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::ordinary_kriging_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::LacunarityFractalDimension { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "lacunarity input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::lacunarity_fractal_dimension_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::MutualInformation { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "mutual-information input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::marks::mutual_information_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::LandySzalay { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "Landy-Szalay input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::landy_szalay_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::MapperGraph { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "Mapper input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::mapper_graph_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
-        NumericsCommand::MorisitaDispersion { input, out } => {
-            let bytes = super::input_file::read_regular_file(
-                &input,
-                MAXIMUM_INPUT_BYTES,
-                "Morisita input must be a regular file within 16 MiB",
-            )?;
-            let result = marklab::structure::morisita_dispersion_from_json(&bytes)
-                .map_err(|error| CliError::Input(error.to_string()))?;
-            publish_json(&out, &result)
-        }
+        NumericsCommand::BondOrientationalOrder { input, out } => run_request(
+            &input,
+            &out,
+            "bond-orientational order input must be a regular file within 16 MiB",
+            marklab::structure::bond_orientational_order_from_json,
+        ),
+        NumericsCommand::Hyperuniformity { input, out } => run_request(
+            &input,
+            &out,
+            "hyperuniformity input must be a regular file within 16 MiB",
+            marklab::structure::hyperuniformity_from_json,
+        ),
+        NumericsCommand::OrdinaryKriging { input, out } => run_request(
+            &input,
+            &out,
+            "kriging input must be a regular file within 16 MiB",
+            marklab::structure::ordinary_kriging_from_json,
+        ),
+        NumericsCommand::LacunarityFractalDimension { input, out } => run_request(
+            &input,
+            &out,
+            "lacunarity input must be a regular file within 16 MiB",
+            marklab::structure::lacunarity_fractal_dimension_from_json,
+        ),
+        NumericsCommand::MutualInformation { input, out } => run_request(
+            &input,
+            &out,
+            "mutual-information input must be a regular file within 16 MiB",
+            marklab::marks::mutual_information_from_json,
+        ),
+        NumericsCommand::LandySzalay { input, out } => run_request(
+            &input,
+            &out,
+            "Landy-Szalay input must be a regular file within 16 MiB",
+            marklab::structure::landy_szalay_from_json,
+        ),
+        NumericsCommand::MapperGraph { input, out } => run_request(
+            &input,
+            &out,
+            "Mapper input must be a regular file within 16 MiB",
+            marklab::structure::mapper_graph_from_json,
+        ),
+        NumericsCommand::MorisitaDispersion { input, out } => run_request(
+            &input,
+            &out,
+            "Morisita input must be a regular file within 16 MiB",
+            marklab::structure::morisita_dispersion_from_json,
+        ),
     }
 }
 
+/// Read the JSON request at `input`, analyze its bytes and publish the result to `out`.
+fn run_request<R: Serialize, E: Display>(
+    input: &Path,
+    out: &Path,
+    invalid_input: &str,
+    analyze: impl FnOnce(&[u8]) -> Result<R, E>,
+) -> Result<(), CliError> {
+    let bytes = super::input_file::read_regular_file(input, MAXIMUM_INPUT_BYTES, invalid_input)?;
+    let result = analyze(&bytes).map_err(|error| CliError::Input(error.to_string()))?;
+    drop(bytes);
+    publish_json(out, &result)
+}
+
 fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let metadata = fs::metadata(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "input must be a regular file within 16 MiB".into(),
-        ));
-    }
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input,
-        source,
-    })?;
+    let bytes = super::input_file::read_specification(&input)?;
     let spec: StablePrimitivesSpec = serde_json::from_slice(&bytes)?;
     let result =
         evaluate_stable_primitives(spec).map_err(|error| CliError::Input(error.to_string()))?;
@@ -270,16 +226,7 @@ fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 }
 
 fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    publish_pretty_json(path, result, "numerics").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CliError::Input(format!("output already exists: {}", path.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    })
+    exclusive_json_output::publish_json(path, result, "numerics")
 }
 
 pub(crate) fn execute(command: NumericsCommand) -> marklab::Result<()> {
