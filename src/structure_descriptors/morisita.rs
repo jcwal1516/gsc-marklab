@@ -116,7 +116,6 @@ pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionR
     } = request.quadrat.clone();
     if request.format != "marklab.morisita_dispersion_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
         || !origin_um.iter().all(|value| value.is_finite())
         || !width_um.is_finite()
         || width_um <= 0.0
@@ -128,6 +127,13 @@ pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionR
             "Morisita request format, frame, quadrat or limits are invalid",
         ));
     }
+    super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let window = ObservationWindow2D::from_geojson_str(
         &serde_json::to_string(&request.window)?,
         ObservationWindowLimits::default(),
@@ -135,10 +141,7 @@ pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionR
     .map_err(|error| invalid(error.to_string()))?;
     let mut ids = std::collections::HashSet::new();
     for cell in &request.cells {
-        if cell.id.trim().is_empty()
-            || !ids.insert(cell.id.as_str())
-            || !window.contains(cell.x_um, cell.y_um)
-        {
+        if !ids.insert(cell.id.as_str()) || !window.contains(cell.x_um, cell.y_um) {
             return Err(invalid(
                 "Morisita cells need unique identifiers and finite coordinates inside the window",
             ));

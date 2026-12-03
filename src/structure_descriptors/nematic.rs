@@ -371,7 +371,6 @@ fn validate_request(request: &Request) -> Result<()> {
     let defects = request.defects;
     if request.format != "marklab.nematic_orientation_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
         || request.orientation_source.trim().is_empty()
         || request.orientation_source.trim() != request.orientation_source
         || request.weight_name.trim().is_empty()
@@ -409,6 +408,7 @@ fn validate_request(request: &Request) -> Result<()> {
             "nematic-orientation format, configuration, thresholds or limits are invalid",
         ));
     }
+    super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
     let grid_points = field.dimensions[0]
         .checked_mul(field.dimensions[1])
         .ok_or_else(|| invalid("nematic field grid size overflowed"))?;
@@ -435,10 +435,10 @@ fn validate_request(request: &Request) -> Result<()> {
 }
 
 fn validate_cells(cells: &[OrientedCell], window: &ObservationWindow2D) -> Result<()> {
+    super::require_identifiers(cells.iter().map(|cell| ("cell id", cell.id.as_str())))?;
     let mut ids = std::collections::HashSet::new();
     if cells.iter().any(|cell| {
-        cell.id.trim().is_empty()
-            || !ids.insert(cell.id.as_str())
+        !ids.insert(cell.id.as_str())
             || !cell.x_um.is_finite()
             || !cell.y_um.is_finite()
             || !cell.orientation_rad.is_finite()

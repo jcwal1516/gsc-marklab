@@ -4,6 +4,14 @@
 
 ### Scientific and serialized contracts
 
+- Every identifier in library and crate inputs is checked by one rule: nonempty, at most 255
+  UTF-8 bytes, no surrounding whitespace, no control characters. Padded or 256-byte identifiers
+  that some inputs used to accept or silently trim are rejected with a message stating the rule.
+
+- Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
+  `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional
+  multitype mark and 3-D point inputs.
+
 - Input files must be regular files: a directory or FIFO is rejected instead of blocking or
   failing obscurely. Configuration, manifests, result documents and masks are capped at 16 MiB,
   and cell tables read without a memory budget at 1 GiB. A file that grows past its limit while

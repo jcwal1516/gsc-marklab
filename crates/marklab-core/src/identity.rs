@@ -218,23 +218,50 @@ pub enum IdentityError {
     },
 }
 
-fn validate_id(kind: HierarchyKind, value: &str) -> Result<Arc<str>, IdentityError> {
+/// Whether `value` is a valid Marklab identifier: nonempty, at most [`MAX_ID_BYTES`] UTF-8
+/// bytes, without leading or trailing whitespace, and without control characters.
+///
+/// Every typed ID applies this rule; invalid values are rejected, never trimmed or truncated.
+pub fn is_valid_identifier(value: &str) -> bool {
+    identifier_violation(value).is_none()
+}
+
+/// First way `value` breaks the identifier rule, in the order typed IDs report them.
+pub(crate) enum IdentifierViolation {
+    Blank,
+    TooLong(usize),
+    ControlCharacter,
+    SurroundingWhitespace,
+}
+
+pub(crate) fn identifier_violation(value: &str) -> Option<IdentifierViolation> {
     if value.trim().is_empty() {
-        return Err(IdentityError::Blank { kind });
+        Some(IdentifierViolation::Blank)
+    } else if value.len() > MAX_ID_BYTES {
+        Some(IdentifierViolation::TooLong(value.len()))
+    } else if value.chars().any(char::is_control) {
+        Some(IdentifierViolation::ControlCharacter)
+    } else if value.trim() != value {
+        Some(IdentifierViolation::SurroundingWhitespace)
+    } else {
+        None
     }
-    if value.len() > MAX_ID_BYTES {
-        return Err(IdentityError::TooLong {
-            kind,
-            byte_len: value.len(),
-        });
+}
+
+fn validate_id(kind: HierarchyKind, value: &str) -> Result<Arc<str>, IdentityError> {
+    match identifier_violation(value) {
+        None => Ok(Arc::from(value)),
+        Some(IdentifierViolation::Blank) => Err(IdentityError::Blank { kind }),
+        Some(IdentifierViolation::TooLong(byte_len)) => {
+            Err(IdentityError::TooLong { kind, byte_len })
+        }
+        Some(IdentifierViolation::ControlCharacter) => {
+            Err(IdentityError::ControlCharacter { kind })
+        }
+        Some(IdentifierViolation::SurroundingWhitespace) => {
+            Err(IdentityError::SurroundingWhitespace { kind })
+        }
     }
-    if value.chars().any(char::is_control) {
-        return Err(IdentityError::ControlCharacter { kind });
-    }
-    if value.trim() != value {
-        return Err(IdentityError::SurroundingWhitespace { kind });
-    }
-    Ok(Arc::from(value))
 }
 
 #[cfg(test)]

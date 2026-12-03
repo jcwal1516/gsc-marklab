@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use marklab_core::backend::ClaimStatus;
+use marklab_core::{backend::ClaimStatus, is_valid_identifier};
 use marklab_numerics::{
     dense::{cholesky, cholesky_solve},
     summation::neumaier_sum,
@@ -15,7 +15,6 @@ const HARD_MAXIMUM_WEIGHT_CANDIDATES: usize = 4_096;
 const HARD_MAXIMUM_WORK_UNITS: u64 = 2_000_000_000;
 const HARD_MAXIMUM_MEMORY_MIB: u64 = 1_024;
 const MAXIMUM_ABSOLUTE_INPUT: f64 = 1e100;
-const MAXIMUM_IDENTIFIER_BYTES: usize = 256;
 const INACTIVE_KERNEL_TOLERANCE: f64 = 1e-12;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -310,8 +309,6 @@ pub fn learn_multimodal_kernels(
 fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> {
     if spec.format != "marklab.multimodal_kernel_fusion_request"
         || spec.version != 1
-        || !valid_text(&spec.target_name)
-        || !valid_text(&spec.target_unit)
         || !(2..=HARD_MAXIMUM_MODALITIES).contains(&spec.modalities.len())
         || !(6..=HARD_MAXIMUM_PATIENTS).contains(&spec.patients.len())
         || !(2..=10).contains(&spec.outer_folds)
@@ -328,6 +325,8 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
             "request identity, dimensions, folds, weights, or ridge penalties are invalid".into(),
         ));
     }
+    require_identifier("target_name", &spec.target_name)?;
+    require_identifier("target_unit", &spec.target_unit)?;
     spec.ridge_penalties.sort_by(f64::total_cmp);
     spec.ridge_penalties
         .dedup_by(|left, right| left.to_bits() == right.to_bits());
@@ -337,14 +336,16 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
     let mut total_features = 0_usize;
     for modality in &spec.modalities {
         let mut feature_names = HashSet::new();
+        for name in &modality.feature_names {
+            require_identifier("feature name", name)?;
+        }
         if !valid_name(&modality.name)
             || !modality_names.insert(modality.name.as_str())
-            || modality.name.len() > MAXIMUM_IDENTIFIER_BYTES
             || modality.feature_names.is_empty()
             || modality
                 .feature_names
                 .iter()
-                .any(|name| !valid_text(name) || !feature_names.insert(name.as_str()))
+                .any(|name| !feature_names.insert(name.as_str()))
             || matches!(
                 modality.kernel,
                 KernelFusionKernel::Rbf { bandwidth }
@@ -369,8 +370,8 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
     let mut patient_ids = HashSet::new();
     for patient in &spec.patients {
-        if !valid_text(&patient.patient_id)
-            || !patient_ids.insert(patient.patient_id.as_str())
+        require_identifier("patient_id", &patient.patient_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str())
             || patient.outer_fold >= spec.outer_folds
             || patient.inner_fold >= spec.inner_folds
             || !finite_bounded(patient.target)
@@ -441,15 +442,20 @@ fn validate_limits(limits: &KernelFusionLimits, patients: usize) -> Result<(), K
     Ok(())
 }
 
+/// A lowercase `[a-z0-9_]` modality name that is also a valid identifier.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
+    is_valid_identifier(name)
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn valid_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAXIMUM_IDENTIFIER_BYTES
+fn require_identifier(field: &str, value: &str) -> Result<(), KernelFusionError> {
+    if is_valid_identifier(value) {
+        Ok(())
+    } else {
+        Err(KernelFusionError::Invalid(crate::identifier_error(field)))
+    }
 }
 
 fn finite_bounded(value: f64) -> bool {

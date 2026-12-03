@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    common::{bounded_label, finite::coordinate_key},
+    common::{bounded_label, finite::coordinate_key, identifier_error},
     geom::{spatial_index::SpatialIndex2D, window::single_frame_registry},
     CellId, CoordinateFrameId, ObservationWindow2D, ObservationWindowLimits, Result,
 };
@@ -197,8 +197,13 @@ fn prepare_slide(
     let mut probabilities = Vec::with_capacity(slide.cells.len() * classes);
     for cell in &slide.cells {
         let values = &cell.phenotype_probabilities;
-        if !bounded_label(&cell.id)
-            || !bounded_label(&cell.stratum)
+        if !bounded_label(&cell.id) {
+            return Err(invalid(identifier_error(format_args!(
+                "slide {} cell id",
+                slide.slide_id
+            ))));
+        }
+        if !bounded_label(&cell.stratum)
             || !source_ids.insert(&cell.id)
             || !window.contains(cell.x_um, cell.y_um)
             || !coordinates.insert(coordinate_key(cell.x_um, cell.y_um))
@@ -212,8 +217,12 @@ fn prepare_slide(
             return Err(invalid(format!("slide {} has an invalid cell, duplicate identity/location, out-of-window point or simplex", slide.slide_id)));
         }
         ids.push(
-            CellId::new(format!("{}::{}", slide.slide_id, cell.id))
-                .map_err(|error| invalid(error.to_string()))?,
+            CellId::new(format!("{}::{}", slide.slide_id, cell.id)).map_err(|error| {
+                invalid(format!(
+                    "slide {} cell {}: the combined slide::cell identity is invalid ({error})",
+                    slide.slide_id, cell.id
+                ))
+            })?,
         );
         probabilities.extend_from_slice(values);
     }

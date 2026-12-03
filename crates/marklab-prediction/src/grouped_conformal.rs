@@ -1,4 +1,5 @@
 use marklab_core::backend::is_worker_timeout;
+use marklab_core::is_valid_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::{BTreeMap, HashSet};
 
@@ -81,9 +82,15 @@ impl GroupedConformalWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut ids = HashSet::new();
         for patient in &spec.patients {
-            if patient.patient_id.is_empty()
-                || patient.site.is_empty()
-                || patient.subgroup.is_empty()
+            for (field, value) in [
+                ("grouped conformal patient_id", &patient.patient_id),
+                ("grouped conformal site", &patient.site),
+            ] {
+                if !is_valid_identifier(value) {
+                    return Err(WorkerError::InvalidSpec(crate::identifier_error(field)));
+                }
+            }
+            if patient.subgroup.is_empty()
                 || !ids.insert(patient.patient_id.as_str())
                 || !matches!(patient.split.as_str(), "train" | "calibration" | "test")
                 || patient.label > 1

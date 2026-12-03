@@ -126,7 +126,6 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
             .all(|side| side.is_finite() && *side > 0.0);
     if request.format != "marklab.hyperuniformity_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
         || !valid_window
         || !(k_max.is_finite() && k_max > 0.0)
         || !(2..=request.limits.maximum_cells).contains(&request.cells.len())
@@ -141,16 +140,22 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
              increasing, from 0), fit stop or cell count are invalid",
         ));
     }
+    super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let mut ids = std::collections::HashSet::new();
     let inside = |value: f64, axis: usize| {
         value >= window.origin_um[axis] && value < window.origin_um[axis] + window.side_um[axis]
     };
-    if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
-            && inside(cell.x_um, 0)
-            && inside(cell.y_um, 1)
-    }) {
+    if !request
+        .cells
+        .iter()
+        .all(|cell| ids.insert(cell.id.as_str()) && inside(cell.x_um, 0) && inside(cell.y_um, 1))
+    {
         return Err(invalid(
             "cells need unique identifiers and positions inside the rectangle",
         ));

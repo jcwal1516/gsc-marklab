@@ -140,10 +140,15 @@ pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
              (0 to 0.95), distance threshold or shared-cell minimum are invalid",
         ));
     }
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let mut ids = std::collections::HashSet::new();
     if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
+        ids.insert(cell.id.as_str())
             && cell.lens.is_finite()
             && cell.features.len() == dimensions
             && cell.features.iter().all(|value| value.is_finite())

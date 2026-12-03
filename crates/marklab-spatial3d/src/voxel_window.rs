@@ -740,9 +740,10 @@ fn normalize_points(
     input
         .iter()
         .map(|point| {
-            if point.id.trim().is_empty() || !ids.insert(point.id.as_str()) {
+            if !marklab_core::is_valid_identifier(&point.id) || !ids.insert(point.id.as_str()) {
                 return Err(Spatial3dError::Invalid(
-                    "point IDs must be unique and nonempty".into(),
+                    "point IDs must be unique, and each must be a nonempty identifier of at most 255 bytes \
+                 without surrounding whitespace or control characters".into(),
                 ));
             }
             let coordinates_um = point.coordinates.map(|value| value * scale);

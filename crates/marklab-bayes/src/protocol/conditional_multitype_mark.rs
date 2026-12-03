@@ -21,6 +21,7 @@ use crate::PosteriorDiagnostics;
 use crate::SamplingSummary;
 use crate::WorkerBackend;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::is_valid_identifier;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 use serde::Deserialize;
@@ -235,17 +236,21 @@ impl Output {
     }
 }
 
+/// Exact identity of one planar position; either signed zero is the same coordinate.
+fn position_key(x: f64, y: f64) -> (u64, u64) {
+    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
+    (canonical(x).to_bits(), canonical(y).to_bits())
+}
+
 pub fn validate_points(points: &[CsvPoint]) -> Result<(), BayesError> {
     let mut ids = HashSet::new();
     let mut coordinates = HashSet::new();
     for point in points {
-        if point.point_id.is_empty()
-            || point.point_id.trim() != point.point_id
-            || point.type_id.is_empty()
-            || point.type_id.trim() != point.type_id
+        if !is_valid_identifier(&point.point_id)
+            || !is_valid_identifier(&point.type_id)
             || ![point.x_um, point.y_um].into_iter().all(f64::is_finite)
             || !ids.insert(point.point_id.as_str())
-            || !coordinates.insert((point.x_um.to_bits(), point.y_um.to_bits()))
+            || !coordinates.insert(position_key(point.x_um, point.y_um))
         {
             return Err(BayesError::InvalidSpec(
                 "conditional multitype points require unique exact IDs/coordinates and finite values"
@@ -332,4 +337,28 @@ pub fn validate_result(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(point_id: &str, x_um: f64, y_um: f64) -> CsvPoint {
+        CsvPoint {
+            point_id: point_id.into(),
+            x_um,
+            y_um,
+            type_id: "tumor".into(),
+        }
+    }
+
+    #[test]
+    fn signed_zero_positions_are_one_coordinate() {
+        let error = validate_points(&[point("a", 0.0, 5.0), point("b", -0.0, 5.0)])
+            .expect_err("(0, 5) and (-0, 5) are the same position");
+        assert!(error
+            .to_string()
+            .contains("conditional multitype points require unique exact IDs/coordinates"));
+        validate_points(&[point("a", 0.0, 5.0), point("b", 1.0, 5.0)]).expect("distinct");
+    }
 }

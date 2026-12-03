@@ -14,8 +14,8 @@ pub use coordinate_identity::{
 };
 
 pub use identity::{
-    BlockId, CellId, CoreId, HierarchyId, HierarchyKind, IdentityError, PatchId, PatientId,
-    RegionId, SectionId, SiteId, SlideId, SpecimenId, TimepointId,
+    is_valid_identifier, BlockId, CellId, CoreId, HierarchyId, HierarchyKind, IdentityError,
+    PatchId, PatientId, RegionId, SectionId, SiteId, SlideId, SpecimenId, TimepointId,
 };
 
 /// Derive the existing 256-bit simulation seed from a namespace and little-endian seed.

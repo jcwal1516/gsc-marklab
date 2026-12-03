@@ -112,3 +112,40 @@ fn late_fusion_rejects_a_result_from_another_python_version() {
     result.backend.python_version = "other".into();
     assert!(result.validate(&request, "request").is_err());
 }
+
+#[test]
+fn late_fusion_rejects_padded_and_oversized_patient_ids() {
+    let spec = |first_id: String| LateFusionSpec {
+        patients: (0..30)
+            .map(|i| LateFusionPatient {
+                patient_id: if i == 0 {
+                    first_id.clone()
+                } else {
+                    format!("p{i:02}")
+                },
+                split: ["meta_train", "calibration", "test"][usize::from(i) / 10].into(),
+                base_prediction_source: "patient_level_out_of_fold".into(),
+                label: i % 2,
+                modality_probabilities: vec![Some(0.5); 2],
+            })
+            .collect(),
+        modalities: vec!["modality_a".into(), "modality_b".into()],
+        l2_penalty: 1.0,
+        timeout_seconds: 30,
+    };
+    let request = |first_id: String| {
+        LateFusionWorkerRequest::new(spec(first_id), "lock".into(), "worker".into())
+    };
+    request("p00".into()).expect("valid identifier");
+    request("a".repeat(255)).expect("255 bytes is the maximum");
+    for invalid in [" p00".to_owned(), "p00 ".to_owned(), "a".repeat(256)] {
+        let error = request(invalid).expect_err("invalid patient_id");
+        assert!(
+            error.to_string().contains(
+                "late-fusion patient_id must be a nonempty identifier of at most 255 bytes \
+                 without surrounding whitespace or control characters"
+            ),
+            "{error}"
+        );
+    }
+}

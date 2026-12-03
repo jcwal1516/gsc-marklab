@@ -2,7 +2,7 @@ use std::{fmt, sync::Arc};
 
 use thiserror::Error;
 
-use crate::identity::MAX_ID_BYTES;
+use crate::identity::{identifier_violation, IdentifierViolation, MAX_ID_BYTES};
 
 /// Kind of one coordinate-substrate identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -102,20 +102,17 @@ fn validate_id(
     kind: CoordinateIdentityKind,
     value: &str,
 ) -> Result<Arc<str>, CoordinateIdentityError> {
-    if value.trim().is_empty() {
-        return Err(CoordinateIdentityError::Blank { kind });
+    match identifier_violation(value) {
+        None => Ok(Arc::from(value)),
+        Some(IdentifierViolation::Blank) => Err(CoordinateIdentityError::Blank { kind }),
+        Some(IdentifierViolation::TooLong(byte_len)) => {
+            Err(CoordinateIdentityError::TooLong { kind, byte_len })
+        }
+        Some(IdentifierViolation::ControlCharacter) => {
+            Err(CoordinateIdentityError::ControlCharacter { kind })
+        }
+        Some(IdentifierViolation::SurroundingWhitespace) => {
+            Err(CoordinateIdentityError::SurroundingWhitespace { kind })
+        }
     }
-    if value.len() > MAX_ID_BYTES {
-        return Err(CoordinateIdentityError::TooLong {
-            kind,
-            byte_len: value.len(),
-        });
-    }
-    if value.chars().any(char::is_control) {
-        return Err(CoordinateIdentityError::ControlCharacter { kind });
-    }
-    if value.trim() != value {
-        return Err(CoordinateIdentityError::SurroundingWhitespace { kind });
-    }
-    Ok(Arc::from(value))
 }

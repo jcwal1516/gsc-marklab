@@ -182,7 +182,29 @@ fn invalid_folds_features_and_work_are_rejected() {
     let mut bad = good.clone();
     bad.patients[0].target = f64::NAN;
     assert!(learn_multimodal_kernels(bad).is_err());
-    let mut bad = good;
+    let mut bad = good.clone();
     bad.ridge_penalties = vec![0.0];
     assert!(learn_multimodal_kernels(bad).is_err());
+    // Padded and 256-byte identifiers are rejected, never trimmed or truncated.
+    for patient_id in [" p00".to_owned(), "p00\t".to_owned(), "p".repeat(256)] {
+        let mut bad = good.clone();
+        bad.patients[0].patient_id = patient_id;
+        let error = learn_multimodal_kernels(bad).expect_err("invalid patient_id");
+        assert!(
+            error.to_string().contains(
+                "patient_id must be a nonempty identifier of at most 255 bytes without \
+                 surrounding whitespace or control characters"
+            ),
+            "{error}"
+        );
+    }
+    let mut bad = good;
+    bad.modalities[0].feature_names[0] = "f".repeat(256);
+    let error = learn_multimodal_kernels(bad).expect_err("256-byte feature name");
+    assert!(
+        error
+            .to_string()
+            .contains("feature name must be a nonempty identifier"),
+        "{error}"
+    );
 }

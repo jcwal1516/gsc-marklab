@@ -1,4 +1,5 @@
 use marklab_core::backend::is_worker_timeout;
+use marklab_core::is_valid_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::HashSet;
 
@@ -78,8 +79,12 @@ impl LateFusionWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut ids = HashSet::new();
         for patient in &spec.patients {
-            if patient.patient_id.is_empty()
-                || !ids.insert(patient.patient_id.as_str())
+            if !is_valid_identifier(&patient.patient_id) {
+                return Err(WorkerError::InvalidSpec(crate::identifier_error(
+                    "late-fusion patient_id",
+                )));
+            }
+            if !ids.insert(patient.patient_id.as_str())
                 || !matches!(
                     patient.split.as_str(),
                     "meta_train" | "calibration" | "test"

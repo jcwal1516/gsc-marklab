@@ -308,7 +308,6 @@ pub fn ordinary_kriging_from_json(input: &[u8]) -> Result<OrdinaryKrigingResult>
     let positive = |value: f64| value.is_finite() && value > 0.0;
     if request.format != "marklab.ordinary_kriging_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
         || request.value_name.trim().is_empty()
         || !positive(variogram.range_um)
         || !positive(variogram.partial_sill)
@@ -326,16 +325,21 @@ pub fn ordinary_kriging_from_json(input: &[u8]) -> Result<OrdinaryKrigingResult>
             "ordinary kriging format, variogram, neighborhood, blocks or limits are invalid",
         ));
     }
+    super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
+    let observation_ids = request.observations.iter().map(|row| row.id.as_str());
+    super::require_identifiers(observation_ids.map(|id| ("observation id", id)))?;
+    let target_ids = request.targets.iter().map(|row| row.id.as_str());
+    super::require_identifiers(target_ids.map(|id| ("target id", id)))?;
     let mut ids = std::collections::HashSet::new();
     let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
-    if !request.observations.iter().all(|row| {
-        !row.id.trim().is_empty()
-            && ids.insert(row.id.as_str())
-            && finite(&[row.x_um, row.y_um, row.value])
-    }) || !request
-        .targets
+    if !request
+        .observations
         .iter()
-        .all(|row| !row.id.trim().is_empty() && finite(&[row.x_um, row.y_um]))
+        .all(|row| ids.insert(row.id.as_str()) && finite(&[row.x_um, row.y_um, row.value]))
+        || !request
+            .targets
+            .iter()
+            .all(|row| finite(&[row.x_um, row.y_um]))
     {
         return Err(invalid(
             "kriging observations need unique identifiers and finite coordinates and values",

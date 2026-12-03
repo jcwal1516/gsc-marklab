@@ -97,8 +97,6 @@ pub fn landy_szalay_from_json(input: &[u8]) -> Result<LandySzalayResult> {
         });
     if request.format != "marklab.landy_szalay_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
-        || request.random_catalog_id.trim().is_empty()
         || !(2..=request.limits.maximum_cells).contains(&n)
         || !(2..=request.limits.maximum_random_points).contains(&n_random)
         || work > request.limits.maximum_pair_evaluations
@@ -112,20 +110,30 @@ pub fn landy_szalay_from_json(input: &[u8]) -> Result<LandySzalayResult> {
              limits are invalid",
         ));
     }
+    super::require_identifiers([
+        ("coordinate_frame_id", request.coordinate_frame_id.as_str()),
+        ("random_catalog_id", request.random_catalog_id.as_str()),
+    ])?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let window = ObservationWindow2D::from_geojson_str(
         &serde_json::to_string(&request.window)?,
         ObservationWindowLimits::default(),
     )
     .map_err(|error| invalid(error.to_string()))?;
     let mut ids = std::collections::HashSet::new();
-    if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
-            && window.contains(cell.x_um, cell.y_um)
-    }) || !request
-        .random_points
+    if !request
+        .cells
         .iter()
-        .all(|point| window.contains(point[0], point[1]))
+        .all(|cell| ids.insert(cell.id.as_str()) && window.contains(cell.x_um, cell.y_um))
+        || !request
+            .random_points
+            .iter()
+            .all(|point| window.contains(point[0], point[1]))
     {
         return Err(invalid(
             "cells need unique identifiers, and cells and random points must lie inside the \

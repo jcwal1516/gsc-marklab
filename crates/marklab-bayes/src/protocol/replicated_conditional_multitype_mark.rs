@@ -21,6 +21,7 @@ use crate::PosteriorDiagnostics;
 use crate::SamplingSummary;
 use crate::WorkerBackend;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::is_valid_identifier;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 use serde::Deserialize;
@@ -281,15 +282,12 @@ impl Output {
 pub fn validate_points(points: &[CsvPoint]) -> Result<(), BayesError> {
     let mut ids = HashSet::with_capacity(points.len());
     for point in points {
-        if point.pattern_id.is_empty()
-            || point.patient_id.is_empty()
+        if !is_valid_identifier(&point.pattern_id)
+            || !is_valid_identifier(&point.patient_id)
+            || !is_valid_identifier(&point.point_id)
             || point.group.is_empty()
-            || point.point_id.is_empty()
             || point.type_id.is_empty()
-            || point.pattern_id.len() > 256
-            || point.patient_id.len() > 256
             || point.group.len() > 128
-            || point.point_id.len() > 256
             || point.type_id.len() > 128
             || !point.x_um.is_finite()
             || !point.y_um.is_finite()

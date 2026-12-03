@@ -1,6 +1,7 @@
 use marklab_core::backend::is_sha256 as sha;
 
 use marklab_core::backend::ClaimStatus;
+use marklab_core::is_valid_identifier;
 use serde::Serialize;
 use std::collections::HashSet;
 use thiserror::Error;
@@ -112,10 +113,18 @@ pub fn build_region_retrieval_index(
     regions.sort_by(|a, b| a.region_id.cmp(&b.region_id));
     let mut ids = HashSet::new();
     for r in &regions {
-        if r.region_id.is_empty()
-            || r.patient_id.is_empty()
-            || r.site_id.is_empty()
-            || r.split != "train"
+        for (field, value) in [
+            ("training region_id", &r.region_id),
+            ("training patient_id", &r.patient_id),
+            ("training site_id", &r.site_id),
+        ] {
+            if !is_valid_identifier(value) {
+                return Err(RegionRetrievalError::Invalid(crate::identifier_error(
+                    field,
+                )));
+            }
+        }
+        if r.split != "train"
             || !ids.insert(r.region_id.as_str())
             || r.embedding.len() != feature_names.len()
             || r.embedding.iter().any(|v| !v.is_finite())

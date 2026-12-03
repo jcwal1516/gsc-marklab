@@ -84,6 +84,40 @@ fn malformed_morisita_requests_are_rejected() {
     assert!(marklab::structure::morisita_dispersion_from_json(&outside).is_err());
     let zero_width = request(rectangle(100.0, 100.0), &[(50.0, 50.0)], [0.0, 0.0], 0.0);
     assert!(marklab::structure::morisita_dispersion_from_json(&zero_width).is_err());
+    // Padded and 256-byte identifiers are rejected, never trimmed or truncated.
+    let valid = request(
+        rectangle(100.0, 100.0),
+        &[(50.0, 50.0), (10.0, 10.0)],
+        [0.0, 0.0],
+        50.0,
+    );
+    let valid: Value = serde_json::from_slice(&valid).unwrap();
+    for (pointer, value, subject) in [
+        ("/cells/0/id", " c0".to_owned(), "cell id"),
+        ("/cells/0/id", "c".repeat(256), "cell id"),
+        (
+            "/coordinate_frame_id",
+            "slide-um\n".to_owned(),
+            "coordinate_frame_id",
+        ),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(pointer).unwrap() = Value::String(value);
+        let error =
+            marklab::structure::morisita_dispersion_from_json(&serde_json::to_vec(&bad).unwrap())
+                .expect_err("invalid identifier");
+        assert!(
+            error.to_string().contains(&format!(
+                "{subject} must be a nonempty identifier of at most 255 bytes without \
+                 surrounding whitespace or control characters"
+            )),
+            "{error}"
+        );
+    }
+    let mut longest = valid;
+    longest["cells"][0]["id"] = Value::String("c".repeat(255));
+    marklab::structure::morisita_dispersion_from_json(&serde_json::to_vec(&longest).unwrap())
+        .expect("255 bytes is the maximum");
 }
 
 fn kriging_request(search_radius: f64) -> Vec<u8> {
