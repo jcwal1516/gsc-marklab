@@ -51,11 +51,6 @@ pub(crate) fn read_specification(path: &Path) -> Result<Vec<u8>, CliError> {
     )
 }
 
-/// Read a file that ships with Marklab, such as a worker script or the environment lock.
-pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, CliError> {
-    fs::read(path).map_err(|source| io_error(path, source))
-}
-
 fn io_error(path: &Path, source: std::io::Error) -> CliError {
     CliError::Io {
         path: path.to_owned(),

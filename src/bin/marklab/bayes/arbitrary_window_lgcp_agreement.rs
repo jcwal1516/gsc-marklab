@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_lgcp_agreement::{
     compare, validate_numpyro, AgreementResult, NumpyroRequest, NumpyroResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -15,6 +14,7 @@ use super::arbitrary_window_lgcp_fit::FitResult;
 use super::arbitrary_window_lgcp_fit::PreparedArbitraryWindowLgcpFit;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
@@ -212,10 +212,8 @@ fn execute_numpyro(
     timeout_seconds: u64,
 ) -> Result<NumpyroResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(&directory.join(WORKER))?;
-    let source_worker = read_file(&directory.join("marklab_numpyro_gridded_lgcp_worker.py"))?;
+    let worker = worker_identity(repository, WORKER)?;
+    let source_worker = worker_identity(repository, "marklab_numpyro_gridded_lgcp_worker.py")?;
     let request = NumpyroRequest {
         format: "marklab.numpyro_arbitrary_window_lgcp_request",
         version: 1,
@@ -223,15 +221,15 @@ fn execute_numpyro(
             name: "numpyro",
             version: NUMPYRO_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: worker.worker_sha256.clone(),
         },
         source_backend: BackendContract {
             name: "numpyro",
             version: NUMPYRO_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&source_worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: source_worker.worker_sha256.clone(),
         },
         jax_version: JAX_VERSION,
         source_request_sha256: &prepared.request_sha256,

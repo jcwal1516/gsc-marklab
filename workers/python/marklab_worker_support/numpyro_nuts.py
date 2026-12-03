@@ -33,10 +33,10 @@ from .diagnostics import (
 from .protocol import (
     backend_identity,
     exact,
-    file_sha256,
     obj,
     sha256_digest,
     validate_backend,
+    worker_digests,
 )
 
 EXTRA_FIELDS = ("diverging", "num_steps", "energy")
@@ -132,7 +132,7 @@ def validate_source_request(
         Path(source_contract.__file__).resolve().parents[1] / source_contract.SOURCE_WORKER
     )
     config = source_contract.validate_request(
-        request["source_request"], lock_sha, file_sha256(source_worker)
+        request["source_request"], lock_sha, worker_digests(source_worker)[1]
     )
     return request, config, source_sha
 

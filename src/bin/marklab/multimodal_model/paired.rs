@@ -3,12 +3,13 @@ use std::{collections::HashSet, path::PathBuf};
 
 use marklab_topology::sha256_hex;
 
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
 use super::worker_assets;
 use crate::cli_error::CliError;
+use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -54,7 +55,7 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
             "scipy_version": SCIPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "MIT_plus_Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "design": spec.design,
@@ -67,11 +68,12 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
+    let response = run_python_worker(
         &assets.repository,
         &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("CCA-Zoo/NumPyro worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.bayesian_pcca"
@@ -106,7 +108,7 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "version": NUMPY_SCIPY_BACKEND,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "design": spec.design,
@@ -118,11 +120,12 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "convergence_tolerance": spec.convergence_tolerance
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
+    let response = run_python_worker(
         &assets.repository,
         &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.probabilistic_cca"

@@ -5,6 +5,9 @@ use std::{fs, path::Path};
 use assert_cmd::Command;
 use marklab_project::ContentDigest;
 
+#[path = "support/worker_sources.rs"]
+mod worker_sources;
+
 fn project_fgw_command(project: &Path, input: &Path, output: &Path) -> Command {
     project_fgw_command_with_alpha(project, input, output, "0.5")
 }
@@ -101,15 +104,14 @@ fn fgw_runs_once_then_replays_exact_typed_pot_result_across_processes() {
 
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lock = fs::read(repository.join("workers/python/uv.lock")).expect("lock");
-    let worker = fs::read(repository.join("workers/python/marklab_pot_fused_gromov_worker.py"))
-        .expect("worker");
+    let worker = repository.join("workers/python/marklab_pot_fused_gromov_worker.py");
     assert_eq!(
         result["backend"]["environment_lock_sha256"],
         marklab_bayes::sha256_hex(&lock)
     );
     assert_eq!(
         result["backend"]["worker_sha256"],
-        marklab_bayes::sha256_hex(&worker)
+        worker_sources::worker_source_sha256(&worker)
     );
 
     project_fgw_command_with_alpha(

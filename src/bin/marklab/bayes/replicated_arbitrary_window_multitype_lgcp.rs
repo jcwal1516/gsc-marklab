@@ -16,9 +16,9 @@ use marklab_bayes::FitState;
 use marklab_bayes::NutsSamplingSpec;
 use serde::Deserialize;
 
-use super::bounded_worker_identity;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -521,13 +521,7 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
     Ok(WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_request",
         version: 1,
-        backend: bounded_worker_identity(
-            &repository,
-            WORKER,
-            8 * 1_048_576,
-            "replicated multitype LGCP backend source is absent or oversized",
-        )?
-        .contract("pymc", PYMC_VERSION),
+        backend: worker_identity(&repository, WORKER)?.contract("pymc", PYMC_VERSION),
         input_sha256: sha256_hex(&bytes),
         reference_group: args.reference_group,
         comparison_group: args.comparison_group,

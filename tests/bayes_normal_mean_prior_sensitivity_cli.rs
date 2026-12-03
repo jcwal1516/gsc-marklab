@@ -8,6 +8,9 @@ use marklab_bayes::{
     NormalPriorAlternative, PriorSensitivityWorkerRequest, PriorSensitivityWorkerResult,
 };
 
+#[path = "support/worker_sources.rs"]
+mod worker_sources;
+
 const OBSERVATIONS: &str = "observation\n1\n2\n3\n4\n";
 const PRIORS: &str = "prior_name,prior_mean,prior_sd\nbase,0,1\nskeptical,-2,0.5\nwide,0,10\n";
 
@@ -141,7 +144,7 @@ fn native_scientific_results_agree_with_independent_scipy_worker() {
     let worker = repository.join("workers/python/marklab_scipy_prior_sensitivity_worker.py");
     let interpreter = marklab::backend::python_backend_interpreter(repository).unwrap();
     let lock_digest = sha256_hex(&fs::read(repository.join("workers/python/uv.lock")).unwrap());
-    let worker_digest = sha256_hex(&fs::read(&worker).unwrap());
+    let worker_digest = worker_sources::worker_source_sha256(&worker);
     let priors = vec![
         NormalPriorAlternative {
             prior_name: "base".into(),

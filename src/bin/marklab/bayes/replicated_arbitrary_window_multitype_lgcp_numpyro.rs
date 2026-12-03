@@ -1,11 +1,9 @@
 use marklab_bayes::{sha256_hex, BackendContract};
 
-use super::bounded_worker_identity;
+use super::worker_identity;
 use super::{replicated_arbitrary_window_multitype_lgcp::Prepared, run_worker, CliError};
 pub(crate) use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-
-const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
 
 pub(crate) struct Execution {
     pub(crate) result: serde_json::Value,
@@ -25,13 +23,7 @@ pub(crate) fn execute(
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_name = "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_worker.py";
-    let backend = bounded_worker_identity(
-        repository,
-        worker_name,
-        MAXIMUM_ADAPTER_BYTES,
-        "NumPyro replicated multitype LGCP adapter is absent or oversized",
-    )?
-    .contract("numpyro", NUMPYRO_VERSION);
+    let backend = worker_identity(repository, worker_name)?.contract("numpyro", NUMPYRO_VERSION);
     let request = serde_json::json!({
         "format": "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_request",
         "version": 1,

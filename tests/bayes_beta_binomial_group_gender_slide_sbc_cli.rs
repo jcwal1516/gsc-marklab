@@ -4,6 +4,9 @@ use std::fs;
 
 use assert_cmd::Command;
 
+#[path = "support/worker_sources.rs"]
+mod worker_sources;
+
 #[test]
 fn repeated_slide_hierarchy_sbc_has_complete_rank_coverage_and_disposition() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -87,27 +90,12 @@ fn repeated_slide_hierarchy_sbc_has_complete_rank_coverage_and_disposition() {
     assert!(result["failures"].as_array().unwrap().is_empty());
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let worker_directory = repository.join("workers/python");
-    let mut worker_identity =
-        b"marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_identity.v1\0"
-            .to_vec();
-    worker_identity.extend(
-        fs::read(
-            worker_directory
-                .join("marklab_numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker.py"),
-        )
-        .unwrap(),
-    );
-    worker_identity.push(0);
-    worker_identity.extend(
-        fs::read(
-            worker_directory
-                .join("marklab_numpyro_beta_binomial_group_gender_slide_hierarchy_worker.py"),
-        )
-        .unwrap(),
-    );
     assert_eq!(
         result["backend"]["worker_sha256"],
-        marklab_bayes::sha256_hex(&worker_identity)
+        worker_sources::worker_source_sha256(
+            &worker_directory
+                .join("marklab_numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker.py")
+        )
     );
     for parameter in [
         "intercept_log_odds",

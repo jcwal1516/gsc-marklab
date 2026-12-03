@@ -4,8 +4,9 @@ use std::{collections::HashSet, path::PathBuf};
 use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use super::super::topology::{publish_json, read_input, read_required, run_worker};
+use super::super::topology::{publish_json, read_input};
 use crate::cli_error::CliError;
+use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -74,11 +75,10 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.perturbations
         .sort_by(|left, right| left.perturbation_id.cmp(&right.perturbation_id));
     validate_atlas(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_scipy_atlas_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_atlas_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.scipy_atlas_request",
         "version": 1,
@@ -88,8 +88,8 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "atlas_id": spec.atlas_id,
         "representation": spec.representation,
@@ -101,11 +101,12 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.spatial_atlas_mapping_and_validation"

@@ -1,12 +1,19 @@
 """Scientific behavior at the same entry point used by the pathology CLI."""
 
 import copy
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "workers/python"))
+WORKERS = Path(__file__).resolve().parents[2] / "workers/python"
+sys.path.insert(0, str(WORKERS))
+from marklab_worker_support import versions
+from marklab_worker_support.protocol import sha256_hex, worker_digests
 from marklab_worker_support.regional_assay import analyze
+
+WORKER = WORKERS / "marklab_regional_assay_worker.py"
 
 
 def evaluate():
@@ -259,3 +266,40 @@ class TestRegionalAssay(unittest.TestCase):
         request["sections"][-1]["regions"][0]["assay_id"] = "sample-0-0"
         with self.assertRaisesRegex(ValueError, "assay_id"):
             analyze(request)
+
+    def test_worker_refuses_a_request_bound_to_other_worker_sources(self):
+        lock_digest, worker_digest = worker_digests(WORKER)
+        recipe = evaluate()
+        recipe["bootstrap"] = 0
+        for bound_digest, status in [(worker_digest, 0), ("0" * 64, 2)]:
+            backend = dict(
+                name="scipy",
+                version=versions.SCIPY,
+                python_version=versions.PYTHON,
+                environment_lock_sha256=lock_digest,
+                worker_sha256=bound_digest,
+            )
+            raw = json.dumps(
+                dict(
+                    format="marklab.regional_assay_request",
+                    version=1,
+                    backend=backend,
+                    recipe=recipe,
+                )
+            ).encode()
+            with self.subTest(status=status):
+                completed = subprocess.run(
+                    [sys.executable, "-P", "-s", "-B", str(WORKER)],
+                    input=raw,
+                    capture_output=True,
+                    timeout=300,
+                    check=False,
+                )
+                self.assertEqual(completed.returncode, status, completed.stderr)
+                if status:
+                    self.assertIn(b"backend.worker_sha256 must equal", completed.stderr)
+                    self.assertEqual(completed.stdout, b"")
+                else:
+                    result = json.loads(completed.stdout)
+                    self.assertEqual(result["backend"], backend)
+                    self.assertEqual(result["request_sha256"], sha256_hex(raw))

@@ -21,7 +21,6 @@ import marklab_numpyro_replicated_arbitrary_window_lgcp_worker as fixed_kernel_f
 from marklab_worker_support import replicated_lgcp_sbc
 from marklab_worker_support.protocol import (
     MIB,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
@@ -47,7 +46,7 @@ seed_for = seeder("marklab-replicated-lgcp-sbc-v1")
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     def validate_source(source_request: Any) -> dict[str, Any]:
-        pymc_worker_digest = file_sha256(Path(__file__).with_name(FIXED_KERNEL_WORKER))
+        pymc_worker_digest = worker_digests(Path(__file__).with_name(FIXED_KERNEL_WORKER))[1]
         return validate_request(source_request, lock_digest, pymc_worker_digest)
 
     return replicated_lgcp_sbc.validate_sbc_request(

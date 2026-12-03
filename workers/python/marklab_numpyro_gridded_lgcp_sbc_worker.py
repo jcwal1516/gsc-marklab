@@ -34,7 +34,6 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
-    file_sha256,
     integer,
     number,
     obj,
@@ -83,7 +82,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "request.source_request_sha256")
-    pymc_worker_digest = file_sha256(Path(__file__).with_name(source_contract.SOURCE_WORKER))
+    pymc_worker_digest = worker_digests(Path(__file__).with_name(source_contract.SOURCE_WORKER))[1]
     config = source_contract.validate_request(
         request["source_request"], lock_digest, pymc_worker_digest
     )

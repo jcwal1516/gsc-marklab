@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
 
-use super::bounded_worker_identity;
 use super::publish_json;
 use super::replicated_arbitrary_window_multitype_lgcp;
 use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -16,8 +16,6 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 const WORKER: &str =
     "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py";
-
-const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -231,13 +229,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = bounded_worker_identity(
-        repository,
-        WORKER,
-        MAXIMUM_ADAPTER_BYTES,
-        "replicated multitype LGCP prior-calibration adapter is absent or oversized",
-    )?
-    .contract("numpy", NUMPY_VERSION);
+    let backend = worker_identity(repository, WORKER)?.contract("numpy", NUMPY_VERSION);
     let request = WorkerRequest {
         format:
             "marklab.numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_request",

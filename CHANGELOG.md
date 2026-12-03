@@ -4,6 +4,17 @@
 
 ### Scientific and serialized contracts
 
+- Worker requests and results bind a worker source digest that covers the worker script, its
+  sibling worker scripts and the `marklab_worker_support` package, where they used to bind the
+  worker script alone. Editing shared worker code now invalidates saved project results instead
+  of reusing stale ones; existing saved Python-backed results are recomputed once.
+
+- `pathology regional-assay` binds its worker to the pinned backend like other worker commands.
+  Results gain `backend` and `request_sha256`, which the CLI checks before writing.
+
+- Worker timeouts and failures name the backend actually running (for example SimpleITK, JAX or
+  SciPy) instead of always "GUDHI worker".
+
 - Every identifier in library and crate inputs is checked by one rule: nonempty, at most 255
   UTF-8 bytes, no surrounding whitespace, no control characters. Padded or 256-byte identifiers
   that some inputs used to accept or silently trim are rejected with a message stating the rule.

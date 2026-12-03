@@ -4,7 +4,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_fit::{
     ArbitraryWindowIppFitPredictive, ArbitraryWindowIppFitResult,
 };
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab::spatial::ArbitraryWindowIppWindowSummary;
@@ -24,6 +23,7 @@ use super::arbitrary_window_ipp::prepare as prepare_inputs;
 use super::arbitrary_window_ipp::PreparedArbitraryWindowIpp;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -189,17 +189,7 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
         )));
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_pymc_inhomogeneous_poisson_worker.py");
-    let lock = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let worker = worker_identity(repository, "marklab_pymc_inhomogeneous_poisson_worker.py")?;
     let request = InhomogeneousPoissonFitWorkerRequest::new(
         InhomogeneousPoissonFitSpec {
             window: RectangularWindow {
@@ -240,8 +230,8 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
             coefficient_prior_sd,
         },
         sampling,
-        sha256_hex(&lock),
-        sha256_hex(&worker),
+        worker.environment_lock_sha256.clone(),
+        worker.worker_sha256.clone(),
         timeout_seconds,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;

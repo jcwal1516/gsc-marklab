@@ -116,15 +116,54 @@ class BackendIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "backend version drift: numpy"):
             protocol.require_versions(numpy="1.0.0")
 
-    def test_worker_digests_hash_the_lock_and_the_worker(self):
+    # The fixture tree and digest shared with the Rust `worker_process` tests; the digest was
+    # computed independently of both implementations (shell `printf` and `shasum`).
+    SOURCE_FIXTURE = {
+        "marklab_entry_worker.py": b"print('entry')\n",
+        "marklab_sibling_worker.py": b"import marklab_entry_worker\n",
+        "test_marklab_entry.py": b"assert True\n",
+        "notes.txt": b"not a source\n",
+        "uv.lock": b"lock\n",
+        "marklab_worker_support/__init__.py": b"",
+        "marklab_worker_support/protocol.py": b"VERSION = 1\n",
+        "marklab_worker_support/nested/deep.py": b"DEPTH = 2\n",
+        "marklab_worker_support/__pycache__/x.py": b"cached\n",
+    }
+    FIXTURE_SOURCE_SHA256 = "5fddf61cb287ff759377bef9b6a4157f527bcd6b8ed3e5f31fb6b3dccc30b6a1"
+
+    def source_fixture(self, directory):
+        for relative, contents in self.SOURCE_FIXTURE.items():
+            path = Path(directory) / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+        return Path(directory) / "marklab_entry_worker.py"
+
+    def test_worker_digests_match_the_known_answer(self):
         with tempfile.TemporaryDirectory() as directory:
-            worker = Path(directory) / "worker.py"
-            worker.write_bytes(b"print(1)\n")
-            (Path(directory) / "uv.lock").write_bytes(b"lock")
+            worker = self.source_fixture(directory)
             self.assertEqual(
                 protocol.worker_digests(worker),
-                (hashlib.sha256(b"lock").hexdigest(), hashlib.sha256(b"print(1)\n").hexdigest()),
+                (hashlib.sha256(b"lock\n").hexdigest(), self.FIXTURE_SOURCE_SHA256),
             )
+
+    def test_worker_source_digest_follows_imported_sources_but_not_tests_or_caches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = self.source_fixture(directory)
+            for relative, binds in [
+                ("marklab_worker_support/protocol.py", True),
+                ("marklab_worker_support/nested/deep.py", True),
+                ("marklab_sibling_worker.py", True),
+                ("test_marklab_entry.py", False),
+                ("marklab_worker_support/__pycache__/x.py", False),
+            ]:
+                with self.subTest(relative):
+                    path = Path(directory) / relative
+                    original = path.read_bytes()
+                    path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                    changed = protocol.worker_digests(worker)[1] != self.FIXTURE_SOURCE_SHA256
+                    path.write_bytes(original)
+                    self.assertEqual(changed, binds)
+            self.assertEqual(protocol.worker_digests(worker)[1], self.FIXTURE_SOURCE_SHA256)
 
     def test_derive_seed_matches_the_framed_sha256(self):
         expected = hashlib.sha256(b"marklab-test-v1\x007\x00chain\x000").digest()

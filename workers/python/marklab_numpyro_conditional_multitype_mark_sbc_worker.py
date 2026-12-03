@@ -35,7 +35,6 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
-    file_sha256,
     integer,
     number,
     obj,
@@ -84,7 +83,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     source_sha = request["source_request_sha256"]
     if not isinstance(source_sha, str) or len(source_sha) != 64:
         raise ContractError("source request digest is invalid")
-    pymc_worker_sha = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     config = validate_single_request(request["source_request"], lock_sha, pymc_worker_sha)
     if len(config["observed"]) > 10 or len(config["type_ids"]) > 4:
         raise ContractError("exact SBC requires at most ten sites and four types")

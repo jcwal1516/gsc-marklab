@@ -32,7 +32,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     exact,
-    file_sha256,
     obj,
     read_request,
     require_versions,
@@ -200,7 +199,7 @@ def fit(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    pymc_worker_digest = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_digest = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate_wrapper(
         json.loads(raw), lock_digest, worker_digest, pymc_worker_digest

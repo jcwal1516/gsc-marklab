@@ -6,8 +6,9 @@ use marklab_causal::protocol::{Backend, ModelRequest, ModelResult, ModelSpec, Va
 use marklab_core::backend::sha256_hex;
 use serde::Serialize;
 
-use super::topology::{publish_json, read_input, read_required, run_worker};
+use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
@@ -68,21 +69,18 @@ pub(crate) fn run_cli(command: CausalModelCommand) -> Result<(), CliError> {
     }
 }
 
-fn backend(
-    repository: &std::path::Path,
-    worker_path: &std::path::Path,
-) -> Result<Backend, CliError> {
-    let lock = read_required(&repository.join("workers/python/uv.lock"))?;
-    let worker = read_required(worker_path)?;
-    Ok(Backend {
+const WORKER: &str = "marklab_scipy_causal_active_worker.py";
+
+fn backend(assets: &WorkerAssets) -> Backend {
+    Backend {
         name: "numpy_scipy_causal_active_design".into(),
         scipy_version: SCIPY_VERSION.into(),
         numpy_version: NUMPY_VERSION.into(),
         python_version: PYTHON_VERSION.into(),
         license: "BSD-3-Clause".into(),
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
-    })
+        environment_lock_sha256: assets.environment_lock_sha256.clone(),
+        worker_sha256: assets.worker_sha256.clone(),
+    }
 }
 
 fn run_model(mode: &str, input: PathBuf, out: PathBuf) -> Result<(), CliError> {
@@ -105,25 +103,16 @@ fn run_model(mode: &str, input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let timeout = spec
         .timeout_seconds()
         .map_err(|message| CliError::Input(message.into()))?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let worker_path = repository.join("workers/python/marklab_scipy_causal_active_worker.py");
+    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
     let request = ModelRequest {
         format: "marklab.scipy_causal_active_request",
         version: 1,
         mode: spec.mode(),
-        backend: backend(&repository, &worker_path)?,
+        backend: backend(&assets),
         spec,
         input_sha256: sha256_hex(&bytes),
     };
-    publish_checked(
-        &repository,
-        &worker_path,
-        &request,
-        &request.backend,
-        timeout,
-        out,
-        mode,
-    )
+    publish_checked(&assets, &request, &request.backend, timeout, out, mode)
 }
 
 fn run_validation(seed: u64, timeout_seconds: u64, out: PathBuf) -> Result<(), CliError> {
@@ -132,18 +121,16 @@ fn run_validation(seed: u64, timeout_seconds: u64, out: PathBuf) -> Result<(), C
             "causal validation timeout must be between 1 and 3600 seconds".into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let worker_path = repository.join("workers/python/marklab_scipy_causal_active_worker.py");
+    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
     let request = ValidationRequest {
         format: "marklab.scipy_causal_active_request",
         version: 1,
         mode: "validation",
-        backend: backend(&repository, &worker_path)?,
+        backend: backend(&assets),
         seed,
     };
     publish_checked(
-        &repository,
-        &worker_path,
+        &assets,
         &request,
         &request.backend,
         timeout_seconds,
@@ -153,8 +140,7 @@ fn run_validation(seed: u64, timeout_seconds: u64, out: PathBuf) -> Result<(), C
 }
 
 fn publish_checked(
-    repository: &std::path::Path,
-    worker_path: &std::path::Path,
+    assets: &WorkerAssets,
     request: &impl Serialize,
     backend: &Backend,
     timeout: u64,
@@ -163,7 +149,13 @@ fn publish_checked(
 ) -> Result<(), CliError> {
     // Retain the sorted-key encoding used by the existing request identities.
     let bytes = serde_json::to_vec(&serde_json::to_value(request)?)?;
-    let response = run_worker(repository, worker_path, &bytes, timeout)?;
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
+        &bytes,
+        timeout,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+    )?;
     let result = ModelResult::decode(mode, &response)
         .map_err(|error| schema_error(&format!("causal {mode} result"), error))?;
     result

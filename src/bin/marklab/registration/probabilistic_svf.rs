@@ -5,9 +5,10 @@ use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
 use crate::cli_error::CliError;
+use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 
 use super::{
-    super::topology::{publish_json, read_input, read_required, run_worker},
+    super::topology::{publish_json, read_input},
     RegistrationImage,
 };
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -33,11 +34,10 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
     let bytes = read_input(&input)?;
     let spec: ProbabilisticSvfSpec = serde_json::from_slice(&bytes)?;
     validate_probabilistic_svf(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_jax_probabilistic_svf_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_jax_probabilistic_svf_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.jax_probabilistic_svf_request",
         "version": 1,
@@ -48,8 +48,8 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "fixed": spec.fixed,
         "moving": spec.moving,
@@ -62,11 +62,12 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.probabilistic_diffeomorphic_registration"

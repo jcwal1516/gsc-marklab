@@ -20,7 +20,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     exact,
-    file_sha256,
     integer,
     obj,
     read_request,
@@ -181,8 +180,8 @@ def calibrate(
 def main() -> None:
     require_versions(numpy=np.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    inferred_sha = file_sha256(Path(__file__).with_name(INFERRED_WORKER))
-    fixed_sha = file_sha256(Path(__file__).with_name(FIXED_WORKER))
+    inferred_sha = worker_digests(Path(__file__).with_name(INFERRED_WORKER))[1]
+    fixed_sha = worker_digests(Path(__file__).with_name(FIXED_WORKER))[1]
     raw = read_request(64 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha, inferred_sha, fixed_sha)
     result = calibrate(config, sha256_hex(raw), lock_sha, worker_sha)

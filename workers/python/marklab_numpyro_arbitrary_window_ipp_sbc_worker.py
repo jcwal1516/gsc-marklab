@@ -30,7 +30,6 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
-    file_sha256,
     integer,
     obj,
     read_request,
@@ -315,7 +314,7 @@ def run_sbc(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    pymc_worker_digest = file_sha256(Path(__file__).with_name(source_contract.SOURCE_WORKER))
+    pymc_worker_digest = worker_digests(Path(__file__).with_name(source_contract.SOURCE_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate(json.loads(raw), lock_digest, worker_digest, pymc_worker_digest)
     result = run_sbc(

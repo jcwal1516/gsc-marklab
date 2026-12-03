@@ -61,6 +61,27 @@ cached result. Changing any shared source invalidates the cached Python-backed r
 Running a new fit needs a working, checked interpreter. Keep the original inputs, worker
 files and configuration if you want to reuse saved results later.
 
+## Worker identity
+
+Every request names the backend it expects and binds two SHA-256 digests: one of
+`workers/python/uv.lock`, and a worker source digest. The source digest covers the worker
+script itself, every other `.py` file directly in `workers/python` except `test_*` files,
+and every `.py` file under `workers/python/marklab_worker_support`, so editing any code a
+worker can import changes it. `__pycache__` directories, names starting with `.` and
+symbolic links are ignored. The digest is the SHA-256 of a manifest: the line
+`marklab-worker-source-v1`, then one line per file, the worker script first and the others
+sorted by path, each holding the path relative to `workers/python`, a NUL byte and the
+file's SHA-256 in lowercase hexadecimal. Workers that check their request recompute both
+digests with `marklab_worker_support.protocol.worker_digests` and refuse a mismatch. Saved
+Python-backed project results are keyed by the request that carries these digests, so
+changing any of these sources means the next run computes a new result instead of reusing
+the saved one.
+
+A worker that fails, times out or writes too much output is reported by the backend it
+runs, for example `SimpleITK worker exited with ...` or
+`GUDHI worker exceeded the 300-second limit`. Bayesian commands report
+`external backend worker`.
+
 ## How workers run
 
 Workers start with an empty environment, a fixed Python hash seed and one thread per

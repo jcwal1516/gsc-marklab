@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_lgcp_sbc::{
     validate_outer, SbcResult, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -13,6 +12,7 @@ use marklab_bayes::NutsSamplingSpec;
 use super::arbitrary_window_lgcp_fit;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
@@ -152,18 +152,16 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
         out: std::path::PathBuf::new(),
     })?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(&directory.join(WORKER))?;
-    let source_worker = read_file(&directory.join("marklab_numpyro_gridded_lgcp_sbc_worker.py"))?;
+    let worker = worker_identity(repository, WORKER)?;
+    let source_worker = worker_identity(repository, "marklab_numpyro_gridded_lgcp_sbc_worker.py")?;
     let source_sbc_request = NumpyroGriddedLgcpSbcWorkerRequest::new(
         prepared.request.source_request.clone(),
         arguments.replicates,
         arguments.minimum_rank_uniformity_p_value,
         arguments.minimum_coverage_90,
         arguments.maximum_coverage_90,
-        sha256_hex(&lock),
-        sha256_hex(&source_worker),
+        worker.environment_lock_sha256.clone(),
+        source_worker.worker_sha256.clone(),
         arguments.timeout_seconds,
     )?;
     let source_sbc_request_bytes = serde_json::to_vec(&source_sbc_request)?;
@@ -175,8 +173,8 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
             name: "numpyro",
             version: NUMPYRO_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: worker.worker_sha256.clone(),
         },
         source_backend: source_sbc_request.backend.clone(),
         jax_version: JAX_VERSION,

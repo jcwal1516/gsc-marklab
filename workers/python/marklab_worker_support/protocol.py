@@ -2,7 +2,7 @@
 
 A worker reads one JSON request from stdin, validates it against an exact contract, and writes
 one canonical JSON result (no NaN or infinity, compact separators) to stdout. On failure it
-prints one line to stderr and exits with status 2. The Rust caller computes the same file
+prints one line to stderr and exits with status 2. The Rust caller computes the same
 digests that ``worker_digests`` computes and places them in the request's backend block.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sys
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -112,10 +113,60 @@ def file_sha256(path: str | Path) -> str:
     return sha256_hex(Path(path).read_bytes())
 
 
+SOURCE_MANIFEST_HEADER = b"marklab-worker-source-v1\n"
+SUPPORT_PACKAGE = "marklab_worker_support"
+
+
 def worker_digests(worker_file: str | Path) -> tuple[str, str]:
-    """Return the SHA-256 of ``uv.lock`` beside the worker and of the worker file itself."""
+    r"""Return the environment-lock digest and the worker source digest of ``worker_file``.
+
+    The lock digest is the SHA-256 of ``uv.lock`` beside the worker. The source digest is the
+    SHA-256 of a manifest: ``marklab-worker-source-v1\n``, then one ``relpath\0sha256hex\n``
+    line for the worker and then, sorted by path bytes, for every other regular ``.py`` file
+    directly beside it (except ``test_*`` files) or anywhere under the support package. Paths
+    are relative to the worker's directory with ``/`` separators; any component that is
+    ``__pycache__`` or starts with ``.`` is skipped, and symbolic links are neither followed
+    nor included. The Rust caller computes the same digests (``worker_process::worker_assets``).
+    """
     worker = Path(worker_file)
-    return file_sha256(worker.with_name("uv.lock")), file_sha256(worker)
+    directory = worker.parent
+    sources = [
+        (name, path)
+        for name, path, is_dir in _source_entries(directory)
+        if not is_dir and name != worker.name and not name.startswith("test_")
+    ]
+    support = directory / SUPPORT_PACKAGE
+    if support.is_dir() and not support.is_symlink():
+        sources.extend(_support_sources(support, SUPPORT_PACKAGE))
+    sources.sort(key=lambda source: source[0].encode())
+    manifest = bytearray(SOURCE_MANIFEST_HEADER)
+    for relative, path in [(worker.name, worker), *sources]:
+        manifest += relative.encode() + b"\0" + file_sha256(path).encode() + b"\n"
+    return file_sha256(directory / "uv.lock"), sha256_hex(bytes(manifest))
+
+
+def _source_entries(directory: Path) -> list[tuple[str, Path, bool]]:
+    """Regular ``.py`` files and real subdirectories, skipping dot names and ``__pycache__``."""
+    admitted = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name == "__pycache__":
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                admitted.append((entry.name, Path(entry.path), True))
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".py"):
+                admitted.append((entry.name, Path(entry.path), False))
+    return admitted
+
+
+def _support_sources(directory: Path, relative: str) -> list[tuple[str, Path]]:
+    sources = []
+    for name, path, is_dir in _source_entries(directory):
+        if is_dir:
+            sources.extend(_support_sources(path, f"{relative}/{name}"))
+        else:
+            sources.append((f"{relative}/{name}", path))
+    return sources
 
 
 def python_version() -> str:

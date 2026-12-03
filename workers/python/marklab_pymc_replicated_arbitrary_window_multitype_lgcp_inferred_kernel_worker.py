@@ -22,7 +22,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
@@ -77,7 +76,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    source_worker_sha = file_sha256(Path(__file__).with_name(SOURCE_WORKER))
+    source_worker_sha = worker_digests(Path(__file__).with_name(SOURCE_WORKER))[1]
     raw = read_request(64 * MIB)
     _, config = validate_inferred_kernel_request(
         json.loads(raw), lock_sha, worker_sha, source_worker_sha

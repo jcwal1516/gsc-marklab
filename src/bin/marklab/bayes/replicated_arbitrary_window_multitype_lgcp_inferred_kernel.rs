@@ -6,11 +6,11 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
-use super::bounded_worker_identity;
 use super::publish_json;
 use super::replicated_arbitrary_window_multitype_lgcp;
 use super::replicated_arbitrary_window_multitype_lgcp::Args as SourceArgs;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -19,8 +19,6 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 const WORKER: &str =
     "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py";
-
-const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
@@ -218,13 +216,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = bounded_worker_identity(
-        repository,
-        WORKER,
-        MAXIMUM_ADAPTER_BYTES,
-        "replicated multitype inferred-kernel adapter is absent or oversized",
-    )?
-    .contract("pymc", PYMC_VERSION);
+    let backend = worker_identity(repository, WORKER)?.contract("pymc", PYMC_VERSION);
     let request = WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
         version: 1,

@@ -14,10 +14,10 @@ use serde::Deserialize;
 
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -334,14 +334,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         timeout_seconds: args.timeout_seconds,
         maximum_output_bytes: 4 * 1024 * 1024,
     };
-    let workers = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read(&workers.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read(&workers.join(WORKER))?),
-    };
+    let backend = worker_identity(&marklab::backend::python_backend_assets_root()?, WORKER)?
+        .contract("numpyro", NUMPYRO_VERSION);
     let location_sha256 = sha256_hex(location_csv.as_bytes());
     let embedding_sha256 = sha256_hex(embedding_csv.as_bytes());
     let request = WorkerRequest {

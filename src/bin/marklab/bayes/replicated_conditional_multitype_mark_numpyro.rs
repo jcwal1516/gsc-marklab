@@ -1,13 +1,11 @@
 use marklab_bayes::{sha256_hex, BackendContract};
 
-use super::bounded_worker_identity;
+use super::worker_identity;
 use super::{replicated_conditional_multitype_mark::Prepared, run_worker, CliError};
 pub(crate) use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 
 const WORKER: &str = "marklab_numpyro_replicated_conditional_multitype_mark_worker.py";
-
-const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
 
 pub(crate) struct Execution {
     pub(crate) result: serde_json::Value,
@@ -26,13 +24,7 @@ pub(crate) fn execute(
         ));
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = bounded_worker_identity(
-        repository,
-        WORKER,
-        MAXIMUM_ADAPTER_BYTES,
-        "NumPyro adapter source is absent or oversized",
-    )?
-    .contract("numpyro", NUMPYRO_VERSION);
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let request = serde_json::json!({
         "format": "marklab.numpyro_replicated_conditional_multitype_mark_request",
         "version": 1,

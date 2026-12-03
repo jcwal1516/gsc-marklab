@@ -3,10 +3,11 @@ use std::{collections::HashSet, path::PathBuf};
 
 use marklab_topology::sha256_hex;
 
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::SpatialMatrixFactorSpec;
 use super::worker_assets;
 use crate::cli_error::CliError;
+use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_BACKEND;
@@ -30,7 +31,7 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "matrix_id": spec.matrix_id,
@@ -48,11 +49,12 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
+    let response = run_python_worker(
         &assets.repository,
         &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.spatial_bayesian_matrix_factorization"

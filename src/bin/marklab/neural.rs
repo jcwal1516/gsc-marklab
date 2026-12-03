@@ -5,8 +5,9 @@ use clap::Subcommand;
 use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use super::topology::{publish_json, read_input, read_required, run_worker};
+use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -225,11 +226,10 @@ fn run_validate_generative(
                 .into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_generative_validation_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_generative_validation_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.generative_validation_request",
         "version": 1,
@@ -239,8 +239,8 @@ fn run_validate_generative(
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "data": data_value,
         "data_sha256": sha256_hex(&data_bytes),
@@ -250,7 +250,13 @@ fn run_validate_generative(
         "model_repeat_sha256": sha256_hex(&repeat_bytes)
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(&repository, &worker_path, &request_bytes, timeout_seconds)?;
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
+        &request_bytes,
+        timeout_seconds,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+    )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.generative_tissue_model_card"
         || result["backend"] != request["backend"]
@@ -268,11 +274,10 @@ fn run_neural_sbi(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let bytes = read_input(&input)?;
     let spec: NeuralSbiSpec = serde_json::from_slice(&bytes)?;
     validate_neural_sbi(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_sbi_neural_estimators_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_sbi_neural_estimators_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.sbi_neural_estimators_request",
         "version": 1,
@@ -285,8 +290,8 @@ fn run_neural_sbi(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
             "device_policy": "deterministic_cpu_only",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "prior": spec.prior,
         "simulator": spec.simulator,
@@ -299,11 +304,12 @@ fn run_neural_sbi(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("sbi/PyTorch worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.neural_simulation_based_inference"
@@ -355,12 +361,10 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
     spec.patterns
         .sort_by(|left, right| left.pattern_id.cmp(&right.pattern_id));
     validate_point_set_generators(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_scipy_point_set_generators_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_point_set_generators_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.scipy_point_set_generators_request",
         "version": 1,
@@ -371,8 +375,8 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
             "device_policy": "deterministic_cpu_only",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "patterns": spec.patterns,
         "flow": spec.flow,
@@ -381,11 +385,12 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.point_set_flow_and_diffusion"
@@ -472,11 +477,10 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.patterns
         .sort_by(|left, right| left.pattern_id.cmp(&right.pattern_id));
     validate_point_process(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_jax_neural_point_process_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_jax_neural_point_process_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.jax_neural_point_process_request",
         "version": 1,
@@ -488,8 +492,8 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
             "device_policy": "deterministic_cpu_only",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "patterns": spec.patterns,
         "mark_labels": spec.mark_labels,
@@ -501,11 +505,12 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "seed": spec.seed
     });
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != "marklab.neural_marked_cox_process"

@@ -4,9 +4,10 @@ use clap::{Args, Subcommand};
 use marklab_bayes::{backend_versions, is_worker_timeout};
 use marklab_topology::sha256_hex;
 
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::worker_assets;
 use crate::cli_error::CliError;
+use crate::worker_process::{run_python_worker, WorkerBackend};
 
 #[derive(Debug, Args)]
 pub(crate) struct JointEmbeddingArgs {
@@ -73,7 +74,7 @@ pub(super) fn run(command: JointEmbeddingCommand) -> Result<(), CliError> {
         "backend": {
             "name": "jax", "version": backend_versions::JAX_VERSION,
             "python_version": backend_versions::PYTHON_VERSION,
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "action": action, "input": input, "model": model
@@ -84,11 +85,12 @@ pub(super) fn run(command: JointEmbeddingCommand) -> Result<(), CliError> {
             "joint-embedding request exceeds 34 MiB".into(),
         ));
     }
-    let response = run_worker(
+    let response = run_python_worker(
         &assets.repository,
         &assets.worker_path,
         &bytes,
         args.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX worker"),
     )?;
     let result: serde_json::Value = serde_json::from_slice(&response)?;
     if result["format"] != format!("marklab.joint_embedding_{action}")

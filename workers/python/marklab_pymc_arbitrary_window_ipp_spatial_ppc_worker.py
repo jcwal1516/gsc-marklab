@@ -30,7 +30,6 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
-    file_sha256,
     integer,
     number,
     obj,
@@ -210,7 +209,7 @@ def run_ppc(
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    source_worker_digest = file_sha256(ipp.__file__)
+    source_worker_digest = worker_digests(ipp.__file__)[1]
     raw = read_request(16 * MIB)
     request, config, observed, weights, pairs = validate(
         json.loads(raw), lock_digest, worker_digest, source_worker_digest

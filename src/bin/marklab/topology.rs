@@ -7,7 +7,6 @@ mod io;
 mod witness_bottleneck;
 mod witness_persistence;
 mod witness_stability;
-mod worker_process;
 
 use direct_commands::{
     run_alpha_persistence, run_compare_persistence, run_connectivity, run_raster_morphology,
@@ -26,7 +25,6 @@ pub(crate) use witness_stability::{
     execute_witness_persistence_stability, prepare_witness_persistence_stability,
     validate_witness_persistence_stability_result,
 };
-pub(crate) use worker_process::run_worker;
 
 use crate::cli_error::{into_marklab_error, CliError};
 use witness_bottleneck::run_witness_persistence_bottleneck_stability;

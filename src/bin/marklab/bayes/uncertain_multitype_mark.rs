@@ -47,19 +47,13 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let repository = marklab::backend::python_backend_assets_root()?;
     let worker = "marklab_scipy_uncertain_multitype_mark_worker.py";
     let identity = worker_identity(&repository, worker)?;
-    let support = repository.join("workers/python/marklab_worker_support");
-    let mut source_digests = identity.worker_sha256;
-    for module in ["uncertain_marks.py", "conditional_mark.py"] {
-        let source = crate::input_file::read_file(&support.join(module))?;
-        source_digests.push_str(&sha256_hex(&source));
-    }
     let request = serde_json::json!({
         "format": "marklab.uncertain_mark_interactions_request", "version": 1,
         "backend": {
             "name": "scipy", "version": backend_versions::SCIPY_VERSION,
             "python_version": backend_versions::PYTHON_VERSION,
             "environment_lock_sha256": identity.environment_lock_sha256,
-            "worker_sha256": sha256_hex(source_digests.as_bytes())
+            "worker_sha256": identity.worker_sha256
         },
         "input": input
     });

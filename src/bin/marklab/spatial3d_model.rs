@@ -13,8 +13,9 @@ use marklab_spatial3d::protocol::{
 
 use marklab_core::backend::sha256_hex;
 
-use super::topology::{publish_json, read_input, read_required, run_worker};
+use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_core::backend::versions::GUDHI_BACKEND;
 use marklab_core::backend::versions::GUDHI_VERSION;
 use marklab_core::backend::versions::NUMPY_VERSION;
@@ -95,11 +96,10 @@ fn run_validate_advanced(seed: u64, timeout_seconds: u64, out: PathBuf) -> Resul
             "advanced 3-D validation timeout must be between 1 and 3600 seconds".into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_advanced3d_validation_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_advanced3d_validation_worker.py",
+    )?;
     let request = AdvancedValidationRequest {
         format: "marklab.advanced3d_validation_request",
         version: 1,
@@ -110,13 +110,19 @@ fn run_validate_advanced(seed: u64, timeout_seconds: u64, out: PathBuf) -> Resul
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "GPLv3_effective_via_CGAL_plus_BSD-3-Clause".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         seed,
     };
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
-    let response = run_worker(&repository, &worker_path, &request_bytes, timeout_seconds)?;
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
+        &request_bytes,
+        timeout_seconds,
+        WorkerBackend::jax_cpu("GUDHI/NumPy/SciPy worker"),
+    )?;
     let result: AdvancedValidationResult = serde_json::from_slice(&response)
         .map_err(|error| schema_error("advanced 3-D validation result", error))?;
     result
@@ -134,11 +140,10 @@ fn run_clone_models(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.clone_locations
         .sort_by(|left, right| left.clone_id.cmp(&right.clone_id));
     validate_clone_models(&spec).map_err(CliError::Input)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_scipy_clone_models_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_clone_models_worker.py",
+    )?;
     let request = CloneModelsRequest {
         format: "marklab.scipy_clone_models_request",
         version: 1,
@@ -148,8 +153,8 @@ fn run_clone_models(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "BSD-3-Clause".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         tree: &spec.tree,
         clone_labels: &spec.clone_labels,
@@ -160,11 +165,12 @@ fn run_clone_models(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         seed: spec.seed,
     };
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
     )?;
     let result: CloneModelsResult = serde_json::from_slice(&response)
         .map_err(|error| schema_error("clone model result", error))?;
@@ -181,11 +187,10 @@ fn run_deformation_biology(input: PathBuf, out: PathBuf) -> Result<(), CliError>
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
     validate_deformation_biology(&spec).map_err(CliError::Input)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_scipy_deformation_biology_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_deformation_biology_worker.py",
+    )?;
     let request = DeformationBiologyRequest {
         format: "marklab.scipy_deformation_biology_request",
         version: 1,
@@ -195,8 +200,8 @@ fn run_deformation_biology(input: PathBuf, out: PathBuf) -> Result<(), CliError>
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "BSD-3-Clause".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         coordinate_frame: &spec.coordinate_frame,
         points: &spec.points,
@@ -205,11 +210,12 @@ fn run_deformation_biology(input: PathBuf, out: PathBuf) -> Result<(), CliError>
         interpolation: &spec.interpolation,
     };
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
     )?;
     let result: DeformationBiologyResult = serde_json::from_slice(&response)
         .map_err(|error| schema_error("deformation-biology result", error))?;
@@ -226,11 +232,10 @@ fn run_alpha_complex(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
     validate_alpha_complex(&spec).map_err(CliError::Input)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_gudhi_alpha3d_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_gudhi_alpha3d_worker.py",
+    )?;
     let request = AlphaComplexRequest {
         format: "marklab.gudhi_alpha3d_request",
         version: 1,
@@ -240,8 +245,8 @@ fn run_alpha_complex(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "GPLv3_effective_via_CGAL".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         coordinate_frame: &spec.coordinate_frame,
         points: &spec.points,
@@ -249,11 +254,12 @@ fn run_alpha_complex(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         maximum_homology_dimension: spec.maximum_homology_dimension,
     };
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("GUDHI worker"),
     )?;
     let result: AlphaComplexResult = serde_json::from_slice(&response)
         .map_err(|error| schema_error("3-D alpha result", error))?;
@@ -270,11 +276,10 @@ fn run_serial_stack(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.sections
         .sort_by(|left, right| left.z_um.total_cmp(&right.z_um));
     validate_serial_stack(&spec).map_err(CliError::Input)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_scipy_serial_stack_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_serial_stack_worker.py",
+    )?;
     let request = SerialStackRequest {
         format: "marklab.scipy_serial_stack_request",
         version: 1,
@@ -284,8 +289,8 @@ fn run_serial_stack(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "BSD-3-Clause".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         stack_id: &spec.stack_id,
         coordinate_unit: &spec.coordinate_unit,
@@ -296,11 +301,12 @@ fn run_serial_stack(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         seed: spec.seed,
     };
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
         &request_bytes,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
     )?;
     let result: SerialStackResult = serde_json::from_slice(&response)
         .map_err(|error| schema_error("serial stack result", error))?;

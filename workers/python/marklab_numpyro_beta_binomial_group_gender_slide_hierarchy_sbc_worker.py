@@ -31,16 +31,12 @@ from marklab_worker_support.protocol import (
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
     worker_digests,
     write_result,
 )
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_result"
-WORKER_IDENTITY_PREFIX = (
-    b"marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_identity.v1\0"
-)
 CALIBRATED = [
     "intercept_log_odds",
     "group_log_odds_effect",
@@ -51,19 +47,6 @@ CALIBRATED = [
     "patient_probability_0",
     "patient_random_effect_0",
 ]
-
-
-def worker_identity(worker_file: str) -> str:
-    """Digest of this worker and the agreement worker whose model it calibrates.
-
-    The digest covers ``WORKER_IDENTITY_PREFIX``, this file, one NUL byte, and the agreement
-    worker file, matching the identity the Rust caller places in the request.
-    """
-    script = Path(worker_file)
-    model_file = script.with_name(Path(agreement.__file__).name)
-    return sha256_hex(
-        WORKER_IDENTITY_PREFIX + script.read_bytes() + b"\0" + model_file.read_bytes()
-    )
 
 
 seed_for = seeder("marklab-beta-binomial-group-gender-slide-hierarchy-sbc-v1")
@@ -160,8 +143,7 @@ def marginal_difference(intercept: Any, group: Any, gender: Any, gender_weight: 
 
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, _ = worker_digests(__file__)
-    worker_sha = worker_identity(__file__)
+    lock_sha, worker_sha = worker_digests(__file__)
     raw = read_request(2 * MIB)
     config = numpyro_sbc.validate_request(
         json.loads(raw), REQUEST_FORMAT, lock_sha, worker_sha, source_contract

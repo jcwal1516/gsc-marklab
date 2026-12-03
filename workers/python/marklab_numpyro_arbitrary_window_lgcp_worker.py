@@ -20,7 +20,6 @@ from marklab_worker_support import versions
 from marklab_worker_support.protocol import (
     MIB,
     exact,
-    file_sha256,
     obj,
     read_request,
     require_versions,
@@ -71,9 +70,10 @@ def validate(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    numpyro_source_digest = file_sha256(numpyro_source.__file__)
-    pymc_adapter_digest = file_sha256(Path(__file__).with_name(adapter_contract.SOURCE_WORKER))
-    pymc_source_digest = file_sha256(Path(__file__).with_name(source_contract.SOURCE_WORKER))
+    numpyro_source_digest = worker_digests(numpyro_source.__file__)[1]
+    workers = Path(__file__).parent
+    pymc_adapter_digest = worker_digests(workers / adapter_contract.SOURCE_WORKER)[1]
+    pymc_source_digest = worker_digests(workers / source_contract.SOURCE_WORKER)[1]
     raw = read_request(16 * MIB)
     request_sha256 = sha256_hex(raw)
     request = validate(json.loads(raw), lock_digest, worker_digest, numpyro_source_digest)

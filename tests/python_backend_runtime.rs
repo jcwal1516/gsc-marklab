@@ -4,6 +4,9 @@ use std::{fs, path::Path};
 
 use assert_cmd::Command;
 
+#[path = "support/worker_sources.rs"]
+mod worker_sources;
+
 fn normal_command(input: &Path, out: &Path) -> Command {
     let mut command = Command::cargo_bin("marklab").expect("binary");
     command.args([
@@ -166,6 +169,9 @@ fn relocated_bundle_executes_once_and_replays_without_an_interpreter() {
     let second = directory.path().join("second.json");
     let changed_support = directory.path().join("changed-support.json");
     let interpreter = marklab::backend::python_backend_interpreter(repository).unwrap();
+    // The bundle's own sources, digested before the support module is changed below.
+    let worker_digest =
+        worker_sources::worker_source_sha256(&assets.join("marklab_pymc_worker.py"));
 
     for (out, replay, support_changed) in [
         (&first, false, false),
@@ -242,10 +248,7 @@ fn relocated_bundle_executes_once_and_replays_without_an_interpreter() {
     assert_eq!(first_bytes, fs::read(second).unwrap());
     let result: serde_json::Value = serde_json::from_slice(&first_bytes).unwrap();
     assert_eq!(result["format"], "marklab.bayesian_fit");
-    assert_eq!(
-        result["backend"]["worker_sha256"],
-        marklab_bayes::sha256_hex(&fs::read(assets.join("marklab_pymc_worker.py")).unwrap())
-    );
+    assert_eq!(result["backend"]["worker_sha256"], worker_digest);
     assert_eq!(
         fs::read_to_string(project.join("executions.jsonl"))
             .unwrap()

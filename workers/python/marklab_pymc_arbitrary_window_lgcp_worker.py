@@ -25,7 +25,6 @@ from marklab_worker_support.arbitrary_window import (
 from marklab_worker_support.arbitrary_window_lgcp import validate_request as validate
 from marklab_worker_support.protocol import (
     MIB,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
@@ -171,7 +170,7 @@ def fit(
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    source_worker_digest = file_sha256(gridded.__file__)
+    source_worker_digest = worker_digests(gridded.__file__)[1]
     raw = read_request(16 * MIB)
     request, config, nodes, _, pairs = validate(
         json.loads(raw), lock_digest, worker_digest, source_worker_digest

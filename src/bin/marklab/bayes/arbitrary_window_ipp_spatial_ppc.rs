@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_spatial_ppc::{
     SpatialPpcInputIdentity, SpatialPpcRequest, SpatialPpcResult,
 };
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -14,6 +13,7 @@ use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
 use super::arbitrary_window_ipp_membership;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -213,17 +213,10 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
         window_logical_digest: prepared.input_identity.window_logical_digest.clone(),
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_pymc_arbitrary_window_ipp_spatial_ppc_worker.py");
-    let lock = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let worker = worker_identity(
+        repository,
+        "marklab_pymc_arbitrary_window_ipp_spatial_ppc_worker.py",
+    )?;
     let request = SpatialPpcRequest {
         format: "marklab.pymc_arbitrary_window_ipp_spatial_ppc_request",
         version: 1,
@@ -231,8 +224,8 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
             name: "pymc",
             version: PYMC_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: worker.worker_sha256.clone(),
         },
         source_request_sha256: prepared.request_sha256.clone(),
         source_request: prepared.request.clone(),

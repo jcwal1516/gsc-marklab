@@ -5,6 +5,9 @@ use std::fs;
 use assert_cmd::Command;
 use serde_json::Value;
 
+#[path = "support/worker_sources.rs"]
+mod worker_sources;
+
 #[test]
 fn coherent_probability_fields_reach_spatial_interactions_and_preserve_outputs() {
     let directory = tempfile::tempdir().unwrap();
@@ -30,15 +33,11 @@ fn coherent_probability_fields_reach_spatial_interactions_and_preserve_outputs()
     let workers = marklab::backend::python_backend_assets_root()
         .unwrap()
         .join("workers/python");
-    let source_digests = [
-        "marklab_scipy_uncertain_multitype_mark_worker.py",
-        "marklab_worker_support/uncertain_marks.py",
-        "marklab_worker_support/conditional_mark.py",
-    ]
-    .map(|name| marklab_bayes::sha256_hex(&fs::read(workers.join(name)).unwrap()));
     assert_eq!(
         result["backend"]["worker_sha256"],
-        marklab_bayes::sha256_hex(source_digests.concat().as_bytes())
+        worker_sources::worker_source_sha256(
+            &workers.join("marklab_scipy_uncertain_multitype_mark_worker.py")
+        )
     );
     assert_eq!(result["point_count"], 12);
     assert_eq!(result["label_realizations"], 32);

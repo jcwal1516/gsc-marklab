@@ -303,13 +303,16 @@ agreement_worker!(
 );
 
 macro_rules! sbc_worker {
-    ($request:ty, $response:ty, $value:ty, $worker:literal $(, $identity:path)?) => {
+    ($request:ty, $response:ty, $value:ty, $worker:literal) => {
         impl ValidatedWorkerRequest for $request {
             const WORKER: &'static str = $worker;
             type Response = $response;
             type Value = $value;
-            $(fn identity(repository: &Path) -> Result<WorkerIdentity, CliError> { $identity(repository) })?
-            fn validate_result(self, response: Self::Response, request_sha256: &str) -> Result<Self::Value, CliError> {
+            fn validate_result(
+                self,
+                response: Self::Response,
+                request_sha256: &str,
+            ) -> Result<Self::Value, CliError> {
                 response.validate(&self, request_sha256)?;
                 Ok(response.into_result(self))
             }
@@ -351,8 +354,7 @@ sbc_worker!(
     NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
     NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult,
     BetaBinomialGroupGenderSlideSbcResult,
-    "marklab_numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker.py",
-    super::beta_binomial_group_gender_slide_sbc::identity
+    "marklab_numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker.py"
 );
 sbc_worker!(
     NumpyroDirichletMultinomialGroupSbcWorkerRequest,

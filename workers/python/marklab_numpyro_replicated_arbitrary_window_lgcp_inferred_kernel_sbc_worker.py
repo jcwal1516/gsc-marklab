@@ -22,7 +22,6 @@ from marklab_worker_support import replicated_lgcp_sbc
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
@@ -56,8 +55,8 @@ seed_for = seeder("marklab-replicated-inferred-kernel-lgcp-sbc-v1")
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     def validate_source(source_request: Any) -> dict[str, Any]:
         directory = Path(__file__).parent
-        inferred_digest = file_sha256(directory / INFERRED_KERNEL_WORKER)
-        fixed_digest = file_sha256(directory / FIXED_KERNEL_WORKER)
+        inferred_digest = worker_digests(directory / INFERRED_KERNEL_WORKER)[1]
+        fixed_digest = worker_digests(directory / FIXED_KERNEL_WORKER)[1]
         return validate_inferred_kernel_request(
             source_request, lock_digest, inferred_digest, fixed_digest
         )

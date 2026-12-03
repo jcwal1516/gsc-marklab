@@ -7,7 +7,7 @@ use marklab_bayes::{
 use marklab_project::ArtifactRef;
 
 use super::cli_schema::NegativeBinomialHierarchyArgs;
-use super::{publish_json, read_input, run_worker};
+use super::{publish_json, read_input, run_worker, worker_identity};
 use crate::cli_error::CliError;
 
 const WORKER: &str = "marklab_numpyro_negative_binomial_hierarchy_worker.py";
@@ -38,6 +38,9 @@ pub(crate) fn prepare(input: &Path) -> Result<Prepared, CliError> {
     let source = read_input(input, INPUT_FILE_MESSAGE)?;
     let spec: NegativeBinomialHierarchySpec = serde_json::from_slice(&source)?;
     let repository = marklab::backend::python_backend_assets_root()?;
+    let identity = worker_identity(&repository, WORKER)?;
+    // The project command binds the lock and entry script as content-identified artifacts;
+    // the request binds the shared lock and worker-source digests.
     let directory = repository.join("workers/python");
     let lock = read_input(&directory.join("uv.lock"), INPUT_FILE_MESSAGE)?;
     let worker = read_input(&directory.join(WORKER), INPUT_FILE_MESSAGE)?;
@@ -53,8 +56,8 @@ pub(crate) fn prepare(input: &Path) -> Result<Prepared, CliError> {
     .collect::<Result<_, _>>()?;
     let request = NegativeBinomialHierarchyWorkerRequest::new(
         spec,
-        artifacts[1].digest().to_string(),
-        artifacts[2].digest().to_string(),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);

@@ -19,6 +19,7 @@ const INPUT_KIND: &str = "application/vnd.marklab.source.projected-embedding-poi
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
 const LOCK_KIND: &str = "application/vnd.marklab.python-lock;version=1";
 const WORKER_KIND: &str = "application/vnd.marklab.python-worker;version=1";
+const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
 pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), CliError> {
     let ProjectedEmbeddingVariogramsProjectArgs {
@@ -39,7 +40,7 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
             input.clone(),
             bins.clone(),
             repository.join("workers/python/uv.lock"),
-            repository.join("workers/python/marklab_scipy_projected_variograms_worker.py"),
+            repository.join("workers/python").join(WORKER),
         ],
         &[INPUT_KIND, BINS_KIND, LOCK_KIND, WORKER_KIND],
     )?;
@@ -54,7 +55,8 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
     )?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let artifacts: Vec<&ArtifactRef> = sources.iter().map(Source::artifact).collect();
-    validate_prepared(&prepared, &artifacts)?;
+    let worker = crate::worker_process::worker_assets(&repository, WORKER)?;
+    validate_prepared(&prepared, &artifacts, &worker.worker_sha256)?;
     let request = &prepared.request;
     let configuration_digest = ContentDigest::from_framed([
         b"marklab-projected-embedding-variograms-configuration-v1".as_slice(),
@@ -111,15 +113,17 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
     )
 }
 
+/// `worker_sha256` is the worker source digest, which covers more than the entry script.
 fn validate_prepared(
     prepared: &PreparedProjectedVariograms,
     artifacts: &[&ArtifactRef],
+    worker_sha256: &str,
 ) -> Result<(), CliError> {
     if artifacts.len() != 4
         || prepared.input_sha256 != artifacts[0].digest().to_string()
         || prepared.bins_sha256 != artifacts[1].digest().to_string()
         || prepared.request.backend.environment_lock_sha256 != artifacts[2].digest().to_string()
-        || prepared.request.backend.worker_sha256 != artifacts[3].digest().to_string()
+        || prepared.request.backend.worker_sha256 != worker_sha256
     {
         return Err(CliError::Input(
             "projected variogram parsed/backend identities differ from durable sources".into(),

@@ -64,6 +64,7 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         Source::from_bytes(lock_path, LOCK_KIND, &lock_bytes)?,
         Source::from_bytes(worker_path, WORKER_KIND, &worker_bytes)?,
     ];
+    let identity = bayes::worker_identity(&repository, WORKER_NAME)?;
     let (patients, feature_names) = complementarity::read_patients(&input_bytes)?;
     let request = CellPatchComplementarityWorkerRequest::new(
         CellPatchComplementaritySpec {
@@ -74,8 +75,8 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
             ridge_alphas,
             timeout_seconds,
         },
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )
     .map_err(map_bayes_error)?;
     preflight_permutations(request.patients.len(), permutations)?;

@@ -17,7 +17,6 @@ from marklab_worker_support import multitype_lgcp_calibration as calibration
 from marklab_worker_support.multitype_lgcp import validate_fixed_kernel_request
 from marklab_worker_support.protocol import (
     MIB,
-    file_sha256,
     integer,
     obj,
     read_request,
@@ -143,7 +142,7 @@ def calibrate(
 def main() -> None:
     require_versions(numpy=np.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    source_sha = file_sha256(Path(__file__).with_name(SOURCE_WORKER))
+    source_sha = worker_digests(Path(__file__).with_name(SOURCE_WORKER))[1]
     raw = read_request(64 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha, source_sha)
     result = calibrate(config, sha256_hex(raw), lock_sha, worker_sha)

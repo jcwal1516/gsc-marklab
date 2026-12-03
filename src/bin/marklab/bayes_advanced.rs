@@ -8,8 +8,9 @@ use marklab_bayes::advanced::{
 };
 use marklab_core::backend::sha256_hex;
 
-use super::topology::{publish_json, read_input, read_required, run_worker};
+use super::topology::{publish_json, read_input, read_required};
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
@@ -141,10 +142,14 @@ pub(crate) fn prepare(
     let timeout = spec
         .timeout_seconds()
         .map_err(|message| CliError::Input(message.into()))?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let worker_path = repository.join("workers/python/marklab_scipy_advanced_bayes_worker.py");
-    let lock = read_required(&repository.join("workers/python/uv.lock"))?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_advanced_bayes_worker.py",
+    )?;
+    // The durable project commands bind the lock and entry script as content-identified
+    // sources; the request binds the shared lock and worker-source digests.
+    let lock = read_required(&assets.repository.join("workers/python/uv.lock"))?;
+    let worker = read_required(&assets.worker_path)?;
     let adaptive_window = if let Some(geometry) = spec.window() {
         let geometry_bytes = serde_json::to_vec(&serde_json::to_value(geometry)?)?;
         let geometry_text = std::str::from_utf8(&geometry_bytes).map_err(|_| {
@@ -170,8 +175,8 @@ pub(crate) fn prepare(
             numpy_version: NUMPY_VERSION.into(),
             python_version: PYTHON_VERSION.into(),
             license: "BSD-3-Clause".into(),
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: assets.environment_lock_sha256,
+            worker_sha256: assets.worker_sha256,
         },
         spec,
         input_sha256: sha256_hex(&input_bytes),
@@ -187,19 +192,20 @@ pub(crate) fn prepare(
         lock_bytes: lock,
         worker_bytes: worker,
         request_bytes,
-        repository,
-        worker_path,
+        repository: assets.repository,
+        worker_path: assets.worker_path,
         request,
         timeout_seconds: timeout,
     })
 }
 
 pub(crate) fn execute(prepared: &PreparedAdvancedBayes) -> Result<AdvancedResult, CliError> {
-    let response = run_worker(
+    let response = run_python_worker(
         &prepared.repository,
         &prepared.worker_path,
         &prepared.request_bytes,
         prepared.timeout_seconds,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
     )?;
     let result = AdvancedResult::decode(prepared.request.mode, &response)
         .map_err(|error| schema_error("advanced Bayesian result", error))?;

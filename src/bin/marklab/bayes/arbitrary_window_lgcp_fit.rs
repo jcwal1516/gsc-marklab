@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_lgcp_fit::{
     validate, FitResult, InputIdentity, PhysicalNode, WorkerRequest,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::json_sha256;
@@ -22,6 +21,7 @@ use super::arbitrary_window_ipp;
 use super::arbitrary_window_ipp_membership;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -203,20 +203,15 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
         )));
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let source_worker_path = worker_directory.join("marklab_pymc_gridded_lgcp_worker.py");
-    let worker_path = worker_directory.join(WORKER);
-    let lock = read_file(&lock_path)?;
-    let source_worker = read_file(&source_worker_path)?;
-    let worker = read_file(&worker_path)?;
+    let worker = worker_identity(repository, WORKER)?;
+    let source_worker = worker_identity(repository, "marklab_pymc_gridded_lgcp_worker.py")?;
     let source_request = source_request(
         &prepared.spec.quadrature,
         &membership.observed_node_counts,
         &arguments,
         sampling,
-        sha256_hex(&lock),
-        sha256_hex(&source_worker),
+        worker.environment_lock_sha256.clone(),
+        source_worker.worker_sha256.clone(),
     )?;
     let source_request_bytes = serde_json::to_vec(&source_request)?;
     let source_request_sha256 = sha256_hex(&source_request_bytes);
@@ -234,8 +229,8 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
             name: "pymc",
             version: PYMC_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: worker.worker_sha256.clone(),
         },
         source_request_sha256,
         source_request,

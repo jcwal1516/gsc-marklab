@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_sbc::{
     validate, SbcRequest, SbcResult,
 };
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -13,6 +12,7 @@ use super::arbitrary_window_ipp_fit;
 use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
@@ -130,17 +130,10 @@ fn execute(
     timeout_seconds: u64,
 ) -> Result<SbcResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_numpyro_arbitrary_window_ipp_sbc_worker.py");
-    let lock = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let worker = worker_identity(
+        repository,
+        "marklab_numpyro_arbitrary_window_ipp_sbc_worker.py",
+    )?;
     let request = SbcRequest {
         format: "marklab.numpyro_arbitrary_window_ipp_sbc_request",
         version: 1,
@@ -148,8 +141,8 @@ fn execute(
             name: "numpyro",
             version: NUMPYRO_VERSION,
             python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
+            environment_lock_sha256: worker.environment_lock_sha256.clone(),
+            worker_sha256: worker.worker_sha256.clone(),
         },
         jax_version: JAX_VERSION,
         source_request_sha256: &prepared.request_sha256,
