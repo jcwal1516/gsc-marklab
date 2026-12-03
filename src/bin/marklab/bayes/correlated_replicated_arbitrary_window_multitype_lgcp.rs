@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::correlated_replicated_arbitrary_window_m
     validate_worker, CorrelationPrior, Output, Resources, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -13,13 +12,16 @@ use super::publish_json;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel as inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as SourceArgs;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str =
+    "marklab_numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_worker.py";
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
@@ -226,16 +228,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         maximum_output_bytes: 16 * 1_048_576,
         timeout_seconds: args.timeout_seconds,
     };
-    let directory = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(&directory.join(
-            "marklab_numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_worker.py",
-        ))?),
-    };
+    let repository = marklab::backend::python_backend_assets_root()?;
+    let backend = worker_identity(&repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let source_request_sha256 = sha256_hex(source.request_bytes());
     let request = WorkerRequest {
         format: "marklab.numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_request",
@@ -266,7 +260,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     let bytes = run_worker(
         &marklab::backend::python_backend_assets_root()?,
-        "marklab_numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;

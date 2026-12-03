@@ -2,14 +2,15 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use clap::Args;
 use marklab_bayes::{
-    json_sha256, sha256_hex, OrdinalGroupInputIdentity, OrdinalGroupPatientData, OrdinalGroupSpec,
+    json_sha256, OrdinalGroupInputIdentity, OrdinalGroupPatientData, OrdinalGroupSpec,
     OrdinalGroupWorkerRequest, OrdinalGroupWorkerResult,
 };
 use serde::Deserialize;
 
 use super::worker_identity;
 use super::OrdinalGroupModelArgs;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
 
 #[derive(Debug, Args)]
 pub(crate) struct OrdinalGroupArgs {
@@ -37,13 +38,10 @@ pub(super) fn run(args: OrdinalGroupArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedOrdinalGroup {
-    pub(crate) request: OrdinalGroupWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: OrdinalGroupInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_ordinal_group_worker.py";
+
+pub(crate) type PreparedOrdinalGroup =
+    Prepared<OrdinalGroupWorkerRequest, OrdinalGroupInputIdentity>;
 
 pub(crate) fn prepare(model: OrdinalGroupModelArgs) -> Result<PreparedOrdinalGroup, CliError> {
     let OrdinalGroupModelArgs {
@@ -101,7 +99,7 @@ pub(crate) fn prepare(model: OrdinalGroupModelArgs) -> Result<PreparedOrdinalGro
         })
         .collect::<Result<Vec<_>, _>>()?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_ordinal_group_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = OrdinalGroupWorkerRequest::new(
         OrdinalGroupSpec {
             reference_group: reference_group.clone(),
@@ -132,28 +130,11 @@ pub(crate) fn prepare(model: OrdinalGroupModelArgs) -> Result<PreparedOrdinalGro
             .filter(|patient| patient.group == comparison_group)
             .count(),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedOrdinalGroup {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedOrdinalGroup,
 ) -> Result<OrdinalGroupWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_ordinal_group_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: OrdinalGroupWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, OrdinalGroupWorkerResult::validate)
 }

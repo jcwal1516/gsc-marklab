@@ -7,6 +7,8 @@ use super::cli_schema::Bym2FitArgs;
 use super::worker_identity;
 use super::{bym, publish_json, run_worker, CliError};
 
+const WORKER: &str = "marklab_pymc_bym2_worker.py";
+
 pub(super) fn run(args: Bym2FitArgs) -> Result<(), CliError> {
     let Bym2FitArgs {
         regions,
@@ -32,7 +34,7 @@ pub(super) fn run(args: Bym2FitArgs) -> Result<(), CliError> {
     let plan = input.plan;
     let data = input.data;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_bym2_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let data_sha256 = json_sha256(&serde_json::json!({
         "region_ids": weights.region_ids,
         "counts": data.counts,
@@ -74,12 +76,7 @@ pub(super) fn run(args: Bym2FitArgs) -> Result<(), CliError> {
     };
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_bym2_worker.py",
-        &request_bytes,
-        timeout_seconds,
-    )?;
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
     let result: Bym2FitWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&request, &request_sha256)?;
     publish_json(&output_path, &result.into_fit(request, identity))

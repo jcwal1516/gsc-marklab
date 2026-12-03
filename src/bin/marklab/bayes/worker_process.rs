@@ -5,7 +5,8 @@ use std::{
 
 use crate::worker_process::{self, WorkerProcessError};
 
-use serde::Serialize;
+use marklab_bayes::{backend_versions::PYTHON_VERSION, BackendContract, BayesError};
+use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError},
@@ -17,6 +18,89 @@ use super::{
 pub(crate) struct WorkerIdentity {
     pub(crate) environment_lock_sha256: String,
     pub(crate) worker_sha256: String,
+}
+
+/// A validated worker request with the exact bytes, and their digest, sent to the worker.
+pub(crate) struct Prepared<Request, InputIdentity> {
+    pub(crate) request: Request,
+    pub(crate) request_bytes: Vec<u8>,
+    pub(crate) request_sha256: String,
+    pub(crate) input_identity: InputIdentity,
+    pub(crate) timeout_seconds: u64,
+}
+
+impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
+    /// Serialize `request` once, so the bytes that are hashed are the bytes that are sent.
+    pub(crate) fn new(
+        request: Request,
+        input_identity: InputIdentity,
+        timeout_seconds: u64,
+    ) -> Result<Self, CliError> {
+        let request_bytes = serde_json::to_vec(&request)?;
+        let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
+        Ok(Self {
+            request,
+            request_bytes,
+            request_sha256,
+            input_identity,
+            timeout_seconds,
+        })
+    }
+
+    /// Run the static worker on the prepared bytes and return its result once `validate`
+    /// accepts it for this request and digest.
+    pub(crate) fn execute_worker<Response: DeserializeOwned>(
+        &self,
+        worker_file_name: &str,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+    ) -> Result<Response, CliError> {
+        let repository = &marklab::backend::python_backend_assets_root()?;
+        let result_bytes = run_worker(
+            repository,
+            worker_file_name,
+            &self.request_bytes,
+            self.timeout_seconds,
+        )?;
+        let result: Response = serde_json::from_slice(&result_bytes)?;
+        validate(&result, &self.request, &self.request_sha256)?;
+        Ok(result)
+    }
+}
+
+impl WorkerIdentity {
+    /// The backend contract a request binds for the `name` backend at `version`.
+    pub(crate) fn contract(self, name: &'static str, version: &'static str) -> BackendContract {
+        BackendContract {
+            name,
+            version,
+            python_version: PYTHON_VERSION,
+            environment_lock_sha256: self.environment_lock_sha256,
+            worker_sha256: self.worker_sha256,
+        }
+    }
+}
+
+/// As [`worker_identity`], but refuse a lock or worker source that is not a regular file of
+/// at most `maximum_bytes`, reporting `invalid_message`.
+pub(crate) fn bounded_worker_identity(
+    repository: &Path,
+    worker_file_name: &str,
+    maximum_bytes: u64,
+    invalid_message: &str,
+) -> Result<WorkerIdentity, CliError> {
+    let directory = repository.join("workers/python");
+    let digest = |file_name: &str| {
+        crate::input_file::read_regular_file(
+            &directory.join(file_name),
+            maximum_bytes,
+            invalid_message,
+        )
+        .map(|bytes| marklab_bayes::sha256_hex(&bytes))
+    };
+    Ok(WorkerIdentity {
+        environment_lock_sha256: digest("uv.lock")?,
+        worker_sha256: digest(worker_file_name)?,
+    })
 }
 
 pub(crate) fn worker_identity(

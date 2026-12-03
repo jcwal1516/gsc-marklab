@@ -3,15 +3,14 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lg
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 
+use super::bounded_worker_identity;
 use super::publish_json;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
 use super::run_worker;
 use super::CliError;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -251,15 +250,14 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let workers = repository.join("workers/python");
     let worker_name = "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration_worker.py";
-    let backend = BackendContract {
-        name: "numpy",
-        version: NUMPY_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_bounded(&workers.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_bounded(&workers.join(worker_name))?),
-    };
+    let backend = bounded_worker_identity(
+        repository,
+        worker_name,
+        MAXIMUM_ADAPTER_BYTES,
+        "inferred multitype calibration adapter is absent or oversized",
+    )?
+    .contract("numpy", NUMPY_VERSION);
     let request = WorkerRequest {
         format: "marklab.numpy_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration_request",
         version: 1,
@@ -345,12 +343,4 @@ fn validate_controls(args: &Args) -> Result<(), CliError> {
         ));
     }
     Ok(())
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_ADAPTER_BYTES,
-        "inferred multitype calibration adapter is absent or oversized",
-    )
 }

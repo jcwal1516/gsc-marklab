@@ -16,14 +16,16 @@ use marklab_bayes::FitState;
 use marklab_bayes::NutsSamplingSpec;
 use serde::Deserialize;
 
+use super::bounded_worker_identity;
 use super::publish_json;
 use super::run_worker;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker.py";
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
@@ -185,7 +187,7 @@ pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> 
     let repository = &marklab::backend::python_backend_assets_root()?;
     let bytes = run_worker(
         repository,
-        "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -515,18 +517,17 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
         .checked_mul(u64::from(args.draws))
         .and_then(|value| value.checked_mul(node_type_counts.len() as u64))
         .ok_or_else(|| CliError::Input("multitype draw work overflows".into()))?;
-    let directory = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let worker_name = "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker.py";
+    let repository = marklab::backend::python_backend_assets_root()?;
     Ok(WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "pymc",
-            version: PYMC_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&read_bounded(&directory.join("uv.lock"))?),
-            worker_sha256: sha256_hex(&read_bounded(&directory.join(worker_name))?),
-        },
+        backend: bounded_worker_identity(
+            &repository,
+            WORKER,
+            8 * 1_048_576,
+            "replicated multitype LGCP backend source is absent or oversized",
+        )?
+        .contract("pymc", PYMC_VERSION),
         input_sha256: sha256_hex(&bytes),
         reference_group: args.reference_group,
         comparison_group: args.comparison_group,
@@ -704,14 +705,6 @@ fn is_digest(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        8 * 1_048_576,
-        "replicated multitype LGCP backend source is absent or oversized",
-    )
 }
 
 impl Prepared {

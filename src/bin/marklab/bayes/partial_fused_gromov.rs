@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_transport::{
     FgwPlanEntry, FgwSupport, PartialFusedGromovWassersteinSpec,
     PartialFusedGromovWassersteinWorkerRequest, PartialFusedGromovWassersteinWorkerResult,
@@ -7,6 +5,7 @@ use marklab_transport::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::PartialFusedGromovWassersteinArgs;
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
 #[derive(Deserialize)]
@@ -34,18 +33,8 @@ pub(super) fn run(args: PartialFusedGromovWassersteinArgs) -> Result<(), CliErro
     let input_bytes = embedding_spatial::read(&input)?;
     let input: Input = serde_json::from_slice(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
     let worker_name = "marklab_pot_partial_fgw_worker.py";
-    let worker_path = worker_directory.join(worker_name);
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, worker_name)?;
     let request = PartialFusedGromovWassersteinWorkerRequest::new(
         PartialFusedGromovWassersteinSpec {
             source: input.source,
@@ -61,8 +50,8 @@ pub(super) fn run(args: PartialFusedGromovWassersteinArgs) -> Result<(), CliErro
             maximum_iterations,
             timeout_seconds,
         },
-        marklab_bayes::sha256_hex(&lock_bytes),
-        marklab_bayes::sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);

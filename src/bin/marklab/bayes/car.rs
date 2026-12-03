@@ -7,7 +7,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::CarDensityArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, validate_input, CliError};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum CliCarMode {
@@ -129,7 +129,7 @@ pub(super) fn run(args: CarDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["region_id"]) {
         return Err(CliError::Input(
@@ -143,7 +143,7 @@ fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader
         .headers()?
@@ -168,7 +168,7 @@ fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
 }
 
 fn read_field(path: &std::path::Path) -> Result<Vec<RegionFieldValue>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["region_id", "value"]) {
         return Err(CliError::Input(
@@ -187,13 +187,7 @@ fn read_field(path: &std::path::Path) -> Result<Vec<RegionFieldValue>, CliError>
         .collect()
 }
 
-fn validate_file(path: &std::path::Path) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "CAR input must be a regular file within the 16 MiB limit",
-    )
-}
+const INPUT_FILE_MESSAGE: &str = "CAR input must be a regular file within the 16 MiB limit";
 
 fn map_error(error: CarDensityError) -> CliError {
     match error {

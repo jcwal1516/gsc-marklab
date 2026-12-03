@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs};
 
 use marklab_bayes::{
-    json_sha256, sha256_hex, BetaBinomialGroupGenderPatientData,
+    json_sha256, BetaBinomialGroupGenderPatientData,
     BetaBinomialGroupGenderRegressionInputIdentity, BetaBinomialGroupGenderRegressionSpec,
     BetaBinomialGroupGenderRegressionWorkerRequest, BetaBinomialGroupGenderRegressionWorkerResult,
 };
@@ -11,7 +11,8 @@ use super::cli_schema::{
     BetaBinomialGroupGenderRegressionArgs, BetaBinomialGroupGenderRegressionModelArgs,
 };
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,13 +35,12 @@ pub(super) fn run(args: BetaBinomialGroupGenderRegressionArgs) -> Result<(), Cli
     )
 }
 
-pub(crate) struct PreparedBetaBinomialGroupGenderRegression {
-    pub(crate) request: BetaBinomialGroupGenderRegressionWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: BetaBinomialGroupGenderRegressionInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_beta_binomial_group_gender_regression_worker.py";
+
+pub(crate) type PreparedBetaBinomialGroupGenderRegression = Prepared<
+    BetaBinomialGroupGenderRegressionWorkerRequest,
+    BetaBinomialGroupGenderRegressionInputIdentity,
+>;
 
 pub(crate) fn prepare(
     model: BetaBinomialGroupGenderRegressionModelArgs,
@@ -94,10 +94,7 @@ pub(crate) fn prepare(
             ))
         })?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_pymc_beta_binomial_group_gender_regression_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = BetaBinomialGroupGenderRegressionWorkerRequest::new(
         BetaBinomialGroupGenderRegressionSpec {
             reference_group,
@@ -127,29 +124,14 @@ pub(crate) fn prepare(
         patient_data_sha256: json_sha256(&request.patients)?,
         design_cell_counts,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedBetaBinomialGroupGenderRegression {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedBetaBinomialGroupGenderRegression,
 ) -> Result<BetaBinomialGroupGenderRegressionWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_beta_binomial_group_gender_regression_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: BetaBinomialGroupGenderRegressionWorkerResult =
-        serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(
+        WORKER,
+        BetaBinomialGroupGenderRegressionWorkerResult::validate,
+    )
 }

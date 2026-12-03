@@ -2,22 +2,22 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_sbc::{
     validate_result, Calibration, Resources, SbcResult, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::NutsSamplingSpec;
 
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_numpyro_replicated_arbitrary_window_lgcp_sbc_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -183,18 +183,8 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
         timeout_seconds: arguments.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(
-        &directory.join("marklab_numpyro_replicated_arbitrary_window_lgcp_sbc_worker.py"),
-    )?;
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
-    };
+    let identity = worker_identity(repository, WORKER)?;
+    let backend = identity.contract("numpyro", NUMPYRO_VERSION);
     let request = WorkerRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_sbc_request",
         version: 1,
@@ -209,7 +199,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
     let request_sha256 = sha256_hex(&request_bytes);
     let output = run_worker(
         repository,
-        "marklab_numpyro_replicated_arbitrary_window_lgcp_sbc_worker.py",
+        WORKER,
         &request_bytes,
         arguments.timeout_seconds,
     )?;

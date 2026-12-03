@@ -9,7 +9,8 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
@@ -102,13 +103,10 @@ pub(super) fn run(
     )
 }
 
-pub(crate) struct PreparedGaussianCrossedNestedHierarchy {
-    pub(crate) request: GaussianCrossedNestedHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: GaussianCrossedNestedInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py";
+
+pub(crate) type PreparedGaussianCrossedNestedHierarchy =
+    Prepared<GaussianCrossedNestedHierarchyWorkerRequest, GaussianCrossedNestedInputIdentity>;
 
 pub(crate) fn prepare(
     input_path: PathBuf,
@@ -120,10 +118,7 @@ pub(crate) fn prepare(
 ) -> Result<PreparedGaussianCrossedNestedHierarchy, CliError> {
     let observations = read_observations(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = GaussianCrossedNestedHierarchyWorkerRequest::new(
         GaussianCrossedNestedHierarchySpec {
             intercept_prior_sd,
@@ -148,30 +143,13 @@ pub(crate) fn prepare(
         observations: counts.observations,
         observation_data_sha256: sha256_hex(&observation_bytes),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedGaussianCrossedNestedHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedGaussianCrossedNestedHierarchy,
 ) -> Result<GaussianCrossedNestedWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
-        "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: GaussianCrossedNestedWorkerResult = serde_json::from_slice(&bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, GaussianCrossedNestedWorkerResult::validate)
 }
 
 fn read_observations(

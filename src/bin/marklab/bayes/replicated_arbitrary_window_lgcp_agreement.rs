@@ -2,12 +2,9 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_agreeme
     compare, AgreementResult, NumpyroRequest, NumpyroResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::json_sha256;
-use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 use marklab_bayes::NutsSamplingSpec;
 
@@ -16,13 +13,15 @@ use super::replicated_arbitrary_window_lgcp_fit;
 use super::replicated_arbitrary_window_lgcp_fit::ResultDocument;
 use super::replicated_arbitrary_window_lgcp_fit::WorkerRequest;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -231,32 +230,18 @@ fn execute_numpyro(
     timeout_seconds: u64,
 ) -> Result<NumpyroResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker =
-        read_file(&directory.join("marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py"))?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = NumpyroRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "numpyro",
-            version: NUMPYRO_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
-        },
+        backend: identity.contract("numpyro", NUMPYRO_VERSION),
         jax_version: JAX_VERSION,
         source_request_sha256: source_sha256,
         source_request: source,
         maximum_tree_depth,
     };
     let bytes = serde_json::to_vec(&request)?;
-    let output = run_worker(
-        repository,
-        "marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py",
-        &bytes,
-        timeout_seconds,
-    )?;
+    let output = run_worker(repository, WORKER, &bytes, timeout_seconds)?;
     serde_json::from_slice(&output).map_err(Into::into)
 }
 
@@ -267,17 +252,9 @@ fn validate_numpyro(
     maximum_tree_depth: u32,
     pymc: &ResultDocument,
 ) -> Result<(), CliError> {
-    let directory = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker =
-        read_file(&directory.join("marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py"))?;
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
-    };
+    let repository = marklab::backend::python_backend_assets_root()?;
+    let identity = worker_identity(&repository, WORKER)?;
+    let backend = identity.contract("numpyro", NUMPYRO_VERSION);
     let request = NumpyroRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_request",
         version: 1,

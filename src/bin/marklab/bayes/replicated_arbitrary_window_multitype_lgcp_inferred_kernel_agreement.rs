@@ -1,6 +1,5 @@
 pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::{FitView, NumpyroView, Output, WorkerRequest, validate_numpyro, compare};
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -12,10 +11,10 @@ use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Output as FitOutput;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -194,7 +193,11 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let timeout = args.fit.timeout_seconds;
     let prepared =
         replicated_arbitrary_window_multitype_lgcp_inferred_kernel::prepare(args.fit.into_fit())?;
-    let pymc: FitOutput = serde_json::from_slice(&read_bounded(&args.pymc_result)?)?;
+    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC inferred multitype result is absent or oversized",
+    )?)?;
     prepared.validate_result(&pymc)?;
     let pymc_view: FitView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
     let (result, backend, request_sha) =
@@ -256,26 +259,9 @@ fn execute_numpyro(
     timeout: u64,
 ) -> Result<(serde_json::Value, BackendContract, String), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let workers = repository.join("workers/python");
     let worker_name =
         "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py";
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&fs::read(workers.join("uv.lock")).map_err(
-            |source| CliError::Io {
-                path: workers.join("uv.lock"),
-                source,
-            },
-        )?),
-        worker_sha256: sha256_hex(&fs::read(workers.join(worker_name)).map_err(|source| {
-            CliError::Io {
-                path: workers.join(worker_name),
-                source,
-            }
-        })?),
-    };
+    let backend = worker_identity(repository, worker_name)?.contract("numpyro", NUMPYRO_VERSION);
     let request = WorkerRequest {
         format:
             "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
@@ -290,12 +276,4 @@ fn execute_numpyro(
     let request_sha = sha256_hex(&bytes);
     let output = run_worker(repository, worker_name, &bytes, timeout)?;
     Ok((serde_json::from_slice(&output)?, backend, request_sha))
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_RESULT_BYTES,
-        "PyMC inferred multitype result is absent or oversized",
-    )
 }

@@ -2,23 +2,23 @@ pub(crate) use marklab_bayes::protocol::conditional_multitype_mark_sbc::{
     validate_result, Calibration, Output, Resources, ValidationContext, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::NutsSamplingSpec;
 
 use super::conditional_multitype_mark;
 use super::conditional_multitype_mark::Args as FitArgs;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_numpyro_conditional_multitype_mark_sbc_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -217,16 +217,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(
-            &directory.join("marklab_numpyro_conditional_multitype_mark_sbc_worker.py"),
-        )?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let request = WorkerRequest {
         format: "marklab.numpyro_conditional_multitype_mark_sbc_request",
         version: 1,
@@ -239,12 +230,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     };
     let bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&bytes);
-    let output = run_worker(
-        repository,
-        "marklab_numpyro_conditional_multitype_mark_sbc_worker.py",
-        &bytes,
-        args.timeout_seconds,
-    )?;
+    let output = run_worker(repository, WORKER, &bytes, args.timeout_seconds)?;
     let result: WorkerResult = serde_json::from_slice(&output)?;
     validate_result(
         &result,

@@ -9,7 +9,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::GmrfDensityArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, validate_input, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +81,7 @@ pub(super) fn run(args: GmrfDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["region_id"]) {
         return Err(CliError::Input(
@@ -120,7 +120,7 @@ fn read_precision(
     path: &std::path::Path,
     region_ids: &[String],
 ) -> Result<(Vec<f64>, usize), CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader
         .headers()?
@@ -174,7 +174,7 @@ fn read_precision(
 }
 
 fn read_field(path: &std::path::Path, region_ids: &[String]) -> Result<Vec<f64>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["region_id", "value"]) {
         return Err(CliError::Input(
@@ -209,7 +209,7 @@ fn read_constraints(
     path: &std::path::Path,
     region_ids: &[String],
 ) -> Result<Vec<GmrfConstraint>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader
         .headers()?
@@ -254,13 +254,7 @@ fn read_constraints(
         .collect())
 }
 
-fn validate_file(path: &std::path::Path) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "GMRF input must be a regular file within the 16 MiB limit",
-    )
-}
+const INPUT_FILE_MESSAGE: &str = "GMRF input must be a regular file within the 16 MiB limit";
 
 fn map_error(error: GmrfDensityError) -> CliError {
     match error {

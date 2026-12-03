@@ -3,7 +3,6 @@ pub(crate) use marklab_bayes::protocol::replicated_conditional_multitype_mark::{
     PointRow, Priors, Resources, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -15,12 +14,14 @@ use marklab_bayes::NutsSamplingSpec;
 
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_pymc_replicated_conditional_multitype_mark_worker.py";
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
@@ -496,7 +497,7 @@ pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> 
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_bytes = run_worker(
         repository,
-        "marklab_pymc_replicated_conditional_multitype_mark_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -568,16 +569,8 @@ pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> 
 }
 
 pub(crate) fn backend_contract() -> Result<BackendContract, CliError> {
-    let directory = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    Ok(BackendContract {
-        name: "pymc",
-        version: PYMC_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(
-            &directory.join("marklab_pymc_replicated_conditional_multitype_mark_worker.py"),
-        )?),
-    })
+    let repository = marklab::backend::python_backend_assets_root()?;
+    Ok(worker_identity(&repository, WORKER)?.contract("pymc", PYMC_VERSION))
 }
 
 fn validate_controls(args: &Args) -> Result<(), CliError> {

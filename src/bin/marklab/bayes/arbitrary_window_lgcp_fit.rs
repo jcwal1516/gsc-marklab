@@ -26,6 +26,8 @@ use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 
+const WORKER: &str = "marklab_pymc_arbitrary_window_lgcp_worker.py";
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
     /// Observed point events with coordinates and model covariates.
@@ -204,7 +206,7 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
     let worker_directory = repository.join("workers/python");
     let lock_path = worker_directory.join("uv.lock");
     let source_worker_path = worker_directory.join("marklab_pymc_gridded_lgcp_worker.py");
-    let worker_path = worker_directory.join("marklab_pymc_arbitrary_window_lgcp_worker.py");
+    let worker_path = worker_directory.join(WORKER);
     let lock = read_file(&lock_path)?;
     let source_worker = read_file(&source_worker_path)?;
     let worker = read_file(&worker_path)?;
@@ -279,7 +281,7 @@ pub(crate) fn execute(prepared: &PreparedArbitraryWindowLgcpFit) -> Result<FitRe
     let repository = &marklab::backend::python_backend_assets_root()?;
     let bytes = run_worker(
         repository,
-        "marklab_pymc_arbitrary_window_lgcp_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;

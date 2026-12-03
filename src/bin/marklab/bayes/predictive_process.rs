@@ -4,7 +4,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::PredictiveProcessArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, validate_input, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,7 +97,7 @@ pub(super) fn run(args: PredictiveProcessArgs) -> Result<(), CliError> {
 }
 
 fn read_coordinates(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["coordinate_id", "x_um"]) {
         return Err(CliError::Input(
@@ -121,7 +121,7 @@ fn read_coordinates(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, Cl
 }
 
 fn read_knots(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader.headers()?.iter().eq(["knot_id", "x_um"]) {
         return Err(CliError::Input(
@@ -144,13 +144,8 @@ fn read_knots(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, CliError
     Ok(rows)
 }
 
-fn validate_file(path: &std::path::Path) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "predictive-process input must be a regular file within the 16 MiB limit",
-    )
-}
+const INPUT_FILE_MESSAGE: &str =
+    "predictive-process input must be a regular file within the 16 MiB limit";
 
 fn map_error(error: PredictiveProcessError) -> CliError {
     match error {

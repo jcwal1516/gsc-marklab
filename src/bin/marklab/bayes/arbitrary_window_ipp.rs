@@ -13,7 +13,7 @@ use marklab::{
     ObservationWindow2D, ObservationWindowLimits,
 };
 
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, validate_input, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
@@ -130,9 +130,8 @@ fn read_csv<T: serde::de::DeserializeOwned>(path: &Path, label: &str) -> Result<
 }
 
 fn validate_file(path: &Path, label: &str) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
+    validate_input(
         path,
-        MAXIMUM_INPUT_BYTES,
         &format!("arbitrary-window IPP {label} must be a regular file within 16 MiB"),
     )
 }

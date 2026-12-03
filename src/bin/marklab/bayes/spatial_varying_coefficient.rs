@@ -10,6 +10,8 @@ use super::cli_schema::SpatialVaryingCoefficientArgs;
 use super::worker_identity;
 use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
 
+const WORKER: &str = "marklab_pymc_spatial_varying_coefficient_worker.py";
+
 pub(crate) struct Prepared {
     request: SpatialVaryingCoefficientWorkerRequest,
     identity: SpatialCoefficientInputIdentity,
@@ -161,10 +163,7 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<Prepared, CliError> {
     let observations =
         read_observations(&input_path, &global_predictor_name, &spatial_predictor_name)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_pymc_spatial_varying_coefficient_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = SpatialVaryingCoefficientWorkerRequest::new(
         SpatialVaryingCoefficientSpec {
             global_predictor_name,
@@ -204,7 +203,7 @@ pub(crate) fn execute(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let result_bytes = run_worker(
         repository,
-        "marklab_pymc_spatial_varying_coefficient_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;

@@ -1,6 +1,5 @@
 pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferred_kernel_agreement::{NumpyroResult, Output, validate_numpyro, compare};
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -10,13 +9,15 @@ use marklab_bayes::FitState;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -238,23 +239,9 @@ fn execute_numpyro(
     timeout: u64,
 ) -> Result<(NumpyroResult, String, BackendContract), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(&directory.join(
-            "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py",
-        ))?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let bytes = serde_json::to_vec(&request_value(prepared, backend.clone(), depth)?)?;
     let request_sha = sha256_hex(&bytes);
-    let output = run_worker(
-        repository,
-        "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py",
-        &bytes,
-        timeout,
-    )?;
+    let output = run_worker(repository, WORKER, &bytes, timeout)?;
     Ok((serde_json::from_slice(&output)?, request_sha, backend))
 }

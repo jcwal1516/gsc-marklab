@@ -10,6 +10,8 @@ use super::cli_schema::FitThomasMinimumContrastArgs;
 use super::worker_identity;
 use super::{publish_json, run_worker, CliError};
 
+const WORKER: &str = "marklab_scipy_thomas_minimum_contrast_worker.py";
+
 pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
     let FitThomasMinimumContrastArgs {
         input,
@@ -35,10 +37,7 @@ pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
     }
     let curve = read_curve(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_scipy_thomas_minimum_contrast_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = ThomasMinimumContrastWorkerRequest::new(
         ThomasMinimumContrastSpec {
             curve,
@@ -55,12 +54,7 @@ pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(
-        repository,
-        "marklab_scipy_thomas_minimum_contrast_worker.py",
-        &request_bytes,
-        timeout_seconds,
-    )?;
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
     let result: ThomasMinimumContrastWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&request, &request_sha256)?;
     publish_json(

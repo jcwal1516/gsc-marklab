@@ -134,7 +134,11 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         }
     }
     let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(fit_args(&args))?;
-    let pymc_bytes = read_bounded(&args.pymc_result)?;
+    let pymc_bytes = crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC replicated multitype LGCP result is absent or oversized",
+    )?;
     let pymc: FitOutput = serde_json::from_slice(&pymc_bytes)?;
     prepared.validate_result(&pymc)?;
     let pymc_view: FitView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
@@ -225,12 +229,4 @@ fn fit_args(args: &Args) -> FitArgs {
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),
     }
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_RESULT_BYTES,
-        "PyMC replicated multitype LGCP result is absent or oversized",
-    )
 }

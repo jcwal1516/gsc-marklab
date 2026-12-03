@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferre
     validate_result, KernelPriors, KernelResources, ResultDocument, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -13,12 +12,14 @@ use marklab_bayes::NutsSamplingSpec;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -215,18 +216,8 @@ pub(crate) fn prepare(
         timeout_seconds: arguments.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(
-        &directory.join("marklab_pymc_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py"),
-    )?;
-    let backend = BackendContract {
-        name: "pymc",
-        version: PYMC_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
-    };
+    let identity = worker_identity(repository, WORKER)?;
+    let backend = identity.contract("pymc", PYMC_VERSION);
     let request = WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_lgcp_inferred_kernel_request",
         version: 1,
@@ -256,7 +247,7 @@ pub(crate) fn execute(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let bytes = run_worker(
         repository,
-        "marklab_pymc_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;

@@ -295,11 +295,28 @@ pub(super) use ordinal_group_site_hierarchy::{
 pub(super) use ordinal_site_heldout::{
     execute as execute_ordinal_site_heldout, prepare as prepare_ordinal_site_heldout,
 };
-pub(super) use worker_process::{publish_json, run_worker, worker_identity};
+pub(super) use worker_process::{
+    bounded_worker_identity, publish_json, run_worker, worker_identity, Prepared,
+};
 
 use normal_mean::{observations_digest, read_observations};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a user-supplied input of at most [`MAXIMUM_INPUT_BYTES`]; `invalid_message` is
+/// reported when `path` is not a regular file or is larger.
+pub(crate) fn read_input(
+    path: &std::path::Path,
+    invalid_message: &str,
+) -> Result<Vec<u8>, CliError> {
+    read_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
+}
+
+/// Fail with `invalid_message` unless `path` names a regular file of at most
+/// [`MAXIMUM_INPUT_BYTES`]. The caller streams the file afterwards.
+pub(crate) fn validate_input(path: &std::path::Path, invalid_message: &str) -> Result<(), CliError> {
+    crate::input_file::validate_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
+}
 
 pub(crate) use cli_schema::{
     execute, BayesCommand, BetaBinomialGroupGenderRegressionModelArgs,

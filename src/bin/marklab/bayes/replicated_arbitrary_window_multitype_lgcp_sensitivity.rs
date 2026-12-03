@@ -140,7 +140,11 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         args.field_amplitude,
         args.field_length_scale_um,
     )?;
-    let pymc: FitOutput = serde_json::from_slice(&read_bounded(&args.pymc_result)?)?;
+    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC multitype LGCP result is absent or oversized",
+    )?)?;
     baseline_prepared.validate_result(&pymc)?;
     let baseline: BaselineView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
     if baseline.request_sha256 != baseline_prepared.request_sha256() {
@@ -370,14 +374,6 @@ fn prepare(
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),
     })
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_RESULT_BYTES,
-        "PyMC multitype LGCP result is absent or oversized",
-    )
 }
 
 struct ScenarioSpec {

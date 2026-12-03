@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_transport::{
     FgwPlanEntry, FgwSupport, UnbalancedFgwFit, UnbalancedFgwObjective,
     UnbalancedFusedGromovWassersteinSpec, UnbalancedFusedGromovWassersteinWorkerRequest,
@@ -8,6 +6,7 @@ use marklab_transport::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::UnbalancedFusedGromovWassersteinArgs;
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pot_unbalanced_fgw_worker.py";
@@ -39,11 +38,7 @@ pub(super) fn run(args: UnbalancedFusedGromovWassersteinArgs) -> Result<(), CliE
     let input_bytes = embedding_spatial::read(&input)?;
     let input: Input = serde_json::from_slice(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let read =
-        |path: std::path::PathBuf| fs::read(&path).map_err(|source| CliError::Io { path, source });
-    let lock_bytes = read(directory.join("uv.lock"))?;
-    let worker_bytes = read(directory.join(WORKER))?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = UnbalancedFusedGromovWassersteinWorkerRequest::new(
         UnbalancedFusedGromovWassersteinSpec {
             source: input.source,
@@ -61,8 +56,8 @@ pub(super) fn run(args: UnbalancedFusedGromovWassersteinArgs) -> Result<(), CliE
             maximum_inner_iterations,
             timeout_seconds,
         },
-        marklab_bayes::sha256_hex(&lock_bytes),
-        marklab_bayes::sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);

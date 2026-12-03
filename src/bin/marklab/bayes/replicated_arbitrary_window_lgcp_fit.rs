@@ -3,7 +3,6 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_fit::{
     WorkerResult,
 };
 
-use crate::input_file::read_file;
 use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 use std::collections::BTreeMap;
@@ -11,7 +10,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::DiagnosticPolicy;
 use marklab_bayes::FitState;
 use marklab_bayes::NutsSamplingSpec;
@@ -19,12 +17,14 @@ use serde::Deserialize;
 
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_lgcp_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -143,7 +143,7 @@ pub(crate) fn execute(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let bytes = run_worker(
         repository,
-        "marklab_pymc_replicated_arbitrary_window_lgcp_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -415,21 +415,11 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         }
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock_path = directory.join("uv.lock");
-    let worker_path = directory.join("marklab_pymc_replicated_arbitrary_window_lgcp_worker.py");
-    let lock = read_file(&lock_path)?;
-    let worker = read_file(&worker_path)?;
+    let identity = worker_identity(repository, WORKER)?;
     Ok(WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "pymc",
-            version: PYMC_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
-        },
+        backend: identity.contract("pymc", PYMC_VERSION),
         input_sha256: sha256_hex(&bytes),
         reference_group: arguments.reference_group,
         comparison_group: arguments.comparison_group,

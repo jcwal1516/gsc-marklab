@@ -19,6 +19,8 @@ use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::vocabulary::StatisticalUnit;
 
+const WORKER: &str = "marklab_numpyro_arbitrary_window_lgcp_sbc_worker.py";
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
     /// Observed point events with coordinates and model covariates.
@@ -152,7 +154,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
     let directory = repository.join("workers/python");
     let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(&directory.join("marklab_numpyro_arbitrary_window_lgcp_sbc_worker.py"))?;
+    let worker = read_file(&directory.join(WORKER))?;
     let source_worker = read_file(&directory.join("marklab_numpyro_gridded_lgcp_sbc_worker.py"))?;
     let source_sbc_request = NumpyroGriddedLgcpSbcWorkerRequest::new(
         prepared.request.source_request.clone(),
@@ -187,7 +189,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     let request_sha256 = sha256_hex(&request_bytes);
     let bytes = run_worker(
         repository,
-        "marklab_numpyro_arbitrary_window_lgcp_sbc_worker.py",
+        WORKER,
         &request_bytes,
         arguments.timeout_seconds,
     )?;

@@ -1,4 +1,5 @@
 use super::cli_schema::FitStraussPseudolikelihoodArgs;
+use super::worker_identity;
 use super::{publish_json, run_worker, CliError};
 use marklab_bayes::{
     sha256_hex, RectangularWindow, StraussPoint, StraussPseudolikelihoodInputIdentity,
@@ -6,6 +7,8 @@ use marklab_bayes::{
     StraussPseudolikelihoodWorkerResult,
 };
 use std::fs;
+
+const WORKER: &str = "marklab_scipy_strauss_pseudolikelihood_worker.py";
 
 pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> {
     let FitStraussPseudolikelihoodArgs {
@@ -68,16 +71,7 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
     }
     let point_count = points.len() as u32;
     let repo = &marklab::backend::python_backend_assets_root()?;
-    let dir = repo.join("workers/python");
-    let lock = fs::read(dir.join("uv.lock")).map_err(|source| CliError::Io {
-        path: dir.join("uv.lock"),
-        source,
-    })?;
-    let worker_path = dir.join("marklab_scipy_strauss_pseudolikelihood_worker.py");
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repo, WORKER)?;
     let request = StraussPseudolikelihoodWorkerRequest::new(
         StraussPseudolikelihoodSpec {
             points,
@@ -99,18 +93,13 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
             maximum_iterations: iterations,
             maximum_neighbor_visits: visits,
         },
-        sha256_hex(&lock),
-        sha256_hex(&worker),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
         timeout,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(
-        repo,
-        "marklab_scipy_strauss_pseudolikelihood_worker.py",
-        &request_bytes,
-        timeout,
-    )?;
+    let result_bytes = run_worker(repo, WORKER, &request_bytes, timeout)?;
     let result: StraussPseudolikelihoodWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&request, &request_sha)?;
     publish_json(

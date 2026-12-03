@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 
 use marklab_transport::{
     entropic_soft_assignment, sinkhorn_ot, unbalanced_sinkhorn, EntropicSoftAssignmentSpec,
@@ -11,6 +11,7 @@ use super::cli_schema::EntropicSoftAssignmentArgs;
 use super::cli_schema::PartialOtArgs;
 use super::cli_schema::SinkhornOtArgs;
 use super::cli_schema::UnbalancedSinkhornArgs;
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
 #[derive(Deserialize)]
@@ -198,18 +199,8 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
     let target_rows = read_target(&target_bytes)?;
     let costs_row_major = read_costs(&cost_bytes, &source_rows, &target_rows)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
     let worker_name = "marklab_scipy_partial_transport_worker.py";
-    let worker_path = worker_directory.join(worker_name);
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, worker_name)?;
     let request = PartialTransportWorkerRequest::new(
         PartialTransportSpec {
             source: source_rows,
@@ -219,8 +210,8 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
             epsilon,
             timeout_seconds,
         },
-        marklab_bayes::sha256_hex(&lock_bytes),
-        marklab_bayes::sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);

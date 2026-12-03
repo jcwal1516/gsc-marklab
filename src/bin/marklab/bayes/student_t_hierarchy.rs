@@ -1,11 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, GaussianHierarchyInputIdentity, StudentTHierarchySpec,
+    json_sha256, GaussianHierarchyInputIdentity, StudentTHierarchySpec,
     StudentTHierarchyWorkerRequest, StudentTHierarchyWorkerResult,
 };
 
 use super::cli_schema::{StudentTHierarchyArgs, StudentTHierarchyModelArgs};
 use super::worker_identity;
-use super::{hierarchical, publish_json, run_worker, CliError};
+use super::Prepared;
+use super::{hierarchical, publish_json, CliError};
 
 pub(super) fn run(args: StudentTHierarchyArgs) -> Result<(), CliError> {
     let StudentTHierarchyArgs { model, out } = args;
@@ -18,13 +19,10 @@ pub(super) fn run(args: StudentTHierarchyArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedStudentTHierarchy {
-    pub(crate) request: StudentTHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: GaussianHierarchyInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_student_t_hierarchy_worker.py";
+
+pub(crate) type PreparedStudentTHierarchy =
+    Prepared<StudentTHierarchyWorkerRequest, GaussianHierarchyInputIdentity>;
 
 pub(crate) fn prepare(
     model: StudentTHierarchyModelArgs,
@@ -42,7 +40,7 @@ pub(crate) fn prepare(
     let sampling = nuts.spec();
     let patients = hierarchical::read_patients(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_student_t_hierarchy_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = StudentTHierarchyWorkerRequest::new(
         StudentTHierarchySpec {
             global_prior_mean,
@@ -63,28 +61,11 @@ pub(crate) fn prepare(
         observations: request.observation_count(),
         patient_data_sha256: json_sha256(&request.patients)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedStudentTHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedStudentTHierarchy,
 ) -> Result<StudentTHierarchyWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_student_t_hierarchy_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: StudentTHierarchyWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, StudentTHierarchyWorkerResult::validate)
 }

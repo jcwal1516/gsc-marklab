@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_bayes::sha256_hex;
 use marklab_prediction::{
     MixtureOfExpertsPatient, MixtureOfExpertsSpec, MixtureOfExpertsWorkerRequest,
@@ -8,6 +6,7 @@ use marklab_prediction::{
 use serde::Serialize;
 
 use super::cli_schema::MixtureOfExpertsFusionArgs;
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
 pub(super) fn run(args: MixtureOfExpertsFusionArgs) -> Result<(), CliError> {
@@ -86,18 +85,8 @@ pub(super) fn run(args: MixtureOfExpertsFusionArgs) -> Result<(), CliError> {
         });
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
     let worker_name = "marklab_scipy_mixture_of_experts_worker.py";
-    let worker_path = worker_directory.join(worker_name);
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, worker_name)?;
     let request = MixtureOfExpertsWorkerRequest::new(
         MixtureOfExpertsSpec {
             patients,
@@ -108,8 +97,8 @@ pub(super) fn run(args: MixtureOfExpertsFusionArgs) -> Result<(), CliError> {
             ood_validation_quantile,
             timeout_seconds,
         },
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);

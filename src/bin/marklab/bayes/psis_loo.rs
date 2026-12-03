@@ -8,6 +8,8 @@ use super::cli_schema::PsisLooArgs;
 use super::worker_identity;
 use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
 
+const WORKER: &str = "marklab_arviz_psis_loo_worker.py";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LogLikelihoodRow {
@@ -33,7 +35,7 @@ pub(super) fn run(args: PsisLooArgs) -> Result<(), CliError> {
     let output_path = out;
     let draws = read_log_likelihood(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_arviz_psis_loo_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = PsisLooWorkerRequest::new(
         PsisLooSpec {
             model_name,
@@ -55,12 +57,7 @@ pub(super) fn run(args: PsisLooArgs) -> Result<(), CliError> {
     };
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(
-        repository,
-        "marklab_arviz_psis_loo_worker.py",
-        &request_bytes,
-        timeout_seconds,
-    )?;
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
     let result: PsisLooWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&request, &request_sha256)?;
     publish_json(&output_path, &result.into_result(request, input))

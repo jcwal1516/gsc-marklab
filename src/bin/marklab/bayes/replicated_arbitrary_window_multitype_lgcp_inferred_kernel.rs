@@ -6,16 +6,19 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
+use super::bounded_worker_identity;
 use super::publish_json;
 use super::replicated_arbitrary_window_multitype_lgcp;
 use super::replicated_arbitrary_window_multitype_lgcp::Args as SourceArgs;
 use super::run_worker;
 use super::CliError;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str =
+    "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py";
 
 const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
 
@@ -215,16 +218,13 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "pymc",
-        version: PYMC_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_bounded(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_bounded(&directory.join(
-            "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py",
-        ))?),
-    };
+    let backend = bounded_worker_identity(
+        repository,
+        WORKER,
+        MAXIMUM_ADAPTER_BYTES,
+        "replicated multitype inferred-kernel adapter is absent or oversized",
+    )?
+    .contract("pymc", PYMC_VERSION);
     let request = WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
         version: 1,
@@ -252,7 +252,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     let bytes = run_worker(
         &marklab::backend::python_backend_assets_root()?,
-        "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -324,14 +324,6 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
             ClaimStatus::DiagnosticOnlyNonconverged
         },
     })
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_ADAPTER_BYTES,
-        "replicated multitype inferred-kernel adapter is absent or oversized",
-    )
 }
 
 impl Prepared {

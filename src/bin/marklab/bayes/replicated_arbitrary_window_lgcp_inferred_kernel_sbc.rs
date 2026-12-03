@@ -2,23 +2,24 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferre
     validate_result, Calibration, Output, Resources, WorkerRequest, WorkerResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::NutsSamplingSpec;
 
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::PreparedReplicatedArbitraryWindowLgcpInferredKernel;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str =
+    "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -214,16 +215,7 @@ fn execute(
     out: &std::path::Path,
 ) -> Result<(), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(&directory.join(
-            "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_worker.py",
-        ))?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let request = WorkerRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_request",
         version: 1,
@@ -236,12 +228,7 @@ fn execute(
     };
     let bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&bytes);
-    let worker_bytes = run_worker(
-        repository,
-        "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_worker.py",
-        &bytes,
-        timeout_seconds,
-    )?;
+    let worker_bytes = run_worker(repository, WORKER, &bytes, timeout_seconds)?;
     let result: WorkerResult = serde_json::from_slice(&worker_bytes)?;
     validate_result(
         &result,

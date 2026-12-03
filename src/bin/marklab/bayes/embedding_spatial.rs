@@ -15,7 +15,9 @@ use super::cli_schema::EmbeddingCrossCovarianceByDistanceArgs;
 use super::cli_schema::ProjectedEmbeddingVariogramsArgs;
 use super::cli_schema::VectorSemivariogramArgs;
 use super::worker_identity;
-use super::{run_worker, MAXIMUM_INPUT_BYTES};
+use super::{read_input, run_worker};
+
+const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
 // A whole-slide float32 matrix can exceed the small CSV-input ceiling. Keep its
 // encoded bytes and the combined encoded/f64 spatial representation bounded.
@@ -154,7 +156,7 @@ pub(crate) fn prepare_projected_variograms(
     let (points, feature_names) = read_projected_points(&input_bytes)?;
     let bins_value = read_bins(&bin_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_scipy_projected_variograms_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = ProjectedEmbeddingVariogramWorkerRequest::new(
         ProjectedEmbeddingVariogramSpec {
             points,
@@ -186,12 +188,7 @@ pub(crate) fn execute_projected_variograms(
 ) -> Result<marklab_embeddings::analysis::ProjectedEmbeddingVariogramResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
     let request_bytes = serde_json::to_vec(&prepared.request)?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_scipy_projected_variograms_worker.py",
-        &request_bytes,
-        prepared.timeout_seconds,
-    )?;
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, prepared.timeout_seconds)?;
     let result: ProjectedEmbeddingVariogramWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     Ok(result.into_result(
@@ -206,9 +203,8 @@ pub(crate) fn execute_projected_variograms(
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
+    read_input(
         path,
-        MAXIMUM_INPUT_BYTES,
         "embedding spatial inputs must be regular files within the 16 MiB limit",
     )
 }

@@ -8,7 +8,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::InhomogeneousPoissonLikelihoodArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, validate_input, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,18 +97,13 @@ pub(super) fn run(args: InhomogeneousPoissonLikelihoodArgs) -> Result<(), CliErr
     )
 }
 
-fn validate_file(path: &std::path::Path) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "inhomogeneous Poisson inputs must be regular files within the 16 MiB limit",
-    )
-}
+const INPUT_FILE_MESSAGE: &str =
+    "inhomogeneous Poisson inputs must be regular files within the 16 MiB limit";
 
 pub(super) fn read_events(
     path: &std::path::Path,
 ) -> Result<Vec<InhomogeneousPoissonEvent>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader
         .headers()?
@@ -141,7 +136,7 @@ pub(super) fn read_events(
 pub(super) fn read_quadrature(
     path: &std::path::Path,
 ) -> Result<Vec<MidpointQuadratureValue>, CliError> {
-    validate_file(path)?;
+    validate_input(path, INPUT_FILE_MESSAGE)?;
     let mut reader = csv::ReaderBuilder::new().from_path(path)?;
     if !reader
         .headers()?

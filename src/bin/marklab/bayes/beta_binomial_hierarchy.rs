@@ -1,14 +1,15 @@
 use std::fs;
 
 use marklab_bayes::{
-    json_sha256, sha256_hex, BetaBinomialHierarchyInputIdentity, BetaBinomialHierarchySpec,
+    json_sha256, BetaBinomialHierarchyInputIdentity, BetaBinomialHierarchySpec,
     BetaBinomialHierarchyWorkerRequest, BetaBinomialHierarchyWorkerResult, BetaBinomialPatientData,
 };
 use serde::Deserialize;
 
 use super::cli_schema::{BetaBinomialHierarchyArgs, BetaBinomialHierarchyModelArgs};
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,13 +30,10 @@ pub(super) fn run(args: BetaBinomialHierarchyArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedBetaBinomialHierarchy {
-    pub(crate) request: BetaBinomialHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: BetaBinomialHierarchyInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_beta_binomial_hierarchy_worker.py";
+
+pub(crate) type PreparedBetaBinomialHierarchy =
+    Prepared<BetaBinomialHierarchyWorkerRequest, BetaBinomialHierarchyInputIdentity>;
 
 pub(crate) fn prepare(
     model: BetaBinomialHierarchyModelArgs,
@@ -77,7 +75,7 @@ pub(crate) fn prepare(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| CliError::Input(format!("invalid beta-binomial patient CSV: {error}")))?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_beta_binomial_hierarchy_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = BetaBinomialHierarchyWorkerRequest::new(
         BetaBinomialHierarchySpec {
             population_alpha,
@@ -94,28 +92,11 @@ pub(crate) fn prepare(
         path: input_path.display().to_string(),
         patient_data_sha256: json_sha256(&request.patients)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedBetaBinomialHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedBetaBinomialHierarchy,
 ) -> Result<BetaBinomialHierarchyWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_beta_binomial_hierarchy_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: BetaBinomialHierarchyWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, BetaBinomialHierarchyWorkerResult::validate)
 }

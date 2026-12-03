@@ -22,6 +22,8 @@ use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
+const WORKER: &str = "marklab_numpyro_arbitrary_window_lgcp_worker.py";
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
     /// Observed point events with coordinates and model covariates.
@@ -212,7 +214,7 @@ fn execute_numpyro(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let directory = repository.join("workers/python");
     let lock = read_file(&directory.join("uv.lock"))?;
-    let worker = read_file(&directory.join("marklab_numpyro_arbitrary_window_lgcp_worker.py"))?;
+    let worker = read_file(&directory.join(WORKER))?;
     let source_worker = read_file(&directory.join("marklab_numpyro_gridded_lgcp_worker.py"))?;
     let request = NumpyroRequest {
         format: "marklab.numpyro_arbitrary_window_lgcp_request",
@@ -237,12 +239,7 @@ fn execute_numpyro(
     };
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
-    let bytes = run_worker(
-        repository,
-        "marklab_numpyro_arbitrary_window_lgcp_worker.py",
-        &request_bytes,
-        timeout_seconds,
-    )?;
+    let bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
     let result: NumpyroResult = serde_json::from_slice(&bytes)?;
     validate_numpyro(&result, &request, &request_sha256, pymc).map_err(super::protocol_error)?;
     Ok(result)

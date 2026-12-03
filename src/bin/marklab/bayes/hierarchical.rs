@@ -8,7 +8,8 @@ use serde::Deserialize;
 
 use super::cli_schema::{HierarchicalNormalArgs, HierarchicalNormalModelArgs};
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,13 +30,10 @@ pub(super) fn run(args: HierarchicalNormalArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedGaussianHierarchy {
-    pub(crate) request: GaussianHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: GaussianHierarchyInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_hierarchical_worker.py";
+
+pub(crate) type PreparedGaussianHierarchy =
+    Prepared<GaussianHierarchyWorkerRequest, GaussianHierarchyInputIdentity>;
 
 pub(crate) fn prepare(
     input_path: PathBuf,
@@ -52,7 +50,7 @@ pub(crate) fn prepare(
     let sampling = nuts.spec();
     let patients = read_patients(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_hierarchical_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = GaussianHierarchyWorkerRequest::new(
         GaussianHierarchySpec {
             global_prior_mean,
@@ -73,30 +71,13 @@ pub(crate) fn prepare(
         observations: request.observation_count(),
         patient_data_sha256: sha256_hex(&patient_bytes),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedGaussianHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedGaussianHierarchy,
 ) -> Result<HierarchicalWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_hierarchical_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let worker_result: HierarchicalWorkerResult = serde_json::from_slice(&result_bytes)?;
-    worker_result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(worker_result)
+    prepared.execute_worker(WORKER, HierarchicalWorkerResult::validate)
 }
 
 pub(crate) fn read_patients(
