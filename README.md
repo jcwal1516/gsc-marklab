@@ -67,11 +67,13 @@ environment.
 | Are all cells, regardless of label, clustered or regular? (Ripley's K and L functions, nearest-neighbor and empty-space distances) | `marklab classical`, `marklab nearest-space` |
 | What can I measure in H&E nuclei and the tissue around them? | [Nuclear shape, spacing and stain texture](docs/qupath-import.md#extracting-nuclear-measurements) from contours, or a [tissue Euler curve](docs/structure-descriptors.md#he-hematoxylin-euler-curve-example) directly from RGB pixels |
 | What does an H&E section and an IHC section of the same tissue show together? | `marklab multimodal` |
+| Can two paired numeric views share a useful representation, and does it improve prediction for independent groups? | `marklab multimodal joint-embedding fit`, `transform`, `evaluate`; [inputs and method](docs/joint-embedding.md) |
 | Do patient groups differ, counting each patient once rather than each cell? | `marklab cohort`, `marklab study` |
 | How do cell types co-occur with distance, or differ from fixed-count random labeling? | `marklab numerics categorical-co-occurrence`, `marklab numerics categorical-enrichment` |
 | Which cell types reach other groups or occupy clustered graph neighborhoods? | `marklab graph group-centrality` |
 | How do markers and cell types change with distance from annotated structures, and where are local hotspots? | `marklab pathology` |
 | What do Bayesian spatial and hierarchical models say? (via pinned PyMC/NumPyro environments) | `marklab bayes`, `marklab project` |
+| How do uncertain class assignments affect neighborhood summaries and mark-interaction estimates? | `marklab bayes fit-uncertain-multitype-mark`; [probability inputs and limits](docs/uncertain-marks.md) |
 | What is in this whole-slide image, and can I cut out a region? (`--features wsi`) | `marklab inspect-slide`, `marklab extract-region` |
 | How do I turn a raw spectrum, such as a Bruker MALDI-TOF acquisition of a bacterial isolate, into a calibrated, binned spectrum? | `marklab spectrum preprocess` |
 | How well do any features (MALDI-TOF spectra, image embeddings, measurements) predict a binary label, such as resistance to an antibiotic, and what does a model predict for new rows? | `marklab spectrum feature-table`, `marklab classifier fit`, `marklab classifier predict`; see [Pipelines](examples/README.md) |
@@ -192,6 +194,7 @@ marklab backend doctor
 | [Multiplex studies](docs/multiplex-study.md) | Analyzing a panel of markers across slides and patients |
 | [Input and output formats](docs/formats.md) | Tested cell-table, annotation, embedding and image profiles, with their limits |
 | [Pathology maps](docs/pathology-maps.md) | Marker and cell-type profiles around annotated structures, and hotspot maps |
+| [Regional assays](docs/regional-assay.md) | Match captured tissue to an assay, validate geometry and evaluate or apply a regional H&E fingerprint |
 | [Pathology architecture](docs/pathology-architecture.md) | Epithelial architecture in distance bands from a derived invasive front |
 | [Pathology studies](docs/pathology-studies.md) | Composition, spatial-study and enrichment-scan workflows |
 | [Normal-mean prior sensitivity](docs/normal-mean-prior-sensitivity.md) | How much a Bayesian conclusion depends on the chosen prior |

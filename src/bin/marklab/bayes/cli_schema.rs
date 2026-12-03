@@ -3653,6 +3653,8 @@ pub(crate) enum ArbitraryWindowCommands {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum MarkModelsCommands {
+    /// Propagate coherent class-probability fields through conditional mark-interaction fits.
+    FitUncertainMultitypeMark(Box<uncertain_multitype_mark::Args>),
     /// Fit cell-type probabilities conditional on observed locations.
     FitConditionalMultitypeMark(Box<conditional_multitype_mark::Args>),
     /// Compare PyMC and NumPyro posterior estimates for location-conditional cell-type probabilities.

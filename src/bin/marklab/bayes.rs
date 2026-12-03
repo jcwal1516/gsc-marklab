@@ -44,6 +44,7 @@ mod replicated_conditional_multitype_mark_agreement;
 mod replicated_conditional_multitype_mark_numpyro;
 mod replicated_conditional_multitype_mark_sbc;
 mod replicated_conditional_multitype_mark_sensitivity;
+mod uncertain_multitype_mark;
 pub(super) use conditional_multitype_mark::{
     backend_contract as conditional_multitype_mark_backend_contract,
     execute as execute_conditional_multitype_mark, Args as ConditionalMultitypeMarkArgs,

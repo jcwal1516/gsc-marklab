@@ -1,0 +1,216 @@
+{
+  "operation": "evaluate",
+  "assay": {
+    "name": "synthetic regional stain",
+    "compartment": "epithelium",
+    "unit": "fraction",
+    "measure": "fraction",
+    "denominator": "reference-positive epithelial objects"
+  },
+  "support": "Four nonoverlapping synthetic 100 um regions per section",
+  "baseline": [
+    "epithelial share"
+  ],
+  "added": [
+    "nuclear elongation"
+  ],
+  "within": "section",
+  "shift_um": 100,
+  "min_shift_pairs": 3,
+  "external_cohort": null,
+  "seed": 17,
+  "bootstrap": 100,
+  "ridge": 0.1,
+  "sections": [
+    {
+      "patient": "P0",
+      "block": "B1",
+      "section": "S1",
+      "cohort": "example",
+      "frame": "P0-B1-S1-um",
+      "registration_uncertainty_um": 2,
+      "regions": [
+        {
+          "id": "R0",
+          "assay_id": "P0-R0",
+          "center_um": [0, 0],
+          "features": [0.5, 0],
+          "measurement": {"numerator": 0, "denominator": 10}
+        },
+        {
+          "id": "R1",
+          "assay_id": "P0-R1",
+          "center_um": [100, 0],
+          "features": [0.5, 0.2],
+          "measurement": {"numerator": 2, "denominator": 10}
+        },
+        {
+          "id": "R2",
+          "assay_id": "P0-R2",
+          "center_um": [200, 0],
+          "features": [0.5, 0.1],
+          "measurement": {"numerator": 1, "denominator": 10}
+        },
+        {
+          "id": "R3",
+          "assay_id": "P0-R3",
+          "center_um": [300, 0],
+          "features": [0.5, 0.3],
+          "measurement": {"numerator": 3, "denominator": 10}
+        }
+      ]
+    },
+    {
+      "patient": "P1",
+      "block": "B1",
+      "section": "S1",
+      "cohort": "example",
+      "frame": "P1-B1-S1-um",
+      "registration_uncertainty_um": 2,
+      "regions": [
+        {
+          "id": "R0",
+          "assay_id": "P1-R0",
+          "center_um": [0, 0],
+          "features": [0.5, 0.1],
+          "measurement": {"numerator": 1, "denominator": 10}
+        },
+        {
+          "id": "R1",
+          "assay_id": "P1-R1",
+          "center_um": [100, 0],
+          "features": [0.5, 0.3],
+          "measurement": {"numerator": 3, "denominator": 10}
+        },
+        {
+          "id": "R2",
+          "assay_id": "P1-R2",
+          "center_um": [200, 0],
+          "features": [0.5, 0.2],
+          "measurement": {"numerator": 2, "denominator": 10}
+        },
+        {
+          "id": "R3",
+          "assay_id": "P1-R3",
+          "center_um": [300, 0],
+          "features": [0.5, 0.4],
+          "measurement": {"numerator": 4, "denominator": 10}
+        }
+      ]
+    },
+    {
+      "patient": "P2",
+      "block": "B1",
+      "section": "S1",
+      "cohort": "example",
+      "frame": "P2-B1-S1-um",
+      "registration_uncertainty_um": 2,
+      "regions": [
+        {
+          "id": "R0",
+          "assay_id": "P2-R0",
+          "center_um": [0, 0],
+          "features": [0.5, 0.2],
+          "measurement": {"numerator": 2, "denominator": 10}
+        },
+        {
+          "id": "R1",
+          "assay_id": "P2-R1",
+          "center_um": [100, 0],
+          "features": [0.5, 0.4],
+          "measurement": {"numerator": 4, "denominator": 10}
+        },
+        {
+          "id": "R2",
+          "assay_id": "P2-R2",
+          "center_um": [200, 0],
+          "features": [0.5, 0.3],
+          "measurement": {"numerator": 3, "denominator": 10}
+        },
+        {
+          "id": "R3",
+          "assay_id": "P2-R3",
+          "center_um": [300, 0],
+          "features": [0.5, 0.5],
+          "measurement": {"numerator": 5, "denominator": 10}
+        }
+      ]
+    },
+    {
+      "patient": "P3",
+      "block": "B1",
+      "section": "S1",
+      "cohort": "example",
+      "frame": "P3-B1-S1-um",
+      "registration_uncertainty_um": 2,
+      "regions": [
+        {
+          "id": "R0",
+          "assay_id": "P3-R0",
+          "center_um": [0, 0],
+          "features": [0.5, 0.3],
+          "measurement": {"numerator": 3, "denominator": 10}
+        },
+        {
+          "id": "R1",
+          "assay_id": "P3-R1",
+          "center_um": [100, 0],
+          "features": [0.5, 0.5],
+          "measurement": {"numerator": 5, "denominator": 10}
+        },
+        {
+          "id": "R2",
+          "assay_id": "P3-R2",
+          "center_um": [200, 0],
+          "features": [0.5, 0.4],
+          "measurement": {"numerator": 4, "denominator": 10}
+        },
+        {
+          "id": "R3",
+          "assay_id": "P3-R3",
+          "center_um": [300, 0],
+          "features": [0.5, 0.6],
+          "measurement": {"numerator": 6, "denominator": 10}
+        }
+      ]
+    },
+    {
+      "patient": "P4",
+      "block": "B1",
+      "section": "S1",
+      "cohort": "example",
+      "frame": "P4-B1-S1-um",
+      "registration_uncertainty_um": 2,
+      "regions": [
+        {
+          "id": "R0",
+          "assay_id": "P4-R0",
+          "center_um": [0, 0],
+          "features": [0.5, 0.4],
+          "measurement": {"numerator": 4, "denominator": 10}
+        },
+        {
+          "id": "R1",
+          "assay_id": "P4-R1",
+          "center_um": [100, 0],
+          "features": [0.5, 0.6],
+          "measurement": {"numerator": 6, "denominator": 10}
+        },
+        {
+          "id": "R2",
+          "assay_id": "P4-R2",
+          "center_um": [200, 0],
+          "features": [0.5, 0.5],
+          "measurement": {"numerator": 5, "denominator": 10}
+        },
+        {
+          "id": "R3",
+          "assay_id": "P4-R3",
+          "center_um": [300, 0],
+          "features": [0.5, 0.7],
+          "measurement": {"numerator": 7, "denominator": 10}
+        }
+      ]
+    }
+  ]
+}

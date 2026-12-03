@@ -15,6 +15,15 @@ mod host_memory;
 
 #[derive(Subcommand)]
 pub(crate) enum PathologyCommand {
+    /// Match physical assay footprints, compare reference geometry, or evaluate regional fingerprints.
+    RegionalAssay {
+        /// JSON recipe; see docs/regional-assay.md.
+        #[arg(long)]
+        recipe: PathBuf,
+        /// New JSON result file.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Search for binary phenotype enrichment across declared centers and radii.
     Scan {
         /// Declared analysis recipe.
@@ -68,7 +77,8 @@ pub(crate) fn run(command: PathologyCommand) -> marklab::Result<()> {
         | PathologyCommand::Architecture { recipe, out }
         | PathologyCommand::Composition { recipe, out }
         | PathologyCommand::SpatialStudy { recipe, out } => (recipe, out),
-        PathologyCommand::Scan { recipe, out } => (recipe, out),
+        PathologyCommand::Scan { recipe, out }
+        | PathologyCommand::RegionalAssay { recipe, out } => (recipe, out),
     };
     let (maximum_bytes, message) = match &command {
         PathologyCommand::Architecture { .. } => {
@@ -78,6 +88,10 @@ pub(crate) fn run(command: PathologyCommand) -> marklab::Result<()> {
                 format!("pathology architecture recipe must be a regular file of at most {maximum} bytes on this host"),
             )
         }
+        PathologyCommand::RegionalAssay { .. } => (
+            16 * 1024 * 1024,
+            "regional assay recipe must be a regular file of at most 16 MiB".into(),
+        ),
         _ => (
             64 * 1024 * 1024,
             "pathology recipe must be a regular file of at most 64 MiB".to_owned(),
@@ -86,6 +100,9 @@ pub(crate) fn run(command: PathologyCommand) -> marklab::Result<()> {
     let bytes = super::bayes::read_regular_file(recipe, maximum_bytes, &message)
         .map_err(super::bayes::into_marklab_error)?;
     match command {
+        PathologyCommand::RegionalAssay { .. } => {
+            regional_assay(&bytes, out).map_err(super::cli_error::into_marklab_error)
+        }
         PathologyCommand::Scan { .. } => {
             publish_pathology_scan(&analyze_pathology_scan(&bytes)?, out)
         }
@@ -102,4 +119,23 @@ pub(crate) fn run(command: PathologyCommand) -> marklab::Result<()> {
             publish_pathology_composition(&analyze_pathology_composition(&bytes)?, out)
         }
     }
+}
+
+fn regional_assay(bytes: &[u8], out: &std::path::Path) -> Result<(), super::cli_error::CliError> {
+    use super::cli_error::CliError;
+    let spec: serde_json::Value = serde_json::from_slice(bytes)?;
+    let repository = marklab::backend::python_backend_assets_root()?;
+    let worker = repository.join("workers/python/marklab_regional_assay_worker.py");
+    let response = super::topology::run_worker(&repository, &worker, bytes, 300)?;
+    let result: serde_json::Value = serde_json::from_slice(&response)?;
+    if result["format"] != "marklab.regional_assay"
+        || result["version"] != 1
+        || result["claim_status"] != "research_only"
+        || result["operation"] != spec["operation"]
+    {
+        return Err(CliError::Backend(
+            "regional assay response identity mismatch".into(),
+        ));
+    }
+    super::topology::publish_json(out, &result)
 }

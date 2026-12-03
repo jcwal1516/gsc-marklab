@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 
+mod joint_embedding;
 mod matrix;
 mod multiresolution;
 mod paired;
@@ -25,6 +26,11 @@ use validation::run_validation_suite;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum MultimodalModelCommand {
+    /// Learn, apply and evaluate shared representations of arbitrary paired numeric views.
+    JointEmbedding {
+        #[command(subcommand)]
+        command: joint_embedding::JointEmbeddingCommand,
+    },
     /// Learn nonnegative modality kernel weights with nested patient cross-validation.
     KernelFusion {
         /// Strict patient features, target, fold assignments and resource limits.
@@ -152,6 +158,7 @@ pub(crate) enum MultimodalModelCommand {
 
 pub(crate) fn run_cli(command: MultimodalModelCommand) -> Result<(), CliError> {
     match command {
+        MultimodalModelCommand::JointEmbedding { command } => joint_embedding::run(command),
         MultimodalModelCommand::KernelFusion { input, out } => run_kernel_fusion(input, out),
         MultimodalModelCommand::Pcca { input, out } => run_pcca(input, out),
         MultimodalModelCommand::BayesianPcca { input, out } => run_bayesian_pcca(input, out),

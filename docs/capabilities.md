@@ -77,6 +77,12 @@ not equal lymphocyte-to-tumour after normalization. Exact fixed-margin moments a
 permutations ask whether labels occupy a fixed graph unusually; they do not infer a communication
 mechanism. Composition and diversity instead ignore most geometry and summarize proportions,
 Shannon entropy or effective class count.
+
+[Uncertain mark interactions](uncertain-marks.md) propagate complete supplied class-probability
+fields through composition and pair summaries and a mixture of conditional mark-interaction
+Laplace fits. Coherent ensemble/dropout fields remain coherent across observations. The command
+conditions on locations and retains classification versus within-fit variance separately; it does
+not train/calibrate classifiers or fit spatial intensity surfaces.
 [SPACE cisMI](space.md) ranks every combination of up to three (by default) cell types and
 markers by binned co-information over sampled discs, against censuses whose disc members were
 shuffled; it finds multi-way co-patterning that pairwise statistics do not report. SPACE
@@ -147,6 +153,11 @@ distance-dependent cross-covariance, kernel mark correlation, graph Dirichlet en
 smoothness tests, local roughness, multiscale kernels and leakage-controlled analogous-region
 retrieval. These describe the supplied representation. They do not validate the image encoder or
 make an attention score a cell-level mechanism.
+
+[Paired joint embeddings](joint-embedding.md) fit and apply group-balanced linear representations
+of arbitrary paired numeric views. Nested group evaluation compares them with original features
+and linear kernel fusion for a continuous target. The caller declares pairing and independent
+groups; the method does not infer spatial correspondence or calibrated uncertainty.
 
 It is useful to separate three operations that are often all called “fusion”:
 
@@ -355,9 +366,11 @@ where an individual model still lacks a complete public demonstration; a command
 | `cohort` | Experimental for two-group `max-t`; Research for other designs | Patient-unit exact/synthetic checks plus independent real-group Max-T agreement on Schürch and Jackson. Other designs are not promoted by these two-group examples. |
 | `study` | Experimental for `binary_symmetric_including_isolates` Moran/Geary with two-group Max-T; Research for other weight policies | Synthetic/oracle, durable-resume and [Schürch multiplex cohort](validation-schurch.md) checks, which used only that weight policy; no multi-shape calibration or clinical validation. |
 | `pathology maps`, `pathology composition`, `pathology scan` | Research | Hand/exhaustive examples and synthetic calibration; public demonstration pending. |
+| `pathology regional-assay` | Research | [Matched capture footprints, reference geometry, patient-held-out evaluation and H&E-only application](regional-assay.md). Local and patient predictions have distinct estimands. |
 | `pathology architecture` | Research | Exact square, offset, lumen, turning-angle, skeleton and hotspot checks; no real-data, pathologist-front or pathologist budding comparison. |
 | `pathology spatial-study` | Research overall; Experimental for fixed-bandwidth rectangular L-minus-r | Published retinal K/L agreement and analytic intensity check. Patient groups, g/cross-g, irregular windows and fitted-null inference not covered. |
 | `bayes` | Research | Model-specific analytic, worker, SBC and backend checks. Nonconverged fits remain diagnostic only. No blanket model calibration claim. |
+| `bayes fit-uncertain-multitype-mark` | Research | Probability-field propagation, independent numerical/quadrature checks and real ORION tile-probability execution. Approximate conditional pseudoposteriors; no classifier calibration or interval-coverage claim. [Inputs and interpretation](uncertain-marks.md). |
 | `bayes vector-semivariogram` | Experimental for the unweighted observed curve | Hand-computed/rotation tests and [public SciKit-GStat agreement](variograms.md); this descriptive command does not fit a Bayesian model. Weighted and inferential extensions remain Research. |
 | `project` | Inherits the underlying method; Research unless specifically promoted | Durable transaction/identity/resume and method tests; caching does not promote scientific maturity. |
 | `project categorical-pair` | Experimental for directed homogeneous cross-K/L with standard border correction; Research otherwise | [Public spatstat `Kcross` agreement](categorical-pairs.md) in four directions; translation/isotropic variants and inhomogeneous cross-K are not covered. |
@@ -369,6 +382,7 @@ where an individual model still lacks a complete public demonstration; a command
 | `spectrum preprocess` | Experimental for linear-mode Bruker flex reading, the five steps and summed binning; Research for reflector mode and area binning | [Agreement with readBrukerFlexData, MALDIquant and flexAnalysis](spectrum-preprocessing.md#evidence) on public example spectra and 11,055 RKI acquisitions. Not checked on a current Biotyper software version. |
 | `spectrum feature-table`, `classifier fit`, `classifier predict` | Research | [scikit-learn and high-precision agreement and writer interoperability](classifier.md#evidence). No patient-grouped, temporal, external-site or clinical validation. |
 | `neural` | Research | Synthetic point-process/generator/SBI checks; no image-model training or real-cohort performance claim. |
+| `multimodal joint-embedding` | Research | General numeric fit/transform and nested group evaluation; weighted numerical oracles, leakage and CLI checks. [Real ORION execution on 39 participants](validation-joint-embedding-orion.md) required a dimension amendment and did not demonstrate benefit over concatenation. No inferential-calibration claim. [Method and inputs](joint-embedding.md). |
 | `causal` | Research | Analytic/synthetic identification and sensitivity controls; observational tissue association is not causation. |
 | `longitudinal` | Research | Analytic/synthetic filter/smoother tests; no repeated-patient clinical validation. |
 | `registration` | Research | Synthetic deformation/landmark checks; deformation alone does not establish biological change. |

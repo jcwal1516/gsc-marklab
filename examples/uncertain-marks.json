@@ -1,0 +1,67 @@
+{
+  "pattern_id": "synthetic-three-patches",
+  "type_ids": [
+    "A",
+    "B",
+    "C"
+  ],
+  "radius_um": 1.5,
+  "points": [
+    {"point_id": "p00", "x_um": 0.0, "y_um": 0.0},
+    {"point_id": "p01", "x_um": 1.0, "y_um": 0.0},
+    {"point_id": "p02", "x_um": 0.0, "y_um": 1.0},
+    {"point_id": "p03", "x_um": 1.0, "y_um": 1.0},
+    {"point_id": "p04", "x_um": 5.0, "y_um": 0.0},
+    {"point_id": "p05", "x_um": 6.0, "y_um": 0.0},
+    {"point_id": "p06", "x_um": 5.0, "y_um": 1.0},
+    {"point_id": "p07", "x_um": 6.0, "y_um": 1.0},
+    {"point_id": "p08", "x_um": 10.0, "y_um": 0.0},
+    {"point_id": "p09", "x_um": 11.0, "y_um": 0.0},
+    {"point_id": "p10", "x_um": 10.0, "y_um": 1.0},
+    {"point_id": "p11", "x_um": 11.0, "y_um": 1.0}
+  ],
+  "classifier": {
+    "method": "ensemble",
+    "calibration_status": "unverified",
+    "provenance": {
+      "source": "synthetic illustrative probability fields"
+    }
+  },
+  "probability_draws": [
+    {"draw_id": "model0", "weight": 0.5, "rows": [
+      {"point_id": "p00", "probabilities": [0.9, 0.05, 0.05]},
+      {"point_id": "p01", "probabilities": [0.9, 0.05, 0.05]},
+      {"point_id": "p02", "probabilities": [0.9, 0.05, 0.05]},
+      {"point_id": "p03", "probabilities": [0.9, 0.05, 0.05]},
+      {"point_id": "p04", "probabilities": [0.05, 0.9, 0.05]},
+      {"point_id": "p05", "probabilities": [0.05, 0.9, 0.05]},
+      {"point_id": "p06", "probabilities": [0.05, 0.9, 0.05]},
+      {"point_id": "p07", "probabilities": [0.05, 0.9, 0.05]},
+      {"point_id": "p08", "probabilities": [0.05, 0.05, 0.9]},
+      {"point_id": "p09", "probabilities": [0.05, 0.05, 0.9]},
+      {"point_id": "p10", "probabilities": [0.05, 0.05, 0.9]},
+      {"point_id": "p11", "probabilities": [0.05, 0.05, 0.9]}
+    ]},
+    {"draw_id": "model1", "weight": 0.5, "rows": [
+      {"point_id": "p00", "probabilities": [0.45, 0.5, 0.05]},
+      {"point_id": "p01", "probabilities": [0.45, 0.5, 0.05]},
+      {"point_id": "p02", "probabilities": [0.45, 0.5, 0.05]},
+      {"point_id": "p03", "probabilities": [0.45, 0.5, 0.05]},
+      {"point_id": "p04", "probabilities": [0.1, 0.8, 0.1]},
+      {"point_id": "p05", "probabilities": [0.1, 0.8, 0.1]},
+      {"point_id": "p06", "probabilities": [0.1, 0.8, 0.1]},
+      {"point_id": "p07", "probabilities": [0.1, 0.8, 0.1]},
+      {"point_id": "p08", "probabilities": [0.1, 0.1, 0.8]},
+      {"point_id": "p09", "probabilities": [0.1, 0.1, 0.8]},
+      {"point_id": "p10", "probabilities": [0.1, 0.1, 0.8]},
+      {"point_id": "p11", "probabilities": [0.1, 0.1, 0.8]}
+    ]}
+  ],
+  "settings": {
+    "label_samples_per_draw": 16,
+    "seed": 20261117,
+    "intercept_prior_sd": 1.0,
+    "interaction_prior_sd": 0.5,
+    "maximum_iterations": 100
+  }
+}

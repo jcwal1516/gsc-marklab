@@ -4,6 +4,22 @@
 
 ### Scientific and serialized contracts
 
+- Add `pathology regional-assay` for registered capture membership, gated summaries, reference geometry, patient-held-out regional evaluation and frozen H&E-only scoring.
+
+- Add `bayes fit-uncertain-multitype-mark`: coherent class-probability fields feed label
+  realizations, rebuilt neighborhood counts and Laplace conditional mark fits. Results retain
+  within-fit and classification variance, Gaussian-mixture intervals, label-sampling error,
+  soft composition/pair summaries and a hard-label baseline. This is a bounded forward
+  approximation with fixed locations and a Research claim, not a joint location/classifier
+  model. Existing Bayesian model contracts are unchanged.
+
+- Add `multimodal joint-embedding fit`, `transform`, and `evaluate` for arbitrary paired numeric
+  views. Group-balanced linear VICReg projections can be saved and applied with exact feature-schema
+  checks. Nested group evaluation refits representations within training folds and compares seven
+  predictors, including original features and linear kernel fusion. New standalone version-one JSON
+  artifacts use the existing pinned CPU worker and exclusive output writer. Evidence remains Research;
+  no existing result format or probabilistic workflow changes.
+
 - `spectrum preprocess` can bin by area: with `"aggregate": "area"` in `binning`, each bin is the
   integral over the bin of the straight lines joining consecutive points, the curve
   `total_ion_current` integrates, instead of the sum of the bin's points. A summed bin grows with

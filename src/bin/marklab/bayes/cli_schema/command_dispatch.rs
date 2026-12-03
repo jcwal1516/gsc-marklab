@@ -252,6 +252,7 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
             ArbitraryWindowCommands::ArbitraryWindowIppLikelihood(args) => arbitrary_window_ipp::run(*args),
         },
         BayesCommand::MarkModels(command) => match command {
+            MarkModelsCommands::FitUncertainMultitypeMark(args) => uncertain_multitype_mark::run(*args),
             MarkModelsCommands::FitConditionalMultitypeMark(args) => conditional_multitype_mark::run(*args),
             MarkModelsCommands::ConditionalMultitypeMarkAgreement(args) => conditional_multitype_mark_agreement::run(*args),
             MarkModelsCommands::ConditionalMultitypeMarkSbc(args) => conditional_multitype_mark_sbc::run(*args),
