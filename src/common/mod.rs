@@ -9,6 +9,20 @@ pub(crate) mod stats;
 /// It is part of translation cache identities so a `geo` upgrade cannot reuse old results.
 pub(crate) const GEO_IDENTITY: &str = "geo=0.33.1";
 
+/// Whether `value` is a declared identifier, name or provenance text a recipe may carry:
+/// nonempty, at most 256 UTF-8 bytes, without surrounding whitespace or control characters.
+pub(crate) fn bounded_label(value: &str) -> bool {
+    bounded_label_within(value, 256)
+}
+
+/// [`bounded_label`] with a caller-chosen byte ceiling.
+pub(crate) fn bounded_label_within(value: &str, maximum_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= maximum_bytes
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

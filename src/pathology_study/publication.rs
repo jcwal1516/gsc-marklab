@@ -1,13 +1,11 @@
 use super::composition::PathologyCompositionResult;
 use super::scan::PathologyScanResult;
 use super::spatial::PathologySpatialStudyResult;
+use crate::output::quoted_csv_field as csv;
 use crate::{output::OutputTransaction, MarklabError, Result};
 use serde::Serialize;
 use std::{fs, path::Path};
 
-pub(super) fn csv(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
 pub(super) use crate::output::xml_text as xml;
 
 fn probability(value: Option<f64>) -> String {

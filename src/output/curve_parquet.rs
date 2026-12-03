@@ -1,18 +1,20 @@
 use std::path::Path;
 
-use crate::errors::{MarklabError, Result};
+use crate::{
+    errors::{MarklabError, Result},
+    io::parquet::write_record_batch,
+};
 
 use super::result_types::MarkedPatternResult;
 
 impl MarkedPatternResult {
     pub(super) fn write_spectra_parquet(&self, out: &Path) -> Result<()> {
-        use std::{fs::File, sync::Arc};
+        use std::sync::Arc;
 
         use arrow::{
             array::{Float64Array, RecordBatch},
             datatypes::{DataType, Field, Schema},
         };
-        use parquet::arrow::arrow_writer::ArrowWriter;
 
         if self.spectrum_curve.is_empty() {
             return Ok(());
@@ -65,27 +67,21 @@ impl MarkedPatternResult {
             ],
         )
         .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        let path = out.join("spectra.parquet");
-        let file = File::create(&path).map_err(|source| MarklabError::io(&path, source))?;
-        let mut writer = ArrowWriter::try_new(file, schema, None)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .write(&batch)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .close()
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        Ok(())
+        write_record_batch(
+            &out.join("spectra.parquet"),
+            schema,
+            &batch,
+            MarklabError::Compute,
+        )
     }
 
     pub(super) fn write_mark_pair_covariance_parquet(&self, out: &Path) -> Result<()> {
-        use std::{fs::File, sync::Arc};
+        use std::sync::Arc;
 
         use arrow::{
             array::{Float64Array, RecordBatch, UInt64Array},
             datatypes::{DataType, Field, Schema},
         };
-        use parquet::arrow::arrow_writer::ArrowWriter;
 
         if self.mark_pair_covariance_curve.is_empty() {
             return Ok(());
@@ -141,27 +137,21 @@ impl MarkedPatternResult {
             ],
         )
         .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        let path = out.join("mark_pair_covariance.parquet");
-        let file = File::create(&path).map_err(|source| MarklabError::io(&path, source))?;
-        let mut writer = ArrowWriter::try_new(file, schema, None)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .write(&batch)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .close()
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        Ok(())
+        write_record_batch(
+            &out.join("mark_pair_covariance.parquet"),
+            schema,
+            &batch,
+            MarklabError::Compute,
+        )
     }
 
     pub(super) fn write_scale_energy_parquet(&self, out: &Path) -> Result<()> {
-        use std::{fs::File, sync::Arc};
+        use std::sync::Arc;
 
         use arrow::{
             array::{Float64Array, RecordBatch, StringArray},
             datatypes::{DataType, Field, Schema},
         };
-        use parquet::arrow::arrow_writer::ArrowWriter;
 
         if self.scale_energy_curve.is_empty() {
             return Ok(());
@@ -210,16 +200,11 @@ impl MarkedPatternResult {
             ],
         )
         .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        let path = out.join("scale_energy.parquet");
-        let file = File::create(&path).map_err(|source| MarklabError::io(&path, source))?;
-        let mut writer = ArrowWriter::try_new(file, schema, None)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .write(&batch)
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        writer
-            .close()
-            .map_err(|err| MarklabError::Compute(err.to_string()))?;
-        Ok(())
+        write_record_batch(
+            &out.join("scale_energy.parquet"),
+            schema,
+            &batch,
+            MarklabError::Compute,
+        )
     }
 }

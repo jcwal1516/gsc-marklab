@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
+    geom::window::single_frame_registry,
     marks::{
         BinaryMarkDeclaration, HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy,
         NucleusAreaUm2MarkDeclaration, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
@@ -11,10 +12,9 @@ use crate::{
         ArtifactDraft, ArtifactId, ArtifactRef, ArtifactSchema, DurableProject,
         DurableProjectLimits, LocalArtifactStore, MarklabProject, StoreId,
     },
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, HierarchyId, HierarchyNode, MarklabError, MeasurementStatus,
-    ObservationWindow2D, ObservationWindowLimits, PatientId, Pattern, PatternLoader,
-    ReplicationRole, Result, SlideId, SpatialAxis, TumorMask,
+    CohortHierarchy, CoordinateFrameId, HierarchyId, HierarchyNode, MarklabError,
+    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits, PatientId, Pattern,
+    PatternLoader, ReplicationRole, Result, SlideId, TumorMask,
 };
 
 pub(super) use super::project_output::write_output;
@@ -110,19 +110,8 @@ fn prepare_with_nucleus_area(
     let frame_id = CoordinateFrameId::new(FRAME_ID)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let hierarchy = hierarchy(&cell_ids, patient_id, slide_id.clone())?;
-    let registry = CoordinateRegistry::new(
-        vec![CoordinateFrame::new(
-            frame_id.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Micrometer,
-            CoordinateSpace::Physical,
-        )
-        .map_err(|error| MarklabError::Validation(error.to_string()))?],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let registry = single_frame_registry(&frame_id)
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
 

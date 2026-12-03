@@ -105,7 +105,7 @@ pub fn write_fused_cells_parquet(
         ],
     )
     .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    write_record_batch(path, schema, &batch)
+    write_record_batch(path, schema, &batch, MarklabError::Schema)
 }
 
 pub fn write_neighborhood_enrichment_parquet(
@@ -178,7 +178,7 @@ pub fn write_neighborhood_enrichment_parquet(
         ],
     )
     .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    write_record_batch(path, schema, &batch)
+    write_record_batch(path, schema, &batch, MarklabError::Schema)
 }
 
 pub fn write_cross_interaction_curves_parquet(
@@ -236,5 +236,5 @@ pub fn write_cross_interaction_curves_parquet(
         ],
     )
     .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    write_record_batch(path, schema, &batch)
+    write_record_batch(path, schema, &batch, MarklabError::Schema)
 }

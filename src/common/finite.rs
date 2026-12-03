@@ -18,6 +18,12 @@ pub(crate) fn canonical_zero(value: f64) -> f64 {
     }
 }
 
+/// Exact identity of one planar position; either signed zero is the same coordinate.
+#[inline]
+pub(crate) fn coordinate_key(x: f64, y: f64) -> (u64, u64) {
+    (canonical_zero(x).to_bits(), canonical_zero(y).to_bits())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FiniteValidationError(String);
 

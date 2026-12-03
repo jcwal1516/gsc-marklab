@@ -12,6 +12,7 @@ pub use compartment::{
     BinaryCompartmentPartition2D, CompartmentPartitionDescriptor, CompartmentPartitionError,
     CompartmentPartitionLimits,
 };
+pub(crate) use construction::single_frame_registry;
 pub use model::{
     ObservationWindow2D, ObservationWindowDescriptor, ObservationWindowError,
     ObservationWindowLimits,

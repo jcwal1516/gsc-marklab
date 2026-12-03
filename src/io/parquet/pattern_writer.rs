@@ -131,7 +131,7 @@ pub fn write_filtered_pattern_export_parquet(
     let schema = Arc::new(Schema::new(fields).with_metadata(metadata));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
         .map_err(|error| MarklabError::Schema(error.to_string()))?;
-    write_record_batch(path, schema, &batch)
+    write_record_batch(path, schema, &batch, MarklabError::Schema)
 }
 fn optional_metric_values(
     values: Option<&[f32]>,

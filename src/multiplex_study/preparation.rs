@@ -5,15 +5,16 @@ use marklab_project::{ArtifactId, ArtifactRef, ContentDigest};
 
 use crate::{
     autocorrelation::GlobalMoranWeightPolicy,
+    common::bounded_label,
+    geom::window::single_frame_registry,
     marks::{AssayMarkDeclaration, AssayMarkValues, MarkTable, ScalarMarkColumn, ScalarMarkId},
-    CellId, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, MeasurementStatus, ObservationWindow2D, ObservationWindowLimits, Result,
-    SlideId, SpatialAxis,
+    CellId, CoordinateFrameId, MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    Result, SlideId,
 };
 
 use super::{
     invalid,
-    model::{Channel, ChannelKind, Recipe, Slide},
+    model::{binary_observation, category_code, Channel, ChannelKind, Recipe, Slide},
 };
 
 pub(super) const MAXIMUM_RECIPE_BYTES: usize = 16 * 1024 * 1024;
@@ -81,7 +82,7 @@ impl PreparedStudy {
 fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     if recipe.format != "marklab.multiplex_study_recipe"
         || recipe.version != 1
-        || !label(&recipe.study_id)
+        || !bounded_label(&recipe.study_id)
     {
         return Err(invalid(
             "expected a named marklab.multiplex_study_recipe version 1",
@@ -102,7 +103,10 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     {
         return Err(invalid("invalid radius, alpha or permutation count"));
     }
-    if !label(&design.group_a) || !label(&design.group_b) || design.group_a == design.group_b {
+    if !bounded_label(&design.group_a)
+        || !bounded_label(&design.group_b)
+        || design.group_a == design.group_b
+    {
         return Err(invalid("two distinct bounded group labels are required"));
     }
     if recipe.channels.is_empty()
@@ -166,8 +170,8 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     let mut cell_ids = BTreeSet::new();
     let mut patient_groups = BTreeMap::new();
     for slide in &recipe.slides {
-        if !label(&slide.slide_id)
-            || !label(&slide.patient_id)
+        if !bounded_label(&slide.slide_id)
+            || !bounded_label(&slide.patient_id)
             || !slide_ids.insert(&slide.slide_id)
         {
             return Err(invalid(
@@ -267,21 +271,14 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
     .map_err(|error| invalid(error.to_string()))?;
     let frame = CoordinateFrameId::new(&source.coordinate_frame_id)
         .map_err(|error| invalid(error.to_string()))?;
-    let declared = CoordinateFrame::new(
-        frame.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    let registry = CoordinateRegistry::new(vec![declared], vec![], vec![], vec![])
-        .map_err(|error| invalid(error.to_string()))?;
-    let window = ObservationWindow2D::from_geojson_str(
+    let registry = single_frame_registry(&frame).map_err(|error| invalid(error.to_string()))?;
+    let window = ObservationWindow2D::framed_from_geojson_str(
         &serde_json::to_string(&source.window)?,
         ObservationWindowLimits::new(1024 * 1024, 1024, 4096, 100_000, 1_000_000)
             .map_err(|error| invalid(error.to_string()))?,
+        &registry,
+        frame.clone(),
     )
-    .and_then(|window| window.with_coordinate_frame(&registry, frame.clone()))
     .map_err(|error| invalid(format!("slide {} window: {error}", source.slide_id)))?;
     let ids = source
         .cell_ids
@@ -298,12 +295,12 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
                     .iter()
                     .map(|value| match value {
                         None => Ok(None),
-                        Some(0.0) => Ok(Some(false)),
-                        Some(1.0) => Ok(Some(true)),
-                        _ => Err(invalid(format!(
-                            "channel {} requires binary zero/one or null",
-                            channel.id
-                        ))),
+                        Some(value) => binary_observation(*value).map(Some).ok_or_else(|| {
+                            invalid(format!(
+                                "channel {} requires binary zero/one or null",
+                                channel.id
+                            ))
+                        }),
                     })
                     .collect::<Result<Vec<_>>>()?,
             ),
@@ -313,18 +310,14 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
                     .iter()
                     .map(|value| match value {
                         None => Ok(None),
-                        Some(value)
-                            if value.is_finite()
-                                && *value >= 0.0
-                                && *value < channel.levels.len() as f64
-                                && value.fract() == 0.0 =>
-                        {
-                            Ok(Some(*value as u32))
-                        }
-                        _ => Err(invalid(format!(
-                            "channel {} has an invalid category code",
-                            channel.id
-                        ))),
+                        Some(value) => category_code(*value, channel.levels.len())
+                            .map(Some)
+                            .ok_or_else(|| {
+                                invalid(format!(
+                                    "channel {} has an invalid category code",
+                                    channel.id
+                                ))
+                            }),
                     })
                     .collect::<Result<Vec<_>>>()?,
             },
@@ -369,7 +362,7 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
 }
 
 fn declaration(channel: &Channel) -> Result<AssayMarkDeclaration> {
-    if !label(&channel.provenance) {
+    if !bounded_label(&channel.provenance) {
         return Err(invalid(
             "every channel requires bounded assay/processing provenance",
         ));
@@ -391,11 +384,4 @@ fn declaration(channel: &Channel) -> Result<AssayMarkDeclaration> {
         provenance,
     )
     .map_err(|error| invalid(error.to_string()))
-}
-
-fn label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }

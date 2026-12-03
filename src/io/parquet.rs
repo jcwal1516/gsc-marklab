@@ -11,3 +11,4 @@ pub use multimodal_writer::{
     write_neighborhood_enrichment_parquet,
 };
 pub use pattern_writer::write_filtered_pattern_export_parquet;
+pub(crate) use writer::write_record_batch;

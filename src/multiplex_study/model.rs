@@ -44,6 +44,24 @@ pub(crate) enum ChannelKind {
     Categorical,
 }
 
+/// Decode one observed value of a binary channel, which must be exactly zero or one.
+pub(crate) fn binary_observation(value: f64) -> Option<bool> {
+    if value == 0.0 {
+        Some(false)
+    } else if value == 1.0 {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Decode one observed value of a categorical channel, which must be a whole-number index
+/// into its `level_count` declared levels.
+pub(crate) fn category_code(value: f64, level_count: usize) -> Option<u32> {
+    (value.is_finite() && value >= 0.0 && value < level_count as f64 && value.fract() == 0.0)
+        .then_some(value as u32)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Design {

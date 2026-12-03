@@ -9,7 +9,7 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{geom::spatial_index::SpatialIndex2D, ObservationWindow2D};
+use crate::{common::bounded_label, geom::spatial_index::SpatialIndex2D, ObservationWindow2D};
 
 /// One complete spatially indexed multivariate mark row.
 #[derive(Clone, Debug, PartialEq)]
@@ -286,7 +286,7 @@ fn validate(
     let mut names = HashSet::new();
     if feature_names
         .iter()
-        .any(|name| !valid_text(name) || !names.insert(name.as_str()))
+        .any(|name| !bounded_label(name) || !names.insert(name.as_str()))
     {
         return Err(LocalMultivariateMoranError::Invalid(
             "feature names must be unique, trimmed, non-control text".into(),
@@ -295,8 +295,8 @@ fn validate(
     let mut ids = HashSet::new();
     let mut coordinates = HashSet::new();
     for (row, point) in points.iter().enumerate() {
-        if !valid_text(&point.point_id)
-            || !valid_text(&point.permutation_stratum)
+        if !bounded_label(&point.point_id)
+            || !bounded_label(&point.permutation_stratum)
             || !ids.insert(point.point_id.as_str())
         {
             return Err(LocalMultivariateMoranError::Invalid(format!(
@@ -453,13 +453,6 @@ fn weights_digest(
         }
     }
     Ok(ContentDigest::from_framed(fields.iter().map(Vec::as_slice)))
-}
-
-fn valid_text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]

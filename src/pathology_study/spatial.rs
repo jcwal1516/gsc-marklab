@@ -4,6 +4,7 @@ use native_summary::NativeSummary;
 
 use super::common::*;
 use crate::{
+    common::bounded_label,
     compartments::{BinaryCompartmentPartition2D, CompartmentPartitionLimits},
     inhomogeneous_spatial as native,
     spatial::{
@@ -640,7 +641,7 @@ fn validate(recipe: &Recipe<SpatialDesign>) -> Result<()> {
                 .slides
                 .iter()
                 .any(|s| !ids.contains(&s.slide_id))
-            || d.compartments.iter().any(|c| !text(&c.provenance))
+            || d.compartments.iter().any(|c| !bounded_label(&c.provenance))
         {
             return Err(invalid(
                 "one declared exact compartment partition per slide is required",

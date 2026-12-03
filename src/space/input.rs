@@ -11,12 +11,14 @@ use super::raster::{
     RasterDeclaration, RasterSpecimen,
 };
 use super::{
-    invalid, label, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
+    invalid, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
 };
 #[cfg(feature = "cli")]
 use crate::multimodal::load_cellvit_he_cell_table_csv;
-use crate::multiplex_study::model::{Channel, ChannelKind, Recipe};
-use crate::{ObservationWindow2D, ObservationWindowLimits};
+use crate::multiplex_study::model::{
+    binary_observation, category_code, Channel, ChannelKind, Recipe,
+};
+use crate::{common::bounded_label, ObservationWindow2D, ObservationWindowLimits};
 
 pub const SPACE_REQUEST_FORMAT: &str = "marklab.space_request";
 const MAXIMUM_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
@@ -900,7 +902,7 @@ fn validate_limits(limits: SpaceLimits) -> Result<(), SpaceError> {
 fn declared_channels(channels: Vec<Channel>) -> Result<BTreeMap<String, Channel>, SpaceError> {
     let mut declared = BTreeMap::new();
     for channel in channels {
-        if !label(&channel.id) {
+        if !bounded_label(&channel.id) {
             return Err(invalid("channel IDs must be nonempty bounded labels"));
         }
         if channel.kind == ChannelKind::Categorical {
@@ -912,7 +914,7 @@ fn declared_channels(channels: Vec<Channel>) -> Result<BTreeMap<String, Channel>
             }
             let mut levels = BTreeSet::new();
             for level in &channel.levels {
-                if !label(level) || !levels.insert(level) {
+                if !bounded_label(level) || !levels.insert(level) {
                     return Err(invalid(format!(
                         "categorical channel {} has an empty, unbounded or duplicated class",
                         channel.id
@@ -947,7 +949,7 @@ fn merged_classes(
         .filter(|rule| rule.channel == channel.id)
         .collect::<Vec<_>>();
     for (rule_index, rule) in rules.iter().enumerate() {
-        if rule.classes.len() < 2 || !label(&rule.into) {
+        if rule.classes.len() < 2 || !bounded_label(&rule.into) {
             return Err(invalid(format!(
                 "a merge on {} needs at least two classes and a bounded new name",
                 channel.id
@@ -1058,7 +1060,7 @@ fn prepare_specimen(
     limits: SpaceLimits,
 ) -> Result<Specimen, SpaceError> {
     let id = raw.id;
-    if !label(&id) || !label(&raw.coordinate_frame_id) {
+    if !bounded_label(&id) || !bounded_label(&raw.coordinate_frame_id) {
         return Err(invalid(
             "specimen and coordinate-frame IDs must be nonempty bounded labels",
         ));
@@ -1066,7 +1068,7 @@ fn prepare_specimen(
     if raw
         .groups
         .iter()
-        .any(|(factor, level)| !label(factor) || !label(level))
+        .any(|(factor, level)| !bounded_label(factor) || !bounded_label(level))
     {
         return Err(invalid(format!(
             "specimen {id} has an empty or unbounded grouping factor"
@@ -1087,7 +1089,7 @@ fn prepare_specimen(
     }
     let mut seen = BTreeSet::new();
     for cell in &raw.cell_ids {
-        if !label(cell) || !seen.insert(cell.as_str()) {
+        if !bounded_label(cell) || !seen.insert(cell.as_str()) {
             return Err(invalid(format!(
                 "specimen {id} has an empty, unbounded or duplicated cell ID"
             )));
@@ -1155,17 +1157,17 @@ fn prepare_specimen(
             .enumerate()
             .map(|(row, value)| match value {
                 None => Ok(NO_CLASS),
-                Some(code)
-                    if code.fract() == 0.0 && *code >= 0.0 && (*code as usize) < map.len() =>
-                {
-                    let class = map[*code as usize];
-                    counts[class as usize] += 1;
-                    Ok(class)
-                }
-                Some(_) => Err(invalid(format!(
-                    "specimen {id} cell row {row} has an invalid class code for {}",
-                    channel.id
-                ))),
+                Some(code) => match category_code(*code, map.len()) {
+                    Some(code) => {
+                        let class = map[code as usize];
+                        counts[class as usize] += 1;
+                        Ok(class)
+                    }
+                    None => Err(invalid(format!(
+                        "specimen {id} cell row {row} has an invalid class code for {}",
+                        channel.id
+                    ))),
+                },
             })
             .collect::<Result<Vec<_>, _>>()?;
         classes.push(values);
@@ -1180,7 +1182,7 @@ fn prepare_specimen(
             .map(|(row, value)| match value {
                 Some(value)
                     if value.abs() <= MAXIMUM_SCALAR_MAGNITUDE
-                        && (!binary || *value == 0.0 || *value == 1.0) =>
+                        && (!binary || binary_observation(*value).is_some()) =>
                 {
                     Ok(*value)
                 }

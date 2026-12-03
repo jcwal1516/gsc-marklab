@@ -39,7 +39,7 @@ fn write_filtered_cells(_dir: &Path, _pattern: &Pattern) -> Result<()> {
 
 #[cfg(feature = "parquet")]
 fn write_kgrid(dir: &Path, pattern: &Pattern, config: &AnalysisConfig) -> Result<()> {
-    use std::{fs::File, sync::Arc};
+    use std::sync::Arc;
 
     use crate::{
         geom::length_scales::analysis_effective_length_um,
@@ -50,7 +50,6 @@ fn write_kgrid(dir: &Path, pattern: &Pattern, config: &AnalysisConfig) -> Result
         array::{Float64Array, RecordBatch, UInt32Array},
         datatypes::{DataType, Field, Schema},
     };
-    use parquet::arrow::arrow_writer::ArrowWriter;
 
     let modes = analysis_effective_length_um(
         pattern.window.analysis_effective_length_um,
@@ -88,17 +87,12 @@ fn write_kgrid(dir: &Path, pattern: &Pattern, config: &AnalysisConfig) -> Result
     )
     .map_err(|err| MarklabError::Schema(err.to_string()))?;
 
-    let path = dir.join("kgrid.parquet");
-    let file = File::create(&path).map_err(|source| MarklabError::io(&path, source))?;
-    let mut writer = ArrowWriter::try_new(file, schema, None)
-        .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    writer
-        .write(&batch)
-        .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    writer
-        .close()
-        .map_err(|err| MarklabError::Schema(err.to_string()))?;
-    Ok(())
+    crate::io::parquet::write_record_batch(
+        &dir.join("kgrid.parquet"),
+        schema,
+        &batch,
+        MarklabError::Schema,
+    )
 }
 
 #[cfg(not(feature = "parquet"))]

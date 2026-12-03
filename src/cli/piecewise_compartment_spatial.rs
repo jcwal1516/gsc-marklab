@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     compartments::{BinaryCompartmentPartition2D, CompartmentPartitionLimits},
+    geom::window::single_frame_registry,
     inhomogeneous_spatial::compartment_workflow::encode_piecewise_compartment_result,
     spatial::{
         PiecewiseCompartmentSpatialAnalysisNode, PiecewiseCompartmentSpatialConfig,
@@ -15,9 +16,8 @@ use crate::{
         LocalArtifactStore, LocalScheduler, MarklabProject, NodeId, SchedulerLimits, StoreId,
         WorkflowGraph,
     },
-    CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, PatternLoader, Result,
-    SpatialAxis, TumorMask,
+    CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern,
+    PatternLoader, Result, TumorMask,
 };
 
 pub(super) use super::project_output::write_output;
@@ -208,24 +208,16 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedPiecewiseCo
     let pattern = PatternLoader::new(&mask).load(request.cells)?;
     let frame_id = CoordinateFrameId::new(FRAME_ID)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let registry = CoordinateRegistry::new(
-        vec![CoordinateFrame::new(
-            frame_id.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Micrometer,
-            CoordinateSpace::Physical,
-        )
-        .map_err(|error| MarklabError::Validation(error.to_string()))?],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let registry = single_frame_registry(&frame_id)
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let parse_window = |text: &str| {
-        ObservationWindow2D::from_geojson_str(text, window_limits)
-            .map_err(|error| MarklabError::Geometry(error.to_string()))?
-            .with_coordinate_frame(&registry, frame_id.clone())
-            .map_err(|error| MarklabError::Geometry(error.to_string()))
+        ObservationWindow2D::framed_from_geojson_str(
+            text,
+            window_limits,
+            &registry,
+            frame_id.clone(),
+        )
+        .map_err(|error| MarklabError::Geometry(error.to_string()))
     };
     let partition = BinaryCompartmentPartition2D::new(
         parse_window(&observation_text)?,

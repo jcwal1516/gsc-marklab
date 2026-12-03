@@ -1,4 +1,5 @@
 mod artifact_io;
+pub(crate) use artifact_io::quoted_csv_field;
 mod artifact_plan;
 #[cfg(feature = "cli")]
 mod classical;
