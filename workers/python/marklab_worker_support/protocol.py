@@ -63,15 +63,54 @@ def fields(value: Any, required: set[str], optional: set[str], path: str) -> dic
     return value
 
 
-def short_name(value: Any, path: str) -> str:
-    """Require a nonempty string of at most 256 UTF-8 bytes without surrounding whitespace."""
+MAX_IDENTIFIER_BYTES = 255
+"""UTF-8 byte ceiling of one identifier; equals ``marklab_core::MAX_ID_BYTES``."""
+
+# Rust's ``str::trim`` removes exactly the Unicode White_Space code points listed here, and
+# ``char::is_control`` is exactly general category Cc (U+0000-U+001F and U+007F-U+009F, a set
+# Unicode never changes). Python's ``str.strip()`` also removes U+001C-U+001F, so stripping and
+# comparing would differ from Rust only on code points that the control check rejects anyway.
+# Spelling both sets out keeps the answer identical to Rust whatever Unicode database this
+# Python carries.
+_WHITE_SPACE = frozenset(
+    "\t\n\x0b\x0c\r \x85\xa0          "
+    "      　"
+)
+
+
+def _is_control(character: str) -> bool:
+    return character <= "\x1f" or "\x7f" <= character <= "\x9f"
+
+
+def is_identifier(value: Any) -> bool:
+    """Whether ``value`` satisfies ``marklab_core::is_valid_identifier``.
+
+    An identifier is a nonempty string of at most 255 UTF-8 bytes with no leading or trailing
+    White_Space and no control character. A string holding a lone surrogate has no UTF-8 form,
+    and no Rust string can hold one, so it is rejected.
+    """
     if (
         not isinstance(value, str)
         or not value
-        or value.strip() != value
-        or len(value.encode()) > 256
+        or len(value) > MAX_IDENTIFIER_BYTES
+        or value[0] in _WHITE_SPACE
+        or value[-1] in _WHITE_SPACE
+        or any(_is_control(character) for character in value)
     ):
-        raise ContractError(f"{path} must be a nonempty identifier within 256 bytes")
+        return False
+    try:
+        return len(value.encode("utf-8")) <= MAX_IDENTIFIER_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
+def identifier(value: Any, path: str) -> str:
+    """Require an identifier under the rule of ``is_identifier``; never strip or truncate it."""
+    if not is_identifier(value):
+        raise ContractError(
+            f"{path} must be a nonempty identifier of at most 255 bytes without surrounding "
+            "whitespace or control characters"
+        )
     return value
 
 

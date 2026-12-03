@@ -26,6 +26,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -81,12 +82,12 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     comparison_group = model["comparison_group"]
     levels = model["ordered_levels"]
     if (
-        not pymc_request.valid_name(reference_group)
-        or not pymc_request.valid_name(comparison_group)
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
         or not isinstance(levels, list)
         or not 2 <= len(levels) <= 8
-        or not all(pymc_request.valid_name(level) for level in levels)
+        or not all(is_identifier(level) for level in levels)
         or len(set(levels)) != len(levels)
     ):
         raise ContractError("model group or ordered-level identities are invalid")
@@ -104,7 +105,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         row = obj(raw, {"patient_id", "group", "outcome_code"}, f"patients[{index}]")
         patient_id = row["patient_id"]
         group = row["group"]
-        if not pymc_request.valid_name(patient_id) or group not in {
+        if not is_identifier(patient_id) or group not in {
             reference_group,
             comparison_group,
         }:

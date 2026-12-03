@@ -26,6 +26,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -103,19 +104,18 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     comparison_group = model["comparison_group"]
     levels = model["ordered_levels"]
     site_ids = request["site_ids"]
-    valid_name = pymc_request.valid_name
     if (
-        not valid_name(reference_group)
-        or not valid_name(comparison_group)
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
         or not isinstance(levels, list)
         or not 2 <= len(levels) <= 8
-        or not all(valid_name(level) for level in levels)
+        or not all(is_identifier(level) for level in levels)
         or len(set(levels)) != len(levels)
         or not isinstance(site_ids, list)
         or not 8 <= len(site_ids) <= 64
         or site_ids != sorted(site_ids)
-        or not all(valid_name(site) for site in site_ids)
+        or not all(is_identifier(site) for site in site_ids)
         or len(set(site_ids)) != len(site_ids)
     ):
         raise ContractError("model groups, levels, or sites are invalid")
@@ -139,7 +139,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     for index, raw in enumerate(patients):
         row = obj(raw, {"patient_id", "site_id", "group", "outcome_code"}, f"patients[{index}]")
         if (
-            not valid_name(row["patient_id"])
+            not is_identifier(row["patient_id"])
             or row["site_id"] not in site_lookup
             or row["group"] not in {reference_group, comparison_group}
         ):

@@ -32,6 +32,7 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
+    identifier,
     integer,
     number,
     obj,
@@ -83,14 +84,6 @@ def finite_number(value: Any, path: str, *, positive: bool = False) -> float:
     if positive and result <= 0.0:
         raise ContractError(f"{path} must be a finite positive number")
     return result
-
-
-def identifier(value: Any, path: str) -> str:
-    if not isinstance(value, str) or not value or len(value) > 128 or value.strip() != value:
-        raise ContractError(
-            f"{path} must be a nonempty trimmed identifier of at most 128 characters"
-        )
-    return value
 
 
 def _compensated_sum(values: list[float] | np.ndarray) -> float:

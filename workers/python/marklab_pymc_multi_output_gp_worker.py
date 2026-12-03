@@ -34,6 +34,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -98,10 +99,6 @@ RESOURCE_KEYS = {
 }
 
 
-def valid_label(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value.strip() == value
-
-
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     request = obj(request, REQUEST_KEYS, "request")
     exact(request["format"], "marklab.pymc_worker_request", "request.format")
@@ -123,7 +120,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     output_a_name = model["output_a_name"]
     output_b_name = model["output_b_name"]
     if (
-        not (valid_label(output_a_name) and valid_label(output_b_name))
+        not (is_identifier(output_a_name) and is_identifier(output_b_name))
         or output_a_name == output_b_name
     ):
         raise ContractError("output names are invalid")

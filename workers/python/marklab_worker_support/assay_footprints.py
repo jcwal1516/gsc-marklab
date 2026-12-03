@@ -5,12 +5,19 @@ import shapely
 from scipy.stats import rankdata
 from shapely.geometry import box, shape
 
+from . import protocol
 from .protocol import number, obj
 
 
 def identifier(value):
+    """Require an identifier under the one rule of ``protocol.is_identifier``."""
+    return protocol.identifier(value, "ID")
+
+
+def description(value):
+    """Require free text (assay descriptions, support, measurement names) of 1..512 characters."""
     if not isinstance(value, str) or not value.strip() or len(value) > 512:
-        raise ValueError("Identifiers and measurement descriptions must contain 1..512 characters")
+        raise ValueError("Measurement descriptions must contain 1..512 characters")
     return value
 
 
@@ -209,7 +216,9 @@ def summarize(spec):
         "summarize",
     )
     rules = bounded_list(spec["measurements"], "measurements", 64)
-    identifiers([rule["name"] for rule in rules], 64)
+    names = [description(rule["name"]) for rule in rules]
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate measurement name")
     for rule in rules:
         obj(rule, {"name", "column", "statistic", "where"}, "measurement")
         identifier(rule["column"])

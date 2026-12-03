@@ -24,6 +24,7 @@ from marklab_worker_support.protocol import (
     ContractError,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -104,7 +105,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         )
         for key in ("object_id", "biological_unit", "permutation_stratum"):
             value = point[key]
-            if not isinstance(value, str) or not value or value.strip() != value:
+            if not is_identifier(value):
                 raise ContractError(f"request.points[{index}].{key} is invalid")
         if point["object_id"] in seen_ids:
             raise ContractError("request.points object IDs are duplicated")
@@ -130,8 +131,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         lower = number(distance_bin["lower_um"], f"request.bins[{index}].lower_um")
         upper = number(distance_bin["upper_um"], f"request.bins[{index}].upper_um")
         if (
-            not isinstance(distance_bin["bin_id"], str)
-            or not distance_bin["bin_id"]
+            not is_identifier(distance_bin["bin_id"])
             or lower < 0.0
             or lower >= upper
             or (previous_upper is not None and lower != previous_upper)

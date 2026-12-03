@@ -84,7 +84,8 @@ Each row has exactly `id`, `group_id`, `first`, and `second`. IDs are unique acr
 groups may contain different numbers of rows. The two numeric arrays follow their view's
 feature order. Values must be finite, have magnitude at most `1e100`, and contain no missing
 entries. There is no automatic imputation or positional join between independent tables.
-Identifiers must be nonempty, without surrounding whitespace, and at most 256 UTF-8 bytes.
+Identifiers must be nonempty, at most 255 UTF-8 bytes, without surrounding whitespace, and free
+of control characters; an invalid identifier is rejected, never trimmed or truncated.
 Rows and groups are processed in canonical ID order, so reordering input rows does not change
 the fitted numerical model. The request identity still records the actual submitted request.
 

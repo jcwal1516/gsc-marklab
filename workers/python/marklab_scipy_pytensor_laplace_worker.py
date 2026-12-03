@@ -28,6 +28,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -114,9 +115,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         row = obj(raw, {"observation_id", "count", "exposure"}, f"observations[{index}]")
         observation_id = row["observation_id"]
         if (
-            not isinstance(observation_id, str)
-            or not observation_id
-            or observation_id.strip() != observation_id
+            not is_identifier(observation_id)
             or (ids and observation_id <= ids[-1])
         ):
             raise ContractError("observation IDs must be exact and increasing")

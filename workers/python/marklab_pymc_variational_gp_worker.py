@@ -26,6 +26,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -120,9 +121,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         row_id = row["observation_id"]
         coordinate = number(row["x_um"], "observation coordinate")
         if (
-            not isinstance(row_id, str)
-            or not row_id
-            or row_id.strip() != row_id
+            not is_identifier(row_id)
             or (observation_ids and row_id <= observation_ids[-1])
         ):
             raise ContractError("observation IDs must be exact and strictly increasing")
@@ -141,9 +140,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         row = obj(value, {"prediction_id", "x_um"}, f"predictions[{index}]")
         row_id = row["prediction_id"]
         if (
-            not isinstance(row_id, str)
-            or not row_id
-            or row_id.strip() != row_id
+            not is_identifier(row_id)
             or (prediction_ids and row_id <= prediction_ids[-1])
         ):
             raise ContractError("prediction IDs must be exact and strictly increasing")

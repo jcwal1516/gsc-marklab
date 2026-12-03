@@ -15,7 +15,7 @@ import numpy as np
 from scipy import linalg
 
 from .factor_models import minimize_lbfgs
-from .protocol import ContractError, fields, integer, number, obj, short_name
+from .protocol import ContractError, fields, identifier, integer, number, obj
 
 jax.config.update("jax_enable_x64", True)
 
@@ -31,12 +31,12 @@ def _views(value):
     obj(value, set(SIDES), "views")
     for side in SIDES:
         view = obj(value[side], {"name", "feature_names", "provenance"}, f"views.{side}")
-        short_name(view["name"], "view name")
+        identifier(view["name"], "view name")
         names = view["feature_names"]
         if not isinstance(names, list) or not 1 <= len(names) <= 4096:
             raise ContractError("each view requires 1 to 4096 named features")
         for name in names:
-            short_name(name, "feature name")
+            identifier(name, "feature name")
         if len(set(names)) != len(names):
             raise ContractError("feature names within a view must be unique")
         if not isinstance(view["provenance"], dict):
@@ -70,11 +70,11 @@ def _data(spec):
     ids = set()
     for row in rows:
         obj(row, {"id", "group_id", *SIDES}, "row")
-        identifier = short_name(row["id"], "row id")
-        if identifier in ids:
+        row_id = identifier(row["id"], "row id")
+        if row_id in ids:
             raise ContractError("row IDs must be unique")
-        ids.add(identifier)
-        short_name(row["group_id"], "group_id")
+        ids.add(row_id)
+        identifier(row["group_id"], "group_id")
         for side in SIDES:
             values = row[side]
             if not isinstance(values, list) or len(values) != len(views[side]["feature_names"]):
@@ -103,8 +103,8 @@ def _evaluation(value, groups, dimensions):
         {"groups", "outer_folds", "inner_folds", "ridge_penalties", "target_name", "target_unit"},
         "evaluation",
     )
-    short_name(value["target_name"], "target_name")
-    short_name(value["target_unit"], "target_unit")
+    identifier(value["target_name"], "target_name")
+    identifier(value["target_unit"], "target_unit")
     outer_count = integer(value["outer_folds"], "outer_folds", 2, 10)
     inner_count = integer(value["inner_folds"], "inner_folds", 2, 10)
     penalties = value["ridge_penalties"]
@@ -120,7 +120,7 @@ def _evaluation(value, groups, dimensions):
     by_id = {}
     for record in records:
         obj(record, {"group_id", "target", "outer_fold", "inner_fold"}, "evaluation group")
-        group = short_name(record["group_id"], "group_id")
+        group = identifier(record["group_id"], "group_id")
         if group in by_id:
             raise ContractError("evaluation groups must be unique")
         number(record["target"], "target", -1e100, 1e100)

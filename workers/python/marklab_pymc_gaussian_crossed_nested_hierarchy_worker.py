@@ -28,6 +28,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -143,12 +144,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         )
         for key in ["patient_id", "slide_id", "roi_id", "batch_id", "cohort_id"]:
             value = row[key]
-            if (
-                not isinstance(value, str)
-                or not value
-                or len(value) > 128
-                or value.strip() != value
-            ):
+            if not is_identifier(value):
                 raise ContractError(f"{key} is invalid")
             columns[key].append(value)
         exposure = number(row["exposure"], "observation.exposure")

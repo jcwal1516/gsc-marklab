@@ -13,7 +13,7 @@ import numpy as np
 from . import versions
 from .nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
 from .posterior import summary
-from .protocol import ContractError, exact, integer, number, obj, validate_backend
+from .protocol import ContractError, exact, integer, is_identifier, number, obj, validate_backend
 
 SOURCE_WORKER = "marklab_pymc_student_t_hierarchy_worker.py"
 
@@ -173,9 +173,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         row = obj(raw, {"patient_id", "observations"}, f"patients[{index}]")
         patient_id = row["patient_id"]
         if (
-            not isinstance(patient_id, str)
-            or not patient_id
-            or patient_id.strip() != patient_id
+            not is_identifier(patient_id)
             or (patient_ids and patient_id <= patient_ids[-1])
         ):
             raise ContractError("patient identities must be nonempty and strictly increasing")

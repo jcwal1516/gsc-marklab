@@ -15,7 +15,7 @@ from . import versions
 from .diagnostics import mean_mcse
 from .nuts_contract import nuts_policy, nuts_resources, nuts_sampling
 from .posterior import summary
-from .protocol import ContractError, exact, integer, number, obj, validate_backend
+from .protocol import ContractError, exact, integer, is_identifier, number, obj, validate_backend
 
 PYMC_REQUEST_FORMAT = "marklab.pymc_worker_request"
 
@@ -161,7 +161,7 @@ def patient_observations(value: Any, path: str) -> tuple[list[str], list[np.ndar
     for index, raw in enumerate(value):
         patient = obj(raw, {"patient_id", "observations"}, f"{path}[{index}]")
         patient_id = patient["patient_id"]
-        if not isinstance(patient_id, str) or not patient_id or patient_id.strip() != patient_id:
+        if not is_identifier(patient_id):
             raise ContractError(f"{path}[{index}].patient_id is invalid")
         if patient_ids and patient_id <= patient_ids[-1]:
             raise ContractError("patient IDs must be strictly increasing")

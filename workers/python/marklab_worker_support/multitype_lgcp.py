@@ -23,7 +23,7 @@ import numpy as np
 
 from . import versions
 from .posterior import summary, two_sided_tail
-from .protocol import ContractError, exact, integer, number, obj, validate_backend
+from .protocol import ContractError, exact, integer, is_identifier, number, obj, validate_backend
 
 FIXED_KERNEL_REQUEST_FORMAT = "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_request"
 INFERRED_KERNEL_REQUEST_FORMAT = (
@@ -32,11 +32,11 @@ INFERRED_KERNEL_REQUEST_FORMAT = (
 
 
 def identities(value: Any, path: str, low: int, high: int) -> list[str]:
-    """Require ``low..high`` distinct non-empty identity strings of at most 256 characters."""
+    """Require ``low..high`` distinct identifiers (``protocol.is_identifier``)."""
     if (
         not isinstance(value, list)
         or not low <= len(value) <= high
-        or any(not isinstance(item, str) or not item or len(item) > 256 for item in value)
+        or not all(is_identifier(item) for item in value)
         or len(set(value)) != len(value)
     ):
         raise ContractError(f"{path} identities are invalid")

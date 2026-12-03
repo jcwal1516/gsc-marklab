@@ -21,6 +21,7 @@ from marklab_worker_support.logistic_calibration import clipped_logit, platt_tar
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    is_identifier,
     obj,
     read_request,
     require_versions,
@@ -64,8 +65,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     for index, raw in enumerate(rows):
         row = obj(raw, {"patient_id", "split", "score", "label"}, f"rows[{index}]")
         if (
-            not isinstance(row["patient_id"], str)
-            or not row["patient_id"]
+            not is_identifier(row["patient_id"])
             or row["split"] not in {"training_oof", "test"}
             or not math.isfinite(float(row["score"]))
             or row["label"] not in {0, 1}

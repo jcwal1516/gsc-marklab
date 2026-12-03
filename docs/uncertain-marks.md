@@ -40,8 +40,9 @@ The strict JSON object requires:
 | `probability_draws` | Complete probability fields, described below |
 
 Optional objects are `settings` and `limits`. Unknown fields are rejected. Coordinates use
-micrometres, with absolute values at most `1e100`. IDs must be nonempty, without surrounding
-whitespace, and at most 256 UTF-8 bytes. The radius and its square must be positive; radius
+micrometres, with absolute values at most `1e100`. IDs must be nonempty, at most 255 UTF-8
+bytes, without surrounding whitespace, and free of control characters; an invalid ID is rejected,
+never trimmed or truncated. The radius and its square must be positive; radius
 is at most `1e100`. The undirected graph contains every distinct-ID pair within that radius,
 including equality, and excludes self-edges. No boundary correction is applied.
 

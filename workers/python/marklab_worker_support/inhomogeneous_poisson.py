@@ -8,7 +8,16 @@ from typing import Any
 import numpy as np
 
 from . import versions
-from .protocol import MIB, ContractError, exact, integer, number, obj, validate_backend
+from .protocol import (
+    MIB,
+    ContractError,
+    exact,
+    integer,
+    is_identifier,
+    number,
+    obj,
+    validate_backend,
+)
 
 SOURCE_WORKER = "marklab_pymc_inhomogeneous_poisson_worker.py"
 
@@ -130,9 +139,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         x = number(event["x_um"], "event.x")
         y = number(event["y_um"], "event.y")
         if (
-            not isinstance(event_id, str)
-            or not event_id
-            or event_id.strip() != event_id
+            not is_identifier(event_id)
             or event_id <= prior_id
             or not xmin <= x < xmax
             or not ymin <= y < ymax

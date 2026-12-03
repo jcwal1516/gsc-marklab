@@ -31,6 +31,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -68,11 +69,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     exact(model["family"], "bayesian_random_effects_meta_regression", "model.family")
     covariate_name = model["covariate_name"]
-    if (
-        not isinstance(covariate_name, str)
-        or not covariate_name
-        or covariate_name.strip() != covariate_name
-    ):
+    if not is_identifier(covariate_name):
         raise ContractError("covariate name is invalid")
     global_prior_mean = number(model["global_prior_mean"], "model.global_prior_mean")
     global_prior_sd = number(model["global_prior_sd"], "model.global_prior_sd")
@@ -98,7 +95,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for index, value in enumerate(sites):
         site = obj(value, {"site_id", "effect", "standard_error", "covariate"}, f"sites[{index}]")
         site_id = site["site_id"]
-        if not isinstance(site_id, str) or not site_id or site_id.strip() != site_id:
+        if not is_identifier(site_id):
             raise ContractError("site ID is invalid")
         if site_ids and site_id <= site_ids[-1]:
             raise ContractError("site IDs must be strictly increasing")

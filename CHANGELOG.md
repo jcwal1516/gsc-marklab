@@ -15,9 +15,10 @@
 - Worker timeouts and failures name the backend actually running (for example SimpleITK, JAX or
   SciPy) instead of always "GUDHI worker".
 
-- Every identifier in library and crate inputs is checked by one rule: nonempty, at most 255
-  UTF-8 bytes, no surrounding whitespace, no control characters. Padded or 256-byte identifiers
-  that some inputs used to accept or silently trim are rejected with a message stating the rule.
+- Every identifier is checked by one rule, in Rust and in the Python workers: nonempty, at most
+  255 UTF-8 bytes, no surrounding whitespace, no control characters. Padded or over-long
+  identifiers that some inputs used to accept, strip or truncate are rejected with a message
+  stating the rule. A shared fixture is tested against both implementations.
 
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
   `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional

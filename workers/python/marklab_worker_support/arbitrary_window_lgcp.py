@@ -14,6 +14,7 @@ from .protocol import (
     ContractError,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     sha256_digest,
@@ -120,7 +121,7 @@ def validate_request(
             f"nodes[{index}]",
         )
         node_id = node["node_id"]
-        if not isinstance(node_id, str) or not node_id or node_id <= previous_id:
+        if not is_identifier(node_id) or node_id <= previous_id:
             raise ContractError("physical node identities are not canonical")
         parsed_node = {
             "node_id": node_id,

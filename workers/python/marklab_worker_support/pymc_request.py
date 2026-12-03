@@ -8,25 +8,12 @@ share the ``sampling`` and ``diagnostic_policy`` blocks parsed here. Each adds i
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Collection
 from typing import Any
 
 from . import versions
 from .nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
 from .protocol import exact, obj, validate_backend
-
-
-def valid_name(value: Any) -> bool:
-    """A nonempty identifier of at most 128 characters without surrounding whitespace or
-    control characters."""
-    return (
-        isinstance(value, str)
-        and bool(value)
-        and len(value) <= 128
-        and value == value.strip()
-        and not any(unicodedata.category(character) == "Cc" for character in value)
-    )
 
 
 def validate_envelope(

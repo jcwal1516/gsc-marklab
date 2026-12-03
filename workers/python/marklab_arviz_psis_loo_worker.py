@@ -20,7 +20,9 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
+    identifier,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -69,9 +71,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
 
     for field in ["model_name", "likelihood_target"]:
-        value = request[field]
-        if not isinstance(value, str) or not value or len(value) > 128 or value.strip() != value:
-            raise ContractError(f"{field} must be an exact bounded name")
+        identifier(request[field], field)
     for field in ["data_identity_sha256", "preprocessing_identity_sha256"]:
         sha256_digest(request[field], field)
 
@@ -86,9 +86,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     if not isinstance(unit_ids, list) or not 2 <= len(unit_ids) <= 10_000:
         raise ContractError("unit IDs must contain 2-10000 entries")
     if any(
-        not isinstance(unit, str)
-        or not unit
-        or unit.strip() != unit
+        not is_identifier(unit)
         or (index > 0 and unit_ids[index - 1] >= unit)
         for index, unit in enumerate(unit_ids)
     ):

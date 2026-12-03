@@ -38,6 +38,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    is_identifier,
     read_request,
     require_versions,
     run_worker,
@@ -151,10 +152,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     dimension = len(embedding_fields) - 6
     reference, comparison = request["reference_group"], request["comparison_group"]
     if (
-        not all(
-            isinstance(value, str) and value and value.strip() == value
-            for value in (reference, comparison)
-        )
+        not all(is_identifier(value) for value in (reference, comparison))
         or reference == comparison
     ):
         raise ContractError("group identity differs")

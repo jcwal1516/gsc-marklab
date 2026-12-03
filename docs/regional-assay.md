@@ -1,6 +1,6 @@
 # Regional assays and H&E fingerprints
 
-Use `marklab pathology regional-assay` to match measurements to the tissue an assay sampled, compare independently supplied geometry, or test whether regional image features predict a measured phenotype in held-out patients. The command uses Marklab's existing [Python backend environment](python-backends.md). Feature columns, tissue compartments and assay units are study inputs. Results have the Research evidence tier.
+Use `marklab pathology regional-assay` to match measurements to the tissue an assay sampled, compare independently supplied geometry, or test whether regional image features predict a measured phenotype in held-out patients. The command uses Marklab's existing [Python backend environment](python-backends.md). Feature columns, tissue compartments and assay units are study inputs. Results have the Research evidence tier. Every ID, barcode, coordinate frame, cohort, feature name and column name must be nonempty, at most 255 UTF-8 bytes, without surrounding whitespace, and free of control characters; an invalid one is rejected, never trimmed or truncated. Assay descriptions, `support` and measurement names are free text of up to 512 characters.
 
 The [complete synthetic example](../examples/regional-assay.json) runs a baseline and an expanded model on five patients. Run it from the checkout with a new destination filename.
 

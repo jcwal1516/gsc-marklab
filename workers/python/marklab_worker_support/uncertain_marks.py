@@ -16,7 +16,7 @@ from scipy.spatial import cKDTree
 from scipy.special import logsumexp, ndtr
 
 from .conditional_mark import affinity_contrast, distinct_pairs, potential_design
-from .protocol import ContractError, fields, integer, number, obj, short_name
+from .protocol import ContractError, fields, identifier, integer, number, obj
 
 
 def prepare(spec):
@@ -26,12 +26,12 @@ def prepare(spec):
         {"settings", "limits"},
         "input",
     )
-    short_name(spec["pattern_id"], "pattern_id")
+    identifier(spec["pattern_id"], "pattern_id")
     types = spec["type_ids"]
     if not isinstance(types, list) or not 2 <= len(types) <= 16:
         raise ContractError("declare 2 to 16 types; the first type is the model reference")
     for value in types:
-        short_name(value, "type_id")
+        identifier(value, "type_id")
     if len(set(types)) != len(types):
         raise ContractError("type IDs must be unique")
     radius = number(spec["radius_um"], "radius_um", 0, 1e100)
@@ -42,7 +42,7 @@ def prepare(spec):
         raise ContractError("one field must contain 2 to 2048 points")
     for row in points:
         obj(row, {"point_id", "x_um", "y_um"}, "point")
-        short_name(row["point_id"], "point_id")
+        identifier(row["point_id"], "point_id")
         number(row["x_um"], "x_um", -1e100, 1e100)
         number(row["y_um"], "y_um", -1e100, 1e100)
     points = sorted(points, key=lambda row: row["point_id"])
@@ -73,7 +73,7 @@ def prepare(spec):
         raise ContractError("probability input exceeds one million values")
     for draw in draws:
         obj(draw, {"draw_id", "weight", "rows"}, "probability draw")
-        short_name(draw["draw_id"], "draw_id")
+        identifier(draw["draw_id"], "draw_id")
         if number(draw["weight"], "draw weight", 0, 1) <= 0:
             raise ContractError("draw weights must be positive")
     draws = sorted(draws, key=lambda draw: draw["draw_id"])
@@ -91,7 +91,7 @@ def prepare(spec):
         mapping = {}
         for row in rows:
             obj(row, {"point_id", "probabilities"}, "probability row")
-            point = short_name(row["point_id"], "probability point_id")
+            point = identifier(row["point_id"], "probability point_id")
             if point in mapping:
                 raise ContractError("repeated point in classifier draw")
             values = row["probabilities"]

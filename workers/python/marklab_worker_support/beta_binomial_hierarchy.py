@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from . import pymc_request
-from .protocol import ContractError, exact, integer, number, obj
+from .protocol import ContractError, exact, integer, is_identifier, number, obj
 
 SOURCE_WORKER = "marklab_pymc_beta_binomial_hierarchy_worker.py"
 
@@ -56,7 +56,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     for index, raw in enumerate(patients):
         row = obj(raw, {"patient_id", "successes", "trials"}, f"patients[{index}]")
         patient_id = row["patient_id"]
-        if not isinstance(patient_id, str) or not patient_id or len(patient_id) > 128:
+        if not is_identifier(patient_id):
             raise ContractError("patient identity is invalid")
         patient_ids.append(patient_id)
         trial = integer(row["trials"], "patient.trials", 1, 10_000_000)

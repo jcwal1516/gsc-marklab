@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from . import pymc_request
-from .protocol import ContractError, exact, integer, number, obj
+from .protocol import ContractError, exact, integer, is_identifier, number, obj
 
 SOURCE_WORKER = "marklab_pymc_beta_binomial_group_regression_worker.py"
 
@@ -51,10 +51,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     reference_group = model["reference_group"]
     comparison_group = model["comparison_group"]
     if (
-        not isinstance(reference_group, str)
-        or not reference_group
-        or not isinstance(comparison_group, str)
-        or not comparison_group
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
     ):
         raise ContractError("group identities are invalid")
@@ -76,9 +74,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         patient_id = row["patient_id"]
         group = row["group"]
         if (
-            not isinstance(patient_id, str)
-            or not patient_id
-            or len(patient_id) > 128
+            not is_identifier(patient_id)
             or group not in {reference_group, comparison_group}
         ):
             raise ContractError("patient identity or group is invalid")

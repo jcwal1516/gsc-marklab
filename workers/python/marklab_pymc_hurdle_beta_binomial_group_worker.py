@@ -30,6 +30,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -110,8 +111,8 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     reference_group = model["reference_group"]
     comparison_group = model["comparison_group"]
     if (
-        not pymc_request.valid_name(reference_group)
-        or not pymc_request.valid_name(comparison_group)
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
     ):
         raise ContractError("group identities are invalid")
@@ -129,7 +130,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         row = obj(raw, {"patient_id", "group", "successes", "trials"}, f"patients[{index}]")
         patient_id = row["patient_id"]
         group = row["group"]
-        if not pymc_request.valid_name(patient_id) or group not in {
+        if not is_identifier(patient_id) or group not in {
             reference_group,
             comparison_group,
         }:

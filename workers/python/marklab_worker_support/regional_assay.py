@@ -11,6 +11,7 @@ from .assay_footprints import (
     bounded_list,
     compare_geometry,
     coordinate,
+    description,
     identifier,
     identifiers,
     summarize,
@@ -28,9 +29,9 @@ def _measurement(value, measure):
 
 def _scoring_design(spec):
     assay = obj(spec["assay"], {"name", "unit", "compartment", "measure", "denominator"}, "assay")
-    for description in assay.values():
-        identifier(description)
-    identifier(spec["support"])
+    for text in assay.values():
+        description(text)
+    description(spec["support"])
     if assay["measure"] not in ("fraction", "continuous") or spec["within"] not in (
         "section",
         "patient",
@@ -388,7 +389,7 @@ def evaluate(spec):
 
 def apply_model(spec):
     obj(spec, {"operation", "features", "model", "support", "sections"}, "apply")
-    support = identifier(spec["support"])
+    support = description(spec["support"])
     model = obj(
         spec["model"],
         {
@@ -407,13 +408,13 @@ def apply_model(spec):
     integer(model["version"], "model version", 1, 1)
     if model["format"] != "marklab.regional_ridge":
         raise ValueError("Unknown regional model")
-    identifier(model["support"])
+    description(model["support"])
     number(model["ridge"], "ridge", 1e-8, 1e8)
     assay = obj(
         model["assay"], {"name", "unit", "compartment", "measure", "denominator"}, "model assay"
     )
     for text in assay.values():
-        identifier(text)
+        description(text)
     if model["within"] not in ("patient", "section") or assay["measure"] not in (
         "continuous",
         "fraction",

@@ -22,6 +22,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -112,10 +113,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         prior = obj(raw, {"prior_name", "prior_mean", "prior_sd"}, f"priors[{index}]")
         name = prior["prior_name"]
         if (
-            not isinstance(name, str)
-            or not name
-            or len(name) > 128
-            or name.strip() != name
+            not is_identifier(name)
             or (priors and priors[-1]["prior_name"] >= name)
         ):
             raise ContractError("prior names must be exact and increasing")

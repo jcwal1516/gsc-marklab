@@ -200,7 +200,7 @@ class JointEmbeddingTests(unittest.TestCase):
 
         large = {
             "views": base["views"],
-            "rows": [{**base["rows"][0], "id": f"{i:0256d}"} for i in range(10000)],
+            "rows": [{**base["rows"][0], "id": f"{i:0255d}"} for i in range(10000)],
         }
         with mock.patch.object(
             joint, "_embed", side_effect=AssertionError("must preflight")

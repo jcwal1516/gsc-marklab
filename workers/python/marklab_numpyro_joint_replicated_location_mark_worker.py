@@ -35,6 +35,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    is_identifier,
     read_request,
     require_versions,
     run_worker,
@@ -112,7 +113,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     reference = request["reference_group"]
     comparison = request["comparison_group"]
     identities = (reference, comparison, request["reference_type"])
-    if not all(isinstance(value, str) and value and value.strip() == value for value in identities):
+    if not all(is_identifier(value) for value in identities):
         raise ContractError("group or type identity differs")
     if reference == comparison:
         raise ContractError("groups must differ")

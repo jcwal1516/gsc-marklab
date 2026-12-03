@@ -32,6 +32,7 @@ from marklab_worker_support.protocol import (
     derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -190,8 +191,11 @@ def validate_patterns(value: Any, maximum_points: int) -> list[dict[str, Any]]:
     patterns = []
     for index, raw in enumerate(value):
         pattern = obj(raw, {"pattern_id", "patient_id", "window", "points"}, f"patterns[{index}]")
-        if not isinstance(pattern["pattern_id"], str) or not isinstance(pattern["patient_id"], str):
-            raise ContractError("pattern and patient identifiers must be strings")
+        if not is_identifier(pattern["pattern_id"]) or not is_identifier(pattern["patient_id"]):
+            raise ContractError(
+                "pattern and patient identifiers must be nonempty, at most 255 bytes, and free of "
+                "surrounding whitespace and control characters"
+            )
         window = window_box(pattern["window"], f"patterns[{index}].window")
         if (
             not isinstance(pattern["points"], list)

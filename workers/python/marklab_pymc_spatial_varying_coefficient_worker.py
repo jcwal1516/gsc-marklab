@@ -34,6 +34,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -111,12 +112,8 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     global_name = model["global_predictor_name"]
     spatial_name = model["spatial_predictor_name"]
     if (
-        not isinstance(global_name, str)
-        or not global_name
-        or global_name.strip() != global_name
-        or not isinstance(spatial_name, str)
-        or not spatial_name
-        or spatial_name.strip() != spatial_name
+        not is_identifier(global_name)
+        or not is_identifier(spatial_name)
         or global_name == spatial_name
     ):
         raise ContractError("predictor names are invalid")
@@ -156,9 +153,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         )
         coordinate_id = observation["coordinate_id"]
         if (
-            not isinstance(coordinate_id, str)
-            or not coordinate_id
-            or coordinate_id.strip() != coordinate_id
+            not is_identifier(coordinate_id)
             or coordinate_id in ids
         ):
             raise ContractError("coordinate ID is invalid or repeated")

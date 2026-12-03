@@ -516,12 +516,12 @@ class CountSummaryTests(unittest.TestCase):
 
 class NameTests(unittest.TestCase):
     def test_valid_name(self):
-        from marklab_worker_support.pymc_request import valid_name
+        from marklab_worker_support.protocol import is_identifier
 
-        self.assertTrue(valid_name("patient-1"))
-        for rejected in ["", " padded", "x" * 129, "tab\tname", 7, None]:
+        self.assertTrue(is_identifier("patient-1"))
+        for rejected in ["", " padded", "x" * 256, "tab\tname", 7, None]:
             with self.subTest(rejected=rejected):
-                self.assertFalse(valid_name(rejected))
+                self.assertFalse(is_identifier(rejected))
 
 
 if __name__ == "__main__":

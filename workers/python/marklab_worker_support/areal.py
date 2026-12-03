@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .protocol import MIB, ContractError, integer, number, obj
+from .protocol import MIB, ContractError, integer, is_identifier, number, obj
 
 RESOURCE_KEYS = frozenset(
     {"maximum_observations", "maximum_total_iterations", "maximum_output_bytes", "timeout_seconds"}
@@ -27,13 +27,11 @@ def finite_vector(value: Any, length: int, path: str) -> np.ndarray:
 
 
 def region_ids(value: Any) -> list[str]:
-    """Require 6-64 non-empty, whitespace-trimmed, strictly increasing region IDs."""
+    """Require 6-64 strictly increasing region identifiers (``protocol.is_identifier``)."""
     if not isinstance(value, list) or not 6 <= len(value) <= 64:
         raise ContractError("region IDs must contain 6-64 entries")
     if any(
-        not isinstance(region, str)
-        or not region
-        or region.strip() != region
+        not is_identifier(region)
         or (index > 0 and value[index - 1] >= region)
         for index, region in enumerate(value)
     ):
@@ -42,13 +40,11 @@ def region_ids(value: Any) -> list[str]:
 
 
 def predictor_names(value: Any) -> list[str]:
-    """Require 1-16 distinct, trimmed predictor names, none called ``intercept``."""
+    """Require 1-16 distinct predictor identifiers, none called ``intercept``."""
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ContractError("predictor names must contain 1-16 entries")
     if any(
-        not isinstance(name, str)
-        or not name
-        or name.strip() != name
+        not is_identifier(name)
         or name == "intercept"
         or name in value[:index]
         for index, name in enumerate(value)

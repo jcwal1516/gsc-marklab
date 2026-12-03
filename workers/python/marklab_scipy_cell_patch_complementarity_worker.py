@@ -20,6 +20,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     exact,
+    is_identifier,
     obj,
     read_request,
     require_versions,
@@ -95,7 +96,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     patient_keys = {"patient_id", "outer_fold", "inner_fold", "target", *FEATURE_GROUPS}
     for index, raw in enumerate(patients):
         patient = obj(raw, patient_keys, f"request.patients[{index}]")
-        if not isinstance(patient["patient_id"], str) or not patient["patient_id"]:
+        if not is_identifier(patient["patient_id"]):
             raise ContractError("patient identity is invalid")
         for group in FEATURE_GROUPS:
             if not isinstance(patient[group], list) or len(patient[group]) != len(names[group]):
