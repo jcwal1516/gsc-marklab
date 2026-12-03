@@ -25,10 +25,10 @@ from marklab_worker_support import beta_binomial_hierarchy as source_contract
 from marklab_worker_support import numpyro_sbc
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     worker_digests,
     write_result,
 )
@@ -39,8 +39,7 @@ MONITORED = ["population_probability", "concentration"]
 CALIBRATED = ["population_probability", "concentration", "patient_probability_0"]
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-beta-binomial-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-beta-binomial-sbc-v1")
 
 
 def collapsed_model(

@@ -22,10 +22,10 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -37,10 +37,7 @@ RESULT_FORMAT = "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit
 __all__ = ["ContractError", "build_model", "fit", "prior_is_finite"]
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed(
-        "marklab-replicated-arbitrary-window-multitype-lgcp-v1", seed, purpose, width=8
-    )
+seed_for = seeder("marklab-replicated-arbitrary-window-multitype-lgcp-v1", width=8)
 
 
 def build_model(config: dict[str, Any]) -> pm.Model:

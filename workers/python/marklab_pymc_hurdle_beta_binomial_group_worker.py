@@ -28,7 +28,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
     number,
@@ -36,6 +35,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -197,8 +197,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-hurdle-beta-binomial-group-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-hurdle-beta-binomial-group-v1", indexed=True)
 
 
 def zero_truncated_beta_binomial_mean_proportion(

@@ -15,7 +15,7 @@ import numpy as np
 from scipy import linalg
 
 from .factor_models import minimize_lbfgs
-from .protocol import ContractError, integer, number, obj
+from .protocol import ContractError, fields, integer, number, obj, short_name
 
 jax.config.update("jax_enable_x64", True)
 
@@ -27,37 +27,16 @@ MAX_VALUES = 1_000_000
 MAX_PARAMETERS = 65_536
 
 
-def _fields(value, required, optional, name):
-    if (
-        not isinstance(value, dict)
-        or not required <= value.keys()
-        or value.keys() - required - optional
-    ):
-        raise ContractError(f"{name}: missing or unknown fields")
-    return value
-
-
-def _name(value, name):
-    if (
-        not isinstance(value, str)
-        or not value
-        or value.strip() != value
-        or len(value.encode()) > 256
-    ):
-        raise ContractError(f"{name} must be a nonempty identifier within 256 bytes")
-    return value
-
-
 def _views(value):
     obj(value, set(SIDES), "views")
     for side in SIDES:
         view = obj(value[side], {"name", "feature_names", "provenance"}, f"views.{side}")
-        _name(view["name"], "view name")
+        short_name(view["name"], "view name")
         names = view["feature_names"]
         if not isinstance(names, list) or not 1 <= len(names) <= 4096:
             raise ContractError("each view requires 1 to 4096 named features")
         for name in names:
-            _name(name, "feature name")
+            short_name(name, "feature name")
         if len(set(names)) != len(names):
             raise ContractError("feature names within a view must be unique")
         if not isinstance(view["provenance"], dict):
@@ -72,7 +51,7 @@ def _views(value):
 
 
 def _settings(value):
-    _fields(value, set(), set(DEFAULT_SETTINGS), "settings")
+    fields(value, set(), set(DEFAULT_SETTINGS), "settings")
     result = DEFAULT_SETTINGS | value
     integer(result["dimensions"], "dimensions", 1, 32)
     integer(result["seed"], "seed", 0, 2**32 - 1)
@@ -91,11 +70,11 @@ def _data(spec):
     ids = set()
     for row in rows:
         obj(row, {"id", "group_id", *SIDES}, "row")
-        identifier = _name(row["id"], "row id")
+        identifier = short_name(row["id"], "row id")
         if identifier in ids:
             raise ContractError("row IDs must be unique")
         ids.add(identifier)
-        _name(row["group_id"], "group_id")
+        short_name(row["group_id"], "group_id")
         for side in SIDES:
             values = row[side]
             if not isinstance(values, list) or len(values) != len(views[side]["feature_names"]):
@@ -124,8 +103,8 @@ def _evaluation(value, groups, dimensions):
         {"groups", "outer_folds", "inner_folds", "ridge_penalties", "target_name", "target_unit"},
         "evaluation",
     )
-    _name(value["target_name"], "target_name")
-    _name(value["target_unit"], "target_unit")
+    short_name(value["target_name"], "target_name")
+    short_name(value["target_unit"], "target_unit")
     outer_count = integer(value["outer_folds"], "outer_folds", 2, 10)
     inner_count = integer(value["inner_folds"], "inner_folds", 2, 10)
     penalties = value["ridge_penalties"]
@@ -141,7 +120,7 @@ def _evaluation(value, groups, dimensions):
     by_id = {}
     for record in records:
         obj(record, {"group_id", "target", "outer_fold", "inner_fold"}, "evaluation group")
-        group = _name(record["group_id"], "group_id")
+        group = short_name(record["group_id"], "group_id")
         if group in by_id:
             raise ContractError("evaluation groups must be unique")
         number(record["target"], "target", -1e100, 1e100)
@@ -172,7 +151,7 @@ def _evaluation(value, groups, dimensions):
 
 
 def _resources(data, settings, limits, fits, penalties=0, transform=False):
-    _fields(limits, set(), set(DEFAULT_LIMITS), "limits")
+    fields(limits, set(), set(DEFAULT_LIMITS), "limits")
     limits = DEFAULT_LIMITS | limits
     memory = integer(limits["maximum_memory_mib"], "maximum_memory_mib", 1, 4096) * 1024**2
     work_limit = integer(limits["maximum_work_units"], "maximum_work_units", 1, 2_000_000_000_000)
@@ -543,7 +522,7 @@ def run(action, spec, model_result=None):
         raise ContractError("unknown joint-embedding action")
     required = {"views", "rows"} | ({"evaluation"} if action == "evaluate" else set())
     optional = {"limits"} | ({"settings"} if action != "transform" else set())
-    _fields(spec, required, optional, "input")
+    fields(spec, required, optional, "input")
     data = _data(spec)
     settings = _settings(spec.get("settings", {}))
     if action == "transform":

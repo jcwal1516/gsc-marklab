@@ -32,7 +32,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -40,6 +39,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     validate_backend,
     worker_digests,
@@ -178,8 +178,7 @@ def validate_resources(value: Any, config: dict[str, Any]) -> int:
     return integer(resources["maximum_output_bytes"], "resources.maximum_output", 1, 16 * MIB)
 
 
-def seed_for(seed: int, purpose: str, scenario: str, replicate: int) -> int:
-    return derive_seed("marklab-multitype-lgcp-sbc-v1", seed, purpose, scenario, replicate)
+seed_for = seeder("marklab-multitype-lgcp-sbc-v1")
 
 
 def spatial_latent(

@@ -32,10 +32,10 @@ from marklab_worker_support.numpyro_nuts import (
 from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -46,8 +46,7 @@ RESULT_FORMAT = "marklab.numpyro_beta_binomial_group_regression_worker_result"
 MONITORED = ["intercept_log_odds", "group_log_odds_effect", "concentration"]
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-beta-binomial-group-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-beta-binomial-group-v1")
 
 
 def model(

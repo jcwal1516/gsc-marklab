@@ -34,7 +34,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -43,6 +42,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     validate_backend,
     worker_digests,
@@ -169,8 +169,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     return config
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-conditional-multitype-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-conditional-multitype-sbc-v1")
 
 
 def parameter_names(type_ids: list[str]) -> list[str]:

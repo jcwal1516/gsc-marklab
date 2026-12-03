@@ -10,6 +10,7 @@ import numpy
 import scipy
 import shapely
 
+from marklab_worker_support import versions
 from marklab_worker_support.protocol import (
     MIB,
     read_request,
@@ -31,8 +32,8 @@ def unique_fields(pairs):
 
 def main():
     require_versions(numpy=numpy.__version__, scipy=scipy.__version__)
-    if shapely.__version__ != "2.1.2":
-        raise ValueError("Regional assay geometry requires the pinned Shapely 2.1.2")
+    if shapely.__version__ != versions.SHAPELY:
+        raise ValueError(f"Regional assay geometry requires the pinned Shapely {versions.SHAPELY}")
     request = json.loads(read_request(16 * MIB), object_pairs_hook=unique_fields)
     result = analyze(request)
     result.update(

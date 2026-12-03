@@ -30,7 +30,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
     number,
@@ -38,6 +37,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     validate_backend,
     worker_digests,
@@ -222,8 +222,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-inla-v1", seed, purpose, index)
+seed_for = seeder("marklab-inla-v1", indexed=True)
 
 
 def weighted_quantile(values: np.ndarray, weights: np.ndarray, probability: float) -> float:

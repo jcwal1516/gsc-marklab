@@ -29,7 +29,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -38,6 +37,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
     sha256_hex,
     validate_backend,
@@ -121,8 +121,7 @@ def validate(
     return request, config, observed_counts, node_weights, pairs
 
 
-def seed_for(seed: int) -> int:
-    return derive_seed("marklab-pymc-arbitrary-window-ipp-spatial-ppc-v1", seed)
+seed_for = seeder("marklab-pymc-arbitrary-window-ipp-spatial-ppc-v1")
 
 
 def run_ppc(

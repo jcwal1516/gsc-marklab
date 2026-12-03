@@ -35,10 +35,10 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -248,8 +248,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     }
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-joint-location-mark-v1", seed, purpose)
+seed_for = seeder("marklab-joint-location-mark-v1")
 
 
 def prepare_arrays(config: dict[str, Any]) -> dict[str, Any]:

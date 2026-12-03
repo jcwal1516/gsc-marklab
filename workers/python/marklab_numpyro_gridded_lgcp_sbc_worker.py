@@ -33,7 +33,6 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -42,6 +41,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
     sha256_hex,
     validate_backend,
@@ -152,8 +152,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     return config
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-gridded-lgcp-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-gridded-lgcp-sbc-v1")
 
 
 def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

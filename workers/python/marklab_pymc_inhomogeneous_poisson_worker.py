@@ -18,20 +18,21 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
-from marklab_worker_support.diagnostics import (
-    mcse_extremes,
-    pymc_sampler_diagnostics,
-    rank_convergence,
-)
+from marklab_worker_support import pymc_nuts
 from marklab_worker_support.inhomogeneous_poisson import validate_request as validate
+from marklab_worker_support.nuts_contract import (
+    convergence_passes,
+    pymc_nuts_diagnostics,
+    sampling_record,
+)
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -40,8 +41,7 @@ from marklab_worker_support.protocol import (
 MONITORED = ["intercept", "coefficient"]
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-ipp-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-ipp-v1", indexed=True)
 
 
 def sample_model(config: dict[str, Any]) -> dict[str, Any]:
@@ -53,7 +53,6 @@ def sample_model(config: dict[str, Any]) -> dict[str, Any]:
     ``alpha ~ Normal(intercept_prior_mean, intercept_prior_sd)`` and ``beta ~
     Normal(coefficient_prior_mean, coefficient_prior_sd)``.
     """
-    chain_seeds = [seed_for(config["seed"], "chain", i) for i in range(config["chains"])]
     with pm.Model():
         intercept = pm.Normal(
             "intercept", config["intercept_prior_mean"], config["intercept_prior_sd"]
@@ -70,20 +69,7 @@ def sample_model(config: dict[str, Any]) -> dict[str, Any]:
         prior = pm.sample_prior_predictive(
             draws=config["prior_draws"], random_seed=seed_for(config["seed"], "prior")
         )
-        posterior = pm.sample(
-            draws=config["draws"],
-            tune=config["tune"],
-            chains=config["chains"],
-            cores=1,
-            blas_cores=1,
-            random_seed=chain_seeds,
-            target_accept=config["target_accept"],
-            nuts_sampler="pymc",
-            nuts={"max_treedepth": config["maximum_tree_depth"]},
-            progressbar=False,
-            quiet=True,
-            compute_convergence_checks=False,
-        )
+        posterior = pymc_nuts.nuts(config, seed_for)
 
     intercept_draws = np.asarray(
         posterior["posterior"]["intercept"].values, dtype=np.float64
@@ -144,20 +130,13 @@ def result_from_sample(
         and np.isfinite(pearson).all()
         and np.isfinite(replicated).all()
     )
-    r_hat, bulk, tail = rank_convergence(posterior, MONITORED)
-    mcse_mean, mcse_sd = mcse_extremes(posterior, MONITORED)
-    ebfmi, divergences, depth_hits = pymc_sampler_diagnostics(posterior["sample_stats"])
+    diagnostics = pymc_nuts_diagnostics(posterior, MONITORED)
     constraints_valid = bool(np.all(intensity > 0.0) and np.all(expected > 0.0))
     complete = (
         prior_finite
         and posterior_finite
         and constraints_valid
-        and r_hat <= config["maximum_r_hat"]
-        and bulk >= config["minimum_bulk_ess"]
-        and tail >= config["minimum_tail_ess"]
-        and ebfmi >= config["minimum_ebfmi"]
-        and divergences <= config["maximum_divergences"]
-        and depth_hits <= config["maximum_tree_depth_hits"]
+        and convergence_passes(config, diagnostics)
     )
     cells = []
     for index in range(config["grid_covariate"].size):
@@ -185,12 +164,7 @@ def result_from_sample(
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
         "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        "sampling": sampling_record(config),
         "posterior": {
             "intercept": summary(intercept_draws),
             "coefficient": summary(coefficient_draws),
@@ -199,14 +173,7 @@ def result_from_sample(
         "diagnostics": {
             "prior_predictive_finite": prior_finite,
             "posterior_finite": posterior_finite,
-            "r_hat": r_hat,
-            "ess_bulk": bulk,
-            "ess_tail": tail,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
-            "minimum_ebfmi": ebfmi,
-            "divergences": divergences,
-            "max_tree_depth_hits": depth_hits,
+            **diagnostics,
             "constraints_valid": constraints_valid,
             "identifiability_checks_passed": True,
         },

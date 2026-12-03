@@ -24,10 +24,10 @@ from marklab_worker_support import numpyro_sbc
 from marklab_worker_support import student_t_hierarchy as source_contract
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     worker_digests,
     write_result,
 )
@@ -45,8 +45,7 @@ MONITORED = [
 CALIBRATED = ["global_mean", "between_patient_sd", "observation_sd", "degrees_of_freedom"]
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-student-t-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-student-t-sbc-v1")
 
 
 def observation_count(config: dict[str, Any]) -> int:

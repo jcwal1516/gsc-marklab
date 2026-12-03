@@ -27,10 +27,10 @@ from marklab_worker_support.count_summaries import class_probabilities
 from marklab_worker_support.posterior import softmax
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     worker_digests,
     write_result,
 )
@@ -40,8 +40,7 @@ REQUEST_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_request
 RESULT_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_result"
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-dirichlet-multinomial-group-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-dirichlet-multinomial-group-sbc-v1")
 
 
 def total_cells(config: dict[str, Any]) -> int:

@@ -15,44 +15,23 @@ from scipy.optimize import brentq, minimize
 from scipy.spatial import cKDTree
 from scipy.special import logsumexp, ndtr
 
-from .conditional_mark import distinct_pairs, potential_design
-from .protocol import ContractError, integer, number, obj
-
-
-def _fields(value, required, optional, name):
-    if (
-        not isinstance(value, dict)
-        or not required <= value.keys()
-        or value.keys() - required - optional
-    ):
-        raise ContractError(f"{name}: missing or unknown fields")
-    return value
-
-
-def _name(value, name):
-    if (
-        not isinstance(value, str)
-        or not value
-        or value.strip() != value
-        or len(value.encode()) > 256
-    ):
-        raise ContractError(f"{name} must be a nonempty identifier within 256 bytes")
-    return value
+from .conditional_mark import affinity_contrast, distinct_pairs, potential_design
+from .protocol import ContractError, fields, integer, number, obj, short_name
 
 
 def prepare(spec):
-    _fields(
+    fields(
         spec,
         {"pattern_id", "type_ids", "radius_um", "points", "classifier", "probability_draws"},
         {"settings", "limits"},
         "input",
     )
-    _name(spec["pattern_id"], "pattern_id")
+    short_name(spec["pattern_id"], "pattern_id")
     types = spec["type_ids"]
     if not isinstance(types, list) or not 2 <= len(types) <= 16:
         raise ContractError("declare 2 to 16 types; the first type is the model reference")
     for value in types:
-        _name(value, "type_id")
+        short_name(value, "type_id")
     if len(set(types)) != len(types):
         raise ContractError("type IDs must be unique")
     radius = number(spec["radius_um"], "radius_um", 0, 1e100)
@@ -63,7 +42,7 @@ def prepare(spec):
         raise ContractError("one field must contain 2 to 2048 points")
     for row in points:
         obj(row, {"point_id", "x_um", "y_um"}, "point")
-        _name(row["point_id"], "point_id")
+        short_name(row["point_id"], "point_id")
         number(row["x_um"], "x_um", -1e100, 1e100)
         number(row["y_um"], "y_um", -1e100, 1e100)
     points = sorted(points, key=lambda row: row["point_id"])
@@ -94,7 +73,7 @@ def prepare(spec):
         raise ContractError("probability input exceeds one million values")
     for draw in draws:
         obj(draw, {"draw_id", "weight", "rows"}, "probability draw")
-        _name(draw["draw_id"], "draw_id")
+        short_name(draw["draw_id"], "draw_id")
         if number(draw["weight"], "draw weight", 0, 1) <= 0:
             raise ContractError("draw weights must be positive")
     draws = sorted(draws, key=lambda draw: draw["draw_id"])
@@ -112,7 +91,7 @@ def prepare(spec):
         mapping = {}
         for row in rows:
             obj(row, {"point_id", "probabilities"}, "probability row")
-            point = _name(row["point_id"], "probability point_id")
+            point = short_name(row["point_id"], "probability point_id")
             if point in mapping:
                 raise ContractError("repeated point in classifier draw")
             values = row["probabilities"]
@@ -134,7 +113,7 @@ def prepare(spec):
         "interaction_prior_sd": 0.5,
         "maximum_iterations": 100,
     }
-    _fields(spec.get("settings", {}), set(), set(settings), "settings")
+    fields(spec.get("settings", {}), set(), set(settings), "settings")
     settings.update(spec.get("settings", {}))
     samples = integer(settings["label_samples_per_draw"], "label_samples_per_draw", 1, 128)
     if samples * len(draws) > 128:
@@ -148,7 +127,7 @@ def prepare(spec):
         "maximum_memory_mib": 512,
         "maximum_work_units": 50_000_000_000,
     }
-    _fields(spec.get("limits", {}), set(), set(limits), "limits")
+    fields(spec.get("limits", {}), set(), set(limits), "limits")
     limits.update(spec.get("limits", {}))
     integer(limits["maximum_edges"], "maximum_edges", 1, 200_000)
     integer(limits["maximum_memory_mib"], "maximum_memory_mib", 1, 4096)
@@ -307,10 +286,7 @@ def _affinities(fits, weights, types):
     design = potential_design(len(types))
     rows = []
     for left, right in distinct_pairs(len(types)):
-        contrast = np.r_[
-            np.zeros(len(types) - 1),
-            design[:, left, right] - 0.5 * (design[:, left, left] + design[:, right, right]),
-        ]
+        contrast = np.r_[np.zeros(len(types) - 1), affinity_contrast(design, left, right)]
         means = [float(contrast @ fit["mean"]) for fit in fits]
         variances = [float(contrast @ fit["covariance"] @ contrast) for fit in fits]
         rows.append(
@@ -368,9 +344,7 @@ def run(spec):
     pairs = distinct_pairs(len(types))
     coexistence = _coexistence_probabilities(probabilities, weights, pairs)
     for effect, (a, b), coexist in zip(affinities, pairs, coexistence, strict=True):
-        contrast = np.r_[
-            np.zeros(len(types) - 1), design[:, a, b] - 0.5 * (design[:, a, a] + design[:, b, b])
-        ]
+        contrast = np.r_[np.zeros(len(types) - 1), affinity_contrast(design, a, b)]
         sampling_variance = 0.0
         for weight, field, keys in zip(weights, probabilities, draw_keys, strict=True):
             means = np.array([contrast @ cache[key]["mean"] for key in keys])

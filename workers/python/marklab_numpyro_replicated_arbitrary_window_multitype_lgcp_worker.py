@@ -32,7 +32,6 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -40,6 +39,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
     sha256_hex,
     validate_backend,
@@ -98,8 +98,7 @@ def validate(
     return request, config
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed(FIXED_KERNEL_SEED_DOMAIN, seed, purpose)
+seed_for = seeder(FIXED_KERNEL_SEED_DOMAIN)
 
 
 def make_model(config: dict[str, Any]) -> Any:

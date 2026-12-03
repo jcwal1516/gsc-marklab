@@ -31,10 +31,10 @@ from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -48,8 +48,7 @@ REQUEST_FORMAT = "marklab.numpyro_student_t_hierarchy_worker_request"
 RESULT_FORMAT = "marklab.numpyro_student_t_hierarchy_worker_result"
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-student-t-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-student-t-v1")
 
 
 def model(

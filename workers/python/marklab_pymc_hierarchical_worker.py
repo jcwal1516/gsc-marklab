@@ -29,10 +29,10 @@ from marklab_worker_support.nuts_contract import (
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -43,8 +43,7 @@ RESULT_FORMAT = "marklab.pymc_hierarchical_worker_result"
 CONTRACT_VERSION = 1
 
 
-def derived_seed(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-hierarchical-v1", seed, purpose, index)
+derived_seed = seeder("marklab-pymc-hierarchical-v1", indexed=True)
 
 
 def fit_hierarchy(

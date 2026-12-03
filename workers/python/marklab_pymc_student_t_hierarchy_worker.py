@@ -23,10 +23,10 @@ from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -57,8 +57,7 @@ def prior_predictive_is_finite(prior: Any) -> bool:
     return pymc_nuts.prior_is_finite(prior, ("prior", "prior_predictive"))
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-student-t-hierarchy-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-student-t-hierarchy-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:

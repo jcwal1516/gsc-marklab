@@ -27,10 +27,10 @@ from marklab_worker_support.count_summaries import group_gender_probabilities
 from marklab_worker_support.posterior import sigmoid
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     worker_digests,
     write_result,
 )
@@ -53,8 +53,7 @@ CALIBRATED = [
 ]
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-beta-binomial-group-gender-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-beta-binomial-group-gender-sbc-v1")
 
 
 def replicate(config: dict[str, Any], kernel: NUTS, index: int) -> dict[str, Any] | str:

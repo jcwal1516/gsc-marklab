@@ -21,11 +21,11 @@ import marklab_numpyro_replicated_arbitrary_window_lgcp_worker as fixed_kernel_f
 from marklab_worker_support import replicated_lgcp_sbc
 from marklab_worker_support.protocol import (
     MIB,
-    derive_seed,
     file_sha256,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -42,8 +42,7 @@ RESULT_FORMAT = "marklab.numpyro_replicated_arbitrary_window_lgcp_sbc_result"
 CALIBRATED_PARAMETERS = ("group_effect", "patient_sd", "pattern_sd")
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-replicated-lgcp-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-replicated-lgcp-sbc-v1")
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:

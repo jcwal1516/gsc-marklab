@@ -22,11 +22,11 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     file_sha256,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -39,8 +39,7 @@ SOURCE_WORKER = "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker.
 __all__ = ["ContractError", "build_model", "fit", "prior_is_finite"]
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-replicated-multitype-lgcp-inferred-kernel-v1", seed, purpose)
+seed_for = seeder("marklab-replicated-multitype-lgcp-inferred-kernel-v1")
 
 
 def build_model(config: dict[str, Any]) -> pm.Model:

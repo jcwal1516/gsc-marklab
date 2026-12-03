@@ -51,6 +51,29 @@ def obj(value: Any, keys: Collection[str], path: str) -> dict[str, Any]:
     return value
 
 
+def fields(value: Any, required: set[str], optional: set[str], path: str) -> dict[str, Any]:
+    """Require a JSON object with every ``required`` field and none beyond ``optional``."""
+    if (
+        not isinstance(value, dict)
+        or not required <= value.keys()
+        or value.keys() - required - optional
+    ):
+        raise ContractError(f"{path}: missing or unknown fields")
+    return value
+
+
+def short_name(value: Any, path: str) -> str:
+    """Require a nonempty string of at most 256 UTF-8 bytes without surrounding whitespace."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.strip() != value
+        or len(value.encode()) > 256
+    ):
+        raise ContractError(f"{path} must be a nonempty identifier within 256 bytes")
+    return value
+
+
 def number(value: Any, path: str, low: float = -math.inf, high: float = math.inf) -> float:
     """Require a finite JSON number (not a boolean) in ``[low, high]``; return it as a float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -156,6 +179,23 @@ def derive_seed(domain: str, *parts: object, width: int = 4) -> int:
     """
     message = "\0".join([domain, *(str(part) for part in parts)])
     return int.from_bytes(hashlib.sha256(message.encode()).digest()[:width], "little")
+
+
+def seeder(domain: str, *, indexed: bool = False, width: int = 4) -> Callable[..., int]:
+    """Return a worker's ``seed_for``: ``derive_seed`` bound to its ``domain`` and ``width``.
+
+    ``seed_for(seed, *parts)`` hashes the parts in call order. With ``indexed`` the function is
+    ``seed_for(seed, purpose, index=0)`` and always hashes the index, so a call without an index
+    derives the same seed as a call with index zero.
+    """
+
+    def indexed_seed_for(seed: int, purpose: str, index: int = 0) -> int:
+        return derive_seed(domain, seed, purpose, index, width=width)
+
+    def seed_for(seed: int, *parts: object) -> int:
+        return derive_seed(domain, seed, *parts, width=width)
+
+    return indexed_seed_for if indexed else seed_for
 
 
 def read_request(max_bytes: int) -> bytes:

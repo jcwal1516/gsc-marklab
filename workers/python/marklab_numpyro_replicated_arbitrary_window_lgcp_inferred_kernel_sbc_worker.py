@@ -22,11 +22,11 @@ from marklab_worker_support import replicated_lgcp_sbc
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
     file_sha256,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -50,8 +50,7 @@ CALIBRATED_PARAMETERS = (
 )
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-replicated-inferred-kernel-lgcp-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-replicated-inferred-kernel-lgcp-sbc-v1")
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:

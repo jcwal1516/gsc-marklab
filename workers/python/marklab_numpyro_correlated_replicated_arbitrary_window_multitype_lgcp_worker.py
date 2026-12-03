@@ -34,7 +34,6 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -42,6 +41,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     validate_backend,
     worker_digests,
@@ -147,8 +147,7 @@ def validate(
     return request, config
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-correlated-multitype-lgcp-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-correlated-multitype-lgcp-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:

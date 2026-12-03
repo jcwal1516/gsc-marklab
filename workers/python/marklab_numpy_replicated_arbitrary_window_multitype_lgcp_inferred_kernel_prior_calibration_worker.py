@@ -19,7 +19,6 @@ from marklab_worker_support.multitype_lgcp_calibration import HALF_NORMAL_MEAN, 
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
     exact,
     file_sha256,
     integer,
@@ -27,6 +26,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -91,8 +91,7 @@ def validate(
     return config
 
 
-def seed_for(seed: int) -> int:
-    return derive_seed("marklab-inferred-multitype-lgcp-prior-calibration-v1", seed, width=8)
+seed_for = seeder("marklab-inferred-multitype-lgcp-prior-calibration-v1", width=8)
 
 
 def calibrate(
