@@ -17,7 +17,7 @@ use crate::{
     },
     CohortHierarchy, CoordinateFrameId, HierarchyId, HierarchyNode, MarklabError,
     MeasurementStatus, ObservationWindow2D, ObservationWindowLimits, PatientId, Pattern,
-    PatternLoader, ReplicationRole, Result, SlideId, TumorMask,
+    ReplicationRole, Result, SlideId, TumorMask,
 };
 
 pub(super) use super::project_output::write_output;
@@ -45,32 +45,35 @@ pub(super) enum CategoricalAnalysis {
     Pair,
     CrossPairCorrelation,
     InhomogeneousCrossPairCorrelation,
-    /// The scalar variogram, whose analysis has no retained-byte limit.
+    /// The scalar variogram. Its analysis bounds points, not retained bytes, so the load
+    /// limit is worded here.
     ScalarVariogram,
 }
 
 impl CategoricalAnalysis {
-    /// The over-budget error of the analysis, or `None` when it has no retained-byte limit.
-    fn over_budget_message(self) -> Option<fn(usize, usize) -> String> {
+    /// The error reported when the retained cells exceed the memory budget while they load.
+    fn over_budget_message(self) -> fn(usize, usize) -> String {
         match self {
-            Self::Pair => Some(|required, maximum| {
+            Self::Pair => |required, maximum| {
                 CategoricalPairError::RetainedByteLimitExceeded { required, maximum }.to_string()
-            }),
-            Self::CrossPairCorrelation => Some(|required, maximum| {
+            },
+            Self::CrossPairCorrelation => |required, maximum| {
                 CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
                     required,
                     maximum,
                 }
                 .to_string()
-            }),
-            Self::InhomogeneousCrossPairCorrelation => Some(|required, maximum| {
+            },
+            Self::InhomogeneousCrossPairCorrelation => |required, maximum| {
                 InhomogeneousCategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
                     required,
                     maximum,
                 }
                 .to_string()
-            }),
-            Self::ScalarVariogram => None,
+            },
+            Self::ScalarVariogram => |required, maximum| {
+                format!("scalar variogram requires {required} retained bytes; maximum is {maximum}")
+            },
         }
     }
 }
@@ -116,10 +119,12 @@ fn prepare_with_nucleus_area(
     let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&window_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = match request.analysis.over_budget_message() {
-        Some(message) => load_cells_within_budget(&mask, request.cells, memory_bytes, message)?,
-        None => PatternLoader::new(&mask).load(request.cells)?,
-    };
+    let pattern = load_cells_within_budget(
+        &mask,
+        request.cells,
+        memory_bytes,
+        request.analysis.over_budget_message(),
+    )?;
     let cell_ids = pattern
         .typed_cell_ids()?
         .ok_or_else(|| {

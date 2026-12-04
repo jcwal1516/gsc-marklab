@@ -101,6 +101,10 @@
 - The repeated-measures test rejects more than 1,000,000 rows, the cap its sibling cohort
   tests already apply.
 
+- `project scalar-variogram` stops loading cells once the kept cells exceed
+  `--memory-budget-mib`, as the other project commands do, instead of reading up to the fixed
+  1 GiB table cap.
+
 - `project cohort-max-t`, `cohort-mmd` and `cohort-energy` report input faults in the direct
   commands' words, naming the patient and the fault, and report a non-UTF-8 CSV header with a
   readable message instead of a debug dump. `project cohort-cluster-covariate-permutation`
