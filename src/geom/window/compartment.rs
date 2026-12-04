@@ -390,11 +390,7 @@ fn partition_digest(
 }
 
 fn validate_compartment_id(value: &str) -> Result<(), CompartmentPartitionError> {
-    if value.is_empty()
-        || value.len() > 255
-        || value.trim() != value
-        || value.chars().any(char::is_control)
-    {
+    if !crate::common::bounded_label(value) {
         return Err(CompartmentPartitionError::InvalidCompartmentId);
     }
     Ok(())

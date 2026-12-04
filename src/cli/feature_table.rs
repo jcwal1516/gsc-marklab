@@ -30,9 +30,12 @@ pub(super) struct FeatureTableMeta {
     pub provenance: serde_json::Value,
 }
 
-/// Whether `name` can be a modality or unit: non-empty, without surrounding spaces.
-pub(super) fn is_name(name: &str) -> bool {
-    !name.is_empty() && name.trim() == name
+/// Reject a modality or unit name that breaks the shared identifier rule; `subject` names it.
+pub(super) fn check_name(subject: &str, name: &str) -> Result<()> {
+    if !bounded_label(name) {
+        return Err(MarklabError::Validation(identifier_error(subject)));
+    }
+    Ok(())
 }
 
 pub(super) struct FeatureTable {
@@ -99,7 +102,8 @@ mod parquet_table {
     use marklab_prediction::MAXIMUM_LOGISTIC_VALUES;
     use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
 
-    use super::{check_id, is_name, FeatureTable, FeatureTableMeta, METADATA_KEY};
+    use super::{check_id, FeatureTable, FeatureTableMeta, METADATA_KEY};
+    use crate::common::{bounded_label, identifier_error};
     use crate::{
         bounded_file::{self, BoundedFileError},
         output::publish_exclusive_file,
@@ -130,12 +134,13 @@ mod parquet_table {
                 serde_json::from_str(text)
                     .map_err(|error| invalid(format!("`{METADATA_KEY}` metadata: {error}")))
             })?;
-        if meta.version != 1 || !is_name(&meta.modality) || !is_name(&meta.unit) {
-            return Err(invalid(
-                "metadata must have version 1 and a non-empty modality and unit without \
-                 surrounding spaces"
-                    .to_owned(),
-            ));
+        if meta.version != 1 {
+            return Err(invalid("metadata must have version 1".to_owned()));
+        }
+        for (field, name) in [("modality", &meta.modality), ("unit", &meta.unit)] {
+            if !bounded_label(name) {
+                return Err(invalid(identifier_error(format_args!("metadata {field}"))));
+            }
         }
         let fields = schema.fields();
         let id_field = fields.first().filter(|field| field.name() == "id");

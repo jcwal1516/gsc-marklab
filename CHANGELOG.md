@@ -48,6 +48,19 @@
   of 256. Interference and exposure graph edges, cluster assignments and phylogenetic tree edges
   reject a padded name instead of trimming it to find a match.
 
+- Cell tables (CSV or Parquet) reject padded or invalid slide, section, stain-batch, block,
+  region and compartment values instead of trimming them. `classifier fit` rejects padded
+  label-table IDs, labels, subset values and groups. `marklab batch` and `multimodal batch`
+  reject padded manifest IDs. Mapper, kriging, nematic, mutual-information and
+  partial-information names, IPP event and node IDs, neighborhood label pairs and feature-table
+  modality and unit follow the identifier rule. Categorical source and target levels accept 255
+  bytes instead of 128.
+
+- `multimodal batch` reads its manifest within 16 MiB, checks every row before running any, and
+  rejects a repeated ID. `multimodal analyze` reads landmarks within 1 GiB and rejects H&E, IHC
+  and CellViT tables that repeat a `cell_id`, naming the ID and both rows. Ordinary kriging
+  rejects repeated target IDs.
+
 - The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
   read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
   covariates, nodes, strata, bins, types and relations. Control characters and over-long values,

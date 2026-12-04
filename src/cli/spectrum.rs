@@ -15,7 +15,7 @@ use marklab_spectrum::{
 use serde::{Deserialize, Serialize};
 
 use super::feature_table::{
-    check_id, is_name, write_feature_table, write_new_json, FeatureTable, FeatureTableMeta,
+    check_id, check_name, write_feature_table, write_new_json, FeatureTable, FeatureTableMeta,
 };
 use crate::{
     bounded_file::{self, BoundedFileError, BoundedReader},
@@ -157,9 +157,8 @@ struct BinnedIntensities {
 /// Collect binned spectra into a feature table with columns `bin_0`, `bin_1`, …. All spectra
 /// must share the preprocessing steps and binning, which become the provenance.
 pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
-    if !is_name(&args.modality) || !is_name(&args.unit) {
-        bail!("--modality and --unit must be non-empty and without surrounding spaces");
-    }
+    check_name("--modality", &args.modality)?;
+    check_name("--unit", &args.unit)?;
     let directory = &args.spectra;
     let io_error = |source| MarklabError::io(directory, source);
     let mut paths = Vec::new();

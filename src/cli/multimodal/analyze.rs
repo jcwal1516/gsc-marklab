@@ -1,10 +1,12 @@
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
 use serde::Serialize;
 
 use crate::{
+    bounded_file::{self, BoundedFileError},
     config::AnalysisConfig,
     errors::{MarklabError, Result},
+    io::{bounded_input_error, MAXIMUM_CELL_TABLE_BYTES},
     multimodal::{
         load_cellvit_he_cell_table_csv, load_he_cell_table_csv, load_ihc_cell_table_csv,
         MultimodalEngine, MultimodalInput,
@@ -60,8 +62,28 @@ pub(super) fn write_pretty_json<T: Serialize + ?Sized>(path: &Path, value: &T) -
     Ok(())
 }
 
+/// Read the landmark CSV, a data table like the cell tables beside it, within their limit.
 fn read_landmark_pairs(path: &Path) -> Result<Vec<LandmarkPair>> {
-    let mut reader = ::csv::Reader::from_path(path)?;
+    const LABEL: &str = "landmark CSV";
+    let mut stream = bounded_file::open_stream(path, MAXIMUM_CELL_TABLE_BYTES)
+        .map_err(|error| bounded_input_error(path, LABEL, error))?;
+    let parsed = parse_landmark_pairs(path, ::csv::Reader::from_reader(&mut stream));
+    if stream.exceeded() {
+        return Err(bounded_input_error(
+            path,
+            LABEL,
+            BoundedFileError::TooLarge {
+                limit: MAXIMUM_CELL_TABLE_BYTES,
+            },
+        ));
+    }
+    parsed
+}
+
+fn parse_landmark_pairs(
+    path: &Path,
+    mut reader: ::csv::Reader<impl Read>,
+) -> Result<Vec<LandmarkPair>> {
     let headers = reader.headers()?.clone();
     let expected_headers = ["source_x_um", "source_y_um", "target_x_um", "target_y_um"];
     if headers.iter().collect::<Vec<_>>() != expected_headers {

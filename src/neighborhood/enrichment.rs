@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     common::{
+        bounded_label, identifier_error,
         seeds::{derive_seed, SeedEndpoint},
         stats::{mean_all_finite, safe_finite_ratio, sample_standard_deviation},
     },
@@ -216,10 +217,10 @@ fn validate_config(label_pairs: &[LabelPair], permutations: usize) -> Result<()>
     }
 
     for (index, pair) in label_pairs.iter().enumerate() {
-        if pair.label_a.trim().is_empty() || pair.label_b.trim().is_empty() {
-            return Err(MarklabError::Config(format!(
-                "label pair labels must be non-empty for pair {index}"
-            )));
+        if !bounded_label(&pair.label_a) || !bounded_label(&pair.label_b) {
+            return Err(MarklabError::Config(identifier_error(format_args!(
+                "each label of label pair {index}"
+            ))));
         }
     }
 

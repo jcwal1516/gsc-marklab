@@ -7,7 +7,7 @@ use crate::errors::{MarklabError, Result};
 use super::{
     cell_validation::{validate_cell_id, validate_probability, validate_xy, validation_error},
     cells::HeCell,
-    csv_input::read_bounded_csv,
+    csv_input::{read_bounded_csv, reject_duplicate_cell_ids},
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -75,6 +75,7 @@ pub(crate) fn load_cellvit_he_cell_table_csv(
                 cell_type_probability: Some(row.class_probability),
             });
         }
+        reject_duplicate_cell_ids(path, &cells, |cell| cell.cell_id.as_str())?;
         Ok(cells)
     })
 }

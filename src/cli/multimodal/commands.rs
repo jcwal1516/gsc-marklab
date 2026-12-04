@@ -1,8 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use crate::{
-    output::read_result_document_path_or_dir, prepost::compare_multimodal_prepost, MarklabError,
-    MultimodalResult, OutputWriter, Result, ResultDocument,
+    bounded_file,
+    common::{bounded_label, identifier_error},
+    io::{bounded_input_error, MAXIMUM_SPECIFICATION_BYTES},
+    output::read_result_document_path_or_dir,
+    prepost::compare_multimodal_prepost,
+    MarklabError, MultimodalResult, OutputWriter, Result, ResultDocument,
 };
 
 use super::super::{
@@ -37,10 +44,12 @@ pub(in crate::cli) fn prepost(pre: PathBuf, post: PathBuf, out: PathBuf) -> Resu
 }
 
 pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
-    let mut reader = csv::Reader::from_path(&manifest)?;
-    for (index, row) in reader.deserialize::<MultimodalManifestRow>().enumerate() {
-        let row_number = index + 2;
-        let row = row?;
+    // Every row is read and its output resolved before any row runs, so a malformed or repeated
+    // row writes nothing.
+    let rows = read_manifest_rows(&manifest)?;
+    let mut first_rows = HashMap::with_capacity(rows.len());
+    let mut planned = Vec::with_capacity(rows.len());
+    for (row_number, row) in rows {
         let row_out = batch_output_path(&out, &row.id).map_err(|error| {
             MarklabError::Validation(format!(
                 "{} row {}: {error}",
@@ -48,6 +57,16 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
                 row_number
             ))
         })?;
+        if let Some(first) = first_rows.insert(row.id.clone(), row_number) {
+            bail!(
+                "{}: id `{}` appears in both row {first} and row {row_number}",
+                manifest.display(),
+                row.id
+            );
+        }
+        planned.push((row_number, row, row_out));
+    }
+    for (row_number, row, row_out) in planned {
         if option_path_is_present(&row.pre) || option_path_is_present(&row.post) {
             let pre = required_manifest_path(&manifest, row_number, "pre", &row.pre)?;
             let post = required_manifest_path(&manifest, row_number, "post", &row.post)?;
@@ -60,45 +79,10 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
             let landmarks =
                 required_manifest_path(&manifest, row_number, "landmarks", &row.landmarks)?;
             let config = required_manifest_path(&manifest, row_number, "config", &row.config)?;
-            let case_id = row
-                .case_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    MarklabError::Validation(format!(
-                        "{} row {}: case_id is required",
-                        manifest.display(),
-                        row_number
-                    ))
-                })?
-                .to_owned();
-            let timepoint = row
-                .timepoint
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    MarklabError::Validation(format!(
-                        "{} row {}: timepoint is required",
-                        manifest.display(),
-                        row_number
-                    ))
-                })?
-                .to_owned();
-            let protein = row
-                .protein
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    MarklabError::Validation(format!(
-                        "{} row {}: protein is required",
-                        manifest.display(),
-                        row_number
-                    ))
-                })?
-                .to_owned();
+            let case_id = required_manifest_id(&manifest, row_number, "case_id", row.case_id)?;
+            let timepoint =
+                required_manifest_id(&manifest, row_number, "timepoint", row.timepoint)?;
+            let protein = required_manifest_id(&manifest, row_number, "protein", row.protein)?;
             super::analyze::run(MultimodalAnalyzeRequest {
                 he_cells,
                 ihc_cells,
@@ -114,6 +98,40 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Read every manifest row with its row number (the header is row 1) within the specification
+/// limit that `marklab batch` also applies to its manifest.
+fn read_manifest_rows(manifest: &Path) -> Result<Vec<(usize, MultimodalManifestRow)>> {
+    let bytes = bounded_file::read(manifest, MAXIMUM_SPECIFICATION_BYTES)
+        .map_err(|error| bounded_input_error(manifest, "multimodal batch manifest", error))?;
+    let mut reader = csv::Reader::from_reader(bytes.as_slice());
+    let mut rows = Vec::new();
+    for (index, row) in reader.deserialize::<MultimodalManifestRow>().enumerate() {
+        rows.push((index + 2, row?));
+    }
+    Ok(rows)
+}
+
+/// A required manifest identifier, rejected rather than trimmed when it breaks the rule.
+fn required_manifest_id(
+    manifest: &Path,
+    row_number: usize,
+    field: &str,
+    value: Option<String>,
+) -> Result<String> {
+    match value {
+        Some(value) if bounded_label(&value) => Ok(value),
+        Some(value) if !value.is_empty() => Err(MarklabError::Validation(identifier_error(
+            format_args!("{} row {}: {}", manifest.display(), row_number, field),
+        ))),
+        _ => bail!(
+            "{} row {}: {} is required",
+            manifest.display(),
+            row_number,
+            field
+        ),
+    }
 }
 
 fn required_manifest_path(

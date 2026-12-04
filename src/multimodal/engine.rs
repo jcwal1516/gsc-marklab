@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use crate::{
+    common::{bounded_label, identifier_error},
     config::{AnalysisConfig, NeighborhoodNullModel, RegistrationTransform},
     diagnostics::graph_smoothing::graph_smoothing_with_labels,
     errors::{MarklabError, Result},
@@ -421,10 +422,10 @@ fn validate_input(input: &MultimodalInput, config: &AnalysisConfig) -> Result<()
         ("timepoint", input.timepoint.as_str()),
         ("protein", input.protein.as_str()),
     ] {
-        if value.trim().is_empty() {
-            return Err(MarklabError::Schema(format!(
-                "MultimodalInput.{name} must not be blank"
-            )));
+        if !bounded_label(value) {
+            return Err(MarklabError::Schema(identifier_error(format_args!(
+                "MultimodalInput.{name}"
+            ))));
         }
     }
     if input.landmarks.len() < config.registration.min_landmarks {

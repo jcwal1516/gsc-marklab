@@ -126,4 +126,36 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
             matches!(error, MarklabError::Compute(message) if message == "stop after first row")
         );
     }
+
+    #[test]
+    fn padded_metadata_is_rejected_and_an_empty_cell_is_missing() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("cells.csv");
+        let mask = crate::geom::mask::TumorMask::from_geojson_str(
+            r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+        )
+        .expect("mask");
+        let load = |region: &str| {
+            fs::write(
+                &path,
+                format!(
+                    "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_region\n\
+                     0,0,1,case,post,MSH6,true,true,r1\n\
+                     1,0,0,case,post,MSH6,true,true,{region}\n"
+                ),
+            )
+            .expect("write fixture");
+            crate::io::PatternLoader::new(&mask).load(&path)
+        };
+
+        load("").expect("an empty cell is missing");
+        let error = load("r1 ").expect_err("a padded value is rejected, never trimmed");
+        assert!(
+            error.to_string().contains(&format!(
+                "CSV row 3 slide_region {}",
+                marklab_core::IDENTIFIER_RULE
+            )),
+            "{error}"
+        );
+    }
 }

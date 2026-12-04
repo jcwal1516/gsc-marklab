@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{bounded_label, finite::canonical_zero, identifier_error};
 
 use crate::{geom::spatial_index::SpatialIndex2D, ObservationWindow2D, Pattern};
 
@@ -568,11 +568,13 @@ pub(super) fn cross_fit_plan(
             "cross-fitted Cell IDs are not row aligned".into(),
         ));
     }
+    if ids.iter().any(|id| !bounded_label(id)) {
+        return Err(InhomogeneousSpatialError::Dependency(identifier_error(
+            "every cross-fitted Cell ID",
+        )));
+    }
     let mut unique = BTreeSet::new();
-    if ids
-        .iter()
-        .any(|id| id.trim().is_empty() || id.trim() != id || !unique.insert(id.as_str()))
-    {
+    if !ids.iter().all(|id| unique.insert(id.as_str())) {
         return Err(InhomogeneousSpatialError::Dependency(
             "cross-fitted Cell IDs must be exact nonempty and unique".into(),
         ));

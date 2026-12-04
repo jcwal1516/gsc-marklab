@@ -244,6 +244,11 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
             "Escherichia coli,ec-99,R\n",
             "1 labelled IDs are not in the feature table, such as `ec-99`",
         ),
+        // A padded ID is rejected, never trimmed into a match.
+        (
+            "Escherichia coli, ec-30,R\n",
+            "label table line 26: `code` value must be a nonempty identifier",
+        ),
     ] {
         fit(dir.path(), &format!("{labels}{rows}"))
             .failure()
@@ -302,7 +307,7 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
     feature_table_as(dir.path(), "spectra", "blank.parquet", "maldi_tof", " ")
         .failure()
         .stderr(predicate::str::contains(
-            "--modality and --unit must be non-empty",
+            "--unit must be a nonempty identifier",
         ));
     assert!(!dir.path().join("predictions.json").exists());
 

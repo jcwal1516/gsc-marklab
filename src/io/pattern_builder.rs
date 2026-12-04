@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use crate::{
+    common::{bounded_label, identifier_error},
     data::{Pattern, PatternMeta},
     errors::{MarklabError, Result},
     geom::{mask::TumorMask, spatial_index::mean_nearest_neighbor_distance},
@@ -254,7 +255,7 @@ impl<'a> PatternBuilder<'a> {
                 self.source_name
             )));
         }
-        normalize_row_metadata(&mut row);
+        normalize_row_metadata(&mut row, self.source_name, row_number)?;
         if self.allow_sparse {
             self.observe_meta(&row)?;
         }
@@ -484,14 +485,33 @@ impl<'a> PatternBuilder<'a> {
     }
 }
 
-fn normalize_row_metadata(row: &mut DecodedCellRow) {
-    row.slide_id = nonempty(row.slide_id.take());
-    row.section_id = nonempty(row.section_id.take());
-    row.stain_batch = nonempty(row.stain_batch.take());
-    row.block_id = nonempty(row.block_id.take());
-    row.region_id = nonempty(row.region_id.take());
-    row.slide_region = nonempty(row.slide_region.take());
-    row.histologic_compartment = nonempty(row.histologic_compartment.take());
+/// Treat an empty metadata cell as missing and reject any other value that is not an
+/// identifier; values are never trimmed.
+fn normalize_row_metadata(
+    row: &mut DecodedCellRow,
+    source_name: &str,
+    row_number: usize,
+) -> Result<()> {
+    for (column, value) in [
+        ("slide_id", &mut row.slide_id),
+        ("section_id", &mut row.section_id),
+        ("stain_batch", &mut row.stain_batch),
+        ("block_id", &mut row.block_id),
+        ("region_id", &mut row.region_id),
+        ("slide_region", &mut row.slide_region),
+        ("histologic_compartment", &mut row.histologic_compartment),
+    ] {
+        match value.as_deref() {
+            Some("") => *value = None,
+            Some(text) if !bounded_label(text) => {
+                return Err(MarklabError::Schema(identifier_error(format_args!(
+                    "{source_name} row {row_number} {column}"
+                ))));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn insert_finished_stratum(
@@ -504,11 +524,4 @@ fn insert_finished_stratum(
         strata.insert(name.to_owned(), values);
         codebooks.insert(name.to_owned(), levels);
     }
-}
-
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
 }

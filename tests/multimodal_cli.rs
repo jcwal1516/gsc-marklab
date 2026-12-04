@@ -396,6 +396,26 @@ fn multimodal_analyze_rejects_too_few_landmarks() {
 }
 
 #[test]
+fn multimodal_analyze_rejects_a_landmark_csv_over_the_data_table_limit() {
+    let fixture = MultimodalFixture::new();
+    // Sparse: one byte over the 1 GiB limit the cell tables beside it have.
+    std::fs::File::options()
+        .write(true)
+        .open(&fixture.landmarks)
+        .expect("landmarks")
+        .set_len(1024 * 1024 * 1024 + 1)
+        .expect("grow landmarks");
+
+    let output = fixture.run().assert().failure().get_output().stderr.clone();
+    let stderr = String::from_utf8(output).expect("stderr");
+    assert!(
+        stderr.contains("landmark CSV") && stderr.contains("exceeds the 1073741824-byte limit"),
+        "{stderr}"
+    );
+    assert!(!fixture.out.exists());
+}
+
+#[test]
 fn multimodal_analyze_rejects_rmse_threshold_failure() {
     let fixture = MultimodalFixture::new();
     fixture.update_config("max_rmse_um = 25.0", "max_rmse_um = 0.001");
@@ -663,6 +683,79 @@ pair,,,,,,,,{},{}\n",
 
     assert!(out.join("reanalyze").join("result.json").exists());
     assert!(out.join("pair").join("prepost.json").exists());
+}
+
+fn multimodal_batch(manifest: &std::path::Path, out: &std::path::Path) -> String {
+    let output = Command::cargo_bin("marklab")
+        .expect("binary")
+        .args([
+            "multimodal",
+            "batch",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    String::from_utf8(output).expect("stderr")
+}
+
+#[test]
+fn multimodal_batch_rejects_a_repeated_id_before_running_any_row() {
+    let analyze = MultimodalFixture::new();
+    let batch_dir = tempfile::tempdir().expect("batch");
+    let manifest = batch_dir.path().join("manifest.csv");
+    let out = batch_dir.path().join("out");
+    let row = |id: &str| {
+        format!(
+            "{id},{},{},{},{},case_001,post,MSH6,,\n",
+            analyze.he.display(),
+            analyze.ihc.display(),
+            analyze.landmarks.display(),
+            analyze.config.display(),
+        )
+    };
+    std::fs::write(
+        &manifest,
+        format!(
+            "id,he_cells,ihc_cells,landmarks,config,case_id,timepoint,protein,pre,post\n{}{}{}",
+            row("first"),
+            row("second"),
+            row("first")
+        ),
+    )
+    .expect("manifest");
+
+    let stderr = multimodal_batch(&manifest, &out);
+    assert!(
+        stderr.contains("id `first` appears in both row 2 and row 4"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn multimodal_batch_rejects_a_manifest_over_the_specification_limit() {
+    let batch_dir = tempfile::tempdir().expect("batch");
+    let manifest = batch_dir.path().join("manifest.csv");
+    let out = batch_dir.path().join("out");
+    // Sparse: one byte over the 16 MiB limit `marklab batch` also applies to its manifest.
+    std::fs::File::create(&manifest)
+        .expect("manifest")
+        .set_len(16 * 1024 * 1024 + 1)
+        .expect("grow manifest");
+
+    let stderr = multimodal_batch(&manifest, &out);
+    assert!(
+        stderr.contains("multimodal batch manifest")
+            && stderr.contains("exceeds the 16777216-byte limit"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
 }
 
 #[cfg(not(feature = "parquet"))]

@@ -2,6 +2,7 @@ use std::mem::size_of;
 
 use crate::{
     common::{
+        bounded_label, identifier_error,
         matrix::F64Matrix,
         seeds::{derive_seed, SeedEndpoint},
     },
@@ -467,10 +468,10 @@ fn validate_curve_config(
     alpha: f64,
 ) -> Result<()> {
     for (index, pair) in label_pairs.iter().enumerate() {
-        if pair.label_a.trim().is_empty() || pair.label_b.trim().is_empty() {
-            return Err(MarklabError::Config(format!(
-                "cross interaction curve labels must be non-empty for pair {index}"
-            )));
+        if !bounded_label(&pair.label_a) || !bounded_label(&pair.label_b) {
+            return Err(MarklabError::Config(identifier_error(format_args!(
+                "each cross interaction curve label of pair {index}"
+            ))));
         }
     }
     validate_geometry_config(bin_width_um, max_r_um)?;

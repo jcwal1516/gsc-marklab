@@ -266,9 +266,12 @@ fn validate_events(
 ) -> Result<(), ArbitraryWindowIppError> {
     let mut previous = None;
     for event in events {
-        if event.event_id.trim().is_empty()
-            || event.event_id.trim() != event.event_id
-            || previous.is_some_and(|value: &str| value == event.event_id)
+        if !crate::common::bounded_label(&event.event_id) {
+            return Err(ArbitraryWindowIppError::Invalid(
+                crate::common::identifier_error("event_id"),
+            ));
+        }
+        if previous.is_some_and(|value: &str| value == event.event_id)
             || ![event.x_um, event.y_um, event.covariate, event.offset]
                 .into_iter()
                 .all(f64::is_finite)
@@ -289,9 +292,12 @@ fn validate_quadrature(
 ) -> Result<(), ArbitraryWindowIppError> {
     let mut previous = None;
     for node in nodes {
-        if node.node_id.trim().is_empty()
-            || node.node_id.trim() != node.node_id
-            || previous.is_some_and(|value: &str| value == node.node_id)
+        if !crate::common::bounded_label(&node.node_id) {
+            return Err(ArbitraryWindowIppError::Invalid(
+                crate::common::identifier_error("node_id"),
+            ));
+        }
+        if previous.is_some_and(|value: &str| value == node.node_id)
             || ![
                 node.x_um,
                 node.y_um,

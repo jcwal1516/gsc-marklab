@@ -3,10 +3,17 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::{MarklabError, Result};
+use crate::{
+    common::{bounded_label, identifier_error},
+    MarklabError, Result,
+};
 
-pub(super) fn batch_output_path(root: &Path, raw_id: &str) -> Result<PathBuf> {
-    let id = raw_id.trim();
+pub(super) fn batch_output_path(root: &Path, id: &str) -> Result<PathBuf> {
+    if !bounded_label(id) {
+        return Err(MarklabError::Validation(identifier_error(
+            "batch manifest id",
+        )));
+    }
     let mut components = Path::new(id).components();
     let is_single_normal_component = matches!(components.next(), Some(Component::Normal(_)))
         && components.next().is_none()
@@ -67,9 +74,18 @@ mod batch_output_path_tests {
     }
 
     #[test]
-    fn trims_and_accepts_one_normal_batch_output_component() {
+    fn rejects_padded_and_accepts_one_normal_batch_output_component() {
+        let error = batch_output_path(Path::new("safe-output"), "  case_001_post  ")
+            .expect_err("padded IDs are rejected, never trimmed");
+        assert!(
+            error.to_string().contains(&format!(
+                "batch manifest id {}",
+                marklab_core::IDENTIFIER_RULE
+            )),
+            "{error}"
+        );
         assert_eq!(
-            batch_output_path(Path::new("safe-output"), "  case_001_post  ").expect("valid id"),
+            batch_output_path(Path::new("safe-output"), "case_001_post").expect("valid id"),
             Path::new("safe-output").join("case_001_post")
         );
     }

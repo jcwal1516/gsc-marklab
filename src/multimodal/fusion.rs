@@ -1,3 +1,4 @@
+use crate::common::{bounded_label, identifier_error};
 use crate::errors::{MarklabError, Result};
 use crate::multimodal::cells::{AnalysisMetadata, CellSection, FusedCell, HeCell, IhcCell};
 use crate::registration::transform::Transform2D;
@@ -94,12 +95,12 @@ fn validate_meta(meta: &FusionMeta) -> Result<()> {
 }
 
 fn validate_required_meta_field(name: &str, value: &str) -> Result<()> {
-    if value.trim().is_empty() {
-        Err(MarklabError::Schema(format!(
-            "FusionMeta.{name} must not be blank"
-        )))
-    } else {
+    if bounded_label(value) {
         Ok(())
+    } else {
+        Err(MarklabError::Schema(identifier_error(format_args!(
+            "FusionMeta.{name}"
+        ))))
     }
 }
 

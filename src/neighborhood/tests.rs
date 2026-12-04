@@ -491,7 +491,7 @@ fn enrichment_rejects_blank_label_pair_labels() {
 
     assert!(err
         .to_string()
-        .contains("label pair labels must be non-empty"));
+        .contains("each label of label pair 0 must be a nonempty identifier"));
 }
 
 #[test]

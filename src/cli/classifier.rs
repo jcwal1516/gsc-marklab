@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::feature_table::{read_feature_table, write_new_json, FeatureTable};
 use crate::{
     bounded_file::{self, BoundedFileError, BoundedReader},
+    common::{bounded_label, identifier_error},
     MarklabError, Result,
 };
 
@@ -506,19 +507,23 @@ fn validate_target(target: &Target) -> Result<()> {
     if target
         .subset
         .as_ref()
-        .is_some_and(|subset| subset.value.trim().is_empty())
+        .is_some_and(|subset| !bounded_label(&subset.value))
     {
-        bail!("classifier configuration: the subset value must not be empty");
+        return Err(MarklabError::Validation(identifier_error(
+            "classifier configuration: the subset value",
+        )));
     }
-    let mut values = target.positive.iter().chain(&target.negative);
-    if target.positive.is_empty()
-        || target.negative.is_empty()
-        || values.any(|value| value.trim().is_empty() || value.trim() != value)
-    {
+    if target.positive.is_empty() || target.negative.is_empty() {
         bail!(
             "classifier configuration: positive and negative must each list at least one label \
-             value without surrounding spaces"
+             value"
         );
+    }
+    let mut values = target.positive.iter().chain(&target.negative);
+    if values.any(|value| !bounded_label(value)) {
+        return Err(MarklabError::Validation(identifier_error(
+            "classifier configuration: every positive and negative label value",
+        )));
     }
     if target
         .positive
@@ -565,12 +570,12 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
         summary.rows += 1;
         let line = record.position().map_or(0, |position| position.line());
         if let (Some(index), Some(subset)) = (subset_column, target.subset.as_ref()) {
-            if record[index].trim() != subset.value {
+            if label_cell(&record, index, line, &subset.column)? != subset.value {
                 summary.outside_subset += 1;
                 continue;
             }
         }
-        let label = record[label_column].trim();
+        let label = label_cell(&record, label_column, line, &target.label_column)?;
         if label.is_empty() {
             summary.missing_label += 1;
             continue;
@@ -586,19 +591,19 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
                 target.label_column
             );
         };
-        let id = record[id_column].trim();
+        let id = label_cell(&record, id_column, line, &target.id_column)?;
         if id.is_empty() {
             bail!("label table line {line}: the ID is empty");
         }
         if !seen.insert(id.to_owned()) {
             bail!("label table line {line}: ID `{id}` appears more than once");
         }
-        let group = match group_column {
-            Some(index) if record[index].trim().is_empty() => {
-                bail!("label table line {line}: ID `{id}` has no group");
-            }
-            Some(index) => Some(record[index].trim().to_owned()),
-            None => None,
+        let group = match (group_column, target.group_column.as_deref()) {
+            (Some(index), Some(column)) => match label_cell(&record, index, line, column)? {
+                "" => bail!("label table line {line}: ID `{id}` has no group"),
+                group => Some(group.to_owned()),
+            },
+            _ => None,
         };
         if positive {
             summary.positive += 1;
@@ -616,6 +621,23 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
         bail!("label table: no row has a listed label value");
     }
     Ok((labelled, summary))
+}
+
+/// One label-table cell: empty when missing, otherwise an identifier compared exactly and never
+/// trimmed.
+fn label_cell<'a>(
+    record: &'a csv::StringRecord,
+    index: usize,
+    line: u64,
+    column: &str,
+) -> Result<&'a str> {
+    let value = &record[index];
+    if !value.is_empty() && !bounded_label(value) {
+        return Err(MarklabError::Validation(identifier_error(format_args!(
+            "label table line {line}: `{column}` value"
+        ))));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

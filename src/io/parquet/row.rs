@@ -56,7 +56,9 @@ fn optional_string(column: Option<&StringArray>, row: usize) -> Option<String> {
     if column.is_null(row) {
         return None;
     }
-    let value = column.value(row).trim();
+    // Values are kept exactly; the pattern builder rejects a metadata value that is not an
+    // identifier instead of trimming it.
+    let value = column.value(row);
     (!value.is_empty()).then(|| value.to_owned())
 }
 
