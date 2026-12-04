@@ -73,10 +73,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         row = obj(raw, {"patient_id", "group", "successes", "trials"}, f"patients[{index}]")
         patient_id = row["patient_id"]
         group = row["group"]
-        if (
-            not is_identifier(patient_id)
-            or group not in {reference_group, comparison_group}
-        ):
+        if not is_identifier(patient_id) or group not in {reference_group, comparison_group}:
             raise ContractError("patient identity or group is invalid")
         patient_ids.append(patient_id)
         groups.append(group)

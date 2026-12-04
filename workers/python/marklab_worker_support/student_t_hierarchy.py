@@ -171,10 +171,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     for index, raw in enumerate(patients):
         row = obj(raw, {"patient_id", "observations"}, f"patients[{index}]")
         patient_id = row["patient_id"]
-        if (
-            not is_identifier(patient_id)
-            or (patient_ids and patient_id <= patient_ids[-1])
-        ):
+        if not is_identifier(patient_id) or (patient_ids and patient_id <= patient_ids[-1]):
             raise ContractError("patient identities must be nonempty and strictly increasing")
         values = row["observations"]
         if not isinstance(values, list) or len(values) < 2:

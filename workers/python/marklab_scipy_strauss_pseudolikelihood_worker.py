@@ -85,10 +85,7 @@ def resolution(raw: Any, path: str) -> dict[str, Any]:
     blocks = []
     for index, raw_row in enumerate(rows):
         row = obj(raw_row, ROW_KEYS, f"{path}.rows[{index}]")
-        if (
-            not is_identifier(row["node_id"])
-            or row["node_kind"] not in {"observed", "dummy"}
-        ):
+        if not is_identifier(row["node_id"]) or row["node_kind"] not in {"observed", "dummy"}:
             raise ContractError("node identity")
         number(row["x_um"], "x")
         number(row["y_um"], "y")

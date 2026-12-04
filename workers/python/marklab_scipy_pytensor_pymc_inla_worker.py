@@ -118,10 +118,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for index, raw in enumerate(observations):
         row = obj(raw, {"observation_id", "count", "exposure"}, f"observations[{index}]")
         region_id = row["observation_id"]
-        if (
-            not is_identifier(region_id)
-            or (region_ids and region_id <= region_ids[-1])
-        ):
+        if not is_identifier(region_id) or (region_ids and region_id <= region_ids[-1]):
             raise ContractError("region IDs must be exact and increasing")
         region_ids.append(region_id)
         counts.append(integer(row["count"], "observation.count", 0, 2**63 - 1))

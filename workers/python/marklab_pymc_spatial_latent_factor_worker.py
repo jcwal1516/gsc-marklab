@@ -29,7 +29,6 @@ from pytensor.tensor.slinalg import solve_triangular
 
 from marklab_worker_support import fem
 from marklab_worker_support.factor_models import observed_feature_standardization
-from marklab_worker_support.standardization import inactive_names, scatter_rows
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
@@ -40,6 +39,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_names, scatter_rows
 
 JITTER = 1e-6
 PRIOR_DRAWS = 32

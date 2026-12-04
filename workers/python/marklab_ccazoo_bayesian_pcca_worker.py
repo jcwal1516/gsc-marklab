@@ -19,7 +19,6 @@ from numpyro.infer import MCMC, NUTS
 
 from marklab_worker_support.diagnostics import divergence_count
 from marklab_worker_support.factor_models import standardize_paired_rows
-from marklab_worker_support.standardization import scatter_rows
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
@@ -32,6 +31,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import scatter_rows
 
 
 def jax_seed(seed: int) -> int:

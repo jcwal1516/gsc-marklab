@@ -102,10 +102,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for index, raw in enumerate(observations):
         row = obj(raw, {"observation_id", "count", "exposure"}, f"observations[{index}]")
         observation_id = row["observation_id"]
-        if (
-            not is_identifier(observation_id)
-            or (ids and observation_id <= ids[-1])
-        ):
+        if not is_identifier(observation_id) or (ids and observation_id <= ids[-1]):
             raise ContractError("observation IDs must be exact and increasing")
         ids.append(observation_id)
         counts.append(integer(row["count"], "observation.count", 0, 2**63 - 1))

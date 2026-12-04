@@ -72,10 +72,7 @@ MAX_IDENTIFIER_BYTES = 255
 # comparing would differ from Rust only on code points that the control check rejects anyway.
 # Spelling both sets out keeps the answer identical to Rust whatever Unicode database this
 # Python carries.
-_WHITE_SPACE = frozenset(
-    "\t\n\x0b\x0c\r \x85\xa0          "
-    "      　"
-)
+_WHITE_SPACE = frozenset("\t\n\x0b\x0c\r \x85\xa0                　")
 
 
 def _is_control(character: str) -> bool:

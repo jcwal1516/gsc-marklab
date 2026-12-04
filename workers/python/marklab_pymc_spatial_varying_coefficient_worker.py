@@ -140,10 +140,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             f"observations[{index}]",
         )
         coordinate_id = observation["coordinate_id"]
-        if (
-            not is_identifier(coordinate_id)
-            or coordinate_id in ids
-        ):
+        if not is_identifier(coordinate_id) or coordinate_id in ids:
             raise ContractError("coordinate ID is invalid or repeated")
         x_um = number(observation["x_um"], "observation.x_um")
         if x_values and x_um <= x_values[-1]:

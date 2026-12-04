@@ -14,7 +14,6 @@ import numpy as np
 import scipy
 
 from marklab_worker_support.factor_models import jax_objective, minimize_lbfgs
-from marklab_worker_support.standardization import inactive_mask, inactive_names, scatter_rows
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
@@ -26,6 +25,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_mask, inactive_names, scatter_rows
 
 
 def main() -> None:

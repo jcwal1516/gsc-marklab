@@ -100,10 +100,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for index, raw in enumerate(priors_raw):
         prior = obj(raw, {"prior_name", "prior_mean", "prior_sd"}, f"priors[{index}]")
         name = prior["prior_name"]
-        if (
-            not is_identifier(name)
-            or (priors and priors[-1]["prior_name"] >= name)
-        ):
+        if not is_identifier(name) or (priors and priors[-1]["prior_name"] >= name):
             raise ContractError("prior names must be exact and increasing")
         mean = number(prior["prior_mean"], "prior.mean")
         sd = number(prior["prior_sd"], "prior.sd")

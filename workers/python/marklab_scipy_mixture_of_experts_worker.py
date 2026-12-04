@@ -17,7 +17,6 @@ from scipy.optimize import minimize
 
 from marklab_worker_support import versions
 from marklab_worker_support.logistic_calibration import apply_platt, fit_platt_to_probabilities
-from marklab_worker_support.standardization import inactive_mask, inactive_names
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
@@ -30,6 +29,7 @@ from marklab_worker_support.protocol import (
     worker_digests,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_mask, inactive_names
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 10,000 patient rows. Each CSV
 # byte becomes at most 6 JSON bytes (\u00XX escapes; numbers and nulls grow less), and each row

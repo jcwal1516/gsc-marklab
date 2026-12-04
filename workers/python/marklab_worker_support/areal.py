@@ -31,8 +31,7 @@ def region_ids(value: Any) -> list[str]:
     if not isinstance(value, list) or not 6 <= len(value) <= 64:
         raise ContractError("region IDs must contain 6-64 entries")
     if any(
-        not is_identifier(region)
-        or (index > 0 and value[index - 1] >= region)
+        not is_identifier(region) or (index > 0 and value[index - 1] >= region)
         for index, region in enumerate(value)
     ):
         raise ContractError("region IDs must be exact and strictly increasing")
@@ -44,9 +43,7 @@ def predictor_names(value: Any) -> list[str]:
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ContractError("predictor names must contain 1-16 entries")
     if any(
-        not is_identifier(name)
-        or name == "intercept"
-        or name in value[:index]
+        not is_identifier(name) or name == "intercept" or name in value[:index]
         for index, name in enumerate(value)
     ):
         raise ContractError("predictor names are invalid")
