@@ -118,3 +118,9 @@ pub use wavelet::{
 
 pub(crate) use eigendecomposition::symmetric_eigendecomposition_with_limit;
 pub(crate) use filter::{heat_chebyshev_coefficients, heat_grid_error};
+
+/// `"{subject} {IDENTIFIER_RULE}"`, the rejection message for one identifier that breaks
+/// [`marklab_core::is_valid_identifier`].
+pub(crate) fn identifier_error(subject: &str) -> String {
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
+}

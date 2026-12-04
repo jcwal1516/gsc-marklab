@@ -39,6 +39,15 @@
   in the Bayes models that were capped at 128 bytes now accept 255; names that become model
   labels keep their own rule.
 
+- The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
+  read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
+  covariates, nodes, strata, bins, types and relations. Control characters and over-long values,
+  which many of these checks accepted, are rejected. Endpoint and feature names in Max-T, paired
+  Max-T, MMD and calibration no longer accept surrounding whitespace. Caps move from 128 to 255
+  bytes for covariate and nuisance names, and from 256 to 255 for exchangeability patient and
+  block labels, motif tokens and source cell IDs. In the cohort library a declared but empty
+  patient block is rejected instead of being read as no block.
+
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
   `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional
   multitype mark, 3-D point, landmark registration, spatial latent factor and GP, NNGP and

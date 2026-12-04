@@ -166,11 +166,18 @@ pub fn joint_location_embedding_latent_factor_model(
             "dimensions, window, factors, or scales are invalid".into(),
         ));
     }
-    let mut features = HashSet::new();
-    if s.feature_names
+    if !s
+        .feature_names
         .iter()
-        .any(|f| f.is_empty() || f.trim() != f || !features.insert(f.as_str()))
+        .all(|f| marklab_core::is_valid_identifier(f))
     {
+        return Err(EmbeddingFactorError::Invalid(format!(
+            "embedding feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
+    let mut features = HashSet::new();
+    if s.feature_names.iter().any(|f| !features.insert(f.as_str())) {
         return Err(EmbeddingFactorError::Invalid(
             "embedding feature names must be exact and unique".into(),
         ));
@@ -178,8 +185,13 @@ pub fn joint_location_embedding_latent_factor_model(
     s.points.sort_by(|a, b| a.point_id.cmp(&b.point_id));
     let mut ids = HashSet::new();
     for p in &s.points {
-        if p.point_id.is_empty()
-            || !ids.insert(p.point_id.as_str())
+        if !marklab_core::is_valid_identifier(&p.point_id) {
+            return Err(EmbeddingFactorError::Invalid(format!(
+                "embedding point_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !ids.insert(p.point_id.as_str())
             || p.embedding.len() != d
             || [p.x_um, p.y_um, p.location_covariate, p.location_offset]
                 .into_iter()

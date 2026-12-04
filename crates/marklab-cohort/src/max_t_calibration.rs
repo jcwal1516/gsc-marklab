@@ -188,9 +188,10 @@ fn validate(
             "Max-T calibration requires 1 to {MAXIMUM_CALIBRATION_ENDPOINTS} endpoints"
         )));
     }
-    if endpoints.iter().any(|value| value.trim().is_empty())
-        || endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len()
-    {
+    for endpoint in endpoints {
+        crate::require_identifier("Max-T calibration endpoint name", endpoint)?;
+    }
+    if endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len() {
         return Err(invalid(
             "Max-T calibration endpoint names must be nonempty and unique",
         ));
@@ -209,10 +210,8 @@ fn validate(
     }
     let mut patient_ids = HashSet::with_capacity(records.len());
     for record in records {
-        if record.patient_id.trim().is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || !patient_ids.insert(record.patient_id.as_str())
-        {
+        crate::require_identifier("calibration patient_id", &record.patient_id)?;
+        if !patient_ids.insert(record.patient_id.as_str()) {
             return Err(invalid(
                 "calibration patient IDs must be exact, nonempty, and unique",
             ));

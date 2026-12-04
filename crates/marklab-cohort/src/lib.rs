@@ -137,6 +137,19 @@ const MAXIMUM_PERMUTATIONS: usize = 1_000_000;
 const MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS: usize = 100_000_000;
 const PATIENT_PERMUTATION_NAMESPACE: u64 = 0x7061_7469_656e_745f;
 
+/// Reject `value` as invalid input unless it satisfies [`marklab_core::is_valid_identifier`];
+/// the message is `"{subject} {IDENTIFIER_RULE}"`.
+pub(crate) fn require_identifier(subject: &str, value: &str) -> Result<(), CohortInferenceError> {
+    if marklab_core::is_valid_identifier(value) {
+        Ok(())
+    } else {
+        Err(CohortInferenceError::InvalidInput(format!(
+            "{subject} {}",
+            marklab_core::IDENTIFIER_RULE
+        )))
+    }
+}
+
 /// Direction of a patient-level permutation alternative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermutationAlternative {
@@ -330,18 +343,8 @@ fn validate_records(
     let mut patient_ids = HashSet::with_capacity(records.len());
     let mut validated = Vec::with_capacity(records.len());
     for record in records {
-        let patient_id = record.patient_id.trim();
-        if patient_id.is_empty() {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty".into(),
-            ));
-        }
-        if patient_id != record.patient_id {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient_id may not have surrounding whitespace: {:?}",
-                record.patient_id
-            )));
-        }
+        require_identifier("patient_id", &record.patient_id)?;
+        let patient_id = record.patient_id.as_str();
         if !patient_ids.insert(patient_id) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient_id: {patient_id}"
@@ -362,12 +365,15 @@ fn validate_records(
                 "patient {patient_id} has a non-finite endpoint"
             )));
         }
-        if let Some(block) = record.block.as_deref() {
-            if block.trim() != block {
-                return Err(CohortInferenceError::InvalidInput(format!(
-                    "patient {patient_id} block may not have surrounding whitespace"
-                )));
-            }
+        if record
+            .block
+            .as_deref()
+            .is_some_and(|block| !marklab_core::is_valid_identifier(block))
+        {
+            return Err(CohortInferenceError::InvalidInput(format!(
+                "patient {patient_id} block {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
         }
         validated.push(ValidatedRecord {
             is_group_a,

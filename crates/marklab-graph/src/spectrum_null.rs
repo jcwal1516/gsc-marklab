@@ -82,11 +82,15 @@ pub fn graph_spectrum_null_test(
         .iter()
         .map(|row| (row.node_id.as_str(), row.stratum.as_str()))
         .collect::<BTreeMap<_, _>>();
-    if declared.len() != graph.nodes.len()
-        || declared.iter().any(|(node, stratum)| {
-            node.is_empty() || stratum.is_empty() || stratum.trim() != *stratum
-        })
+    if declared
+        .values()
+        .any(|stratum| !marklab_core::is_valid_identifier(stratum))
     {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "graph node stratum",
+        )));
+    }
+    if declared.len() != graph.nodes.len() || declared.keys().any(|node| node.is_empty()) {
         return Err(GraphError::Invalid(
             "node strata require unique exact node IDs and nonempty exact labels".into(),
         ));

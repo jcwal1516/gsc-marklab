@@ -303,13 +303,22 @@ fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEn
             "envelope dimensions, alpha, permutations, or resource bound are invalid".into(),
         ));
     }
+    if !spec
+        .feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(EmbeddingEnvelopeError::Invalid(format!(
+            "envelope feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
     let mut features = HashSet::new();
-    if spec.feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if spec
+        .feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(EmbeddingEnvelopeError::Invalid(
             "envelope feature names must be unique exact embedding_* names".into(),
         ));
@@ -317,11 +326,18 @@ fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEn
     let mut identifiers = HashSet::new();
     let mut strata = BTreeMap::<&str, usize>::new();
     for row in &spec.rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.permutation_stratum.is_empty()
-            || row.permutation_stratum.trim() != row.permutation_stratum
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("permutation_stratum", &row.permutation_stratum),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(EmbeddingEnvelopeError::Invalid(format!(
+                    "envelope {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
             || row.embedding.len() != spec.feature_names.len()
@@ -350,8 +366,13 @@ fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingEnvel
     }
     let mut identifiers = HashSet::new();
     for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
+        if !marklab_core::is_valid_identifier(&bins[index].bin_id) {
+            return Err(EmbeddingEnvelopeError::Invalid(format!(
+                "envelope distance bin_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !identifiers.insert(bins[index].bin_id.as_str())
             || !bins[index].lower_um.is_finite()
             || !bins[index].upper_um.is_finite()
             || bins[index].lower_um < 0.0

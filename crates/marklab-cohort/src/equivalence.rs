@@ -146,11 +146,7 @@ pub(crate) fn validate_effects(
     let mut patients = HashSet::with_capacity(effects.len());
     let mut values = Vec::with_capacity(effects.len());
     for effect in effects {
-        if effect.patient_id.trim().is_empty() || effect.patient_id.trim() != effect.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &effect.patient_id)?;
         if !patients.insert(effect.patient_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient effect: {}",

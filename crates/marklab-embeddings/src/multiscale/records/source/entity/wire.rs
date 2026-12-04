@@ -9,10 +9,7 @@ use serde::{
 use super::{retained_bytes, PatchSourceEntityEntry, FORMAT, VERSION};
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
-    records::codec::{
-        checked_slots, expect_header, expect_key, try_vec_capacity, valid_source_key,
-        MAX_SOURCE_ROWS,
-    },
+    records::codec::{checked_slots, expect_header, expect_key, try_vec_capacity, MAX_SOURCE_ROWS},
 };
 
 pub(super) struct Preflight {
@@ -107,7 +104,7 @@ impl<'de> Visitor<'de> for EntryPreflightVisitor {
         let mut count = 0_usize;
         let mut source_bytes = 0_usize;
         while let Some(entry) = sequence.next_element::<OwnedEntry>()? {
-            if !valid_source_key(&entry.source_patch_id) {
+            if !marklab_core::is_valid_identifier(&entry.source_patch_id) {
                 return Err(A::Error::custom("invalid source key"));
             }
             count = count

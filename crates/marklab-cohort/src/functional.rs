@@ -238,11 +238,7 @@ fn validate_curves(
     let mut group_a_count = 0usize;
     let mut group_b_count = 0usize;
     for curve in curves {
-        if curve.patient_id.trim().is_empty() || curve.patient_id.trim() != curve.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &curve.patient_id)?;
         if !patients.insert(curve.patient_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient curve: {}",

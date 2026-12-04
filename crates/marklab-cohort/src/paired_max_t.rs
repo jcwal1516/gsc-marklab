@@ -208,16 +208,8 @@ pub fn paired_max_t_permutation(
 }
 
 fn validate_spec(spec: &PairedMaxTPermutationSpec) -> Result<(), CohortInferenceError> {
-    if spec.condition_a.trim().is_empty() || spec.condition_b.trim().is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels must be non-empty".into(),
-        ));
-    }
-    if spec.condition_a.trim() != spec.condition_a || spec.condition_b.trim() != spec.condition_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels may not have surrounding whitespace".into(),
-        ));
-    }
+    crate::require_identifier("condition label", &spec.condition_a)?;
+    crate::require_identifier("condition label", &spec.condition_b)?;
     if spec.condition_a == spec.condition_b {
         return Err(CohortInferenceError::InvalidInput(
             "condition labels must be distinct".into(),
@@ -258,10 +250,13 @@ fn build_pairs(
         )));
     }
     let endpoints = &records[0].endpoints;
-    if endpoints.is_empty() || endpoints.iter().any(|endpoint| endpoint.trim().is_empty()) {
+    if endpoints.is_empty() {
         return Err(CohortInferenceError::InvalidInput(
             "paired Max-T requires non-empty endpoint names".into(),
         ));
+    }
+    for endpoint in endpoints {
+        crate::require_identifier("paired Max-T endpoint name", endpoint)?;
     }
     if endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len() {
         return Err(CohortInferenceError::InvalidInput(
@@ -270,11 +265,7 @@ fn build_pairs(
     }
     let mut builders = BTreeMap::<&str, PairBuilder>::new();
     for record in records {
-        if record.patient_id.trim().is_empty() || record.patient_id.trim() != record.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &record.patient_id)?;
         if record.endpoints != *endpoints || record.values.len() != endpoints.len() {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} does not have the exact complete paired endpoint family",

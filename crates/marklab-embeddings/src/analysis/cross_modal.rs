@@ -357,13 +357,20 @@ fn validate_modality(
             "modality {label} dimensions are invalid"
         )));
     }
+    if !feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(CrossModalCovarianceError::Invalid(format!(
+            "modality {label} feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
     let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(CrossModalCovarianceError::Invalid(format!(
             "modality {label} feature names are invalid"
         )));
@@ -371,13 +378,19 @@ fn validate_modality(
     rows.sort_by(|left, right| left.object_id.cmp(&right.object_id));
     let mut identifiers = HashSet::new();
     for row in rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.source_section.is_empty()
-            || row.source_section.trim() != row.source_section
-            || row.compartment.is_empty()
-            || row.compartment.trim() != row.compartment
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("source_section", &row.source_section),
+            ("compartment", &row.compartment),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(CrossModalCovarianceError::Invalid(format!(
+                    "modality {label} {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || row.embedding.len() != feature_names.len()
             || row.embedding.iter().any(|value| !value.is_finite())
         {
@@ -397,8 +410,13 @@ fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), CrossModalCova
     }
     let mut identifiers = HashSet::new();
     for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
+        if !marklab_core::is_valid_identifier(&bins[index].bin_id) {
+            return Err(CrossModalCovarianceError::Invalid(format!(
+                "distance bin_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !identifiers.insert(bins[index].bin_id.as_str())
             || !bins[index].lower_um.is_finite()
             || !bins[index].upper_um.is_finite()
             || bins[index].lower_um < 0.0

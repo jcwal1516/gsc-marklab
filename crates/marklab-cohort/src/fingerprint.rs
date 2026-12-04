@@ -29,7 +29,7 @@ pub struct SpatialFingerprintComponent {
 /// Input for canonical version-one spatial fingerprint construction.
 #[derive(Clone, Debug)]
 pub struct SpatialFingerprintInput {
-    /// Exact non-empty sample identity.
+    /// Sample identity satisfying the identifier rule.
     pub sample_id: String,
     /// Exact non-empty fingerprint specification version.
     pub spec_version: String,
@@ -119,11 +119,7 @@ pub struct RegionCompatibilityResult {
 pub fn build_spatial_fingerprint(
     input: SpatialFingerprintInput,
 ) -> Result<SpatialFingerprint, CohortInferenceError> {
-    if input.sample_id.trim().is_empty() || input.sample_id.trim() != input.sample_id {
-        return Err(CohortInferenceError::InvalidInput(
-            "fingerprint sample_id must be non-empty without surrounding whitespace".into(),
-        ));
-    }
+    crate::require_identifier("fingerprint sample_id", &input.sample_id)?;
     if input.spec_version.trim().is_empty() || input.spec_version.trim() != input.spec_version {
         return Err(CohortInferenceError::InvalidInput(
             "fingerprint spec_version must be non-empty without surrounding whitespace".into(),
@@ -139,12 +135,7 @@ pub fn build_spatial_fingerprint(
     let mut names = HashSet::with_capacity(components.len());
     let mut total_values = 0usize;
     for component in &components {
-        if component.name.trim().is_empty() || component.name.trim() != component.name {
-            return Err(CohortInferenceError::InvalidInput(
-                "fingerprint component names must be non-empty without surrounding whitespace"
-                    .into(),
-            ));
-        }
+        crate::require_identifier("fingerprint component name", &component.name)?;
         if !names.insert(component.name.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate fingerprint component: {}",

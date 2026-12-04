@@ -148,14 +148,14 @@ fn disconnected_closeness_matches_networkx_and_invalid_groups_fail_closed() {
     assert!(graph_group_centrality_workflow(spec(empty_id))
         .expect_err("empty group ID must fail")
         .to_string()
-        .contains("non-empty exact group IDs"));
+        .contains(&format!("group_id {}", marklab_core::IDENTIFIER_RULE)));
 
     let mut control_id = triangle_with_tail();
     control_id[0].group_id = "bad\nlabel".into();
     assert!(graph_group_centrality_workflow(spec(control_id))
         .expect_err("control character in group ID must fail")
         .to_string()
-        .contains("without control characters"));
+        .contains(&format!("group_id {}", marklab_core::IDENTIFIER_RULE)));
 
     let mut low_memory = spec(triangle_with_tail());
     low_memory.maximum_working_bytes = 1;

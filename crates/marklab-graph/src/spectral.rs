@@ -368,11 +368,18 @@ fn validate(spec: &GraphSpectralSpec) -> Result<(), GraphError> {
             "requires 2-128 nodes, positive radius/pair limit, and bands".into(),
         ));
     }
+    if !spec
+        .nodes
+        .iter()
+        .all(|node| marklab_core::is_valid_identifier(&node.id))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "graph node id",
+        )));
+    }
     let mut ids = HashSet::new();
     if spec.nodes.iter().any(|node| {
-        node.id.is_empty()
-            || node.id.trim() != node.id
-            || !ids.insert(node.id.as_str())
+        !ids.insert(node.id.as_str())
             || node.coordinates_um.iter().any(|value| !value.is_finite())
             || !node.signal.is_finite()
     }) {
@@ -382,9 +389,12 @@ fn validate(spec: &GraphSpectralSpec) -> Result<(), GraphError> {
     }
     let mut band_ids = HashSet::new();
     for (index, band) in spec.bands.iter().enumerate() {
-        if band.id.is_empty()
-            || band.id.trim() != band.id
-            || !band_ids.insert(band.id.as_str())
+        if !marklab_core::is_valid_identifier(&band.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "frequency band id",
+            )));
+        }
+        if !band_ids.insert(band.id.as_str())
             || !band.minimum.is_finite()
             || !band.maximum.is_finite()
             || band.minimum < 0.0
@@ -440,6 +450,35 @@ mod tests {
                 },
             ],
             maximum_pairs: 15,
+        }
+    }
+
+    #[test]
+    fn node_ids_follow_the_shared_identifier_rule_fixture() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/identifier_rule_cases.json"
+        );
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("case list");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let value = case["value"].as_str().expect("case value");
+            let result =
+                graph_spectral_workflow(repeated_eigenspace_spec([value, "b", "c", "d", "e", "f"]));
+            if case["valid"].as_bool().expect("case validity") {
+                assert!(result.is_ok(), "{}: {:?}", case["why"], result.err());
+            } else {
+                assert_eq!(
+                    result.err().map(|error| error.to_string()),
+                    Some(format!(
+                        "invalid graph spectral specification: graph node id {}",
+                        marklab_core::IDENTIFIER_RULE
+                    )),
+                    "{}",
+                    case["why"]
+                );
+            }
         }
     }
 

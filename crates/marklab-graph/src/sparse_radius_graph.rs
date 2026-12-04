@@ -36,9 +36,12 @@ pub(crate) fn build_sparse_radius_graph(
     let mut ids = BTreeSet::new();
     let mut cells = BTreeMap::<(i64, i64), Vec<usize>>::new();
     for (index, node) in nodes.iter().enumerate() {
-        if node.id.is_empty()
-            || node.id.trim() != node.id
-            || !ids.insert(node.id.as_str())
+        if !marklab_core::is_valid_identifier(&node.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "sparse radius graph node id",
+            )));
+        }
+        if !ids.insert(node.id.as_str())
             || node
                 .coordinates_um
                 .iter()

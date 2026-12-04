@@ -13,7 +13,7 @@ use crate::multiscale::{
     error::MultiscaleEmbeddingError,
     records::codec::{
         checked_slots, expect_header, expect_key, parse_artifact, parse_digest, require_hex,
-        serialize_artifact, serialize_digest, try_vec_capacity, valid_source_key, MAX_SOURCE_ROWS,
+        serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
     },
 };
 
@@ -127,7 +127,9 @@ impl<'de> Visitor<'de> for EntryPreflightVisitor {
         let mut source_bytes = 0_usize;
         let mut patch_bytes = 0_usize;
         while let Some(entry) = sequence.next_element::<OwnedEntry>()? {
-            if !valid_source_key(&entry.source_patch_id) || entry.patch_id.len() > 255 {
+            if !marklab_core::is_valid_identifier(&entry.source_patch_id)
+                || entry.patch_id.len() > 255
+            {
                 return Err(A::Error::custom("invalid entry text"));
             }
             count = count

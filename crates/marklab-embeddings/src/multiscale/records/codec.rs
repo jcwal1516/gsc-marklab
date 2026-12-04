@@ -27,13 +27,6 @@ pub(super) fn validate_source_row_count(count: usize) -> Result<(), MultiscaleEm
     Ok(())
 }
 
-pub(super) fn valid_source_key(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
-}
-
 pub(super) fn valid_decimal(value: &str) -> bool {
     if value.is_empty() || value.len() > 64 || !value.is_ascii() || value.starts_with('+') {
         return false;

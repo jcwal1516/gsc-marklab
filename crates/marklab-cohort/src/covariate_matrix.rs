@@ -284,23 +284,18 @@ fn canonicalize(
             "covariate matrix requires 1 to {MAXIMUM_NUISANCE_COVARIATES} nuisance columns"
         )));
     }
-    if names.iter().collect::<HashSet<_>>().len() != names.len()
-        || names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 128
-                || name.trim() != name
-                || name.chars().any(char::is_control)
-        })
-    {
+    for name in names {
+        crate::require_identifier("covariate name", name)?;
+    }
+    if names.iter().collect::<HashSet<_>>().len() != names.len() {
         return Err(CohortInferenceError::InvalidInput(
-            "covariate names must be exact, unique, bounded, and non-empty".into(),
+            "covariate names must be unique".into(),
         ));
     }
     let mut rows = BTreeMap::<&str, Row>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || !record.outcome.is_finite()
+        crate::require_identifier("patient_id", &record.patient_id)?;
+        if !record.outcome.is_finite()
             || record.covariate_names != *names
             || record.covariates.len() != names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

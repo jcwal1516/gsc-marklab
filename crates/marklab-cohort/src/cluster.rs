@@ -55,12 +55,9 @@ pub fn cluster_level_permutation_test(
     let mut patients = HashSet::with_capacity(records.len());
     let mut clusters = BTreeMap::<&str, (Option<&str>, Vec<f64>)>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.cluster_id.is_empty()
-            || record.cluster_id.trim() != record.cluster_id
-            || !record.endpoint.is_finite()
-        {
+        crate::require_identifier("cluster patient_id", &record.patient_id)?;
+        crate::require_identifier("cluster_id", &record.cluster_id)?;
+        if !record.endpoint.is_finite() {
             return Err(CohortInferenceError::InvalidInput(
                 "cluster rows require exact non-empty IDs and finite endpoints".into(),
             ));
@@ -150,12 +147,9 @@ pub fn cluster_level_permutation_test(
 }
 
 fn validate_spec(spec: &ClusterPermutationSpec) -> Result<(), CohortInferenceError> {
-    if spec.group_a.is_empty()
-        || spec.group_b.is_empty()
-        || spec.group_a.trim() != spec.group_a
-        || spec.group_b.trim() != spec.group_b
-        || spec.group_a == spec.group_b
-    {
+    crate::require_identifier("cluster group", &spec.group_a)?;
+    crate::require_identifier("cluster group", &spec.group_b)?;
+    if spec.group_a == spec.group_b {
         return Err(CohortInferenceError::InvalidInput(
             "cluster groups must be distinct exact non-empty labels".into(),
         ));

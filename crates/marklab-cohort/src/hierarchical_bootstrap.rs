@@ -200,16 +200,8 @@ fn validate_and_group(
     let mut specimens = HashSet::with_capacity(records.len());
     let mut grouped = BTreeMap::<&str, BTreeMap<&str, f64>>::new();
     for record in records {
-        if record.patient_id.trim().is_empty() || record.patient_id.trim() != record.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
-        if record.specimen_id.trim().is_empty() || record.specimen_id.trim() != record.specimen_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "specimen_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &record.patient_id)?;
+        crate::require_identifier("specimen_id", &record.specimen_id)?;
         if !specimens.insert(record.specimen_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate specimen_id: {}",

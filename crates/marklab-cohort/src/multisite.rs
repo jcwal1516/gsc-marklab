@@ -172,12 +172,9 @@ pub fn multisite_patient_contrast(
     group_b: &str,
     spec: &MultisiteInferenceSpec,
 ) -> Result<MultisitePatientContrastResult, CohortInferenceError> {
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    crate::require_identifier("multisite patient group", group_a)?;
+    crate::require_identifier("multisite patient group", group_b)?;
+    if group_a == group_b {
         return Err(CohortInferenceError::InvalidInput(
             "multisite patient groups must be distinct exact non-empty labels".into(),
         ));
@@ -190,12 +187,9 @@ pub fn multisite_patient_contrast(
     let mut patients = HashSet::with_capacity(records.len());
     let mut grouped = BTreeMap::<&str, Vec<(f64, bool)>>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.site_id.is_empty()
-            || record.site_id.trim() != record.site_id
-            || !record.endpoint.is_finite()
-        {
+        crate::require_identifier("multisite patient_id", &record.patient_id)?;
+        crate::require_identifier("multisite site_id", &record.site_id)?;
+        if !record.endpoint.is_finite() {
             return Err(CohortInferenceError::InvalidInput(
                 "multisite patient rows require exact non-empty IDs and finite endpoints".into(),
             ));
@@ -268,9 +262,8 @@ fn validate_sites(sites: &[SiteEffect]) -> Result<Vec<SiteEffect>, CohortInferen
     let mut ids = HashSet::new();
     let mut canonical = sites.to_vec();
     for site in &canonical {
-        if site.site_id.is_empty()
-            || site.site_id.trim() != site.site_id
-            || !ids.insert(site.site_id.as_str())
+        crate::require_identifier("multisite site_id", &site.site_id)?;
+        if !ids.insert(site.site_id.as_str())
             || !site.effect.is_finite()
             || !site.standard_error.is_finite()
             || site.standard_error <= 0.0

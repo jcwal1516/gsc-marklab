@@ -279,12 +279,10 @@ pub fn graph_smoothness_permutation_test(
         .sort_by(|left, right| left.node_id.cmp(&right.node_id));
     let mut groups = std::collections::BTreeMap::<String, Vec<usize>>::new();
     for (index, node) in spec.nodes.iter().enumerate() {
-        if node.permutation_stratum.is_empty()
-            || node.permutation_stratum.trim() != node.permutation_stratum
-        {
-            return Err(GraphSignalError::Invalid(
-                "permutation strata must be exact nonempty values".into(),
-            ));
+        if !marklab_core::is_valid_identifier(&node.permutation_stratum) {
+            return Err(GraphSignalError::Invalid(crate::identifier_error(
+                "graph permutation stratum",
+            )));
         }
         groups
             .entry(node.permutation_stratum.clone())
@@ -508,13 +506,19 @@ fn resolve_graph(
             "graph node, edge, or signal dimensions are invalid".into(),
         ));
     }
+    if !feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(GraphSignalError::Invalid(crate::identifier_error(
+            "signal feature name",
+        )));
+    }
     let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("signal_")
-            || !features.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("signal_") || !features.insert(name.as_str()))
+    {
         return Err(GraphSignalError::Invalid(
             "signal feature names must be unique exact signal_* names".into(),
         ));
@@ -522,9 +526,12 @@ fn resolve_graph(
     nodes.sort_by(|left, right| left.node_id.cmp(&right.node_id));
     let mut identifiers = HashSet::new();
     for node in &nodes {
-        if node.node_id.is_empty()
-            || node.node_id.trim() != node.node_id
-            || !identifiers.insert(node.node_id.as_str())
+        if !marklab_core::is_valid_identifier(&node.node_id) {
+            return Err(GraphSignalError::Invalid(crate::identifier_error(
+                "graph signal node_id",
+            )));
+        }
+        if !identifiers.insert(node.node_id.as_str())
             || node.signal.len() != feature_names.len()
             || node.signal.iter().any(|value| !value.is_finite())
         {

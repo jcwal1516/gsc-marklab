@@ -116,10 +116,12 @@ pub fn cellular_complex_workflow(
     let mut perturbation_ids = HashSet::new();
     let mut perturbations = Vec::with_capacity(spec.segmentation_perturbations.len());
     for perturbation in spec.segmentation_perturbations {
-        if perturbation.id.trim().is_empty()
-            || perturbation.id.trim() != perturbation.id
-            || !perturbation_ids.insert(perturbation.id.clone())
-        {
+        if !marklab_core::is_valid_identifier(&perturbation.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "segmentation perturbation id",
+            )));
+        }
+        if !perturbation_ids.insert(perturbation.id.clone()) {
             return Err(GraphError::Invalid(
                 "segmentation perturbation IDs must be unique exact strings".into(),
             ));
@@ -284,9 +286,12 @@ fn validate_segmentation(segmentation: &CellularSegmentationInput) -> Result<(),
     }
     let mut node_ids = HashSet::new();
     for node in &segmentation.junctions {
-        if node.id.trim().is_empty()
-            || node.id.trim() != node.id
-            || !node_ids.insert(node.id.as_str())
+        if !marklab_core::is_valid_identifier(&node.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "cellular junction id",
+            )));
+        }
+        if !node_ids.insert(node.id.as_str())
             || node.coordinates_um.iter().any(|value| !value.is_finite())
         {
             return Err(GraphError::Invalid(
@@ -296,9 +301,12 @@ fn validate_segmentation(segmentation: &CellularSegmentationInput) -> Result<(),
     }
     let mut interface_ids = HashSet::new();
     for interface in &segmentation.interfaces {
-        if interface.id.trim().is_empty()
-            || interface.id.trim() != interface.id
-            || !interface_ids.insert(interface.id.as_str())
+        if !marklab_core::is_valid_identifier(&interface.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "cellular interface id",
+            )));
+        }
+        if !interface_ids.insert(interface.id.as_str())
             || interface.source_id == interface.target_id
             || !node_ids.contains(interface.source_id.as_str())
             || !node_ids.contains(interface.target_id.as_str())
@@ -311,9 +319,12 @@ fn validate_segmentation(segmentation: &CellularSegmentationInput) -> Result<(),
     let mut domain_ids = HashSet::new();
     for domain in &segmentation.domains {
         let mut seen = HashSet::new();
-        if domain.id.trim().is_empty()
-            || domain.id.trim() != domain.id
-            || !domain_ids.insert(domain.id.as_str())
+        if !marklab_core::is_valid_identifier(&domain.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "cellular domain id",
+            )));
+        }
+        if !domain_ids.insert(domain.id.as_str())
             || domain.oriented_interfaces.len() < 3
             || domain.oriented_interfaces.iter().any(|oriented| {
                 !matches!(oriented.orientation, -1 | 1)

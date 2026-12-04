@@ -246,11 +246,8 @@ fn validate_ordered_families(
     let mut names = HashSet::with_capacity(families.len());
     let mut flattened = Vec::with_capacity(endpoints.len());
     for family in families {
-        if family.family.is_empty()
-            || family.family.trim() != family.family
-            || !names.insert(family.family.as_str())
-            || family.endpoints.is_empty()
-        {
+        crate::require_identifier("ordered endpoint family name", &family.family)?;
+        if !names.insert(family.family.as_str()) || family.endpoints.is_empty() {
             return Err(CohortInferenceError::InvalidInput(
                 "ordered endpoint families require exact unique names and nonempty members".into(),
             ));
@@ -530,10 +527,13 @@ fn validate_patients(
         )));
     }
     let endpoints = &patients[0].endpoints;
-    if endpoints.is_empty() || endpoints.iter().any(|endpoint| endpoint.trim().is_empty()) {
+    if endpoints.is_empty() {
         return Err(CohortInferenceError::InvalidInput(
             "Max-T requires non-empty endpoint names".into(),
         ));
+    }
+    for endpoint in endpoints {
+        crate::require_identifier("Max-T endpoint name", endpoint)?;
     }
     let unique_endpoints = endpoints.iter().collect::<HashSet<_>>();
     if unique_endpoints.len() != endpoints.len() {
@@ -545,11 +545,7 @@ fn validate_patients(
     let mut group_a_count = 0usize;
     let mut group_b_count = 0usize;
     for patient in patients {
-        if patient.patient_id.trim().is_empty() || patient.patient_id.trim() != patient.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &patient.patient_id)?;
         if !patient_ids.insert(patient.patient_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient vector: {}",

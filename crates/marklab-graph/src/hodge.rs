@@ -289,11 +289,17 @@ fn validate(spec: &SimplicialHodgeSpec) -> Result<(), GraphError> {
                 .into(),
         ));
     }
-    let mut nodes = HashSet::new();
-    if spec
+    if !spec
         .node_ids
         .iter()
-        .any(|id| id.is_empty() || id.trim() != id || !nodes.insert(id.as_str()))
+        .all(|id| marklab_core::is_valid_identifier(id))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "Hodge node id",
+        )));
+    }
+    let mut nodes = HashSet::new();
+    if spec.node_ids.iter().any(|id| !nodes.insert(id.as_str()))
         || spec.edges.iter().any(|edge| {
             edge.source_id.is_empty() || edge.target_id.is_empty() || !edge.flow.is_finite()
         })

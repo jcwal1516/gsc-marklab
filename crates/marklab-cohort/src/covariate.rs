@@ -268,11 +268,8 @@ fn canonicalize(
     }
     let mut rows = BTreeMap::<&str, Row>::new();
     for record in records {
-        if record.patient_id.trim().is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || !record.outcome.is_finite()
-            || !record.covariate.is_finite()
-        {
+        crate::require_identifier("patient_id", &record.patient_id)?;
+        if !record.outcome.is_finite() || !record.covariate.is_finite() {
             return Err(CohortInferenceError::InvalidInput(
                 "covariate rows require exact non-empty patient IDs and finite values".into(),
             ));

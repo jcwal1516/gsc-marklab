@@ -68,12 +68,9 @@ pub fn multisite_covariate_patient_contrast(
     group_b: &str,
     spec: &MultisiteInferenceSpec,
 ) -> Result<MultisiteCovariateContrastResult, CohortInferenceError> {
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    crate::require_identifier("multisite covariate group", group_a)?;
+    crate::require_identifier("multisite covariate group", group_b)?;
+    if group_a == group_b {
         return Err(CohortInferenceError::InvalidInput(
             "multisite covariate groups must be distinct exact non-empty labels".into(),
         ));
@@ -87,25 +84,20 @@ pub fn multisite_covariate_patient_contrast(
     if names.is_empty()
         || names.len() > MAXIMUM_NUISANCE_COVARIATES
         || names.iter().collect::<HashSet<_>>().len() != names.len()
-        || names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 128
-                || name.trim() != name
-                || name.chars().any(char::is_control)
-        })
     {
         return Err(CohortInferenceError::InvalidInput(
             "multisite nuisance names must be 1-32 exact unique bounded names".into(),
         ));
     }
+    for name in names {
+        crate::require_identifier("multisite nuisance name", name)?;
+    }
     let mut patient_ids = HashSet::with_capacity(records.len());
     let mut grouped = BTreeMap::<&str, BTreeMap<&str, Row>>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.site_id.is_empty()
-            || record.site_id.trim() != record.site_id
-            || !record.endpoint.is_finite()
+        crate::require_identifier("multisite patient_id", &record.patient_id)?;
+        crate::require_identifier("multisite site_id", &record.site_id)?;
+        if !record.endpoint.is_finite()
             || record.covariate_names != *names
             || record.covariates.len() != names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

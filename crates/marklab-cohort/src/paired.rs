@@ -156,16 +156,8 @@ pub fn paired_patient_permutation_test(
 }
 
 fn validate_spec(spec: &PairedPatientPermutationSpec) -> Result<(), CohortInferenceError> {
-    if spec.condition_a.trim().is_empty() || spec.condition_b.trim().is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels must be non-empty".into(),
-        ));
-    }
-    if spec.condition_a.trim() != spec.condition_a || spec.condition_b.trim() != spec.condition_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels may not have surrounding whitespace".into(),
-        ));
-    }
+    crate::require_identifier("condition label", &spec.condition_a)?;
+    crate::require_identifier("condition label", &spec.condition_b)?;
     if spec.condition_a == spec.condition_b {
         return Err(CohortInferenceError::InvalidInput(
             "condition labels must be distinct".into(),
@@ -203,18 +195,8 @@ fn build_pairs(
     }
     let mut builders = BTreeMap::<&str, PairBuilder>::new();
     for record in records {
-        let patient_id = record.patient_id.trim();
-        if patient_id.is_empty() {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty".into(),
-            ));
-        }
-        if patient_id != record.patient_id {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient_id may not have surrounding whitespace: {:?}",
-                record.patient_id
-            )));
-        }
+        crate::require_identifier("patient_id", &record.patient_id)?;
+        let patient_id = record.patient_id.as_str();
         if !record.endpoint.is_finite() {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {patient_id} has a non-finite endpoint"

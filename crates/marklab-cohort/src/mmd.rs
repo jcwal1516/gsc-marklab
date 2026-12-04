@@ -238,10 +238,13 @@ pub(crate) fn validate_fingerprints(
         )));
     }
     let features = &fingerprints[0].features;
-    if features.is_empty() || features.iter().any(|feature| feature.trim().is_empty()) {
+    if features.is_empty() {
         return Err(CohortInferenceError::InvalidInput(
             "MMD feature names must be non-empty".into(),
         ));
+    }
+    for feature in features {
+        crate::require_identifier("MMD feature name", feature)?;
     }
     if features.iter().collect::<HashSet<_>>().len() != features.len() {
         return Err(CohortInferenceError::InvalidInput(
@@ -252,13 +255,7 @@ pub(crate) fn validate_fingerprints(
     let mut group_a_count = 0usize;
     let mut group_b_count = 0usize;
     for fingerprint in fingerprints {
-        if fingerprint.patient_id.trim().is_empty()
-            || fingerprint.patient_id.trim() != fingerprint.patient_id
-        {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &fingerprint.patient_id)?;
         if !patient_ids.insert(fingerprint.patient_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient fingerprint: {}",

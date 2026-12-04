@@ -431,13 +431,22 @@ fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKern
             "kernel object count or embedding dimension is invalid".into(),
         ));
     }
+    if !spec
+        .feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(EmbeddingKernelError::Invalid(format!(
+            "kernel feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
     let mut features = HashSet::new();
-    if spec.feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if spec
+        .feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(EmbeddingKernelError::Invalid(
             "kernel feature names must be unique exact embedding_* names".into(),
         ));
@@ -446,11 +455,18 @@ fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKern
     let mut unit_splits = HashMap::new();
     let mut split_counts = HashMap::<&str, usize>::new();
     for row in &spec.rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.biological_unit.is_empty()
-            || row.biological_unit.trim() != row.biological_unit
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("biological_unit", &row.biological_unit),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(EmbeddingKernelError::Invalid(format!(
+                    "kernel {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || !matches!(row.split.as_str(), "train" | "validation" | "test")
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
@@ -491,8 +507,13 @@ fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingKerne
     }
     let mut identifiers = HashSet::new();
     for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
+        if !marklab_core::is_valid_identifier(&bins[index].bin_id) {
+            return Err(EmbeddingKernelError::Invalid(format!(
+                "kernel distance bin_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !identifiers.insert(bins[index].bin_id.as_str())
             || !bins[index].lower_um.is_finite()
             || !bins[index].upper_um.is_finite()
             || bins[index].lower_um < 0.0

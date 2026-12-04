@@ -234,13 +234,20 @@ fn validate_points_and_features(
             "object count or embedding dimension is outside the supported bounds".into(),
         ));
     }
+    if !feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(EmbeddingSpatialError::Invalid(format!(
+            "embedding feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
     let mut names = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !names.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !names.insert(name.as_str()))
+    {
         return Err(EmbeddingSpatialError::Invalid(
             "embedding feature names must be exact, unique embedding_* names".into(),
         ));
@@ -278,9 +285,13 @@ fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingSpati
     let mut identifiers = HashSet::new();
     for index in 0..bins.len() {
         let bin = &bins[index];
-        if bin.bin_id.is_empty()
-            || bin.bin_id.trim() != bin.bin_id
-            || !identifiers.insert(bin.bin_id.as_str())
+        if !marklab_core::is_valid_identifier(&bin.bin_id) {
+            return Err(EmbeddingSpatialError::Invalid(format!(
+                "distance bin_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !identifiers.insert(bin.bin_id.as_str())
             || !bin.lower_um.is_finite()
             || !bin.upper_um.is_finite()
             || bin.lower_um < 0.0
@@ -356,13 +367,20 @@ fn projected_sum_error(error: FiniteNeumaierError) -> WorkerError {
 }
 
 fn validate_projected_feature_names(feature_names: &[String]) -> Result<(), WorkerError> {
+    if !feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(WorkerError::InvalidSpec(format!(
+            "projected variogram feature name {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
     let mut names = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !names.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !names.insert(name.as_str()))
+    {
         return Err(WorkerError::InvalidSpec(
             "projected variogram feature names must be unique exact embedding_* names".into(),
         ));
@@ -379,6 +397,7 @@ fn validate_projected_points(
         for (subject, value) in [
             ("object_id", &point.object_id),
             ("biological_unit", &point.biological_unit),
+            ("permutation_stratum", &point.permutation_stratum),
         ] {
             if !marklab_core::is_valid_identifier(value) {
                 return Err(WorkerError::InvalidSpec(format!(
@@ -389,8 +408,6 @@ fn validate_projected_points(
         }
         if !object_ids.insert(point.object_id.as_str())
             || !matches!(point.split.as_str(), "train" | "validation" | "test")
-            || point.permutation_stratum.is_empty()
-            || point.permutation_stratum.trim() != point.permutation_stratum
             || !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || point.embedding.len() != dimension

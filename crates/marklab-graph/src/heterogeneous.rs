@@ -221,15 +221,23 @@ fn validate(spec: &HeterogeneousMessageSpec) -> Result<(), GraphError> {
             "heterogeneous graph requires bounded nodes, relations, and pair work".into(),
         ));
     }
+    for node in &spec.nodes {
+        if !marklab_core::is_valid_identifier(&node.id) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "heterogeneous node id",
+            )));
+        }
+        if !marklab_core::is_valid_identifier(&node.node_type) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "heterogeneous node_type",
+            )));
+        }
+    }
     let feature_count = spec.nodes[0].features.len();
     let mut node_ids = HashSet::new();
     if feature_count == 0
         || spec.nodes.iter().any(|node| {
-            node.id.is_empty()
-                || node.id.trim() != node.id
-                || !node_ids.insert(node.id.as_str())
-                || node.node_type.is_empty()
-                || node.node_type.trim() != node.node_type
+            !node_ids.insert(node.id.as_str())
                 || node.coordinates_um.iter().any(|value| !value.is_finite())
                 || node.features.len() != feature_count
                 || node.features.iter().any(|value| !value.is_finite())
@@ -239,13 +247,20 @@ fn validate(spec: &HeterogeneousMessageSpec) -> Result<(), GraphError> {
             "heterogeneous nodes require unique exact IDs/types and aligned finite features".into(),
         ));
     }
+    for relation in &spec.relations {
+        for (subject, value) in [
+            ("relation name", &relation.name),
+            ("relation source_type", &relation.source_type),
+            ("relation target_type", &relation.target_type),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(GraphError::Invalid(crate::identifier_error(subject)));
+            }
+        }
+    }
     let mut relation_names = HashSet::new();
     if spec.relations.iter().any(|relation| {
-        relation.name.is_empty()
-            || relation.name.trim() != relation.name
-            || !relation_names.insert(relation.name.as_str())
-            || relation.source_type.is_empty()
-            || relation.target_type.is_empty()
+        !relation_names.insert(relation.name.as_str())
             || !relation.radius_um.is_finite()
             || relation.radius_um <= 0.0
             || !relation.message_scale.is_finite()

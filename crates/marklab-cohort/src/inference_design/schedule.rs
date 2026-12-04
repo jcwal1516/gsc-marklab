@@ -1,4 +1,4 @@
-use super::{declarations::valid_block_text, *};
+use super::*;
 
 impl InferenceDesign {
     pub(crate) fn declare_complete_endpoint_family_max_t(mut self) -> Self {
@@ -163,7 +163,7 @@ impl InferenceDesign {
     ) -> Result<Self, InferenceDesignError> {
         let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
         for (index, block) in blocks.iter().enumerate() {
-            if !valid_block_text(block) {
+            if !marklab_core::is_valid_identifier(block) {
                 return Err(InferenceDesignError::InvalidBlockLabel);
             }
             by_block.entry(block).or_default().push(index);
@@ -230,7 +230,7 @@ impl InferenceDesign {
     ) -> Result<Self, InferenceDesignError> {
         let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
         for (index, block) in blocks.iter().enumerate() {
-            if !valid_block_text(block) {
+            if !marklab_core::is_valid_identifier(block) {
                 return Err(InferenceDesignError::InvalidBlockLabel);
             }
             by_block.entry(block).or_default().push(index);

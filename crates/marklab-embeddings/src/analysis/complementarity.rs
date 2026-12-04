@@ -348,12 +348,19 @@ fn validate_feature_names(names: &ComplementarityFeatureNames) -> Result<(), Wor
         ("neighbor_", &names.neighbor),
         ("measured_", &names.measured),
     ] {
+        if !group
+            .iter()
+            .all(|name| marklab_core::is_valid_identifier(name))
+        {
+            return Err(WorkerError::InvalidSpec(format!(
+                "complementarity feature name {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
         let unique = group.iter().collect::<HashSet<_>>();
         if group.is_empty()
             || unique.len() != group.len()
-            || group
-                .iter()
-                .any(|name| !name.starts_with(prefix) || name.trim() != name)
+            || group.iter().any(|name| !name.starts_with(prefix))
         {
             return Err(WorkerError::InvalidSpec(
                 "complementarity feature groups require unique exact prefixed names".into(),
@@ -387,9 +394,13 @@ fn validate_patients(spec: &CellPatchComplementaritySpec) -> Result<(), WorkerEr
             &patient.neighbor,
             &patient.measured,
         ];
-        if patient.patient_id.is_empty()
-            || patient.patient_id.trim() != patient.patient_id
-            || !ids.insert(patient.patient_id.as_str())
+        if !marklab_core::is_valid_identifier(&patient.patient_id) {
+            return Err(WorkerError::InvalidSpec(format!(
+                "complementarity patient_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !ids.insert(patient.patient_id.as_str())
             || patient.outer_fold >= spec.outer_folds
             || patient.inner_fold >= spec.inner_folds
             || !patient.target.is_finite()

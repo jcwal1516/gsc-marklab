@@ -57,15 +57,14 @@ pub fn graph_group_centrality_workflow(
     mut spec: GraphGroupCentralitySpec,
 ) -> Result<GraphGroupCentralityResult, GraphError> {
     validate_controls(&spec)?;
-    if spec.nodes.iter().any(|node| {
-        node.group_id.is_empty()
-            || node.group_id.trim() != node.group_id
-            || node.group_id.chars().any(char::is_control)
-    }) {
-        return Err(GraphError::Invalid(
-            "group centrality nodes require non-empty exact group IDs without control characters"
-                .into(),
-        ));
+    if !spec
+        .nodes
+        .iter()
+        .all(|node| marklab_core::is_valid_identifier(&node.group_id))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "group centrality group_id",
+        )));
     }
     let text_bytes = spec.nodes.iter().try_fold(0_u64, |total, node| {
         total

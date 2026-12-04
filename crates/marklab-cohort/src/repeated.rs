@@ -127,13 +127,9 @@ fn canonicalize(records: &[RepeatedMeasureRecord]) -> Result<Vec<Row>, CohortInf
     }
     let mut grouped = BTreeMap::<&str, BTreeMap<&str, (f64, f64)>>::new();
     for record in records {
-        if record.subject_id.is_empty()
-            || record.subject_id.trim() != record.subject_id
-            || record.visit_id.is_empty()
-            || record.visit_id.trim() != record.visit_id
-            || !record.outcome.is_finite()
-            || !record.target.is_finite()
-        {
+        crate::require_identifier("repeated subject_id", &record.subject_id)?;
+        crate::require_identifier("repeated visit_id", &record.visit_id)?;
+        if !record.outcome.is_finite() || !record.target.is_finite() {
             return Err(CohortInferenceError::InvalidInput(
                 "repeated rows require exact non-empty IDs and finite outcome/target".into(),
             ));

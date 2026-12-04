@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::{
-    splitmix64, CohortInferenceError, PatientPermutationSpec, PermutationAlternative,
-    ValidatedRecord, MAXIMUM_PERMUTATIONS, PATIENT_PERMUTATION_NAMESPACE,
+    require_identifier, splitmix64, CohortInferenceError, PatientPermutationSpec,
+    PermutationAlternative, ValidatedRecord, MAXIMUM_PERMUTATIONS, PATIENT_PERMUTATION_NAMESPACE,
 };
 
 const RANDOM_LABELING_NAMESPACE: u64 = 0x7261_6e64_6c61_6265;
@@ -14,16 +14,8 @@ pub(crate) fn validate_two_group_labels(
     group_a: &str,
     group_b: &str,
 ) -> Result<(), CohortInferenceError> {
-    if group_a.trim().is_empty() || group_b.trim().is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "group labels must be non-empty".into(),
-        ));
-    }
-    if group_a.trim() != group_a || group_b.trim() != group_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "group labels may not have surrounding whitespace".into(),
-        ));
-    }
+    require_identifier("group label", group_a)?;
+    require_identifier("group label", group_b)?;
     if group_a == group_b {
         return Err(CohortInferenceError::InvalidInput(
             "group labels must be distinct".into(),
