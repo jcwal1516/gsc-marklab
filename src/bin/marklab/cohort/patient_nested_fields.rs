@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use marklab_cohort::{
     patient_nested_field_inference, NestedFieldRecord, NestedFieldResult, NestedFieldSpec,
@@ -90,7 +90,7 @@ fn canonical_result_codec(
     serde_json::from_slice(&bytes).map_err(CohortError::Json)
 }
 
-pub(crate) fn read_records(path: &PathBuf) -> Result<Vec<NestedFieldRecord>, CohortError> {
+pub(crate) fn read_records(path: &Path) -> Result<Vec<NestedFieldRecord>, CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(open_input_file(path, None)?);

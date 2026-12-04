@@ -258,9 +258,12 @@ fn gmrf_rejects_padded_and_oversized_region_ids() {
     }
 }
 
+/// Subcommand, the label its errors use, a valid request, and its feature count.
+type ShortRowCase = (&'static str, &'static str, fn() -> Value, usize);
+
 #[test]
 fn short_matrix_rows_are_validation_errors_not_panics() {
-    let commands: [(&str, &str, fn() -> Value, usize); 4] = [
+    let commands: [ShortRowCase; 4] = [
         ("matrix-factor", "matrix factor", matrix_factor, 4),
         (
             "spatial-matrix-factor",
