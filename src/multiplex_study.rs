@@ -10,6 +10,7 @@ mod workflow;
 pub use workflow::{execute_multiplex_study, MultiplexStudyRun, MultiplexStudyTarget};
 
 pub use model::MultiplexStudyResult;
+pub(crate) use preparation::{recipe_slide_cells, validate_recipe_slides};
 pub use publication::publish_multiplex_study;
 
 use crate::{
@@ -59,12 +60,12 @@ fn analyze_slide(
     let limits = study.recipe.limits;
     let summaries = summarize_assay_spatial(
         AssaySpatialInput {
-            table: &slide.table,
-            x_um: &slide.x,
-            y_um: &slide.y,
-            coordinate_frame_id: &slide.frame,
+            table: slide.cells.marks(),
+            x_um: slide.cells.x_um(),
+            y_um: slide.cells.y_um(),
+            coordinate_frame_id: slide.cells.frame_id(),
         },
-        &slide.window,
+        slide.cells.window(),
         &study.selection,
         design.radius_um,
         study.weight_policy,
@@ -75,7 +76,7 @@ fn analyze_slide(
             maximum_edge_evaluations: remaining_edge_work.max(1),
         },
     )
-    .map_err(|error| invalid(format!("slide {}: {error}", slide.source.slide_id)))?;
+    .map_err(|error| invalid(format!("slide {}: {error}", slide.cells.slide_id())))?;
     let channels = summaries
         .into_iter()
         .map(|summary| {
@@ -117,14 +118,14 @@ fn analyze_slide(
         })
         .collect();
     Ok(SlideResult {
-        slide_id: slide.source.slide_id.clone(),
-        patient_id: slide.source.patient_id.clone(),
+        slide_id: slide.cells.slide_id().as_str().into(),
+        patient_id: slide.cells.patient_id().as_str().into(),
         group: slide.source.group.clone(),
-        coordinate_frame_id: slide.frame.as_str().into(),
+        coordinate_frame_id: slide.cells.frame_id().as_str().into(),
         source_sha256: slide.source_artifact.digest().to_string(),
         panel_identity: slide.panel_artifact.digest().to_string(),
-        window_identity: slide.window.descriptor().logical_digest.to_string(),
-        cell_count: slide.table.cell_ids().len(),
+        window_identity: slide.cells.window().descriptor().logical_digest.to_string(),
+        cell_count: slide.cells.cell_ids().len(),
         channels,
     })
 }

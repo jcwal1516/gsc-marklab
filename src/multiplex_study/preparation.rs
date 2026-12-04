@@ -8,8 +8,9 @@ use crate::{
     common::bounded_label,
     geom::window::single_frame_registry,
     marks::{AssayMarkDeclaration, AssayMarkValues, MarkTable, ScalarMarkColumn, ScalarMarkId},
+    slide_cells::SlideCells,
     CellId, CoordinateFrameId, MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
-    Result, SlideId,
+    PatientId, Result, SlideId,
 };
 
 use super::{
@@ -31,11 +32,7 @@ pub(super) struct PreparedSlide {
     pub source: Slide,
     pub source_artifact: ArtifactRef,
     pub panel_artifact: ArtifactRef,
-    pub table: MarkTable,
-    pub x: Vec<f64>,
-    pub y: Vec<f64>,
-    pub frame: CoordinateFrameId,
-    pub window: ObservationWindow2D,
+    pub cells: SlideCells,
 }
 
 impl PreparedStudy {
@@ -68,7 +65,7 @@ impl PreparedStudy {
             .into_iter()
             .map(|source| prepare_slide(source, &recipe))
             .collect::<Result<Vec<_>>>()?;
-        slides.sort_by(|left, right| left.source.slide_id.cmp(&right.source.slide_id));
+        slides.sort_by(|left, right| left.cells.slide_id().cmp(right.cells.slide_id()));
         Ok(Self {
             recipe,
             recipe_digest: ContentDigest::from_bytes(bytes),
@@ -109,23 +106,7 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     {
         return Err(invalid("two distinct bounded group labels are required"));
     }
-    if recipe.channels.is_empty()
-        || recipe.channels.len() > 64
-        || recipe.slides.is_empty()
-        || recipe.slides.len() > 1024
-    {
-        return Err(invalid(
-            "this profile admits 1..=64 channels and 1..=1024 slides",
-        ));
-    }
-    let channels = recipe
-        .channels
-        .iter()
-        .map(|channel| (&channel.id, channel))
-        .collect::<BTreeMap<_, _>>();
-    if channels.len() != recipe.channels.len() {
-        return Err(invalid("duplicate channel identity"));
-    }
+    let channels = channel_panel(recipe)?;
     let selected = &design.selected_channels;
     if selected.is_empty()
         || selected.len() > 32
@@ -145,12 +126,7 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
             )));
         }
     }
-    for channel in &recipe.channels {
-        declaration(channel)?;
-        if channel.kind != ChannelKind::Categorical && !channel.levels.is_empty() {
-            return Err(invalid("only categorical channels declare a codebook"));
-        }
-    }
+    channel_declarations(recipe)?;
     let limits = recipe.limits;
     if limits.maximum_rows_per_slide == 0
         || limits.maximum_rows_per_slide > 1_000_000
@@ -165,52 +141,12 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     {
         return Err(invalid("resource limits exceed the fixed admitted bounds"));
     }
-    let mut total_rows = 0usize;
-    let mut slide_ids = BTreeSet::new();
-    let mut cell_ids = BTreeSet::new();
-    let mut patient_groups = BTreeMap::new();
-    for slide in &recipe.slides {
-        if !bounded_label(&slide.slide_id)
-            || !bounded_label(&slide.patient_id)
-            || !slide_ids.insert(&slide.slide_id)
-        {
-            return Err(invalid(
-                "slide and patient identities must be bounded; slide IDs must be unique",
-            ));
-        }
-        if slide.group != design.group_a && slide.group != design.group_b {
-            return Err(invalid(format!(
-                "slide {} has an undeclared group",
-                slide.slide_id
-            )));
-        }
-        if patient_groups
-            .insert(&slide.patient_id, &slide.group)
-            .is_some_and(|group| group != &slide.group)
-        {
-            return Err(invalid("one patient has contradictory group labels"));
-        }
-        let rows = slide.cell_ids.len();
-        if slide.cell_ids.iter().any(|id| !cell_ids.insert(id)) {
-            return Err(invalid("cell identities must be unique across the study; qualify source-local IDs with their slide"));
-        }
-        if rows > limits.maximum_rows_per_slide || rows != slide.coordinates_um.len() {
-            return Err(invalid(format!(
-                "slide {} has mismatched or excessive coordinate rows",
-                slide.slide_id
-            )));
-        }
-        total_rows = total_rows
-            .checked_add(rows)
-            .ok_or_else(|| invalid("row count overflow"))?;
-        if slide.observations.len() != channels.len()
-            || channels
-                .keys()
-                .any(|id| !slide.observations.contains_key(*id))
-        {
-            return Err(invalid("every slide must carry exactly the declared channels, using null for missing observations"));
-        }
-    }
+    let (total_rows, patient_groups) = slide_records(
+        recipe,
+        &channels,
+        Some([&design.group_a, &design.group_b]),
+        limits.maximum_rows_per_slide,
+    )?;
     if total_rows > limits.maximum_total_rows {
         return Err(invalid("total cell rows exceed the study limit"));
     }
@@ -263,12 +199,139 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<()> {
     Ok(())
 }
 
+/// Reject a recipe whose slides `study` would reject: the channel and slide counts, channel
+/// declarations, slide and patient identities, one group per patient, study-wide unique cell
+/// IDs and each slide's exact channel set. The design checks (including that each slide's
+/// group is one of the design's two) and the recipe's resource limits stay `study`'s own.
+/// Run it before [`recipe_slide_cells`].
+pub(crate) fn validate_recipe_slides(recipe: &Recipe) -> Result<()> {
+    let channels = channel_panel(recipe)?;
+    channel_declarations(recipe)?;
+    slide_records(recipe, &channels, None, usize::MAX)?;
+    Ok(())
+}
+
+/// The declared channels by ID, within the profile's channel and slide counts.
+fn channel_panel(recipe: &Recipe) -> Result<BTreeMap<&String, &Channel>> {
+    if recipe.channels.is_empty()
+        || recipe.channels.len() > 64
+        || recipe.slides.is_empty()
+        || recipe.slides.len() > 1024
+    {
+        return Err(invalid(
+            "this profile admits 1..=64 channels and 1..=1024 slides",
+        ));
+    }
+    let channels = recipe
+        .channels
+        .iter()
+        .map(|channel| (&channel.id, channel))
+        .collect::<BTreeMap<_, _>>();
+    if channels.len() != recipe.channels.len() {
+        return Err(invalid("duplicate channel identity"));
+    }
+    Ok(channels)
+}
+
+fn channel_declarations(recipe: &Recipe) -> Result<()> {
+    for channel in &recipe.channels {
+        declaration(channel)?;
+        if channel.kind != ChannelKind::Categorical && !channel.levels.is_empty() {
+            return Err(invalid("only categorical channels declare a codebook"));
+        }
+    }
+    Ok(())
+}
+
+/// Check each slide's identities, group (against `declared_groups` when given), cell IDs, row
+/// count and channel set. Returns the total row count and each patient's group.
+fn slide_records<'a>(
+    recipe: &'a Recipe,
+    channels: &BTreeMap<&String, &Channel>,
+    declared_groups: Option<[&String; 2]>,
+    maximum_rows_per_slide: usize,
+) -> Result<(usize, BTreeMap<&'a String, &'a String>)> {
+    let mut total_rows = 0usize;
+    let mut slide_ids = BTreeSet::new();
+    let mut cell_ids = BTreeSet::new();
+    let mut patient_groups = BTreeMap::new();
+    for slide in &recipe.slides {
+        if !bounded_label(&slide.slide_id)
+            || !bounded_label(&slide.patient_id)
+            || !slide_ids.insert(&slide.slide_id)
+        {
+            return Err(invalid(
+                "slide and patient identities must be bounded; slide IDs must be unique",
+            ));
+        }
+        if declared_groups
+            .is_some_and(|[group_a, group_b]| slide.group != *group_a && slide.group != *group_b)
+        {
+            return Err(invalid(format!(
+                "slide {} has an undeclared group",
+                slide.slide_id
+            )));
+        }
+        if patient_groups
+            .insert(&slide.patient_id, &slide.group)
+            .is_some_and(|group| group != &slide.group)
+        {
+            return Err(invalid("one patient has contradictory group labels"));
+        }
+        let rows = slide.cell_ids.len();
+        if slide.cell_ids.iter().any(|id| !cell_ids.insert(id)) {
+            return Err(invalid("cell identities must be unique across the study; qualify source-local IDs with their slide"));
+        }
+        if rows > maximum_rows_per_slide || rows != slide.coordinates_um.len() {
+            return Err(invalid(format!(
+                "slide {} has mismatched or excessive coordinate rows",
+                slide.slide_id
+            )));
+        }
+        total_rows = total_rows
+            .checked_add(rows)
+            .ok_or_else(|| invalid("row count overflow"))?;
+        if slide.observations.len() != channels.len()
+            || channels
+                .keys()
+                .any(|id| !slide.observations.contains_key(*id))
+        {
+            return Err(invalid("every slide must carry exactly the declared channels, using null for missing observations"));
+        }
+    }
+    Ok((total_rows, patient_groups))
+}
+
 fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
     let source_artifact = ArtifactRef::from_bytes(
         "application/vnd.marklab.multiplex-slide+json;version=1",
         &serde_json::to_vec(&source)?,
     )
     .map_err(|error| invalid(error.to_string()))?;
+    let cells = recipe_slide_cells(
+        &source,
+        &recipe.channels,
+        recipe.limits.maximum_rows_per_slide,
+    )?;
+    let panel_artifact = cells
+        .marks()
+        .declared_artifact_ref(cells.slide_id(), cells.frame_id())
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(PreparedSlide {
+        source,
+        source_artifact,
+        panel_artifact,
+        cells,
+    })
+}
+
+/// One slide of a recipe that passed [`validate_recipe_slides`], as typed cells whose mark
+/// table holds every declared channel. `maximum_rows` bounds that table.
+pub(crate) fn recipe_slide_cells(
+    source: &Slide,
+    channels: &[Channel],
+    maximum_rows: usize,
+) -> Result<SlideCells> {
     let frame = CoordinateFrameId::new(&source.coordinate_frame_id)
         .map_err(|error| invalid(error.to_string()))?;
     let registry = single_frame_registry(&frame).map_err(|error| invalid(error.to_string()))?;
@@ -285,8 +348,8 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
         .iter()
         .map(|id| CellId::new(id).map_err(|error| invalid(error.to_string())))
         .collect::<Result<Vec<_>>>()?;
-    let mut columns = Vec::with_capacity(recipe.channels.len());
-    for channel in &recipe.channels {
+    let mut columns = Vec::with_capacity(channels.len());
+    for channel in channels {
         let observations = &source.observations[&channel.id];
         let values = match channel.kind {
             ChannelKind::Continuous => AssayMarkValues::Continuous(observations.clone()),
@@ -331,34 +394,18 @@ fn prepare_slide(source: Slide, recipe: &Recipe) -> Result<PreparedSlide> {
             })?,
         );
     }
-    let table = MarkTable::new(
-        ids,
-        columns,
-        recipe.limits.maximum_rows_per_slide,
-        MAXIMUM_RECIPE_BYTES,
-    )
-    .map_err(|error| invalid(format!("slide {}: {error}", source.slide_id)))?;
-    let panel_artifact = table
-        .declared_artifact_ref(
-            &SlideId::new(&source.slide_id).map_err(|error| invalid(error.to_string()))?,
-            &frame,
-        )
-        .map_err(|error| invalid(error.to_string()))?;
+    let marks = MarkTable::new(ids, columns, maximum_rows, MAXIMUM_RECIPE_BYTES)
+        .map_err(|error| invalid(format!("slide {}: {error}", source.slide_id)))?;
+    let slide_id = SlideId::new(&source.slide_id).map_err(|error| invalid(error.to_string()))?;
+    let patient_id =
+        PatientId::new(&source.patient_id).map_err(|error| invalid(error.to_string()))?;
     let (x, y) = source
         .coordinates_um
         .iter()
         .map(|point| (point[0], point[1]))
         .unzip();
-    Ok(PreparedSlide {
-        source,
-        source_artifact,
-        panel_artifact,
-        table,
-        x,
-        y,
-        frame,
-        window,
-    })
+    SlideCells::new(patient_id, slide_id, frame, window, x, y, marks)
+        .map_err(|error| invalid(format!("slide {}: {error}", source.slide_id)))
 }
 
 fn declaration(channel: &Channel) -> Result<AssayMarkDeclaration> {

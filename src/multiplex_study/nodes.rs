@@ -22,7 +22,7 @@ impl<'a> SlideNode<'a> {
     pub fn new(study: &'a PreparedStudy, slide: &'a PreparedSlide) -> Result<Self> {
         let id = format!(
             "multiplex-slide-{}",
-            ContentDigest::from_bytes(slide.source.slide_id.as_bytes())
+            ContentDigest::from_bytes(slide.cells.slide_id().as_str().as_bytes())
         );
         let configuration = ContentDigest::from_bytes(&exact_float_json::encode(
             &serde_json::json!({
@@ -43,14 +43,15 @@ impl<'a> SlideNode<'a> {
 
     fn validate(&self, output: &SlideResult) -> Result<()> {
         let slide = self.slide;
-        if output.slide_id != slide.source.slide_id
-            || output.patient_id != slide.source.patient_id
+        let cells = &slide.cells;
+        if output.slide_id != cells.slide_id().as_str()
+            || output.patient_id != cells.patient_id().as_str()
             || output.group != slide.source.group
-            || output.coordinate_frame_id != slide.frame.as_str()
+            || output.coordinate_frame_id != cells.frame_id().as_str()
             || output.source_sha256 != slide.source_artifact.digest().to_string()
             || output.panel_identity != slide.panel_artifact.digest().to_string()
-            || output.window_identity != slide.window.descriptor().logical_digest.to_string()
-            || output.cell_count != slide.table.cell_ids().len()
+            || output.window_identity != cells.window().descriptor().logical_digest.to_string()
+            || output.cell_count != cells.cell_ids().len()
             || output.channels.len() != self.study.selection.len()
         {
             return Err(invalid("cached slide identity or shape mismatch"));

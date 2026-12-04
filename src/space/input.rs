@@ -16,9 +16,10 @@ use crate::bounded_file::{self, BoundedFileError};
 #[cfg(feature = "cli")]
 use crate::multimodal::load_cellvit_he_cell_table_csv;
 use crate::multiplex_study::model::{
-    binary_observation, category_code, Channel, ChannelKind, Recipe,
+    binary_observation, category_code, Channel, ChannelKind, Recipe, Slide,
 };
-use crate::{common::bounded_label, ObservationWindow2D, ObservationWindowLimits};
+use crate::multiplex_study::{recipe_slide_cells, validate_recipe_slides};
+use crate::{common::bounded_label, MarklabError, ObservationWindow2D, ObservationWindowLimits};
 
 pub const SPACE_REQUEST_FORMAT: &str = "marklab.space_request";
 const MAXIMUM_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
@@ -533,24 +534,11 @@ fn load_source(
                     "the recipe must be marklab.multiplex_study_recipe version 1",
                 ));
             }
+            validate_recipe_slides(&recipe).map_err(study_rejection)?;
             let raw = recipe
                 .slides
                 .into_iter()
-                .map(|slide| {
-                    let window_geojson = serde_json::to_string(&slide.window)
-                        .map_err(|error| invalid(format!("window JSON: {error}")))?;
-                    Ok(RawSpecimen {
-                        id: slide.slide_id,
-                        groups: BTreeMap::from([("group".to_owned(), slide.group)]),
-                        coordinate_frame_id: slide.coordinate_frame_id,
-                        window_geojson,
-                        cell_ids: slide.cell_ids,
-                        coordinates_um: slide.coordinates_um,
-                        z_um: None,
-                        observations: slide.observations,
-                        grid_steps: None,
-                    })
-                })
+                .map(|slide| recipe_specimen(slide, &recipe.channels))
                 .collect::<Result<Vec<_>, SpaceError>>()?;
             Ok(("multiplex_study_recipe", recipe.channels, raw))
         }
@@ -576,6 +564,44 @@ fn load_source(
             }
         }
         Source::Raster { layers, specimens } => raster_source(layers, specimens, base, limits),
+    }
+}
+
+/// One slide of a recipe that passed the study's slide checks, read through the study's own
+/// slide adapter. Observations come from the slide itself, not the adapter's mark table, which
+/// stores binary values as booleans and turns -0.0 into 0.0; SPACE keeps the recipe's values.
+fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, SpaceError> {
+    // SPACE applies its own per-specimen row limit in `prepare_specimen`.
+    let cells = recipe_slide_cells(&slide, channels, usize::MAX).map_err(study_rejection)?;
+    let window_geojson = serde_json::to_string(&slide.window)
+        .map_err(|error| invalid(format!("window JSON: {error}")))?;
+    Ok(RawSpecimen {
+        id: cells.slide_id().as_str().to_owned(),
+        groups: BTreeMap::from([("group".to_owned(), slide.group)]),
+        coordinate_frame_id: cells.frame_id().as_str().to_owned(),
+        window_geojson,
+        cell_ids: cells
+            .cell_ids()
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        coordinates_um: cells
+            .x_um()
+            .iter()
+            .zip(cells.y_um())
+            .map(|(&x, &y)| [x, y])
+            .collect(),
+        z_um: None,
+        observations: slide.observations,
+        grid_steps: None,
+    })
+}
+
+/// A multiplex study rejection, worded as `marklab study` words it.
+fn study_rejection(error: MarklabError) -> SpaceError {
+    match error {
+        MarklabError::Validation(message) => SpaceError::Invalid(message),
+        other => SpaceError::Invalid(other.to_string()),
     }
 }
 

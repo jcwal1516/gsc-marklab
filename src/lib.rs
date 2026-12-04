@@ -102,6 +102,7 @@ mod result_vocabulary;
 mod scalar_mark;
 mod scalar_variogram;
 mod scalar_variogram_workflow;
+mod slide_cells;
 mod soft_class_composition;
 mod soft_class_composition_workflow;
 mod soft_multiscale_neighborhood;

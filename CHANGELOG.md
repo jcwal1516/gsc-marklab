@@ -4,6 +4,19 @@
 
 ### Scientific and serialized contracts
 
+- `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
+  does and rejects, with the study's message, a recipe the study rejects at slide level:
+  cell IDs that are not increasing within a slide or repeat across slides, a slide without
+  exactly the declared channels, an invalid channel declaration (measurement status,
+  provenance, unit, mark ID, binary value outside zero/one, oversized categorical level), an
+  invalid patient ID, one patient in two groups, a mismatched observation column, or a window
+  above the study's limits. SPACE accepted these before. Six rejections SPACE already made
+  (repeated specimen IDs, an invalid class code, mismatched coordinate rows, no slides, a channel
+  declared twice, a repeated cell ID) now carry the study's message, prefixed `multiplex study:`;
+  the no-slides rejection is now a configuration error. The recipe's design, including its two
+  group names, and its `limits` are still not applied by SPACE. Results are unchanged for every
+  recipe both commands accept, and `marklab study` output and cache keys are unchanged. Both
+  commands now build one internal slide record from a recipe slide.
 - `project test-cell-patch-complementarity` reports request rejections with the same text
   as the direct command: the `invalid Bayesian specification: ` prefix is gone from the
   dimension, fold, alpha-grid, timeout, ridge-alpha and `patient_id` messages. The exit status is

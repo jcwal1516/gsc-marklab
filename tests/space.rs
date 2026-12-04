@@ -1159,6 +1159,40 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
         load_space_input(&path.join("missing.json")),
         Err(SpaceError::Invalid(message)) if message.contains("missing phenotype")
     ));
+    // A recipe `marklab study` rejects (unsorted cell IDs) fails with the study's message.
+    let mut unsorted: Value = serde_json::from_slice(&std::fs::read(&recipe).unwrap()).unwrap();
+    unsorted["slides"][0]["cell_ids"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    std::fs::write(path.join("unsorted-recipe.json"), unsorted.to_string()).unwrap();
+    let mut unsorted_request = request("CD3");
+    unsorted_request["source"]["path"] = "unsorted-recipe.json".into();
+    std::fs::write(path.join("unsorted.json"), unsorted_request.to_string()).unwrap();
+    assert!(matches!(
+        load_space_input(&path.join("unsorted.json")),
+        Err(SpaceError::Invalid(message))
+            if message == "multiplex study: slide p0-s0: declared CellIds are not canonical at row 1"
+    ));
+    // The design's two groups are `study`'s own: SPACE keeps a patient of any other group.
+    let mut regrouped: Value = serde_json::from_slice(&std::fs::read(&recipe).unwrap()).unwrap();
+    for slide in 0..2 {
+        regrouped["slides"][slide]["group"] = "third".into();
+    }
+    std::fs::write(path.join("regrouped-recipe.json"), regrouped.to_string()).unwrap();
+    let mut regrouped_request = request("CD3");
+    regrouped_request["source"]["path"] = "regrouped-recipe.json".into();
+    std::fs::write(path.join("regrouped.json"), regrouped_request.to_string()).unwrap();
+    assert!(
+        space_census(&load_space_input(&path.join("regrouped.json")).unwrap())
+            .unwrap()
+            .specimens
+            .iter()
+            .any(|specimen| specimen
+                .groups
+                .get("group")
+                .is_some_and(|group| group == "third"))
+    );
 }
 
 #[test]
