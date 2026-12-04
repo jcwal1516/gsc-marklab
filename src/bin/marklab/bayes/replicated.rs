@@ -5,7 +5,6 @@ use marklab_bayes::{
     ReplicatedLgcpPattern, ReplicatedLgcpSpec,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliError> {
     let BuildReplicatedHierarchicalLgcpArgs {
         input,
@@ -24,10 +23,10 @@ pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliEr
     let amplitude = population_field_amplitude;
     let length = population_field_length_scale_um;
     let rep_amp = replicate_field_amplitude;
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(
+        &input,
+        "replicated LGCP input must be a regular file within 16 MiB",
+    )?;
     let mut r = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(false)

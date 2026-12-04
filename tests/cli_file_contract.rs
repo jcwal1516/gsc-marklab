@@ -176,6 +176,8 @@ fn analyze_refuses_to_replace_an_existing_timings_file() {
             timings.display()
         )));
     assert_eq!(fs::read(&timings).expect("timings"), first);
+    // The existing timings file is refused before any work, so no output directory appears.
+    assert!(!dir.path().join("second").exists());
 }
 
 #[test]

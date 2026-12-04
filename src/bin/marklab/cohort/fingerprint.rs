@@ -11,7 +11,7 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    publication::publish_json, validate_input_file, CohortError, FingerprintDistanceArgs,
+    open_input_file, publication::publish_json, CohortError, FingerprintDistanceArgs,
     RegionCompatibilityArgs,
 };
 
@@ -74,11 +74,9 @@ fn read_pair(
             "fingerprint samples must be distinct".into(),
         ));
     }
-    validate_input_file(input)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(input)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(input, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

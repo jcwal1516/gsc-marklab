@@ -5,7 +5,6 @@ use marklab_bayes::{
     PointProcessPpcSpec, PpcPoint, PpcReplicatedPoint, RectangularWindow,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: PointProcessPosteriorPredictiveDiagnosticsArgs) -> Result<(), CliError> {
     let PointProcessPosteriorPredictiveDiagnosticsArgs {
         observed,
@@ -27,18 +26,18 @@ pub(super) fn run(args: PointProcessPosteriorPredictiveDiagnosticsArgs) -> Resul
     let xmax = xmax_um;
     let ymax = ymax_um;
     let cap = maximum_pair_visits;
-    let ob = fs::read(&op).map_err(|source| CliError::Io {
-        path: op.clone(),
-        source,
-    })?;
-    let rb = fs::read(&rp).map_err(|source| CliError::Io {
-        path: rp.clone(),
-        source,
-    })?;
-    let radb = fs::read(&radii_path).map_err(|source| CliError::Io {
-        path: radii_path.clone(),
-        source,
-    })?;
+    let ob = super::read_input(
+        &op,
+        "point-process PPC input must be a regular file within 16 MiB",
+    )?;
+    let rb = super::read_input(
+        &rp,
+        "point-process PPC input must be a regular file within 16 MiB",
+    )?;
+    let radb = super::read_input(
+        &radii_path,
+        "point-process PPC input must be a regular file within 16 MiB",
+    )?;
     let observed = read::<PpcPoint, 4>(&ob, ["pattern_id", "point_id", "x_um", "y_um"])?;
     let replicated = read::<PpcReplicatedPoint, 5>(
         &rb,

@@ -6,7 +6,6 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_fit::{
 use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -217,10 +216,10 @@ pub(crate) fn prepare(
 }
 
 fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
-    let bytes = fs::read(&arguments.input).map_err(|source| CliError::Io {
-        path: arguments.input.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(
+        &arguments.input,
+        "replicated arbitrary-window LGCP input must be a regular file within 16 MiB",
+    )?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(bytes.as_slice());

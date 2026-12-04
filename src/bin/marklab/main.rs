@@ -10,6 +10,8 @@ mod backend;
 mod bayes;
 mod bayes_advanced;
 mod bayes_thomas_cluster;
+#[path = "../../bounded_file.rs"]
+mod bounded_file;
 mod causal;
 mod causal_model;
 mod cli_error;

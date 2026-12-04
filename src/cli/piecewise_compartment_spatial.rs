@@ -8,20 +8,21 @@ use crate::{
     geom::window::single_frame_registry,
     inhomogeneous_spatial::compartment_workflow::encode_piecewise_compartment_result,
     spatial::{
-        PiecewiseCompartmentSpatialAnalysisNode, PiecewiseCompartmentSpatialConfig,
-        PiecewiseCompartmentSpatialLimits,
+        InhomogeneousSpatialError, PiecewiseCompartmentSpatialAnalysisNode,
+        PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
     workflow::{
         execute_algorithm_with_store, ArtifactSchema, DurableProject, DurableProjectLimits,
         LocalArtifactStore, LocalScheduler, MarklabProject, NodeId, SchedulerLimits, StoreId,
         WorkflowGraph,
     },
-    CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern,
-    PatternLoader, Result, TumorMask,
+    CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, Result,
+    TumorMask,
 };
 
 pub(super) use super::project_output::write_output;
 use super::project_runtime::{native_runtime_provenance, read_bounded_utf8, source_artifact};
+use super::spatial_project::load_cells_within_budget;
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.point-table;version=1";
 const SOURCE_OBSERVATION_KIND: &str = "application/vnd.marklab.source.observation-window;version=1";
@@ -205,7 +206,11 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedPiecewiseCo
         read_bounded_utf8(request.positive_mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&observation_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = PatternLoader::new(&mask).load(request.cells)?;
+    // Both piecewise analyses report their retained-byte excess as an inhomogeneous error.
+    let pattern =
+        load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
+            InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        })?;
     let frame_id = CoordinateFrameId::new(FRAME_ID)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let registry = single_frame_registry(&frame_id)

@@ -6,7 +6,6 @@ use marklab_bayes::{
     StraussPseudolikelihoodSpec, StraussPseudolikelihoodWorkerRequest,
     StraussPseudolikelihoodWorkerResult,
 };
-use std::fs;
 
 const WORKER: &str = "marklab_scipy_strauss_pseudolikelihood_worker.py";
 
@@ -47,15 +46,7 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
     let iterations = maximum_iterations;
     let visits = maximum_neighbor_visits;
     let timeout = timeout_seconds;
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
-    if bytes.len() > 16 * 1_048_576 {
-        return Err(CliError::Input(
-            "Strauss pseudolikelihood input exceeds 16 MiB".into(),
-        ));
-    }
+    let bytes = super::read_input(&input, "Strauss pseudolikelihood input exceeds 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(false)

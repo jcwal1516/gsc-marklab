@@ -1,6 +1,7 @@
 use std::{fs, path::Path};
 
 use crate::{
+    spatial::{InhomogeneousSpatialError, IsotropicSpatialError, TranslationSpatialError},
     workflow::{DurableProject, DurableProjectLimits, LocalArtifactStore, MarklabProject, StoreId},
     MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, PatternLoader, Result,
     TumorMask,
@@ -46,7 +47,10 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedSpatialProj
     let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&window_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = PatternLoader::new(&mask).load(request.cells)?;
+    let pattern =
+        load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
+            over_budget_message(request.store_id, required, maximum)
+        })?;
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
     let cells_after = source_artifact(request.cells, SOURCE_CELLS_KIND)?;
@@ -78,4 +82,45 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedSpatialProj
         window,
         memory_bytes,
     })
+}
+
+/// Bytes every analysis retains for each kept cell at the least: its two coordinates.
+const RETAINED_POINT_BYTES: usize = std::mem::size_of::<[f64; 2]>();
+
+/// Load `cells`, stopping as soon as the coordinates of the cells kept so far exceed
+/// `memory_bytes`. Each analysis built on a project preparation refuses a pattern whose
+/// retained-byte estimate exceeds the budget, and that estimate includes those coordinates, so
+/// the table is refused while it loads with the error `over_budget` gives for the analysis.
+pub(super) fn load_cells_within_budget(
+    mask: &TumorMask,
+    cells: &Path,
+    memory_bytes: usize,
+    over_budget: impl Fn(usize, usize) -> String,
+) -> Result<Pattern> {
+    let admit = |retained: usize| {
+        let required = retained.saturating_mul(RETAINED_POINT_BYTES);
+        if required > memory_bytes {
+            return Err(MarklabError::Compute(over_budget(required, memory_bytes)));
+        }
+        Ok(())
+    };
+    Ok(PatternLoader::new(mask).load_within(cells, &admit)?.pattern)
+}
+
+/// The over-budget error of the analysis that the command owning `store_id` runs.
+fn over_budget_message(store_id: &str, required: usize, maximum: usize) -> String {
+    match store_id {
+        "isotropic-spatial-store" | "isotropic-pair-correlation-store" => {
+            IsotropicSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        }
+        "translation-spatial-store" | "translation-pair-correlation-store" => {
+            TranslationSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        }
+        "inhomogeneous-spatial-store"
+        | "inhomogeneous-pair-correlation-store"
+        | "gaussian-bandwidth-selected-spatial-store" => {
+            InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        }
+        _ => format!("analysis requires {required} retained bytes; maximum is {maximum}"),
+    }
 }

@@ -1,12 +1,10 @@
 use std::{
-    ffi::OsString,
     fmt::Display,
-    fs::{self, OpenOptions},
-    io::Write,
     path::{Path, PathBuf},
 };
 
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::exclusive_json_output;
 use crate::input_file::read_specification;
 use clap::Subcommand;
 use marklab_graph::{
@@ -289,50 +287,7 @@ fn run_spec<S: DeserializeOwned, R: Serialize, E: Display>(
 }
 
 fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    if fs::symlink_metadata(path).is_ok() {
-        return Err(CliError::Input(format!(
-            "output already exists: {}",
-            path.display()
-        )));
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| CliError::Io {
-        path: parent.to_owned(),
-        source,
-    })?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| CliError::Input("output must name a file".into()))?;
-    let mut staging_name = OsString::from(".");
-    staging_name.push(file_name);
-    staging_name.push(format!(".marklab-graph-{}.tmp", std::process::id()));
-    let staging = parent.join(staging_name);
-    let bytes = serde_json::to_vec_pretty(result)?;
-    let publication = (|| -> Result<(), CliError> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-            .map_err(|source| CliError::Io {
-                path: staging.clone(),
-                source,
-            })?;
-        file.write_all(&bytes)
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_all())
-            .map_err(|source| CliError::Io {
-                path: staging.clone(),
-                source,
-            })?;
-        fs::rename(&staging, path).map_err(|source| CliError::Io {
-            path: path.to_owned(),
-            source,
-        })
-    })();
-    if publication.is_err() {
-        let _ = fs::remove_file(&staging);
-    }
-    publication
+    exclusive_json_output::publish_json(path, result, "graph")
 }
 
 pub(crate) fn execute(command: GraphCommand) -> marklab::Result<()> {

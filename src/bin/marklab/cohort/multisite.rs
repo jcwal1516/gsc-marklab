@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use marklab_cohort::{
     multisite_covariate_patient_contrast, multisite_patient_contrast, multisite_spatial_inference,
@@ -9,8 +9,10 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::validate_input_file_with_message, publication::publish_json, CohortError,
-    MultisiteCovariateContrastArgs, MultisiteInferenceArgs, MultisitePatientContrastArgs,
+    input::{open_input_file, read_input_file},
+    publication::publish_json,
+    CohortError, MultisiteCovariateContrastArgs, MultisiteInferenceArgs,
+    MultisitePatientContrastArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -180,11 +182,12 @@ impl From<MultisiteInferenceResult> for Output {
 }
 
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEffect>, CohortError> {
-    validate_input_file_with_message(path, "multisite input must be a regular file within 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(
+            path,
+            Some("multisite input must be a regular file within 16 MiB"),
+        )?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -212,14 +215,12 @@ fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEffect>, CohortError> {
 fn read_patient_records(
     path: &std::path::Path,
 ) -> Result<Vec<MultisitePatientEndpoint>, CohortError> {
-    validate_input_file_with_message(
-        path,
-        "multisite patient input must be a regular file within 16 MiB",
-    )?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(
+            path,
+            Some("multisite patient input must be a regular file within 16 MiB"),
+        )?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -247,11 +248,10 @@ fn read_patient_records(
 fn read_covariate_records(
     path: &std::path::Path,
 ) -> Result<Vec<MultisiteCovariatePatientRecord>, CohortError> {
-    validate_input_file_with_message(
+    let bytes = read_input_file(
         path,
-        "multisite covariate input must be a regular file within 16 MiB",
+        Some("multisite covariate input must be a regular file within 16 MiB"),
     )?;
-    let bytes = fs::read(path).map_err(|error| CohortError::Input(error.to_string()))?;
     read_covariate_records_from_bytes(&bytes)
 }
 

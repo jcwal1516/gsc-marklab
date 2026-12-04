@@ -1200,9 +1200,12 @@ fn cli_publishes_json_and_tables_once() {
     assert!(csv.starts_with("specimen_id,radius_um,depth,v1,v2,observed_mi,"));
     // Depth 1 and 2 ensembles of two classes: 2 + 1 rows.
     assert_eq!(csv.lines().count(), 1 + 3);
+    let first_json = std::fs::read(&out).unwrap();
     let second = run();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&out).unwrap(), first_json);
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), csv);
 
     // The cisMI result ranked, and one distribution, each with its tables.
     let path = |name: &str| directory.path().join(name);

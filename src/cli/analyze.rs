@@ -48,6 +48,9 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
         observability,
         heap_profile,
     } = request;
+    // The observability files are published after the analysis and its output directory, so
+    // refuse an existing one before any work rather than after the run has been published.
+    require_new_observability_outputs(&observability)?;
     let _heap_profiler = start_heap_profiler(heap_profile.as_deref())?;
     init_logging(observability.log);
 
@@ -230,6 +233,23 @@ fn timing_stage(
         n_permutations: context.n_permutations,
         estimated_peak_memory_mib: context.estimated_peak_memory_mib,
     }
+}
+
+fn require_new_observability_outputs(observability: &ObservabilityOptions) -> Result<()> {
+    let paths = [&observability.timings, &observability.trace_json];
+    for path in paths.into_iter().flatten() {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {
+                return Err(crate::MarklabError::Validation(format!(
+                    "output already exists: {}",
+                    path.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(crate::MarklabError::io(path, source)),
+        }
+    }
+    Ok(())
 }
 
 fn write_observability_outputs(

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use clap::Args;
 use marklab_bayes::{
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::worker_identity;
 use super::OrdinalGroupModelArgs;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct OrdinalGroupArgs {
@@ -56,17 +56,7 @@ pub(crate) fn prepare(model: OrdinalGroupModelArgs) -> Result<PreparedOrdinalGro
     } = model;
     let sampling = nuts.spec();
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input("ordinal-group input exceeds 16 MiB".into()));
-    }
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let input_bytes = super::read_input(&input_path, "ordinal-group input exceeds 16 MiB")?;
     let level_codes = ordered_levels
         .iter()
         .enumerate()

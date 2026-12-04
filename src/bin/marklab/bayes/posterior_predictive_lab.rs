@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_sbi::{
     growth_front_posterior_predictive_laboratory, GrowthFrontPosteriorPredictiveLabSpec,
 };
@@ -7,7 +5,7 @@ use marklab_simulation::GrowthFrontInitialPoint;
 use serde::Deserialize;
 
 use super::cli_schema::GrowthFrontPosteriorPredictiveLabArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,19 +40,10 @@ pub(super) fn run(args: GrowthFrontPosteriorPredictiveLabArgs) -> Result<(), Cli
     } = args;
     let input_path = input;
     let output_path = out;
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "posterior-predictive input must be a regular file within 16 MiB".into(),
-        ));
-    }
-    let bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path,
-        source,
-    })?;
+    let bytes = super::read_input(
+        &input_path,
+        "posterior-predictive input must be a regular file within 16 MiB",
+    )?;
     let input: Input = serde_json::from_slice(&bytes)?;
     let result =
         growth_front_posterior_predictive_laboratory(GrowthFrontPosteriorPredictiveLabSpec {

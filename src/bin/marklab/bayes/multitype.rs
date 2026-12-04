@@ -5,7 +5,6 @@ use marklab_bayes::{
     MultitypePapangelouResult, MultitypePapangelouSpec, MultitypePoint,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: MultitypePapangelouArgs) -> Result<(), CliError> {
     let MultitypePapangelouArgs {
         points,
@@ -23,18 +22,9 @@ pub(super) fn run(args: MultitypePapangelouArgs) -> Result<(), CliError> {
     let x = proposal_x_um;
     let y = proposal_y_um;
     let cap = maximum_visits;
-    let pb = fs::read(&pp).map_err(|source| CliError::Io {
-        path: pp.clone(),
-        source,
-    })?;
-    let bb = fs::read(&bp).map_err(|source| CliError::Io {
-        path: bp.clone(),
-        source,
-    })?;
-    let ib = fs::read(&ip).map_err(|source| CliError::Io {
-        path: ip.clone(),
-        source,
-    })?;
+    let pb = super::read_input(&pp, "multitype input must be a regular file within 16 MiB")?;
+    let bb = super::read_input(&bp, "multitype input must be a regular file within 16 MiB")?;
+    let ib = super::read_input(&ip, "multitype input must be a regular file within 16 MiB")?;
     let points = read::<MultitypePoint, 4>(&pb, ["point_id", "x_um", "y_um", "type_id"])?;
     let baselines = read::<MultitypeBaseline, 2>(&bb, ["type_id", "log_baseline_per_um2"])?;
     let interactions = read::<MultitypeInteraction, 4>(

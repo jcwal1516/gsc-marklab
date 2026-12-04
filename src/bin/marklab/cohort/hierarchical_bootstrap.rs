@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use marklab_cohort::{
     bootstrap_equivalence, hierarchical_bootstrap, BootstrapEquivalenceResult,
@@ -11,7 +8,7 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    publication::publish_json, validate_input_file, BootstrapEquivalenceArgs, CohortError,
+    publication::publish_json, read_input_file, BootstrapEquivalenceArgs, CohortError,
     HierarchicalBootstrapArgs,
 };
 
@@ -77,8 +74,7 @@ pub(super) fn run_equivalence(args: BootstrapEquivalenceArgs) -> Result<(), Coho
 }
 
 fn read_records(path: &Path) -> Result<Vec<HierarchicalScalarRecord>, CohortError> {
-    validate_input_file(path)?;
-    let bytes = fs::read(path).map_err(|error| CohortError::Input(error.to_string()))?;
+    let bytes = read_input_file(path, None)?;
     read_records_from_bytes(&bytes)
 }
 

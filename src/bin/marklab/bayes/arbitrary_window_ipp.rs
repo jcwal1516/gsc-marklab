@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use marklab::{
@@ -94,10 +91,13 @@ pub(crate) fn prepare(
 ) -> Result<PreparedArbitraryWindowIpp, CliError> {
     let events = read_csv::<ArbitraryWindowIppEvent>(&events_path, "events")?;
     let quadrature = read_csv::<ArbitraryWindowIppQuadratureNode>(&quadrature_path, "quadrature")?;
-    validate_file(&window_path, "window")?;
-    let window_text = fs::read_to_string(&window_path).map_err(|source| CliError::Io {
+    let window_bytes = super::read_input(
+        &window_path,
+        "arbitrary-window IPP window must be a regular file within 16 MiB",
+    )?;
+    let window_text = String::from_utf8(window_bytes).map_err(|source| CliError::Io {
         path: window_path,
-        source,
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
     })?;
     let window =
         ObservationWindow2D::from_geojson_str(&window_text, ObservationWindowLimits::default())

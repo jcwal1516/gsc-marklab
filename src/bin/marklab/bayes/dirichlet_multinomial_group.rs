@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 
 use marklab_bayes::{
     json_sha256, DirichletMultinomialGroupInputIdentity, DirichletMultinomialGroupSpec,
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::cli_schema::{DirichletMultinomialGroupArgs, DirichletMultinomialGroupModelArgs};
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,19 +53,7 @@ pub(crate) fn prepare(
         timeout_seconds,
     } = model;
     let sampling = nuts.spec();
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "Dirichlet-multinomial input exceeds 16 MiB".into(),
-        ));
-    }
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let input_bytes = super::read_input(&input_path, "Dirichlet-multinomial input exceeds 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(input_bytes.as_slice());

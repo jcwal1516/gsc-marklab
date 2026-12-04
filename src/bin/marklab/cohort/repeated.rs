@@ -5,8 +5,7 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::validate_input_file_with_message, publication::publish_json, CohortError,
-    RepeatedFreedmanLaneArgs,
+    input::open_input_file, publication::publish_json, CohortError, RepeatedFreedmanLaneArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -110,11 +109,12 @@ impl From<RepeatedFreedmanLaneResult> for Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<RepeatedMeasureRecord>, CohortError> {
-    validate_input_file_with_message(path, "repeated input must be a regular file within 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(
+            path,
+            Some("repeated input must be a regular file within 16 MiB"),
+        )?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

@@ -6,7 +6,6 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lg
 use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -255,19 +254,11 @@ pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> 
 
 fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
     validate_controls(&args)?;
-    let metadata = fs::metadata(&args.input).map_err(|source| CliError::Io {
-        path: args.input.clone(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "replicated multitype LGCP input file or size is invalid".into(),
-        ));
-    }
-    let bytes = fs::read(&args.input).map_err(|source| CliError::Io {
-        path: args.input.clone(),
-        source,
-    })?;
+    let bytes = crate::input_file::read_regular_file(
+        &args.input,
+        MAXIMUM_INPUT_BYTES,
+        "replicated multitype LGCP input file or size is invalid",
+    )?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(bytes.as_slice());

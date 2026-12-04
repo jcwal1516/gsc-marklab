@@ -3,11 +3,14 @@ use std::{collections::BTreeMap, fs, path::Path};
 use crate::{
     geom::window::single_frame_registry,
     marks::{
-        BinaryMarkDeclaration, HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy,
-        NucleusAreaUm2MarkDeclaration, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
-        ScalarMarkUnit,
+        BinaryMarkDeclaration, CategoricalPairError, HistologicCompartmentMarkDeclaration,
+        MarkTable, MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ScalarMarkColumn,
+        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
     },
     scalar_mark::COMPARTMENT_MARK_ID,
+    spatial::{
+        CategoricalCrossPairCorrelationError, InhomogeneousCategoricalCrossPairCorrelationError,
+    },
     workflow::{
         ArtifactDraft, ArtifactId, ArtifactRef, ArtifactSchema, DurableProject,
         DurableProjectLimits, LocalArtifactStore, MarklabProject, StoreId,
@@ -19,6 +22,7 @@ use crate::{
 
 pub(super) use super::project_output::write_output;
 use super::project_runtime::{read_bounded_utf8, source_artifact};
+use super::spatial_project::load_cells_within_budget;
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.categorical-cell-table;version=1";
 const SOURCE_WINDOW_KIND: &str = "application/vnd.marklab.source.observation-window;version=1";
@@ -74,7 +78,10 @@ fn prepare_with_nucleus_area(
     let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&window_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = PatternLoader::new(&mask).load(request.cells)?;
+    let pattern = match over_budget_message(request.store_id) {
+        Some(message) => load_cells_within_budget(&mask, request.cells, memory_bytes, message)?,
+        None => PatternLoader::new(&mask).load(request.cells)?,
+    };
     let cell_ids = pattern
         .typed_cell_ids()?
         .ok_or_else(|| {
@@ -336,4 +343,28 @@ fn publish_record(
         .register_artifact(record)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
     Ok(id)
+}
+
+/// The over-budget error of the analysis that the command owning `store_id` runs, or `None`
+/// for a command whose analysis has no retained-byte limit (the scalar variogram).
+fn over_budget_message(store_id: &str) -> Option<fn(usize, usize) -> String> {
+    match store_id {
+        "categorical-pair-store" => Some(|required, maximum| {
+            CategoricalPairError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        }),
+        "categorical-cross-g-store"
+        | "translation-categorical-cross-g-store"
+        | "isotropic-categorical-cross-g-store" => Some(|required, maximum| {
+            CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded { required, maximum }
+                .to_string()
+        }),
+        "inhomogeneous-categorical-cross-g-store" => Some(|required, maximum| {
+            InhomogeneousCategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
+                required,
+                maximum,
+            }
+            .to_string()
+        }),
+        _ => None,
+    }
 }

@@ -6,7 +6,7 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{publication::publish_json, validate_input_file, CohortError};
+use super::{open_input_file, publication::publish_json, CohortError};
 
 #[derive(Debug, Deserialize)]
 struct InputRow {
@@ -91,11 +91,9 @@ fn canonical_result_codec(
 }
 
 pub(crate) fn read_records(path: &PathBuf) -> Result<Vec<NestedFieldRecord>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?;

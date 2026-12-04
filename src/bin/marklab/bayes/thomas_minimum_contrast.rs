@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_bayes::sha256_hex;
 use marklab_simulation::{
     ThomasKCurveRow, ThomasMinimumContrastInputIdentity, ThomasMinimumContrastSpec,
@@ -26,15 +24,8 @@ pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
     } = args;
     let input_path = input;
     let output_path = out;
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if input_bytes.len() > 16 * 1_048_576 {
-        return Err(CliError::Input(
-            "Thomas minimum-contrast input exceeds 16 MiB".into(),
-        ));
-    }
+    let input_bytes =
+        super::read_input(&input_path, "Thomas minimum-contrast input exceeds 16 MiB")?;
     let curve = read_curve(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;

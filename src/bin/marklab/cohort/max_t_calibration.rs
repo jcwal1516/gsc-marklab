@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_cohort::{
     exact_max_t_calibration, MaxTCalibrationMethodResult, MaxTCalibrationRecord,
@@ -6,7 +6,8 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{publication::publish_json, validate_input_file, CohortError};
+use super::{input_error, publication::publish_json, CohortError};
+use crate::bounded_file::{self, BoundedFileError};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -79,14 +80,13 @@ pub(crate) fn prepare(
     maximum_assignment_endpoint_evaluations: u64,
     memory_budget_mib: usize,
 ) -> Result<PreparedMaxTCalibration, CohortError> {
-    validate_input_file(&input)?;
-    let metadata = fs::metadata(&input).map_err(|error| CohortError::Input(error.to_string()))?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CohortError::Input(format!(
-            "Max-T calibration input exceeds {MAXIMUM_INPUT_BYTES} bytes"
-        )));
-    }
-    let input_bytes = fs::read(&input).map_err(|error| CohortError::Input(error.to_string()))?;
+    let input_bytes =
+        bounded_file::read(&input, MAXIMUM_INPUT_BYTES).map_err(|error| match error {
+            BoundedFileError::TooLarge { limit } => {
+                CohortError::Input(format!("Max-T calibration input exceeds {limit} bytes"))
+            }
+            error => input_error(&input, None, error),
+        })?;
     let records = parse_records(&input_bytes)?;
     let memory_budget_bytes = memory_budget_mib
         .checked_mul(1024 * 1024)

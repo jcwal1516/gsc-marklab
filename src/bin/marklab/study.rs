@@ -1,10 +1,15 @@
-use std::{fs::File, io::Read, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::Subcommand;
 use marklab::{
     pathology::{execute_multiplex_study, publish_multiplex_study, MultiplexStudyTarget},
     MarklabError,
 };
+
+use crate::bounded_file::{self, BoundedFileError};
+
+/// The recipe cap the library enforces; reading stops as soon as a recipe exceeds it.
+const MAXIMUM_RECIPE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Subcommand)]
 pub(crate) enum StudyCommand {
@@ -57,17 +62,18 @@ pub(crate) fn run(command: StudyCommand) -> marklab::Result<()> {
             out,
             through_slides,
         } => {
-            let mut bytes = Vec::new();
-            File::open(&recipe)
-                .map_err(|source| MarklabError::Io {
-                    path: recipe.clone(),
-                    source,
-                })?
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|source| MarklabError::Io {
-                    path: recipe,
-                    source,
+            let bytes =
+                bounded_file::read(&recipe, MAXIMUM_RECIPE_BYTES).map_err(|error| match error {
+                    BoundedFileError::NotRegular => MarklabError::Validation(
+                        "multiplex study: recipe must be a regular file".into(),
+                    ),
+                    BoundedFileError::TooLarge { .. } => {
+                        MarklabError::Validation("multiplex study: recipe exceeds 16 MiB".into())
+                    }
+                    BoundedFileError::Io(source) => MarklabError::Io {
+                        path: recipe.clone(),
+                        source,
+                    },
                 })?;
             let target = through_slides.map_or(
                 MultiplexStudyTarget::Complete,

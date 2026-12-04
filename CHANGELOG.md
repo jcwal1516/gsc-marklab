@@ -32,13 +32,17 @@
 - Input files must be regular files: a directory or FIFO is rejected instead of blocking or
   failing obscurely. Configuration, manifests, result documents and masks are capped at 16 MiB,
   and cell tables read without a memory budget at 1 GiB. A file that grows past its limit while
-  being read is reported as too large instead of being truncated. `analyze`, `classical` and
-  `nearest-space` stop reading a cell table as soon as the cells kept exceed the memory budget.
+  being read is reported as too large instead of being truncated. `analyze`, `classical`,
+  `nearest-space` and the spatial, piecewise-compartment and categorical project commands stop
+  reading a cell table as soon as the cells kept exceed the memory budget. The binary reads
+  every Bayes, cohort and study input through the same bounded reader, so the roughly forty
+  inputs that had no regular-file check or no size cap now have both.
 
 - Commands never overwrite an existing output. The simulation commands, `profile`,
-  `inspect-slide`, `smoke` and the `analyze` timing and trace files now fail with
-  "output already exists: <path>" and publish each file complete or not at all, as every other
-  command already did.
+  `inspect-slide`, `smoke`, the graph commands, the SPACE tables and the `analyze` timing and
+  trace files now fail with "output already exists: <path>" and publish each file complete or
+  not at all, as every other command already did. `analyze` checks its timing and trace
+  destinations before doing any work.
 
 - Add `pathology regional-assay` for registered capture membership, gated summaries, reference geometry, patient-held-out regional evaluation and frozen H&E-only scoring.
 

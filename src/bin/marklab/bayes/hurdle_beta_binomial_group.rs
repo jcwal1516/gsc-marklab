@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::Args;
 use marklab_bayes::{
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::worker_identity;
 use super::HurdleBetaBinomialGroupModelArgs;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct HurdleBetaBinomialGroupArgs {
@@ -64,19 +64,7 @@ pub(crate) fn prepare(
     } = model;
     let sampling = nuts.spec();
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "hurdle beta-binomial input exceeds 16 MiB".into(),
-        ));
-    }
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let input_bytes = super::read_input(&input_path, "hurdle beta-binomial input exceeds 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(input_bytes.as_slice());

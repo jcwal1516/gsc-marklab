@@ -4,7 +4,7 @@ use marklab_bayes::{
     geyer_saturation_statistic, sha256_hex, GeyerPointSummary, StraussError, StraussPoint,
 };
 use serde::Serialize;
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 pub(super) fn run(args: GeyerSaturationStatisticArgs) -> Result<(), CliError> {
     let GeyerSaturationStatisticArgs {
         input,
@@ -15,10 +15,10 @@ pub(super) fn run(args: GeyerSaturationStatisticArgs) -> Result<(), CliError> {
     } = args;
     let radius = interaction_radius_um;
     let cap = maximum_pair_visits;
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(
+        &input,
+        "Geyer point input must be a regular file within 16 MiB",
+    )?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(false)

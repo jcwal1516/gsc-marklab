@@ -1,6 +1,6 @@
 use crate::codecs::fingerprints::FingerprintInput;
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs::File, path::Path};
 
 use marklab_cohort::{
     FunctionalCurve, PairedPatientEndpoint, PairedPatientEndpointVector, PatientEndpoint,
@@ -9,6 +9,7 @@ use marklab_cohort::{
 use serde::Deserialize;
 
 use super::CohortError;
+use crate::bounded_file::{self, BoundedFileError, BoundedReader};
 
 const MAXIMUM_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -67,11 +68,9 @@ pub(super) struct MaxTInput {
 }
 
 pub(super) fn read_records(path: &Path) -> Result<Vec<PatientEndpoint>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -101,11 +100,9 @@ pub(super) fn read_records(path: &Path) -> Result<Vec<PatientEndpoint>, CohortEr
 }
 
 pub(super) fn read_paired_records(path: &Path) -> Result<Vec<PairedPatientEndpoint>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -131,11 +128,9 @@ pub(super) fn read_paired_records(path: &Path) -> Result<Vec<PairedPatientEndpoi
 pub(super) fn read_paired_max_t_records(
     path: &Path,
 ) -> Result<Vec<PairedPatientEndpointVector>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -178,11 +173,9 @@ pub(super) fn read_paired_max_t_records(
 }
 
 pub(super) fn read_functional_curves(path: &Path) -> Result<FunctionalInput, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -253,11 +246,9 @@ pub(super) fn read_functional_curves(path: &Path) -> Result<FunctionalInput, Coh
 }
 
 pub(super) fn read_max_t_patients(path: &Path) -> Result<MaxTInput, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -325,8 +316,7 @@ pub(super) fn read_max_t_patients(path: &Path) -> Result<MaxTInput, CohortError>
 }
 
 pub(super) fn read_fingerprints(path: &Path) -> Result<FingerprintInput, CohortError> {
-    validate_input_file(path)?;
-    let file = fs::File::open(path).map_err(|error| CohortError::Input(error.to_string()))?;
+    let file = open_input_file(path, None)?;
     crate::codecs::fingerprints::read_fingerprints(file).map_err(|error| match error {
         crate::cli_error::CliError::Input(message) => CohortError::Input(message),
         crate::cli_error::CliError::Csv(error) => CohortError::Input(error.to_string()),
@@ -334,36 +324,44 @@ pub(super) fn read_fingerprints(path: &Path) -> Result<FingerprintInput, CohortE
     })
 }
 
-pub(super) fn validate_input_file(path: &Path) -> Result<(), CohortError> {
-    validate_input_metadata(path, None)
+/// Open a cohort table for streaming: a regular file of at most [`MAXIMUM_INPUT_BYTES`], read
+/// through a reader that fails once more arrive. `invalid_message`, when given, replaces the
+/// default regular-file and size messages.
+pub(super) fn open_input_file(
+    path: &Path,
+    invalid_message: Option<&'static str>,
+) -> Result<BoundedReader<File>, CohortError> {
+    bounded_file::open_stream(path, MAXIMUM_INPUT_BYTES)
+        .map_err(|error| input_error(path, invalid_message, error))
 }
 
-pub(super) fn validate_input_file_with_message(
+/// Read a whole cohort table of at most [`MAXIMUM_INPUT_BYTES`]; see [`open_input_file`].
+pub(super) fn read_input_file(
     path: &Path,
-    invalid_message: &'static str,
-) -> Result<(), CohortError> {
-    validate_input_metadata(path, Some(invalid_message))
+    invalid_message: Option<&'static str>,
+) -> Result<Vec<u8>, CohortError> {
+    bounded_file::read(path, MAXIMUM_INPUT_BYTES)
+        .map_err(|error| input_error(path, invalid_message, error))
 }
 
-fn validate_input_metadata(
+/// Report a failed bounded open or read as the cohort family's input error.
+pub(super) fn input_error(
     path: &Path,
-    combined_invalid_message: Option<&'static str>,
-) -> Result<(), CohortError> {
-    let metadata = fs::metadata(path).map_err(|source| CohortError::Output {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CohortError::Input(match combined_invalid_message {
+    invalid_message: Option<&'static str>,
+    error: BoundedFileError,
+) -> CohortError {
+    match error {
+        BoundedFileError::NotRegular => CohortError::Input(match invalid_message {
             Some(message) => message.into(),
             None => format!("input must be a regular file: {}", path.display()),
-        }));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CohortError::Input(match combined_invalid_message {
+        }),
+        BoundedFileError::TooLarge { limit } => CohortError::Input(match invalid_message {
             Some(message) => message.into(),
-            None => format!("input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"),
-        }));
+            None => format!("input exceeds the {limit}-byte limit"),
+        }),
+        BoundedFileError::Io(source) => CohortError::Output {
+            path: path.to_owned(),
+            source,
+        },
     }
-    Ok(())
 }

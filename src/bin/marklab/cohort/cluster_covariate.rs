@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use marklab_cohort::{
     cluster_covariate_matrix_freedman_lane, ClusterCovariatePatientRecord,
@@ -7,9 +7,7 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    input::validate_input_file_with_message, publication::publish_json, CliAlternative, CohortError,
-};
+use super::{input::read_input_file, publication::publish_json, CliAlternative, CohortError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,11 +185,10 @@ impl Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<ClusterCovariatePatientRecord>, CohortError> {
-    validate_input_file_with_message(
+    let bytes = read_input_file(
         path,
-        "cluster-covariate input must be a regular file within 16 MiB",
+        Some("cluster-covariate input must be a regular file within 16 MiB"),
     )?;
-    let bytes = fs::read(path).map_err(|error| CohortError::Input(error.to_string()))?;
     read_records_from_bytes(&bytes)
 }
 

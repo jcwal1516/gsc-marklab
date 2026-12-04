@@ -4,7 +4,6 @@ pub(crate) use marklab_bayes::protocol::conditional_multitype_mark::{
 };
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::is_worker_timeout;
@@ -115,19 +114,10 @@ pub(crate) fn execute(args: Args) -> Result<Output, CliError> {
 
 pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     validate_controls(&args)?;
-    let metadata = fs::metadata(&args.input).map_err(|source| CliError::Io {
-        path: args.input.clone(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "conditional multitype input file or size is invalid".into(),
-        ));
-    }
-    let input_bytes = fs::read(&args.input).map_err(|source| CliError::Io {
-        path: args.input.clone(),
-        source,
-    })?;
+    let input_bytes = super::read_input(
+        &args.input,
+        "conditional multitype input file or size is invalid",
+    )?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
         .from_reader(input_bytes.as_slice());

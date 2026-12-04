@@ -1,8 +1,11 @@
 //! Bounded reads of user-supplied input files.
 
-use std::{fs, io::Read, path::Path};
+use std::path::Path;
 
-use crate::cli_error::CliError;
+use crate::{
+    bounded_file::{self, BoundedFileError},
+    cli_error::CliError,
+};
 
 /// Fail unless `path` names a regular file of at most `maximum_bytes`.
 pub(crate) fn validate_regular_file(
@@ -10,36 +13,23 @@ pub(crate) fn validate_regular_file(
     maximum_bytes: u64,
     invalid_message: &str,
 ) -> Result<(), CliError> {
-    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
-    if !metadata.is_file() || metadata.len() > maximum_bytes {
-        return Err(CliError::Input(invalid_message.into()));
-    }
-    Ok(())
+    bounded_file::open(path, maximum_bytes)
+        .map(drop)
+        .map_err(|error| input_error(path, invalid_message, error))
 }
 
 /// Read a regular file of at most `maximum_bytes`.
 ///
 /// Special files are rejected before opening, the opened handle is checked again, and the
-/// read itself is capped, so a file that grows after the check cannot exceed the limit.
+/// read itself is capped, so a file that grows after the check is rejected rather than
+/// truncated.
 pub(crate) fn read_regular_file(
     path: &Path,
     maximum_bytes: u64,
     invalid_message: &str,
 ) -> Result<Vec<u8>, CliError> {
-    validate_regular_file(path, maximum_bytes, invalid_message)?;
-    let file = fs::File::open(path).map_err(|source| io_error(path, source))?;
-    let metadata = file.metadata().map_err(|source| io_error(path, source))?;
-    if !metadata.is_file() || metadata.len() > maximum_bytes {
-        return Err(CliError::Input(invalid_message.into()));
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(maximum_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(path, source))?;
-    if bytes.len() as u64 > maximum_bytes {
-        return Err(CliError::Input(invalid_message.into()));
-    }
-    Ok(bytes)
+    bounded_file::read(path, maximum_bytes)
+        .map_err(|error| input_error(path, invalid_message, error))
 }
 
 /// Read a JSON specification: a regular file of at most 16 MiB.
@@ -51,10 +41,15 @@ pub(crate) fn read_specification(path: &Path) -> Result<Vec<u8>, CliError> {
     )
 }
 
-fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_owned(),
-        source,
+fn input_error(path: &Path, invalid_message: &str, error: BoundedFileError) -> CliError {
+    match error {
+        BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+            CliError::Input(invalid_message.into())
+        }
+        BoundedFileError::Io(source) => CliError::Io {
+            path: path.to_owned(),
+            source,
+        },
     }
 }
 
@@ -66,7 +61,7 @@ mod tests {
     fn regular_file_validation_preserves_limit_and_error_precedence() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let file = directory.path().join("input.bin");
-        fs::write(&file, b"abc").expect("fixture");
+        std::fs::write(&file, b"abc").expect("fixture");
 
         assert_eq!(
             read_regular_file(&file, 3, "invalid fixture").expect("bounded file"),

@@ -36,8 +36,8 @@ mod publication;
 mod repeated;
 
 use input::{
-    read_fingerprints, read_functional_curves, read_max_t_patients, read_paired_max_t_records,
-    read_paired_records, read_records, validate_input_file,
+    input_error, open_input_file, read_fingerprints, read_functional_curves, read_input_file,
+    read_max_t_patients, read_paired_max_t_records, read_paired_records, read_records,
 };
 use output::{
     EnergyOutput, FunctionalPermutationOutput, MaxTOutput, MmdOutput, PairedMaxTOutput,

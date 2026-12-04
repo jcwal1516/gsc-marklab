@@ -1,7 +1,7 @@
 use super::worker_identity;
 use super::NonproportionalOrdinalGroupSiteModelArgs;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 use clap::Args;
 use marklab_bayes::{
     json_sha256, NonproportionalOrdinalGroupSiteInputIdentity, NonproportionalOrdinalGroupSiteSpec,
@@ -9,7 +9,7 @@ use marklab_bayes::{
     OrdinalGroupSitePatientData,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Args)]
 pub(crate) struct NonproportionalOrdinalGroupSiteArgs {
@@ -59,19 +59,7 @@ pub(crate) fn prepare(
     } = model;
     let sampling = nuts.spec();
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "nonproportional ordinal input exceeds 16 MiB".into(),
-        ));
-    }
-    let bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(&input_path, "nonproportional ordinal input exceeds 16 MiB")?;
     let codes = ordered_levels
         .iter()
         .enumerate()

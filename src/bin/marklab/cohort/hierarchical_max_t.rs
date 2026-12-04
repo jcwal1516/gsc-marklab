@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use marklab_cohort::{hierarchical_gatekeeping_max_t, MaxTCorrection, MaxTPermutationSpec};
 
-use super::{input::validate_input_file_with_message, publication::publish_json, CohortError};
+use super::{input::open_input_file, publication::publish_json, CohortError};
 use crate::{
     cli_error::CliError,
     codecs::hierarchical_max_t::{read_input, Output},
@@ -37,12 +37,10 @@ pub(crate) struct RunArgs {
 }
 
 pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
-    validate_input_file_with_message(
+    let file = open_input_file(
         &args.input,
-        "hierarchical Max-T input must be a regular file within 16 MiB",
+        Some("hierarchical Max-T input must be a regular file within 16 MiB"),
     )?;
-    let file =
-        std::fs::File::open(&args.input).map_err(|error| CohortError::Input(error.to_string()))?;
     let input = read_input(file).map_err(|error| match error {
         CliError::Input(message) => CohortError::Input(message),
         CliError::Csv(error) => CohortError::Input(error.to_string()),
