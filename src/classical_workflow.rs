@@ -1,4 +1,6 @@
-use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
@@ -35,10 +37,7 @@ impl<'a> ClassicalSpatialAnalysisNode<'a> {
             pattern,
             window,
             config,
-            format!(
-                "marklab/{};adapter={ADAPTER_REVISION}",
-                env!("CARGO_PKG_VERSION")
-            ),
+            adapter_identity(ADAPTER_REVISION),
             Vec::new(),
         )
     }

@@ -2,7 +2,7 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
 use crate::workflow_codec::{invalid, nearly_equal, parse_status, unit_interval};
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::{io, str::FromStr};
 
 use marklab_data::CoordinateFrameId;
@@ -59,32 +59,22 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 2, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={IMPLEMENTATION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: CategoricalPairAnalysis {
-                    input,
-                    window,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let configuration_digest = config_ref.digest();
+        let analysis = CategoricalPairAnalysis {
+            input,
+            window,
+            config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 2, EXECUTION_POLICY),
+            analysis,
+            [pattern, declared, window_ref, config_ref],
+            configuration_digest,
+            adapter_identity(IMPLEMENTATION),
+        )?;
+        Ok(Self { node })
     }
 
     /// Return the exact versioned node specification.

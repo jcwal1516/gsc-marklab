@@ -1,8 +1,9 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
-use std::io;
+use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
+use std::{borrow::Cow, io};
 
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
@@ -24,14 +25,13 @@ const RESULT_KIND: &str = "application/vnd.marklab.inhomogeneous-spatial-result+
 const POLICY: &[u8] = b"serial;gaussian-2d;leave-one-out-n-over-n-minus-one;cell-centred-window-quadrature;standard-border-inverse-intensity-ratio;fixed-gridded-inhomogeneous-binomial;erl";
 
 pub struct InhomogeneousSpatialAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<InhomogeneousSpatialAnalysis<'a>>,
+}
+
+struct InhomogeneousSpatialAnalysis<'a> {
     pattern: &'a Pattern,
     window: &'a ObservationWindow2D,
     config: &'a InhomogeneousSpatialConfig,
-    inputs: [ArtifactRef; 3],
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
-    execution_policy: Vec<u8>,
 }
 
 impl<'a> InhomogeneousSpatialAnalysisNode<'a> {
@@ -45,71 +45,58 @@ impl<'a> InhomogeneousSpatialAnalysisNode<'a> {
         let pattern_ref = pattern_artifact(pattern)?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
-        let inputs = [pattern_ref, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let cross_fit = config.cross_fit_folds().map_or_else(
-            || "leave-one-out-n-over-n-minus-one".to_owned(),
-            |folds| format!("balanced-cell-id-rank-{folds}-fold"),
-        );
-        let implementation_version = if config.cross_fit_folds().is_some() {
-            "inhomogeneous-spatial-node-v6"
-        } else {
-            "inhomogeneous-spatial-node-v5"
+        let configuration_digest = config_ref.digest();
+        let (execution_policy, implementation_version) = match config.cross_fit_folds() {
+            Some(folds) => {
+                let policy = format!("serial;gaussian-2d;balanced-cell-id-rank-{folds}-fold;cell-centred-window-quadrature;standard-border-inverse-intensity-ratio;fixed-gridded-inhomogeneous-binomial;erl");
+                (
+                    Cow::Owned(policy.into_bytes()),
+                    "inhomogeneous-spatial-node-v6",
+                )
+            }
+            None => (Cow::Borrowed(POLICY), "inhomogeneous-spatial-node-v5"),
         };
-        Ok(Self {
-            spec: NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?,
+        let kind = NodeKind {
+            kind: NODE_KIND,
+            version: 1,
+            execution_policy,
+        };
+        let analysis = InhomogeneousSpatialAnalysis {
             pattern,
             window,
             config,
-            inputs,
-            configuration_digest: config_ref.digest(),
-            implementation_identity: format!(
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            kind,
+            analysis,
+            [pattern_ref, window_ref, config_ref],
+            configuration_digest,
+            format!(
                 "marklab/{};adapter={implementation_version};erl=finite-sample-v2",
                 env!("CARGO_PKG_VERSION"),
             ),
-            execution_policy: if config.cross_fit_folds().is_some() {
-                format!("serial;gaussian-2d;{cross_fit};cell-centred-window-quadrature;standard-border-inverse-intensity-ratio;fixed-gridded-inhomogeneous-binomial;erl").into_bytes()
-            } else {
-                POLICY.to_vec()
-            },
-        })
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for InhomogeneousSpatialAnalysisNode<'_> {
+impl NodeAnalysis for InhomogeneousSpatialAnalysis<'_> {
     type Output = InhomogeneousSpatialResult;
+    type Inputs = [ArtifactRef; 3];
 
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.pattern)?,
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        crate::workflow_node::verify_inputs(&self.inputs, current)
-    }
-
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: &self.execution_policy,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(inputs, current)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -131,6 +118,8 @@ impl WorkflowNode for InhomogeneousSpatialAnalysisNode<'_> {
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(InhomogeneousSpatialAnalysisNode<'_> => InhomogeneousSpatialResult);
 
 pub(crate) fn encode_result(
     output: &InhomogeneousSpatialResult,

@@ -36,10 +36,60 @@ pub(crate) struct TypedNode<A: NodeAnalysis> {
     pub(crate) implementation_identity: String,
 }
 
+/// Graph kind, graph version and execution policy of one node kind.
+pub(crate) struct NodeKind {
+    pub(crate) kind: &'static str,
+    pub(crate) version: u32,
+    pub(crate) execution_policy: Cow<'static, [u8]>,
+}
+
+impl NodeKind {
+    /// A node kind whose execution policy is fixed when the crate is built.
+    pub(crate) const fn fixed(kind: &'static str, version: u32, policy: &'static [u8]) -> Self {
+        Self {
+            kind,
+            version,
+            execution_policy: Cow::Borrowed(policy),
+        }
+    }
+}
+
 impl<A: NodeAnalysis> TypedNode<A> {
+    /// Register the ordered inputs with the project, then bind the analysis as a node of `kind`.
+    pub(crate) fn register(
+        project: &mut MarklabProject,
+        id: NodeId,
+        kind: NodeKind,
+        analysis: A,
+        inputs: A::Inputs,
+        configuration_digest: ContentDigest,
+        implementation_identity: String,
+    ) -> Result<Self, NodeError> {
+        for artifact in inputs.as_ref() {
+            project
+                .register_reference(artifact.clone())
+                .map_err(NodeError::input)?;
+        }
+        let spec =
+            NodeSpec::new(id, kind.kind, kind.version, Vec::new()).map_err(NodeError::input)?;
+        Ok(Self {
+            spec,
+            analysis,
+            inputs,
+            configuration_digest,
+            execution_policy: kind.execution_policy,
+            implementation_identity,
+        })
+    }
+
     pub(crate) fn spec(&self) -> &NodeSpec {
         &self.spec
     }
+}
+
+/// Implementation identity of one adapter revision in this crate version.
+pub(crate) fn adapter_identity(revision: &str) -> String {
+    format!("marklab/{};adapter={revision}", env!("CARGO_PKG_VERSION"))
 }
 
 impl<A: NodeAnalysis> WorkflowNode for TypedNode<A> {
