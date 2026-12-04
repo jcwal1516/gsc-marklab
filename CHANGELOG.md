@@ -91,6 +91,21 @@
 - SAR and BYM predictor names and the PSIS-LOO worker's `heldout_unit` follow the identifier
   rule.
 
+- The paired sign-flip test, paired Max-T and the repeated-measures Freedman-Lane test no longer
+  fail when a sign-flip replicate has zero spread (for example differences `[d, -d]` flipped to
+  `[d, d]`). Such a replicate counts as infinitely extreme in the direction of its mean, or as 0
+  when its mean is 0. Results that succeeded before are bit-identical, and the error for
+  observed data with zero spread is unchanged. Paired Max-T reports that the critical value is
+  infinite when too few pairs leave no finite one.
+
+- The repeated-measures test rejects more than 1,000,000 rows, the cap its sibling cohort
+  tests already apply.
+
+- `project cohort-max-t`, `cohort-mmd` and `cohort-energy` report input faults in the direct
+  commands' words, naming the patient and the fault, and report a non-UTF-8 CSV header with a
+  readable message instead of a debug dump. `project cohort-cluster-covariate-permutation`
+  drops an extra "cohort input error:" prefix.
+
 - The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
   read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
   covariates, nodes, strata, bins, types and relations. Control characters and over-long values,

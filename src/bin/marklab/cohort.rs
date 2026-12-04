@@ -571,15 +571,13 @@ impl CliMmdKernel {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum CliMmdEstimator {
     Unbiased,
     Biased,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum CliEnergyMetric {
     Euclidean,
 }

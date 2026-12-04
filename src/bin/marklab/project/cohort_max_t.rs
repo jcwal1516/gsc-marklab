@@ -16,7 +16,7 @@ use super::{
 };
 use crate::cli_error::require_identifier;
 use crate::cohort::{
-    input::{decode_max_t_patients, MaxTInput},
+    input::{decode_max_t_patients, readable_decoder_error, MaxTInput},
     max_t_permutation,
     output::MaxTOutput,
 };
@@ -73,7 +73,7 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
         .map_err(|error| CliError::Input(format!("input path is not serializable: {error}")))?;
     let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort Max-T input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    let parsed = decode_max_t_patients(input_bytes.as_slice())?;
+    let parsed = decode_max_t_patients(input_bytes.as_slice()).map_err(readable_decoder_error)?;
     let requirements = preflight(&parsed, &group_a, &group_b, permutations, alpha, limits)?;
     let retained = retained_bytes(
         input_bytes.len(),
@@ -190,17 +190,14 @@ fn preflight(
     let mut patient_ids = HashSet::new();
     let mut group_a_count = 0;
     let mut group_b_count = 0;
+    // In the order and words of the direct command's check in `marklab_cohort`.
     for patient in patients {
         require_identifier("cohort Max-T patient_id", &patient.patient_id)?;
-        if !patient_ids.insert(patient.patient_id.as_str())
-            || patient.endpoints != *endpoints
-            || patient.values.len() != endpoints.len()
-            || patient.values.iter().any(|value| !value.is_finite())
-        {
-            return Err(CliError::Input(
-                "cohort Max-T vectors require unique exact patient IDs and complete finite endpoint families"
-                    .into(),
-            ));
+        if !patient_ids.insert(patient.patient_id.as_str()) {
+            return Err(CliError::Input(format!(
+                "duplicate patient vector: {}",
+                patient.patient_id
+            )));
         }
         if patient.group == group_a {
             group_a_count += 1;
@@ -210,6 +207,18 @@ fn preflight(
             return Err(CliError::Input(format!(
                 "patient {} has undeclared group {:?}",
                 patient.patient_id, patient.group
+            )));
+        }
+        if patient.endpoints != *endpoints || patient.values.len() != endpoints.len() {
+            return Err(CliError::Input(format!(
+                "patient {} does not have the exact complete endpoint family",
+                patient.patient_id
+            )));
+        }
+        if patient.values.iter().any(|value| !value.is_finite()) {
+            return Err(CliError::Input(format!(
+                "patient {} has a non-finite endpoint value",
+                patient.patient_id
             )));
         }
     }

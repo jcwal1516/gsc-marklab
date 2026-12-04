@@ -75,6 +75,30 @@ fn project_command(
     command
 }
 
+fn direct_command(binary: &Path, input: &Path, output: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.args([
+        "cohort",
+        "max-t",
+        "--input",
+        input.to_str().expect("input path"),
+        "--group-a",
+        "A",
+        "--group-b",
+        "B",
+        "--permutations",
+        "19",
+        "--seed",
+        "41",
+        "--alpha",
+        "0.05",
+        "--step-down",
+        "--out",
+        output.to_str().expect("direct result"),
+    ]);
+    command
+}
+
 #[test]
 fn blocked_step_down_max_t_is_bounded_then_replays_exact_direct_bytes() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -167,29 +191,60 @@ fn blocked_step_down_max_t_is_bounded_then_replays_exact_direct_bytes() {
     assert!(!confounded_project.exists());
     assert!(!confounded_output.exists());
 
-    let direct = directory.path().join("direct.json");
-    Command::new(&binary)
-        .args([
-            "cohort",
-            "max-t",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "19",
-            "--seed",
-            "41",
-            "--alpha",
-            "0.05",
-            "--step-down",
-            "--out",
-            direct.to_str().expect("direct result"),
-        ])
+    // An input fault reads the same in the project command as in the direct one.
+    let text = fs::read_to_string(&input).expect("fixture");
+    for (name, contents, message) in [
+        (
+            "non-utf8-header",
+            b"patient_id,gr\xffoup,endpoint,value\n".to_vec(),
+            "invalid UTF-8 in field 1",
+        ),
+        (
+            "non-finite",
+            text.replace("a-2,A,e1,9,north", "a-2,A,e1,NaN,north")
+                .into_bytes(),
+            "patient a-2 has a non-finite endpoint value",
+        ),
+    ] {
+        let faulty = directory.path().join(format!("{name}.csv"));
+        fs::write(&faulty, contents).expect("faulty fixture");
+        let direct_output = directory.path().join(format!("{name}-direct.json"));
+        let direct_error = direct_command(&binary, &faulty, &direct_output)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(message))
+            .get_output()
+            .stderr
+            .clone();
+        let faulty_project = directory.path().join(format!("{name}-project"));
+        let project_error = project_command(
+            &binary,
+            &faulty_project,
+            &faulty,
+            &directory.path().join(format!("{name}.json")),
+            "8",
+            "2",
+            "16",
+            "320",
+        )
         .assert()
-        .success();
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+        assert_eq!(
+            String::from_utf8_lossy(&project_error),
+            String::from_utf8_lossy(&direct_error),
+            "{name}"
+        );
+        assert!(
+            !faulty_project.exists(),
+            "{name} must precede project creation"
+        );
+    }
+
+    let direct = directory.path().join("direct.json");
+    direct_command(&binary, &input, &direct).assert().success();
 
     let project = directory.path().join("project");
     let first = directory.path().join("first.json");

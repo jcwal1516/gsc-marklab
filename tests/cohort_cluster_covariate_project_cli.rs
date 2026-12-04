@@ -84,6 +84,29 @@ fn project_command(
     command
 }
 
+fn direct_command(binary: &Path, input: &Path, output: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.args([
+        "cohort",
+        "cluster-covariate-permutation",
+        "--input",
+        input.to_str().expect("input path"),
+        "--group-a",
+        "A",
+        "--group-b",
+        "B",
+        "--permutations",
+        "19",
+        "--seed",
+        "71",
+        "--alternative",
+        "two-sided",
+        "--out",
+        output.to_str().expect("direct result"),
+    ]);
+    command
+}
+
 #[test]
 fn adjusted_whole_cluster_inference_is_bounded_then_replays_exact_direct_bytes() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -150,28 +173,49 @@ fn adjusted_whole_cluster_inference_is_bounded_then_replays_exact_direct_bytes()
         assert!(!output.exists(), "{name} must precede publication");
     }
 
-    let direct = directory.path().join("direct.json");
-    Command::new(&binary)
-        .args([
-            "cohort",
-            "cluster-covariate-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "19",
-            "--seed",
-            "71",
-            "--alternative",
-            "two-sided",
-            "--out",
-            direct.to_str().expect("direct result"),
-        ])
+    // A wrong header reads the same in the project command as in the direct one.
+    let faulty = directory.path().join("wrong-header.csv");
+    fs::write(
+        &faulty,
+        fs::read_to_string(&input)
+            .expect("fixture")
+            .replacen("cluster_id", "cluster", 1),
+    )
+    .expect("faulty fixture");
+    let direct_error = direct_command(&binary, &faulty, &directory.path().join("wrong.json"))
         .assert()
-        .success();
+        .failure()
+        .stderr(predicates::str::contains(
+            "CSV header must be exactly patient_id,cluster_id,group,outcome,covariate,value",
+        ))
+        .get_output()
+        .stderr
+        .clone();
+    let faulty_project = directory.path().join("wrong-header-project");
+    let project_error = project_command(
+        &binary,
+        &faulty_project,
+        &faulty,
+        &directory.path().join("wrong-header.json"),
+        "10",
+        "8",
+        "2",
+        "20",
+        "4032",
+    )
+    .assert()
+    .failure()
+    .get_output()
+    .stderr
+    .clone();
+    assert_eq!(
+        String::from_utf8_lossy(&project_error),
+        String::from_utf8_lossy(&direct_error)
+    );
+    assert!(!faulty_project.exists());
+
+    let direct = directory.path().join("direct.json");
+    direct_command(&binary, &input, &direct).assert().success();
 
     let project = directory.path().join("project");
     let first = directory.path().join("first.json");

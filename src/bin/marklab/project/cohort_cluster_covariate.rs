@@ -8,7 +8,7 @@ use marklab_workflow::NodeError;
 
 use super::super::cohort::{
     cluster_covariate::{read_records_from_bytes, Output, EXCHANGEABILITY_ASSUMPTION},
-    CliAlternative,
+    CliAlternative, CohortError,
 };
 use super::cli_schema::{
     CohortClusterCovariatePermutationLimits, CohortClusterCovariatePermutationProjectArgs,
@@ -68,8 +68,11 @@ pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<
     })?;
     let input_bytes = super::read_bounded(&input_path, memory_bytes, "cluster-covariate input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    let records = read_records_from_bytes(&input_bytes)
-        .map_err(|error| CliError::Input(error.to_string()))?;
+    // The reader's own message, without the prefix the cohort error type displays.
+    let records = read_records_from_bytes(&input_bytes).map_err(|error| match error {
+        CohortError::Input(message) => CliError::Input(message),
+        error => CliError::Input(error.to_string()),
+    })?;
     let requirements = preflight(&records, &group_a, &group_b, permutations, limits)?;
     let retained = retained_bytes(input_bytes.len(), &records, &requirements, permutations)?;
     if retained > memory_bytes {

@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    neumaier_sum, CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
-    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
+    neumaier_sum, numeric::zero_spread_statistic, CohortInferenceError, InferenceDesign,
+    PermutationAlternative, MAXIMUM_PATIENTS, MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
+    MAXIMUM_PERMUTATIONS,
 };
 
 const PAIRED_SIGN_FLIP_NAMESPACE: u64 = 0x7061_6972_5f73_6967;
@@ -68,6 +69,9 @@ pub struct PairedPatientPermutationResult {
 }
 
 /// Compare two complete scalar observations per patient using deterministic sign flips.
+///
+/// Observed differences with zero spread are an error. A replicate whose flipped differences
+/// have zero spread counts as infinitely extreme in the direction of its nonzero mean.
 pub fn paired_patient_permutation_test(
     records: &[PairedPatientEndpoint],
     spec: &PairedPatientPermutationSpec,
@@ -122,9 +126,9 @@ pub fn paired_patient_permutation_test(
         for ((target, difference), sign) in signed.iter_mut().zip(&differences).zip(signs.iter()) {
             *target = *difference * f64::from(*sign);
         }
-        let statistic = studentized_mean(&signed)?;
-        lower_tail += usize::from(statistic.statistic <= observed.statistic);
-        upper_tail += usize::from(statistic.statistic >= observed.statistic);
+        let statistic = replicate_statistic(&signed)?;
+        lower_tail += usize::from(statistic <= observed.statistic);
+        upper_tail += usize::from(statistic >= observed.statistic);
     }
     let denominator = (spec.permutations + 1) as f64;
     let p_value = match spec.alternative {
@@ -246,13 +250,32 @@ struct StudentizedMean {
     statistic: f64,
 }
 
+/// Studentized mean of the observed differences; zero spread is an error.
 fn studentized_mean(values: &[f64]) -> Result<StudentizedMean, CohortInferenceError> {
+    let (mean, standard_error) = mean_and_standard_error(values);
+    studentize(mean, standard_error)
+}
+
+/// Studentized mean of one sign-flip replicate. Flipped differences with zero spread have no
+/// studentized mean, so they score [`zero_spread_statistic`] of their mean instead of failing.
+fn replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
+    let (mean, standard_error) = mean_and_standard_error(values);
+    if standard_error == 0.0 && mean.is_finite() {
+        return Ok(zero_spread_statistic(mean));
+    }
+    Ok(studentize(mean, standard_error)?.statistic)
+}
+
+fn mean_and_standard_error(values: &[f64]) -> (f64, f64) {
     let mean = stable_mean(values);
     let variance = neumaier_sum(values.iter().map(|value| {
         let centered = value - mean;
         centered * centered
     })) / (values.len() - 1) as f64;
-    let standard_error = (variance / values.len() as f64).sqrt();
+    (mean, (variance / values.len() as f64).sqrt())
+}
+
+fn studentize(mean: f64, standard_error: f64) -> Result<StudentizedMean, CohortInferenceError> {
     if !standard_error.is_finite() || standard_error == 0.0 {
         return Err(CohortInferenceError::NumericalFailure(
             "paired contrast has zero or non-finite standard error".into(),

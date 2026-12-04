@@ -337,6 +337,15 @@ pub(super) fn cohort_input_error(error: CliError) -> CohortError {
     }
 }
 
+/// Report a shared decoder's rejection in a project command as the direct command reports it:
+/// an unreadable CSV becomes an input error carrying the CSV reader's message.
+pub(crate) fn readable_decoder_error(error: CliError) -> CliError {
+    match error {
+        CliError::Csv(error) => CliError::Input(error.to_string()),
+        error => error,
+    }
+}
+
 /// Open a cohort table for streaming: a regular file of at most [`MAXIMUM_INPUT_BYTES`], read
 /// through a reader that fails once more arrive. `subject`, when given, names the input in one
 /// regular-file and size message, `"{subject} must be a regular file within N MiB"` with N

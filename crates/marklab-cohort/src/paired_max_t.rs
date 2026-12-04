@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::{
     max_t::{accumulate_step_down_exceedances, max_t_observed_order},
-    numeric::mean_standard_error,
+    numeric::{mean_standard_error, sign_flip_replicate_statistic},
     CohortInferenceError, InferenceDesign, MaxTCorrection, MAXIMUM_PATIENTS, MAXIMUM_PERMUTATIONS,
 };
 
@@ -78,6 +78,10 @@ pub struct PairedMaxTPermutationResult {
 }
 
 /// Test a complete paired endpoint family while signing each patient's difference vector once.
+///
+/// A replicate in which an endpoint's flipped differences have zero spread has an infinite
+/// maximum and exceeds every observed statistic; the test fails only when such replicates
+/// make the reported critical value infinite.
 pub fn paired_max_t_permutation(
     records: &[PairedPatientEndpointVector],
     spec: &PairedMaxTPermutationSpec,
@@ -141,15 +145,10 @@ pub fn paired_max_t_permutation(
             {
                 *target = *difference * f64::from(*sign);
             }
-            let summary = mean_standard_error(&signed)?;
-            null_statistics.push((summary.mean / summary.standard_error).abs());
+            null_statistics.push(sign_flip_replicate_statistic(&signed)?.abs());
         }
+        // An infinite maximum is a zero-spread replicate, which exceeds every observed statistic.
         let maximum = null_statistics.iter().copied().fold(0.0_f64, f64::max);
-        if !maximum.is_finite() {
-            return Err(CohortInferenceError::NumericalFailure(
-                "paired Max-T null maximum is non-finite".into(),
-            ));
-        }
         null_maxima.push(maximum);
         match spec.correction {
             MaxTCorrection::SingleStep => {
@@ -170,6 +169,12 @@ pub fn paired_max_t_permutation(
     ordered_maxima.sort_by(f64::total_cmp);
     let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
     let critical_value = ordered_maxima[rank.saturating_sub(1).min(ordered_maxima.len() - 1)];
+    if !critical_value.is_finite() {
+        return Err(CohortInferenceError::NumericalFailure(
+            "paired Max-T critical value is infinite because too many sign-flip replicates have zero spread"
+                .into(),
+        ));
+    }
     let mut adjusted = exceedances
         .into_iter()
         .map(|count| (count as f64 + 1.0) / (spec.permutations + 1) as f64)

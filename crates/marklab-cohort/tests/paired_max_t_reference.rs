@@ -42,6 +42,71 @@ fn paired_single_step_and_step_down_max_t_match_a_slow_vector_sign_oracle() {
 }
 
 #[test]
+fn zero_spread_sign_flip_replicates_exceed_every_observed_statistic() {
+    // The "flat" differences share one magnitude with mixed signs, so a replicate that flips them
+    // all to one sign has no spread: its statistic is infinite and that replicate's maximum
+    // exceeds every observed statistic, as the slow reference's plain division gives.
+    let flat = [2.0, -2.0, 2.0, 2.0, -2.0, 2.0, 2.0, -2.0];
+    let shift = [1.0, 2.0, 4.0, 3.0, 1.0, 4.0, 2.0, 3.0];
+    let records = difference_records(&[("flat", &flat), ("shift", &shift)]);
+    for correction in [MaxTCorrection::SingleStep, MaxTCorrection::StepDown] {
+        let spec = PairedMaxTPermutationSpec {
+            permutations: 999,
+            ..spec(correction)
+        };
+        let result = paired_max_t_permutation(&records, &spec)
+            .expect("a zero-spread replicate is scored, not an error");
+        let (adjusted, critical) = slow_reference(&records, &spec);
+        assert_eq!(
+            result
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.adjusted_p_value)
+                .collect::<Vec<_>>(),
+            adjusted
+        );
+        assert_eq!(result.critical_value, critical);
+    }
+
+    // With two pairs half of all sign flips have no spread, so the critical value is infinite.
+    let two_pairs = difference_records(&[("flat", &[2.0, -2.0])]);
+    assert!(matches!(
+        paired_max_t_permutation(&two_pairs, &spec(MaxTCorrection::SingleStep)),
+        Err(CohortInferenceError::NumericalFailure(message))
+            if message.contains("critical value")
+    ));
+}
+
+/// One record per condition and pair; condition B exceeds condition A by each named endpoint's
+/// difference for that pair.
+fn difference_records(endpoints: &[(&str, &[f64])]) -> Vec<PairedPatientEndpointVector> {
+    let names = endpoints
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect::<Vec<_>>();
+    (0..endpoints[0].1.len())
+        .flat_map(|pair| {
+            let base = pair as f64 + 1.0;
+            let condition_a = PairedPatientEndpointVector {
+                patient_id: format!("p-{}", pair + 1),
+                condition: "A".into(),
+                endpoints: names.clone(),
+                values: vec![base; endpoints.len()],
+            };
+            let condition_b = PairedPatientEndpointVector {
+                condition: "B".into(),
+                values: endpoints
+                    .iter()
+                    .map(|(_, differences)| base + differences[pair])
+                    .collect(),
+                ..condition_a.clone()
+            };
+            [condition_a, condition_b]
+        })
+        .collect()
+}
+
+#[test]
 fn paired_max_t_rejects_an_incomplete_endpoint_family() {
     let mut incomplete = records();
     incomplete[1].endpoints.pop();

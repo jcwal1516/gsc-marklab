@@ -20,6 +20,7 @@ use super::{
     CliError, MAXIMUM_RESULT_BYTES,
 };
 use crate::cli_error::require_identifier;
+use crate::cohort::input::readable_decoder_error;
 use crate::cohort::output::{energy_metric_name, EnergyOutput};
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-fingerprints-csv;version=1";
@@ -67,7 +68,7 @@ pub(super) fn run(args: CohortEnergyProjectArgs) -> Result<(), CliError> {
     let metric_kind = metric.into();
     let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort energy input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    let parsed = read_fingerprints(input_bytes.as_slice())?;
+    let parsed = read_fingerprints(input_bytes.as_slice()).map_err(readable_decoder_error)?;
     let requirements = preflight(&parsed, &group_a, &group_b, permutations, limits)?;
     let retained = retained_bytes(input_bytes.len(), &parsed, &requirements)?;
     if retained > memory_bytes {
@@ -177,17 +178,14 @@ fn preflight(
     let mut patient_ids = HashSet::with_capacity(fingerprints.len());
     let mut group_a_count = 0;
     let mut group_b_count = 0;
+    // In the order and words of the direct command's check in `marklab_cohort`.
     for fingerprint in fingerprints {
         require_identifier("fingerprint patient_id", &fingerprint.patient_id)?;
-        if !patient_ids.insert(fingerprint.patient_id.as_str())
-            || fingerprint.features != *features
-            || fingerprint.values.len() != features.len()
-            || fingerprint.values.iter().any(|value| !value.is_finite())
-        {
-            return Err(CliError::Input(
-                "fingerprints require unique exact patients and complete finite shared features"
-                    .into(),
-            ));
+        if !patient_ids.insert(fingerprint.patient_id.as_str()) {
+            return Err(CliError::Input(format!(
+                "duplicate patient fingerprint: {}",
+                fingerprint.patient_id
+            )));
         }
         if fingerprint.group == group_a {
             group_a_count += 1;
@@ -197,6 +195,18 @@ fn preflight(
             return Err(CliError::Input(format!(
                 "patient {} has undeclared group {:?}",
                 fingerprint.patient_id, fingerprint.group
+            )));
+        }
+        if fingerprint.features != *features || fingerprint.values.len() != features.len() {
+            return Err(CliError::Input(format!(
+                "patient {} does not have the exact complete feature set",
+                fingerprint.patient_id
+            )));
+        }
+        if fingerprint.values.iter().any(|value| !value.is_finite()) {
+            return Err(CliError::Input(format!(
+                "patient {} has a non-finite feature value",
+                fingerprint.patient_id
             )));
         }
     }

@@ -5,10 +5,8 @@ use marklab_cohort::{
 
 const NAMESPACE: u64 = 0x7061_6972_5f73_6967;
 
-#[test]
-fn paired_sign_flip_matches_a_slow_reference() {
-    let differences = [2.0, 3.0, 4.0, 5.0];
-    let records = differences
+fn paired_records(differences: &[f64]) -> Vec<PairedPatientEndpoint> {
+    differences
         .iter()
         .enumerate()
         .flat_map(|(index, difference)| {
@@ -26,7 +24,39 @@ fn paired_sign_flip_matches_a_slow_reference() {
                 },
             ]
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+#[test]
+fn zero_spread_sign_flip_replicates_count_as_infinitely_extreme() {
+    // Equal magnitudes with mixed signs: the observed differences vary, but a replicate that
+    // flips them all to one sign has no spread, so its studentized mean is infinite in the
+    // direction of that sign, as the slow reference's plain division gives.
+    for differences in [&[2.0, -2.0][..], &[2.0, 2.0, 2.0, -2.0]] {
+        let records = paired_records(differences);
+        for alternative in [
+            PermutationAlternative::Less,
+            PermutationAlternative::Greater,
+            PermutationAlternative::TwoSided,
+        ] {
+            let spec = PairedPatientPermutationSpec {
+                condition_a: "A".into(),
+                condition_b: "B".into(),
+                permutations: 199,
+                seed: 23,
+                alternative,
+            };
+            let result = paired_patient_permutation_test(&records, &spec)
+                .expect("a zero-spread replicate is scored, not an error");
+            assert_eq!(result.p_value, slow_reference_p_value(differences, &spec));
+        }
+    }
+}
+
+#[test]
+fn paired_sign_flip_matches_a_slow_reference() {
+    let differences = [2.0, 3.0, 4.0, 5.0];
+    let records = paired_records(&differences);
     let spec = PairedPatientPermutationSpec {
         condition_a: "A".into(),
         condition_b: "B".into(),
