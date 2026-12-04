@@ -168,14 +168,19 @@ The model does not read MICs or apply breakpoints; categories are taken as given
 **Model** (`--model`, JSON, `format` `marklab.classifier`, `version` 1): the feature schema
 (modality, unit, provenance, columns), the `target` and `model` settings, the label counts, and the
 ensemble: selected `C`, members (standardisation, coefficients, intercept), Platt scaling,
-significance and the held-out margins that calibrate the p-values. It contains no IDs.
+significance and the held-out margins that calibrate the p-values. It contains no IDs. Feature
+columns inactive for every member are listed, in column order, under `inactive_features`: their
+coefficients are exactly zero, so their values never change a prediction (a column inactive for
+only some members is not listed). The key is absent when there is none, which leaves such a model
+byte for byte as before; a model that has it cannot be read by a build from before the key
+existed.
 
 **Report** (`--report`): the configuration, feature schema, label counts (`rows`,
 `outside_subset`, `missing_label`, `labelled`, `positive`, `negative`, `groups`,
 `unlabelled_feature_rows`), `evaluation` (`folds`, AUROC and average precision, `brier_score`,
 `reliability`, `threshold_0_5`, `conformal`, and each labelled row's out-of-fold
 `probability_positive`, p-values, `call`, `fold` and `positive`), and `final_ensemble` (selected
-`C`, held-out AUROC per `C`, members).
+`C`, held-out AUROC per `C`, members, and the model's `inactive_features` when it has any).
 
 **Predictions** (`classifier predict --out`): the model's modality, unit, label column, subset and
 significance, and for every row of the table its `id`, `probability_positive`, `p_value_positive`,

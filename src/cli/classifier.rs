@@ -112,6 +112,11 @@ struct ClassifierModel {
     training: LabelSummary,
     settings: LogisticEnsembleSpec,
     ensemble: LogisticEnsemble,
+    /// Feature columns inactive on the training rows of every member, in column order. Every
+    /// member's coefficient of each is exactly zero. Absent when there is none, as in models
+    /// written before the key existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inactive_features: Vec<String>,
 }
 
 struct Labelled {
@@ -234,6 +239,9 @@ struct FinalFit {
     selected_c: f64,
     heldout_mean_auroc: Vec<f64>,
     members: usize,
+    /// The model's `inactive_features`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inactive_features: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -303,6 +311,11 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
             .map_err(logistic_error)?;
 
     let schema = schema_of(&table);
+    let inactive_features: Vec<String> = final_fit
+        .inactive_columns
+        .iter()
+        .map(|&column| table.columns[column].clone())
+        .collect();
     let model = ClassifierModel {
         format: MODEL_FORMAT.to_owned(),
         version: 1,
@@ -311,6 +324,7 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
         training: summary.clone(),
         settings: config.model.clone(),
         ensemble: final_fit.ensemble,
+        inactive_features: inactive_features.clone(),
     };
     let positive = summary.positive;
     let negative = summary.negative;
@@ -375,6 +389,7 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
             selected_c: model.ensemble.selected_c(),
             heldout_mean_auroc: final_fit.heldout_mean_auroc,
             members: model.ensemble.members(),
+            inactive_features,
         },
     };
     write_new_json(&args.model, &model)?;
@@ -481,6 +496,28 @@ fn read_model(path: &Path) -> Result<ClassifierModel> {
             "{}: the model's feature columns and ensemble disagree",
             path.display()
         );
+    }
+    if !model.inactive_features.is_empty() {
+        let column_of: HashMap<&str, usize> = model
+            .features
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(column, name)| (name.as_str(), column))
+            .collect();
+        let mut listed = BTreeSet::new();
+        for name in &model.inactive_features {
+            let ignored = column_of.get(name.as_str()).is_some_and(|&column| {
+                listed.insert(column) && model.ensemble.ignores_column(column)
+            });
+            if !ignored {
+                bail!(
+                    "{}: every inactive feature must be a distinct feature column with a zero \
+                     coefficient in every member",
+                    path.display()
+                );
+            }
+        }
     }
     Ok(model)
 }
@@ -644,7 +681,7 @@ fn label_cell<'a>(
 mod tests {
     use std::{io::Cursor, path::Path};
 
-    use super::parse_model;
+    use super::{parse_model, read_model};
     use crate::bounded_file::BoundedReader;
 
     #[test]
@@ -663,5 +700,159 @@ mod tests {
             error.contains("model.json: a model may be at most 1 GiB"),
             "{error}"
         );
+    }
+
+    /// A model written by `classifier fit` before models could list inactive features: eight
+    /// isolates whose two feature columns both vary.
+    const MODEL_WITHOUT_INACTIVE_FEATURES: &str = r#"{
+  "format": "marklab.classifier",
+  "version": 1,
+  "features": {
+    "modality": "maldi_tof",
+    "unit": "isolate",
+    "provenance": {
+      "binning": {
+        "bins": 2,
+        "max_mz": 2010.0,
+        "min_mz": 2000.0
+      },
+      "steps": []
+    },
+    "columns": [
+      "bin_0",
+      "bin_1"
+    ]
+  },
+  "target": {
+    "id_column": "code",
+    "group_column": null,
+    "subset": {
+      "column": "species",
+      "value": "Escherichia coli"
+    },
+    "label_column": "Ceftriaxone",
+    "positive": [
+      "R",
+      "I"
+    ],
+    "negative": [
+      "S"
+    ]
+  },
+  "training": {
+    "rows": 8,
+    "outside_subset": 0,
+    "missing_label": 0,
+    "labelled": 8,
+    "positive": 4,
+    "negative": 4,
+    "groups": 8,
+    "unlabelled_feature_rows": 2
+  },
+  "settings": {
+    "c_values": [
+      0.1,
+      1.0,
+      10.0
+    ],
+    "class_weight": "balanced",
+    "folds": 2,
+    "inner_folds": 2,
+    "seed": 3,
+    "significance": 0.2
+  },
+  "ensemble": {
+    "selected_c": 0.1,
+    "members": [
+      {
+        "mean": [
+          53.75,
+          70.0
+        ],
+        "scale": [
+          1.479019945774904,
+          20.0
+        ],
+        "coefficients": [
+          0.02797512178582069,
+          0.1814401962838535
+        ],
+        "intercept": 0.00003112892873210431
+      },
+      {
+        "mean": [
+          54.0,
+          70.0
+        ],
+        "scale": [
+          1.5811388300841898,
+          20.0
+        ],
+        "coefficients": [
+          8.833415441708398e-34,
+          0.1818635999686387
+        ],
+        "intercept": -1.399285419828708e-16
+      }
+    ],
+    "platt": {
+      "slope": 8.801319495880497,
+      "intercept": -0.027854914654090415
+    },
+    "significance": 0.2,
+    "positive_margins": [
+      [
+        0.16728534929028474,
+        0.20511461841642037
+      ],
+      [
+        0.18186359996863857,
+        0.18186359996863857
+      ]
+    ],
+    "negative_margins": [
+      [
+        -0.21450967784049005,
+        -0.1388511395882188
+      ],
+      [
+        -0.18186359996863885,
+        -0.18186359996863885
+      ]
+    ]
+  }
+}
+"#;
+
+    #[test]
+    fn a_model_without_inactive_features_loads_and_is_written_with_the_same_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.json");
+        std::fs::write(&path, MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();
+        let model = read_model(&path).unwrap();
+        // `classifier fit` writes a model as `write_new_json` does.
+        let mut written = serde_json::to_vec_pretty(&model).unwrap();
+        written.push(b'\n');
+        assert_eq!(
+            String::from_utf8(written).unwrap(),
+            MODEL_WITHOUT_INACTIVE_FEATURES
+        );
+
+        // A listed inactive feature must be a model column with a zero coefficient in every
+        // member; `bin_0`'s coefficients are not zero.
+        for listed in ["bin_0", "bin_9"] {
+            let mut model: serde_json::Value =
+                serde_json::from_str(MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();
+            model["inactive_features"] = serde_json::json!([listed]);
+            std::fs::write(&path, model.to_string()).unwrap();
+            let Err(error) = read_model(&path) else {
+                panic!("`{listed}` cannot be an inactive feature");
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("zero coefficient in every member"),
+                "{error}"
+            );
+        }
     }
 }

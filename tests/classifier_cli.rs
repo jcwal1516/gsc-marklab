@@ -44,17 +44,27 @@ fn write_binned_spectrum(
     peak: bool,
     binning: Value,
 ) {
+    write_spectrum_with(dir, spectra, id, binning, |offset| {
+        let wobble = if offset < 2 {
+            ((index * 7 + offset * 3) % 5) as f64
+        } else {
+            0.0
+        };
+        10.0 + wobble + if peak && offset == 6 { 40.0 } else { 0.0 }
+    });
+}
+
+/// Preprocess a text spectrum of 2,000–2,009 Da with `intensity(offset)` at 2,000 + offset Da.
+fn write_spectrum_with(
+    dir: &Path,
+    spectra: &str,
+    id: &str,
+    binning: Value,
+    intensity: impl Fn(usize) -> f64,
+) {
     let text = dir.join(format!("{id}.txt"));
     let lines: String = (0..10)
-        .map(|offset| {
-            let wobble = if offset < 2 {
-                ((index * 7 + offset * 3) % 5) as f64
-            } else {
-                0.0
-            };
-            let intensity = 10.0 + wobble + if peak && offset == 6 { 40.0 } else { 0.0 };
-            format!("{} {intensity}\n", 2000 + offset)
-        })
+        .map(|offset| format!("{} {}\n", 2000 + offset, intensity(offset)))
         .collect();
     fs::write(&text, lines).unwrap();
     let config = dir.join("preprocess.json");
@@ -103,9 +113,10 @@ fn feature_table_as(
 }
 
 /// Twenty-four labelled E. coli isolates (twelve resistant, one of them `I`) and two unlabelled ones,
-/// collected into `table.parquet`; returns the label table. Resistance to ceftriaxone is the
-/// positive class.
-fn write_isolates(dir: &Path) -> String {
+/// in `bins` bins, collected into `table.parquet`; returns the label table. Resistance to
+/// ceftriaxone is the positive class. With 5 bins, `bin_1`, `bin_2` and `bin_4` are the same for
+/// every isolate; with 2 bins, both vary.
+fn write_isolates(dir: &Path, bins: usize) -> String {
     let mut labels = String::from("species,code,Ceftriaxone\n");
     for index in 0..24 {
         let id = format!("ec-{index:02}");
@@ -114,11 +125,11 @@ fn write_isolates(dir: &Path) -> String {
             0 => "S",
             _ => "R",
         };
-        write_spectrum(dir, "spectra", &id, index, category != "S", 5);
+        write_spectrum(dir, "spectra", &id, index, category != "S", bins);
         labels.push_str(&format!("Escherichia coli,{id},{category}\n"));
     }
-    write_spectrum(dir, "spectra", "new-resistant", 24, true, 5);
-    write_spectrum(dir, "spectra", "new-susceptible", 25, false, 5);
+    write_spectrum(dir, "spectra", "new-resistant", 24, true, bins);
+    write_spectrum(dir, "spectra", "new-susceptible", 25, false, bins);
     feature_table(dir, "spectra", "table.parquet").success();
     labels
 }
@@ -180,7 +191,7 @@ fn predict(dir: &Path, table: &str) -> assert_cmd::assert::Assert {
 #[test]
 fn fits_a_calibrated_classifier_and_predicts_new_rows_from_preprocessed_spectra() {
     let dir = tempfile::tempdir().unwrap();
-    let mut labels = write_isolates(dir.path());
+    let mut labels = write_isolates(dir.path(), 5);
     // Rows outside the subset and rows without a label are counted and skipped.
     labels.push_str("Klebsiella pneumoniae,kp-01,R\nEscherichia coli,ec-untested,\n");
     fit(dir.path(), &labels).success();
@@ -232,9 +243,49 @@ fn fits_a_calibrated_classifier_and_predicts_new_rows_from_preprocessed_spectra(
 }
 
 #[test]
+fn names_constant_feature_columns_as_inactive_and_ignores_their_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let labels = write_isolates(dir.path(), 5);
+    fit(dir.path(), &labels).success();
+    let inactive = json!(["bin_1", "bin_2", "bin_4"]);
+    let model = read_json(&dir.path().join("model.json"));
+    assert_eq!(model["inactive_features"], inactive);
+    let report = read_json(&dir.path().join("report.json"));
+    assert_eq!(report["final_ensemble"]["inactive_features"], inactive);
+
+    // Two new rows that differ only in `bin_1` get the same prediction from the saved model.
+    let binning = json!({"min_mz": 2000, "max_mz": 2010, "bins": 5});
+    for (id, bin_1) in [("probe-a", 0.0), ("probe-b", 500.0)] {
+        write_spectrum_with(dir.path(), "probes", id, binning.clone(), |offset| {
+            let peak = if offset == 6 { 40.0 } else { 0.0 };
+            let extra = if (2..4).contains(&offset) { bin_1 } else { 0.0 };
+            10.0 + peak + extra
+        });
+    }
+    feature_table(dir.path(), "probes", "probes.parquet").success();
+    predict(dir.path(), "probes.parquet").success();
+    let output = read_json(&dir.path().join("predictions.json"));
+    let mut predictions = output["predictions"].as_array().unwrap().clone();
+    assert_eq!(predictions.len(), 2);
+    for prediction in &mut predictions {
+        prediction.as_object_mut().unwrap().remove("id");
+    }
+    assert_eq!(predictions[0], predictions[1]);
+
+    // With 2 bins every column varies, and neither file has the key.
+    let dir = tempfile::tempdir().unwrap();
+    let labels = write_isolates(dir.path(), 2);
+    fit(dir.path(), &labels).success();
+    let model = read_json(&dir.path().join("model.json"));
+    assert!(model.get("inactive_features").is_none());
+    let report = read_json(&dir.path().join("report.json"));
+    assert!(report["final_ensemble"].get("inactive_features").is_none());
+}
+
+#[test]
 fn rejects_unusable_labels_tables_and_spectra_without_writing() {
     let dir = tempfile::tempdir().unwrap();
-    let labels = write_isolates(dir.path());
+    let labels = write_isolates(dir.path(), 5);
     for (rows, message) in [
         (
             "Escherichia coli,ec-00,X\n",

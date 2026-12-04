@@ -225,6 +225,11 @@ impl LogisticProblem {
         self.labels.len()
     }
 
+    /// Whether each column is inactive on the training rows.
+    pub(crate) fn inactive(&self) -> &[bool] {
+        &self.inactive
+    }
+
     /// Damped Newton iterations from `start` (the coefficients of the design followed by the
     /// intercept); returns the minimiser in the same layout and the number of iterations.
     fn newton(&self, c: f64, start: Vec<f64>) -> Result<(Vec<f64>, usize), LogisticError> {
@@ -401,7 +406,8 @@ impl LogisticModel {
         self.margin(row).map(sigmoid)
     }
 
-    /// Log-odds of the positive class, `x̃·β + b`, for one row of raw features.
+    /// Log-odds of the positive class, `x̃·β + b`, for one row of raw features. A feature with a
+    /// zero coefficient, such as an inactive one, contributes nothing whatever its finite value.
     pub fn margin(&self, row: &[f64]) -> Result<f64, LogisticError> {
         if row.len() != self.coefficients.len() {
             return Err(LogisticError::Invalid(format!(
@@ -421,6 +427,9 @@ impl LogisticModel {
                 .zip(&self.mean)
                 .zip(&self.scale)
                 .zip(&self.coefficients)
+                // Skipping a zero term changes no nonzero sum, and an overflowing
+                // `(x − mean) / scale` cannot make `∞ × 0`.
+                .filter(|(_, beta)| **beta != 0.0)
                 .map(|(((x, mean), scale), beta)| (x - mean) / scale * beta)
                 .sum::<f64>())
     }
@@ -428,6 +437,11 @@ impl LogisticModel {
     /// Number of features the model was fitted on.
     pub fn columns(&self) -> usize {
         self.coefficients.len()
+    }
+
+    /// Whether `column` has a coefficient of exactly zero.
+    pub(crate) fn ignores(&self, column: usize) -> bool {
+        self.coefficients.get(column) == Some(&0.0)
     }
 
     /// Reject a deserialised model whose parts are inconsistent or not finite.

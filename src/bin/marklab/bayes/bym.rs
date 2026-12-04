@@ -11,6 +11,7 @@ use serde::Deserialize;
 use super::cli_schema::BymFitArgs;
 use super::worker_identity;
 use super::{publish_json, run_worker, CliError};
+use crate::cli_error::require_identifier;
 
 const WORKER: &str = "marklab_pymc_bym_worker.py";
 
@@ -191,12 +192,14 @@ fn read_data(path: &std::path::Path, region_ids: &[String]) -> Result<BymData, C
             .skip(3)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        if predictor_names.iter().enumerate().any(|(index, name)| {
-            name.is_empty()
-                || name.trim() != name
-                || name == "intercept"
-                || predictor_names[..index].contains(name)
-        }) {
+        for name in &predictor_names {
+            require_identifier("BYM predictor name", name)?;
+        }
+        if predictor_names
+            .iter()
+            .enumerate()
+            .any(|(index, name)| name == "intercept" || predictor_names[..index].contains(name))
+        {
             return Err(CliError::Input(
                 "BYM predictor names must be exact, unique, and not intercept".into(),
             ));

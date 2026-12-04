@@ -73,6 +73,24 @@
   durable project runs covers `.py` files in subpackages, matching the worker source digest;
   it is unchanged for the current flat package.
 
+- `classifier fit` lists `inactive_features` in the saved model and in the fit report when a
+  feature column does not vary for any ensemble member. The key is absent otherwise, and those
+  files are byte-identical to before. A model that carries the key cannot be read by an older
+  binary. `classifier predict` rejects a model whose `inactive_features` names an unknown or
+  repeated column, or a column with a nonzero coefficient, and an inactive feature contributes
+  exactly nothing whatever value is supplied.
+
+- Cell-patch complementarity, direct and project, treats a per-patient difference in held-out
+  absolute error of at most 1e-12 x S as an exact tie, where S is the mean held-out absolute
+  error of the intercept-only model. When every difference is a tie the statistic and effect
+  are 0 and the p-value is 1. Before, a comparison of two models that both fit exactly returned
+  a p-value decided by rounding noise, and two identical predictors failed. Comparisons with
+  real differences are bit-identical. A stored project run that contains such a degenerate
+  comparison no longer replays bit-exactly.
+
+- SAR and BYM predictor names and the PSIS-LOO worker's `heldout_unit` follow the identifier
+  rule.
+
 - The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
   read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
   covariates, nodes, strata, bins, types and relations. Control characters and over-long values,

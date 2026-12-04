@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cli_schema::SarLikelihoodArgs;
 use super::{publish_json, CliError};
+use crate::cli_error::require_identifier;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum CliSarModel {
@@ -221,12 +222,14 @@ fn read_data(path: &std::path::Path, region_ids: &[String]) -> Result<SarData, C
             .skip(2)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        if predictor_names.iter().enumerate().any(|(index, name)| {
-            name.is_empty()
-                || name.trim() != name
-                || name == "intercept"
-                || predictor_names[..index].contains(name)
-        }) {
+        for name in &predictor_names {
+            require_identifier("SAR predictor name", name)?;
+        }
+        if predictor_names
+            .iter()
+            .enumerate()
+            .any(|(index, name)| name == "intercept" || predictor_names[..index].contains(name))
+        {
             return Err(CliError::Input(
                 "SAR predictor names must be exact, unique, and not intercept".into(),
             ));

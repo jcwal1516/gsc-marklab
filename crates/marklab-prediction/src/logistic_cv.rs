@@ -98,6 +98,9 @@ pub struct LogisticEnsembleFit {
     pub ensemble: LogisticEnsemble,
     /// Mean held-out AUROC of each candidate `C`, in the order of `c_values`.
     pub heldout_mean_auroc: Vec<f64>,
+    /// Columns inactive on the training rows of every member, in increasing order. Every member
+    /// gives them a zero coefficient, so the ensemble's predictions never depend on them.
+    pub inactive_columns: Vec<usize>,
 }
 
 /// One outer fold of the evaluation.
@@ -215,6 +218,12 @@ impl LogisticEnsemble {
 
     pub fn members(&self) -> usize {
         self.members.len()
+    }
+
+    /// Whether every member's coefficient of `column` is exactly zero, so that the column's
+    /// value never changes a prediction.
+    pub fn ignores_column(&self, column: usize) -> bool {
+        self.members.iter().all(|member| member.ignores(column))
     }
 }
 
@@ -424,6 +433,7 @@ fn fit_ensemble(
     // models[fold][c] and margins[fold][c] (held-out margins in the order of the fold's rows).
     let mut models = Vec::with_capacity(folds.len());
     let mut margins = Vec::with_capacity(folds.len());
+    let mut inactive_in_every_member = vec![true; data.columns];
     for test in &folds {
         let training = complement(rows, test);
         let problem = LogisticProblem::new(
@@ -432,6 +442,9 @@ fn fit_ensemble(
             &select(data.labels, &training),
             spec.class_weight,
         )?;
+        for (everywhere, inactive) in inactive_in_every_member.iter_mut().zip(problem.inactive()) {
+            *everywhere &= *inactive;
+        }
         let fold_models = problem.fit_path(&spec.c_values)?;
         let fold_margins = fold_models
             .iter()
@@ -501,6 +514,9 @@ fn fit_ensemble(
             negative_margins,
         },
         heldout_mean_auroc,
+        inactive_columns: (0..data.columns)
+            .filter(|&column| inactive_in_every_member[column])
+            .collect(),
     })
 }
 

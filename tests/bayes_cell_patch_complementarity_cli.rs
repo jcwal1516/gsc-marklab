@@ -233,6 +233,36 @@ fn a_feature_constant_on_fold_training_patients_is_left_out_of_that_fold() {
 }
 
 #[test]
+fn a_comparison_of_two_exact_fits_is_an_exact_tie_whatever_the_rounding() {
+    // Every model with `patch_0` predicts the target exactly, so their per-patient losses
+    // differ by rounding error alone: each such difference is a tie, the statistic is 0 and the
+    // p-value is 1, also after one feature value moves by 1e-15 relative.
+    let csv = complementarity_csv(false, false);
+    let cell = (5.0_f64 * 0.37).sin();
+    let original = format!(",{cell},");
+    assert_eq!(csv.matches(&original).count(), 1);
+    let nudged = csv.replace(&original, &format!(",{},", cell * (1.0 + 1e-15)));
+    assert_ne!(nudged, csv);
+    for input in [csv, nudged] {
+        let result = complementarity_result(&input);
+        let comparisons = result["comparisons"].as_array().unwrap();
+        for comparison in &comparisons[3..] {
+            assert_eq!(comparison["p_value_two_sided"], 1.0, "{comparison}");
+            assert_eq!(comparison["studentized_statistic"], 0.0, "{comparison}");
+            assert_eq!(
+                comparison["mean_absolute_error_effect_expanded_minus_base"], 0.0,
+                "{comparison}"
+            );
+            assert_eq!(comparison["pair_count"], 24);
+        }
+        // Adding the exact feature to a model without it is no tie.
+        for comparison in &comparisons[1..3] {
+            assert!(comparison["p_value_two_sided"].as_f64().unwrap() < 0.05);
+        }
+    }
+}
+
+#[test]
 fn a_fold_without_an_active_feature_fits_the_intercept_only_model() {
     // Outside outer fold 0 every baseline feature is 1.0, so fold 0's baseline model has no
     // active feature: it lists all four and predicts the training mean of the target, as it

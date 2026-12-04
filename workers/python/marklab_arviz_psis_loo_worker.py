@@ -62,19 +62,12 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for field in ["data_identity_sha256", "preprocessing_identity_sha256"]:
         sha256_digest(request[field], field)
 
-    heldout_unit = request["heldout_unit"]
-    if (
-        not isinstance(heldout_unit, str)
-        or not heldout_unit
-        or heldout_unit.strip() != heldout_unit
-    ):
-        raise ContractError("held-out unit kind must be an exact nonempty string")
+    identifier(request["heldout_unit"], "heldout_unit")
     unit_ids = request["unit_ids"]
     if not isinstance(unit_ids, list) or not 2 <= len(unit_ids) <= 10_000:
         raise ContractError("unit IDs must contain 2-10000 entries")
     if any(
-        not is_identifier(unit)
-        or (index > 0 and unit_ids[index - 1] >= unit)
+        not is_identifier(unit) or (index > 0 and unit_ids[index - 1] >= unit)
         for index, unit in enumerate(unit_ids)
     ):
         raise ContractError("unit IDs must be exact and increasing")

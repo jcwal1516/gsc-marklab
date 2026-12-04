@@ -1,5 +1,6 @@
 """The Python identifier predicate agrees with ``marklab_core::is_valid_identifier``."""
 
+import importlib.util
 import json
 import sys
 import unittest
@@ -59,6 +60,47 @@ class IdentifierRuleTests(unittest.TestCase):
     def test_non_strings_are_rejected(self):
         for value in (None, 7, b"cell", ["cell"]):
             self.assertFalse(is_identifier(value))
+
+    def test_psis_loo_worker_checks_the_held_out_unit_kind_with_the_rule(self):
+        spec = importlib.util.spec_from_file_location(
+            "psis_loo_worker", ROOT / "workers/python/marklab_arviz_psis_loo_worker.py"
+        )
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        digest = "0" * 64
+
+        def request(heldout_unit):
+            return {
+                "format": "marklab.pymc_worker_request",
+                "version": 1,
+                "backend": {
+                    "name": "arviz",
+                    "version": worker.BACKEND_VERSION,
+                    "python_version": worker.versions.PYTHON,
+                    "environment_lock_sha256": digest,
+                    "worker_sha256": digest,
+                },
+                "model_name": "model",
+                "likelihood_target": "y",
+                "data_identity_sha256": digest,
+                "preprocessing_identity_sha256": digest,
+                "heldout_unit": heldout_unit,
+                "unit_ids": ["a", "b"],
+                "chains": 2,
+                "draws_per_chain": 100,
+                "relative_efficiency": 1.0,
+                "log_likelihood": [-1.0] * 400,
+                "resources": {
+                    "maximum_log_likelihood_values": 400,
+                    "maximum_output_bytes": 1_048_576,
+                    "timeout_seconds": 60,
+                },
+            }
+
+        self.assertEqual(worker.validate(request("patient"), digest, digest)["chains"], 2)
+        # str.strip() leaves a trailing control character in place; the rule does not.
+        with self.assertRaisesRegex(ContractError, "^heldout_unit must be a nonempty identifier"):
+            worker.validate(request("patient\x01"), digest, digest)
 
 
 if __name__ == "__main__":

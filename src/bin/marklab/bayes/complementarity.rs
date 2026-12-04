@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use marklab_bayes::{sha256_hex, WorkerBackend};
 use marklab_cohort::{
     paired_patient_permutation_test, PairedPatientEndpoint, PairedPatientPermutationSpec,
@@ -6,7 +8,7 @@ use marklab_cohort::{
 use marklab_embeddings::analysis::{
     CellPatchComplementaritySpec, CellPatchComplementarityWorkerRequest,
     CellPatchComplementarityWorkerResult, ComplementarityFeatureNames, ComplementarityModelResult,
-    ComplementarityPatientRow,
+    ComplementarityPatientRow, ComplementarityPrediction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -201,8 +203,19 @@ pub(crate) struct IncrementComparison {
     pub(crate) seed: u64,
 }
 
+/// Largest per-patient loss difference, relative to the intercept-only model's mean held-out
+/// loss, that is an exact tie.
+const TIE_TOLERANCE: f64 = 1e-12;
+
 /// The six nested-model increments, each compared by a paired patient permutation test of
 /// absolute prediction error, with a per-comparison seed derived from `seed`.
+///
+/// A patient's loss difference whose magnitude is at most [`TIE_TOLERANCE`] times the mean
+/// held-out absolute error of the intercept-only model (each patient predicted by the mean
+/// target outside its outer fold) is an exact tie and enters the test as 0. Two models that both
+/// fit the target exactly then differ only by ties, which no longer decide the p-value: when
+/// every difference is a tie the statistic is 0 and the p-value 1. With a constant target that
+/// null loss is 0 and no difference is a tie.
 pub(crate) fn comparisons(
     models: &[ComplementarityModelResult],
     permutations: usize,
@@ -233,22 +246,53 @@ pub(crate) fn comparisons(
             .iter()
             .find(|model| model.model_id == expanded_id)
             .ok_or("complementarity expanded model is missing")?;
+        if base.predictions.len() != expanded.predictions.len() {
+            return Err("complementarity models predict different patients".into());
+        }
+        let tie = TIE_TOLERANCE * null_mean_absolute_error(&base.predictions);
         let mut records = Vec::with_capacity(base.predictions.len() * 2);
+        let mut ties = 0;
         for (base_prediction, expanded_prediction) in
-            base.predictions.iter().zip(&expanded.predictions)
+            by_patient(&base.predictions).zip(by_patient(&expanded.predictions))
         {
+            if base_prediction.patient_id != expanded_prediction.patient_id {
+                return Err("complementarity models predict different patients".into());
+            }
+            let base_error = (base_prediction.predicted - base_prediction.observed).abs();
+            let mut expanded_error =
+                (expanded_prediction.predicted - expanded_prediction.observed).abs();
+            // `tie > 0` keeps every difference when the target does not vary.
+            if tie > 0.0 && (expanded_error - base_error).abs() <= tie {
+                expanded_error = base_error;
+                ties += 1;
+            }
             records.push(PairedPatientEndpoint {
                 patient_id: base_prediction.patient_id.clone(),
                 condition: base_id.into(),
-                endpoint: (base_prediction.predicted - base_prediction.observed).abs(),
+                endpoint: base_error,
             });
             records.push(PairedPatientEndpoint {
                 patient_id: expanded_prediction.patient_id.clone(),
                 condition: expanded_id.into(),
-                endpoint: (expanded_prediction.predicted - expanded_prediction.observed).abs(),
+                endpoint: expanded_error,
             });
         }
         let comparison_seed = seed.wrapping_add(index as u64);
+        let pairs = records.len() / 2;
+        if pairs >= 2 && ties == pairs {
+            // Every difference is exactly 0: no sign flip changes the statistic.
+            return Ok(IncrementComparison {
+                comparison_id: format!("{expanded_id}_minus_{base_id}"),
+                base_model: base_id.into(),
+                expanded_model: expanded_id.into(),
+                pair_count: pairs,
+                mean_absolute_error_effect_expanded_minus_base: 0.0,
+                studentized_statistic: 0.0,
+                p_value_two_sided: 1.0,
+                permutations,
+                seed: comparison_seed,
+            });
+        }
         let result = paired_patient_permutation_test(
             &records,
             &PairedPatientPermutationSpec {
@@ -276,6 +320,39 @@ pub(crate) fn comparisons(
     .collect()
 }
 
+/// `predictions` in patient order.
+fn by_patient(
+    predictions: &[ComplementarityPrediction],
+) -> impl Iterator<Item = &ComplementarityPrediction> {
+    let mut sorted = predictions.iter().collect::<Vec<_>>();
+    sorted.sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
+    sorted.into_iter()
+}
+
+/// Mean held-out absolute error of the intercept-only model, which predicts each patient by the
+/// mean target of the patients outside its outer fold. It depends on the targets and folds only.
+fn null_mean_absolute_error(predictions: &[ComplementarityPrediction]) -> f64 {
+    let mut training_means = BTreeMap::new();
+    for prediction in predictions {
+        training_means
+            .entry(prediction.outer_fold)
+            .or_insert_with(|| {
+                let (sum, count) = predictions
+                    .iter()
+                    .filter(|other| other.outer_fold != prediction.outer_fold)
+                    .fold((0.0, 0_usize), |(sum, count), other| {
+                        (sum + other.observed, count + 1)
+                    });
+                sum / count as f64
+            });
+    }
+    predictions
+        .iter()
+        .map(|prediction| (prediction.observed - training_means[&prediction.outer_fold]).abs())
+        .sum::<f64>()
+        / predictions.len() as f64
+}
+
 #[derive(Serialize)]
 struct Output {
     format: &'static str,
@@ -290,4 +367,111 @@ struct Output {
     models: Vec<ComplementarityModelResult>,
     comparisons: Vec<IncrementComparison>,
     request_sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use marklab_cohort::{
+        paired_patient_permutation_test, PairedPatientEndpoint, PairedPatientPermutationSpec,
+        PermutationAlternative,
+    };
+    use marklab_embeddings::analysis::{ComplementarityModelResult, ComplementarityPrediction};
+
+    use super::comparisons;
+
+    /// The six models of the analysis for 24 patients in four outer folds; model `k` predicts
+    /// `predicted(k, patient)`.
+    fn models(
+        target: impl Fn(usize) -> f64,
+        predicted: impl Fn(usize, usize) -> f64,
+    ) -> Vec<ComplementarityModelResult> {
+        [
+            "baseline",
+            "baseline_plus_cell",
+            "baseline_plus_patch",
+            "baseline_plus_cell_patch",
+            "baseline_plus_cell_patch_neighbor",
+            "baseline_plus_cell_patch_neighbor_measured",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(model, model_id)| ComplementarityModelResult {
+            model_id: model_id.into(),
+            feature_names: Vec::new(),
+            fold_selections: Vec::new(),
+            rmse: 0.0,
+            mae: 0.0,
+            calibration_intercept: 0.0,
+            calibration_slope: 1.0,
+            predictions: (0..24)
+                .map(|patient| ComplementarityPrediction {
+                    patient_id: format!("p{patient:02}"),
+                    outer_fold: (patient % 4) as u32,
+                    observed: target(patient),
+                    predicted: predicted(model, patient),
+                })
+                .collect(),
+        })
+        .collect()
+    }
+
+    #[test]
+    fn without_a_tie_each_comparison_is_the_paired_test_of_the_absolute_errors() {
+        let target = |patient: usize| patient as f64 * 0.75 - 4.0;
+        let models = models(target, |model, patient| {
+            target(patient) + (1.3 * (model * 24 + patient) as f64).sin()
+        });
+        let actual = comparisons(&models, 99, 1409).unwrap();
+        assert_eq!(actual.len(), 6);
+        for comparison in &actual {
+            let records = [&comparison.base_model, &comparison.expanded_model]
+                .into_iter()
+                .flat_map(|id| {
+                    let model = models.iter().find(|model| &model.model_id == id).unwrap();
+                    model.predictions.iter().map(|row| PairedPatientEndpoint {
+                        patient_id: row.patient_id.clone(),
+                        condition: id.clone(),
+                        endpoint: (row.predicted - row.observed).abs(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let expected = paired_patient_permutation_test(
+                &records,
+                &PairedPatientPermutationSpec {
+                    condition_a: comparison.base_model.clone(),
+                    condition_b: comparison.expanded_model.clone(),
+                    permutations: 99,
+                    seed: comparison.seed,
+                    alternative: PermutationAlternative::TwoSided,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                comparison.p_value_two_sided.to_bits(),
+                expected.p_value.to_bits()
+            );
+            assert_eq!(
+                comparison.studentized_statistic.to_bits(),
+                expected.studentized_statistic.to_bits()
+            );
+            assert_eq!(
+                comparison
+                    .mean_absolute_error_effect_expanded_minus_base
+                    .to_bits(),
+                expected.effect_condition_b_minus_condition_a.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn with_a_constant_target_identical_predictions_are_still_refused() {
+        // The intercept-only model's loss is 0, so no difference counts as a tie and the paired
+        // test, as before, finds no variation.
+        let models = models(|_| 2.5, |_, _| 2.5);
+        let error = comparisons(&models, 99, 1409).unwrap_err();
+        assert!(
+            error.contains("zero or non-finite standard error"),
+            "{error}"
+        );
+    }
 }

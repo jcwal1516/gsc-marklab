@@ -72,3 +72,67 @@ fn lag_and_error_likelihoods_match_two_region_oracles() {
         "experimental_fixed_parameter_likelihood"
     );
 }
+
+#[test]
+fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let regions = directory.path().join("regions.csv");
+    fs::write(&regions, "region_id\na\nb\n").expect("regions");
+    let edges = directory.path().join("edges.csv");
+    fs::write(&edges, "source_region,target_region,weight\na,b,1\nb,a,1\n").expect("edges");
+    let coefficients = directory.path().join("coefficients.csv");
+    fs::write(
+        &coefficients,
+        "predictor,coefficient\nintercept,0.5\nx,0.75\n",
+    )
+    .expect("coefficients");
+    let data = directory.path().join("data.csv");
+    let output = directory.path().join("lag.json");
+    for (predictors, message) in [
+        // A control character is no whitespace, so trimming never caught it.
+        (
+            "x\u{1}",
+            "SAR predictor name must be a nonempty identifier of at most 255 bytes without \
+             surrounding whitespace or control characters",
+        ),
+        (
+            "x,x",
+            "SAR predictor names must be exact, unique, and not intercept",
+        ),
+    ] {
+        let values = predictors.split(',').map(|_| ",0").collect::<String>();
+        fs::write(
+            &data,
+            format!("region_id,y,{predictors}\na,1{values}\nb,2{values}\n"),
+        )
+        .expect("data");
+        Command::cargo_bin("marklab")
+            .expect("binary")
+            .args([
+                "bayes",
+                "sar-likelihood",
+                "--regions",
+                regions.to_str().unwrap(),
+                "--edges",
+                edges.to_str().unwrap(),
+                "--data",
+                data.to_str().unwrap(),
+                "--coefficients",
+                coefficients.to_str().unwrap(),
+                "--model",
+                "lag",
+                "--rho",
+                "0.25",
+                "--sigma",
+                "1.2",
+                "--interpretation",
+                "descriptive",
+                "--out",
+                output.to_str().unwrap(),
+            ])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(message));
+        assert!(!output.exists());
+    }
+}
