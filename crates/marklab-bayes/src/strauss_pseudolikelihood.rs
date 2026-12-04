@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 use serde::{Deserialize, Serialize};
 
@@ -223,9 +224,8 @@ fn validate_spec(spec: &StraussPseudolikelihoodSpec, timeout: u64) -> Result<(),
     }
     let mut ids = std::collections::HashSet::new();
     for point in &spec.points {
-        if point.point_id.is_empty()
-            || point.point_id.trim() != point.point_id
-            || !point.x_um.is_finite()
+        require_identifier("Strauss pseudolikelihood point_id", &point.point_id)?;
+        if !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || !ids.insert(point.point_id.as_str())
             || !(spec.window.xmin_um..spec.window.xmax_um).contains(&point.x_um)

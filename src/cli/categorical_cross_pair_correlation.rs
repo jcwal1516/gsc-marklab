@@ -21,7 +21,7 @@ use crate::{
 };
 
 use super::{
-    categorical_mark_project::{prepare, write_output, PrepareRequest},
+    categorical_mark_project::{prepare, write_output, CategoricalAnalysis, PrepareRequest},
     project_runtime::native_runtime_provenance,
 };
 
@@ -126,6 +126,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "categorical-cross-g-store",
+        analysis: CategoricalAnalysis::CrossPairCorrelation,
     })?;
     let input = DeclaredScalarPatternInput::from_mark_table(
         &prepared.project,
@@ -198,6 +199,7 @@ pub(super) fn run_translation_project(request: TranslationRequest) -> Result<()>
         mask: &request.base.mask,
         memory_budget_mib: request.base.memory_budget_mib,
         store_id: "translation-categorical-cross-g-store",
+        analysis: CategoricalAnalysis::CrossPairCorrelation,
     })?;
     let input = DeclaredScalarPatternInput::from_mark_table(
         &prepared.project,
@@ -283,6 +285,7 @@ pub(super) fn run_isotropic_project(request: IsotropicRequest) -> Result<()> {
         mask: &request.base.mask,
         memory_budget_mib: request.base.memory_budget_mib,
         store_id: "isotropic-categorical-cross-g-store",
+        analysis: CategoricalAnalysis::CrossPairCorrelation,
     })?;
     let input = DeclaredScalarPatternInput::from_mark_table(
         &prepared.project,

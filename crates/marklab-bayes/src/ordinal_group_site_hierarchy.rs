@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -112,9 +113,15 @@ impl OrdinalGroupSiteHierarchyWorkerRequest {
             spec.site_intercept_sd_prior_sd,
             spec.site_group_slope_sd_prior_sd,
         ];
-        if !is_exact_name(&spec.reference_group)
-            || !is_exact_name(&spec.comparison_group)
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "ordinal site hierarchy reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "ordinal site hierarchy comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !(2..=8).contains(&spec.ordered_levels.len())
             || scales
                 .iter()
@@ -145,9 +152,9 @@ impl OrdinalGroupSiteHierarchyWorkerRequest {
         let mut site_groups = BTreeMap::<String, [usize; 2]>::new();
         let mut level_counts = vec![0_usize; spec.ordered_levels.len()];
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !is_exact_name(&patient.site_id)
-                || !patient_ids.insert(patient.patient_id.as_str())
+            require_identifier("ordinal site hierarchy patient_id", &patient.patient_id)?;
+            require_identifier("ordinal site hierarchy site_id", &patient.site_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.outcome_code as usize >= spec.ordered_levels.len()
             {

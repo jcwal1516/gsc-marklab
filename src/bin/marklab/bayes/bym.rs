@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::cli_schema::BymFitArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, validate_input, CliError};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pymc_bym_worker.py";
 
@@ -128,42 +128,42 @@ pub(super) fn read_input(
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["region_id"]) {
-        return Err(CliError::Input(
-            "BYM region headers must be exactly: region_id".into(),
-        ));
-    }
-    reader
-        .deserialize::<RegionRow>()
-        .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
-        .collect()
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["region_id"]) {
+            return Err(CliError::Input(
+                "BYM region headers must be exactly: region_id".into(),
+            ));
+        }
+        reader
+            .deserialize::<RegionRow>()
+            .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
+            .collect()
+    })
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["source_region", "target_region", "weight"])
-    {
-        return Err(CliError::Input(
-            "BYM edge headers must be exactly: source_region,target_region,weight".into(),
-        ));
-    }
-    reader
-        .deserialize::<EdgeRow>()
-        .map(|row| {
-            row.map(|row| SpatialEdge {
-                source_region: row.source_region,
-                target_region: row.target_region,
-                weight: row.weight,
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["source_region", "target_region", "weight"])
+        {
+            return Err(CliError::Input(
+                "BYM edge headers must be exactly: source_region,target_region,weight".into(),
+            ));
+        }
+        reader
+            .deserialize::<EdgeRow>()
+            .map(|row| {
+                row.map(|row| SpatialEdge {
+                    source_region: row.source_region,
+                    target_region: row.target_region,
+                    weight: row.weight,
+                })
+                .map_err(CliError::from)
             })
-            .map_err(CliError::from)
-        })
-        .collect()
+            .collect()
+    })
 }
 
 pub(super) struct BymData {
@@ -174,81 +174,81 @@ pub(super) struct BymData {
 }
 
 fn read_data(path: &std::path::Path, region_ids: &[String]) -> Result<BymData, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    let headers = reader.headers()?.clone();
-    if headers.len() < 4
-        || headers.len() > 19
-        || headers.get(0) != Some("region_id")
-        || headers.get(1) != Some("count")
-        || headers.get(2) != Some("expected")
-    {
-        return Err(CliError::Input(
-            "BYM data must have region_id,count,expected followed by 1-16 predictors".into(),
-        ));
-    }
-    let predictor_names = headers
-        .iter()
-        .skip(3)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if predictor_names.iter().enumerate().any(|(index, name)| {
-        name.is_empty()
-            || name.trim() != name
-            || name == "intercept"
-            || predictor_names[..index].contains(name)
-    }) {
-        return Err(CliError::Input(
-            "BYM predictor names must be exact, unique, and not intercept".into(),
-        ));
-    }
-    let mut rows = BTreeMap::new();
-    for record in reader.records() {
-        let record = record?;
-        let region_id = record[0].to_owned();
-        let count = record[1]
-            .parse::<u64>()
-            .map_err(|_| CliError::Input("BYM counts must be nonnegative integers".into()))?;
-        let values = record
-            .iter()
-            .skip(2)
-            .map(|value| {
-                value.parse::<f64>().map_err(|_| {
-                    CliError::Input("BYM expected/design values must be finite numbers".into())
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if !values[0].is_finite()
-            || values[0] <= 0.0
-            || values.iter().any(|value| !value.is_finite())
-            || rows.insert(region_id, (count, values)).is_some()
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        let headers = reader.headers()?.clone();
+        if headers.len() < 4
+            || headers.len() > 19
+            || headers.get(0) != Some("region_id")
+            || headers.get(1) != Some("count")
+            || headers.get(2) != Some("expected")
         {
             return Err(CliError::Input(
-                "BYM rows require unique regions, positive expected, and finite design".into(),
+                "BYM data must have region_id,count,expected followed by 1-16 predictors".into(),
             ));
         }
-    }
-    if rows.len() != region_ids.len() {
-        return Err(CliError::Input(
-            "BYM data must contain exactly one row per region".into(),
-        ));
-    }
-    let mut counts = Vec::with_capacity(region_ids.len());
-    let mut expected = Vec::with_capacity(region_ids.len());
-    let mut design = Vec::with_capacity(region_ids.len() * predictor_names.len());
-    for region_id in region_ids {
-        let (count, values) = rows
-            .remove(region_id)
-            .ok_or_else(|| CliError::Input(format!("missing BYM region {region_id}")))?;
-        counts.push(count);
-        expected.push(values[0]);
-        design.extend_from_slice(&values[1..]);
-    }
-    Ok(BymData {
-        counts,
-        expected,
-        design,
-        predictor_names,
+        let predictor_names = headers
+            .iter()
+            .skip(3)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if predictor_names.iter().enumerate().any(|(index, name)| {
+            name.is_empty()
+                || name.trim() != name
+                || name == "intercept"
+                || predictor_names[..index].contains(name)
+        }) {
+            return Err(CliError::Input(
+                "BYM predictor names must be exact, unique, and not intercept".into(),
+            ));
+        }
+        let mut rows = BTreeMap::new();
+        for record in reader.records() {
+            let record = record?;
+            let region_id = record[0].to_owned();
+            let count = record[1]
+                .parse::<u64>()
+                .map_err(|_| CliError::Input("BYM counts must be nonnegative integers".into()))?;
+            let values = record
+                .iter()
+                .skip(2)
+                .map(|value| {
+                    value.parse::<f64>().map_err(|_| {
+                        CliError::Input("BYM expected/design values must be finite numbers".into())
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if !values[0].is_finite()
+                || values[0] <= 0.0
+                || values.iter().any(|value| !value.is_finite())
+                || rows.insert(region_id, (count, values)).is_some()
+            {
+                return Err(CliError::Input(
+                    "BYM rows require unique regions, positive expected, and finite design".into(),
+                ));
+            }
+        }
+        if rows.len() != region_ids.len() {
+            return Err(CliError::Input(
+                "BYM data must contain exactly one row per region".into(),
+            ));
+        }
+        let mut counts = Vec::with_capacity(region_ids.len());
+        let mut expected = Vec::with_capacity(region_ids.len());
+        let mut design = Vec::with_capacity(region_ids.len() * predictor_names.len());
+        for region_id in region_ids {
+            let (count, values) = rows
+                .remove(region_id)
+                .ok_or_else(|| CliError::Input(format!("missing BYM region {region_id}")))?;
+            counts.push(count);
+            expected.push(values[0]);
+            design.extend_from_slice(&values[1..]);
+        }
+        Ok(BymData {
+            counts,
+            expected,
+            design,
+            predictor_names,
+        })
     })
 }
 

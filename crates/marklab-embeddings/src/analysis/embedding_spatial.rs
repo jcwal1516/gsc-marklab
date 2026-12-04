@@ -248,9 +248,13 @@ fn validate_points_and_features(
     points.sort_by(|left, right| left.object_id.cmp(&right.object_id));
     let mut object_ids = HashSet::new();
     for point in points.iter() {
-        if point.object_id.is_empty()
-            || point.object_id.trim() != point.object_id
-            || !object_ids.insert(point.object_id.as_str())
+        if !marklab_core::is_valid_identifier(&point.object_id) {
+            return Err(EmbeddingSpatialError::Invalid(format!(
+                "embedding object_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !object_ids.insert(point.object_id.as_str())
             || point.embedding.len() != feature_names.len()
             || !point.x_um.is_finite()
             || !point.y_um.is_finite()
@@ -372,11 +376,18 @@ fn validate_projected_points(
 ) -> Result<(), WorkerError> {
     let mut object_ids = HashSet::new();
     for point in points {
-        if point.object_id.is_empty()
-            || point.object_id.trim() != point.object_id
-            || !object_ids.insert(point.object_id.as_str())
-            || point.biological_unit.is_empty()
-            || point.biological_unit.trim() != point.biological_unit
+        for (subject, value) in [
+            ("object_id", &point.object_id),
+            ("biological_unit", &point.biological_unit),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(WorkerError::InvalidSpec(format!(
+                    "projected variogram {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !object_ids.insert(point.object_id.as_str())
             || !matches!(point.split.as_str(), "train" | "validation" | "test")
             || point.permutation_stratum.is_empty()
             || point.permutation_stratum.trim() != point.permutation_stratum
@@ -520,6 +531,44 @@ mod tests {
         assert_eq!(result.curve[0].pair_count, 0);
         assert_eq!(result.curve[0].semivariance, None);
         assert_eq!(result.curve[0].weight_sum, 0.0);
+    }
+
+    #[test]
+    fn object_ids_follow_the_identifier_rule() {
+        let semivariogram = |first: &str| {
+            vector_semivariogram(VectorSemivariogramSpec {
+                points: [first, "b"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, object_id)| EmbeddingSpatialPoint {
+                        object_id: object_id.into(),
+                        x_um: index as f64,
+                        y_um: 0.0,
+                        embedding: vec![0.0, 1.0],
+                    })
+                    .collect(),
+                feature_names: vec!["embedding_0".into(), "embedding_1".into()],
+                bins: vec![EmbeddingDistanceBin {
+                    bin_id: "all".into(),
+                    lower_um: 0.0,
+                    upper_um: 1.0,
+                    upper_inclusive: true,
+                }],
+                weights: None,
+                maximum_pair_visits: 1,
+            })
+        };
+        assert!(semivariogram(&"a".repeat(255)).is_ok());
+        for invalid in [" a".to_owned(), "a".repeat(256)] {
+            assert_eq!(
+                semivariogram(&invalid).unwrap_err().to_string(),
+                format!(
+                    "invalid embedding spatial analysis: embedding object_id {}",
+                    marklab_core::IDENTIFIER_RULE
+                ),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

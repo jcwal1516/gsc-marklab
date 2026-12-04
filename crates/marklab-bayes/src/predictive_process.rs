@@ -6,6 +6,7 @@ use thiserror::Error;
 use marklab_numerics::dense;
 
 use crate::validation::position_key;
+use crate::validation::{identifier_error, is_valid_identifier};
 
 use marklab_numerics::kernel::matern32;
 
@@ -144,9 +145,12 @@ fn validate_and_sort(
     let mut ids = HashSet::new();
     let mut values = BTreeSet::new();
     for coordinate in coordinates {
-        if coordinate.id.is_empty()
-            || coordinate.id.trim() != coordinate.id
-            || !coordinate.x_um.is_finite()
+        if !is_valid_identifier(&coordinate.id) {
+            return Err(PredictiveProcessError::InvalidInput(identifier_error(
+                format!("{kind} ID"),
+            )));
+        }
+        if !coordinate.x_um.is_finite()
             || !ids.insert(coordinate.id.as_str())
             || !values.insert(position_key([coordinate.x_um]))
         {

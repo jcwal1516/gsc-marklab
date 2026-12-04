@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sar_fit::design_full_rank;
+use crate::validation::require_identifier;
 use crate::validation::{all_finite, diagnostics_satisfy_policy};
 use crate::{
     BayesError, DiagnosticPolicy, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary,
@@ -38,10 +39,8 @@ pub(crate) fn validate_spec(spec: ArealSpec<'_>, model: &str) -> Result<(), Baye
         )));
     }
     for (index, region_id) in spec.region_ids.iter().enumerate() {
-        if region_id.is_empty()
-            || region_id.trim() != region_id
-            || (index > 0 && spec.region_ids[index - 1] >= *region_id)
-        {
+        require_identifier(format!("{model} region_id"), region_id)?;
+        if index > 0 && spec.region_ids[index - 1] >= *region_id {
             return Err(BayesError::InvalidSpec(format!(
                 "{model} region IDs must be exact and strictly increasing"
             )));

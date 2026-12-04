@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
@@ -160,10 +161,8 @@ fn validate_spec(spec: &SarFitSpec) -> Result<(), BayesError> {
         ));
     }
     for (index, region_id) in spec.region_ids.iter().enumerate() {
-        if region_id.is_empty()
-            || region_id.trim() != region_id
-            || (index > 0 && spec.region_ids[index - 1] >= *region_id)
-        {
+        require_identifier("SAR fit region_id", region_id)?;
+        if index > 0 && spec.region_ids[index - 1] >= *region_id {
             return Err(BayesError::InvalidSpec(
                 "SAR fit region IDs must be exact and strictly increasing".into(),
             ));

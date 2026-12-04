@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
@@ -158,9 +159,11 @@ fn validate_spec(spec: &mut PoissonLaplaceSpec) -> Result<(), BayesError> {
     spec.observations
         .sort_by(|left, right| left.observation_id.cmp(&right.observation_id));
     for (index, observation) in spec.observations.iter().enumerate() {
-        if observation.observation_id.is_empty()
-            || observation.observation_id.trim() != observation.observation_id
-            || !observation.exposure.is_finite()
+        require_identifier(
+            "Poisson Laplace observation_id",
+            &observation.observation_id,
+        )?;
+        if !observation.exposure.is_finite()
             || observation.exposure <= 0.0
             || (index > 0
                 && spec.observations[index - 1].observation_id == observation.observation_id)

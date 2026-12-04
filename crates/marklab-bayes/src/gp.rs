@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
@@ -128,9 +129,8 @@ impl ExactGpWorkerRequest {
         let mut observation_ids = BTreeSet::new();
         let mut coordinate_bits = BTreeSet::new();
         for observation in &spec.observations {
-            if observation.observation_id.is_empty()
-                || observation.observation_id.trim() != observation.observation_id
-                || !observation.x_um.is_finite()
+            require_identifier("GP observation_id", &observation.observation_id)?;
+            if !observation.x_um.is_finite()
                 || !observation.value.is_finite()
                 || !observation_ids.insert(observation.observation_id.as_str())
                 || !coordinate_bits.insert(position_key([observation.x_um]))
@@ -142,9 +142,8 @@ impl ExactGpWorkerRequest {
         }
         let mut prediction_ids = BTreeSet::new();
         for prediction in &spec.predictions {
-            if prediction.prediction_id.is_empty()
-                || prediction.prediction_id.trim() != prediction.prediction_id
-                || !prediction.x_um.is_finite()
+            require_identifier("GP prediction_id", &prediction.prediction_id)?;
+            if !prediction.x_um.is_finite()
                 || !prediction_ids.insert(prediction.prediction_id.as_str())
             {
                 return Err(BayesError::InvalidSpec(

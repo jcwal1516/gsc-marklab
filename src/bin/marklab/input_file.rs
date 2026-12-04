@@ -7,17 +7,6 @@ use crate::{
     cli_error::CliError,
 };
 
-/// Fail unless `path` names a regular file of at most `maximum_bytes`.
-pub(crate) fn validate_regular_file(
-    path: &Path,
-    maximum_bytes: u64,
-    invalid_message: &str,
-) -> Result<(), CliError> {
-    bounded_file::open(path, maximum_bytes)
-        .map(drop)
-        .map_err(|error| input_error(path, invalid_message, error))
-}
-
 /// Read a regular file of at most `maximum_bytes`.
 ///
 /// Special files are rejected before opening, the opened handle is checked again, and the
@@ -68,19 +57,15 @@ mod tests {
             b"abc"
         );
         assert!(matches!(
-            validate_regular_file(&file, 2, "invalid fixture"),
-            Err(CliError::Input(message)) if message == "invalid fixture"
-        ));
-        assert!(matches!(
             read_regular_file(&file, 2, "invalid fixture"),
             Err(CliError::Input(message)) if message == "invalid fixture"
         ));
         assert!(matches!(
-            validate_regular_file(directory.path(), 3, "invalid fixture"),
+            read_regular_file(directory.path(), 3, "invalid fixture"),
             Err(CliError::Input(message)) if message == "invalid fixture"
         ));
         assert!(matches!(
-            validate_regular_file(&directory.path().join("missing"), 3, "invalid fixture"),
+            read_regular_file(&directory.path().join("missing"), 3, "invalid fixture"),
             Err(CliError::Io { .. })
         ));
     }

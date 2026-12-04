@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,10 +220,10 @@ fn compile_design(
     let mut patient_rows = BTreeMap::<String, Vec<usize>>::new();
     let mut slide_rows = BTreeMap::<String, (String, Vec<usize>)>::new();
     for (index, row) in observations.iter().enumerate() {
-        if !is_exact_name(&row.patient_id)
-            || !is_exact_name(&row.slide_id)
-            || !is_exact_name(&row.roi_id)
-            || !roi_ids.insert(row.roi_id.as_str())
+        require_identifier("negative-binomial hierarchy patient_id", &row.patient_id)?;
+        require_identifier("negative-binomial hierarchy slide_id", &row.slide_id)?;
+        require_identifier("negative-binomial hierarchy roi_id", &row.roi_id)?;
+        if !roi_ids.insert(row.roi_id.as_str())
             || !row.area.is_finite()
             || row.area <= 0.0
             || !row.predictor.is_finite()

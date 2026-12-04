@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::cli_schema::PoissonLognormalInlaArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_scipy_pytensor_pymc_inla_worker.py";
 
@@ -68,34 +68,34 @@ pub(super) fn run(args: PoissonLognormalInlaArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<PoissonExposureObservation>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "Poisson INLA input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["region_id", "count", "exposure"])
-    {
-        return Err(CliError::Input(
-            "Poisson INLA headers must be exactly: region_id,count,exposure".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        observations.push(PoissonExposureObservation {
-            observation_id: row.region_id,
-            count: row.count,
-            exposure: row.exposure,
-        });
-        if observations.len() > 16 {
-            return Err(CliError::Input(
-                "Poisson INLA region count exceeds 16".into(),
-            ));
-        }
-    }
-    Ok(observations)
+        Some("Poisson INLA input must be a regular file within the 16 MiB limit"),
+        |reader| {
+            if !reader
+                .headers()?
+                .iter()
+                .eq(["region_id", "count", "exposure"])
+            {
+                return Err(CliError::Input(
+                    "Poisson INLA headers must be exactly: region_id,count,exposure".into(),
+                ));
+            }
+            let mut observations = Vec::new();
+            for row in reader.deserialize::<ObservationRow>() {
+                let row = row?;
+                observations.push(PoissonExposureObservation {
+                    observation_id: row.region_id,
+                    count: row.count,
+                    exposure: row.exposure,
+                });
+                if observations.len() > 16 {
+                    return Err(CliError::Input(
+                        "Poisson INLA region count exceeds 16".into(),
+                    ));
+                }
+            }
+            Ok(observations)
+        },
+    )
 }

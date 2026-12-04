@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use marklab_bayes::{
     sha256_hex, NormalMeanInputIdentity, NormalMeanSpec, NormalMeanWorkerRequest, NutsSamplingSpec,
@@ -12,8 +9,6 @@ use serde::Deserialize;
 use super::worker_identity;
 use super::Prepared;
 use super::{cli_schema::NormalMeanArgs, publish_json, CliError};
-
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn run(args: NormalMeanArgs) -> Result<(), CliError> {
     let NormalMeanArgs {
@@ -85,35 +80,21 @@ struct ObservationRow {
 }
 
 pub(super) fn read_observations(path: &Path) -> Result<Vec<f64>, CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CliError::Input(format!(
-            "input must be a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(format!(
-            "input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["observation"]) {
-        return Err(CliError::Input(
-            "normal-mean CSV headers must be exactly: observation".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        observations.push(row?.observation);
-        if observations.len() > 100_000 {
-            return Err(CliError::Input("observation count exceeds 100000".into()));
+    super::read_csv_input(path, None, |reader| {
+        if !reader.headers()?.iter().eq(["observation"]) {
+            return Err(CliError::Input(
+                "normal-mean CSV headers must be exactly: observation".into(),
+            ));
         }
-    }
-    Ok(observations)
+        let mut observations = Vec::new();
+        for row in reader.deserialize::<ObservationRow>() {
+            observations.push(row?.observation);
+            if observations.len() > 100_000 {
+                return Err(CliError::Input("observation count exceeds 100000".into()));
+            }
+        }
+        Ok(observations)
+    })
 }
 
 pub(super) fn observations_digest(observations: &[f64]) -> String {

@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::Args;
 use marklab_bayes::{
@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
@@ -155,52 +155,38 @@ pub(crate) fn execute(
 fn read_observations(
     path: &std::path::Path,
 ) -> Result<Vec<GaussianCrossedNestedObservation>, CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CliError::Input(format!(
-            "input must be a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(format!(
-            "input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq([
-        "patient_id",
-        "slide_id",
-        "roi_id",
-        "batch_id",
-        "cohort_id",
-        "exposure",
-        "outcome",
-    ]) {
-        return Err(CliError::Input(
+    super::read_csv_input(path, None, |reader| {
+        if !reader.headers()?.iter().eq([
+            "patient_id",
+            "slide_id",
+            "roi_id",
+            "batch_id",
+            "cohort_id",
+            "exposure",
+            "outcome",
+        ]) {
+            return Err(CliError::Input(
             "crossed/nested hierarchy CSV headers must be exactly: patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome".into(),
         ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        observations.push(GaussianCrossedNestedObservation {
-            patient_id: row.patient_id,
-            slide_id: row.slide_id,
-            roi_id: row.roi_id,
-            batch_id: row.batch_id,
-            cohort_id: row.cohort_id,
-            exposure: row.exposure,
-            outcome: row.outcome,
-        });
-        if observations.len() > 4_096 {
-            return Err(CliError::Input(
-                "crossed/nested hierarchy input exceeds 4096 observations".into(),
-            ));
         }
-    }
-    Ok(observations)
+        let mut observations = Vec::new();
+        for row in reader.deserialize::<ObservationRow>() {
+            let row = row?;
+            observations.push(GaussianCrossedNestedObservation {
+                patient_id: row.patient_id,
+                slide_id: row.slide_id,
+                roi_id: row.roi_id,
+                batch_id: row.batch_id,
+                cohort_id: row.cohort_id,
+                exposure: row.exposure,
+                outcome: row.outcome,
+            });
+            if observations.len() > 4_096 {
+                return Err(CliError::Input(
+                    "crossed/nested hierarchy input exceeds 4096 observations".into(),
+                ));
+            }
+        }
+        Ok(observations)
+    })
 }

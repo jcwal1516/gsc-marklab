@@ -1,6 +1,7 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_mcse_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary, SummarySupport,
 };
 
 use std::collections::BTreeSet;
@@ -109,8 +110,8 @@ impl BetaBinomialHierarchyWorkerRequest {
         let mut ids = BTreeSet::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !ids.insert(patient.patient_id.as_str())
+            require_identifier("beta-binomial hierarchy patient_id", &patient.patient_id)?;
+            if !ids.insert(patient.patient_id.as_str())
                 || patient.trials == 0
                 || patient.successes > patient.trials
             {

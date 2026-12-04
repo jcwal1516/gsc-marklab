@@ -1,6 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
 use crate::validation::{is_exact_name, is_sha256};
+use crate::validation::{is_valid_identifier, require_identifier};
 use marklab_numerics::relative_eq;
 
 use std::collections::BTreeSet;
@@ -93,14 +94,13 @@ impl PsisLooWorkerRequest {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        if !(2..=10_000).contains(&unit_ids.len())
-            || unit_ids
-                .iter()
-                .any(|unit| unit.is_empty() || unit.trim() != unit)
-        {
+        if !(2..=10_000).contains(&unit_ids.len()) {
             return Err(BayesError::InvalidSpec(
                 "PSIS-LOO requires 2-10000 exact held-out unit IDs".into(),
             ));
+        }
+        for unit in &unit_ids {
+            require_identifier("PSIS-LOO unit_id", unit)?;
         }
         if spec
             .draws
@@ -365,7 +365,7 @@ impl PsisLooResult {
         let mut prior_unit = "";
         let mut refit_units = Vec::new();
         for point in &self.pointwise {
-            if !is_exact_name(&point.unit_id)
+            if !is_valid_identifier(&point.unit_id)
                 || point.unit_id.as_str() <= prior_unit
                 || !finite(&[point.elpd_loo, point.pareto_k])
                 || point.reliability

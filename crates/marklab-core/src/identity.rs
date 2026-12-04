@@ -218,6 +218,11 @@ pub enum IdentityError {
     },
 }
 
+/// How every rejection describes [`is_valid_identifier`]'s rule, after the field's name:
+/// `"{subject} {IDENTIFIER_RULE}"`.
+pub const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
+     surrounding whitespace or control characters";
+
 /// Whether `value` is a valid Marklab identifier: nonempty, at most [`MAX_ID_BYTES`] UTF-8
 /// bytes, without leading or trailing whitespace, and without control characters.
 ///

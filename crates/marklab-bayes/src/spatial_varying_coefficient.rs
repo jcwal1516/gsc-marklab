@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 
 use serde::{Deserialize, Serialize};
@@ -196,9 +197,11 @@ fn validate_spec(spec: &mut SpatialVaryingCoefficientSpec) -> Result<(), BayesEr
     spec.observations
         .sort_by(|left, right| left.x_um.total_cmp(&right.x_um));
     for (index, observation) in spec.observations.iter().enumerate() {
-        if observation.coordinate_id.is_empty()
-            || observation.coordinate_id.trim() != observation.coordinate_id
-            || !observation.x_um.is_finite()
+        require_identifier(
+            "spatial coefficient coordinate_id",
+            &observation.coordinate_id,
+        )?;
+        if !observation.x_um.is_finite()
             || !observation.outcome.is_finite()
             || !observation.global_predictor.is_finite()
             || !observation.spatial_predictor.is_finite()

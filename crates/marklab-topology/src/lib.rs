@@ -425,15 +425,14 @@ impl WitnessPersistenceWorkerRequest {
                     .into(),
             ));
         }
+        require_point_ids(&spec.points, "witness point id")?;
         let coordinate_dimension = spec.points[0].coordinates_um.len();
         let mut ids = HashSet::new();
         let mut coordinates = HashSet::new();
         if coordinate_dimension == 0
             || coordinate_dimension > 3
             || spec.points.iter().any(|point| {
-                point.id.trim().is_empty()
-                    || point.id.trim() != point.id
-                    || !ids.insert(point.id.as_str())
+                !ids.insert(point.id.as_str())
                     || point.coordinates_um.len() != coordinate_dimension
                     || point.coordinates_um.iter().any(|value| !value.is_finite())
                     || !coordinates.insert(canonical_coordinate_bits(&point.coordinates_um))
@@ -597,14 +596,13 @@ fn validate_spec(spec: &AlphaPersistenceSpec) -> Result<(), TopologyError> {
             "alpha topology dimensions, field, bounds, bandwidth, or timeout are invalid".into(),
         ));
     }
+    require_point_ids(&spec.points, "alpha point id")?;
     let coordinate_dimension = spec.points[0].coordinates_um.len();
     let mut ids = HashSet::new();
     let mut coordinates = HashSet::new();
     if coordinate_dimension != spec.maximum_dimension
         || spec.points.iter().any(|point| {
-            point.id.trim().is_empty()
-                || point.id.trim() != point.id
-                || !ids.insert(point.id.as_str())
+            !ids.insert(point.id.as_str())
                 || point.coordinates_um.len() != coordinate_dimension
                 || point.coordinates_um.iter().any(|value| !value.is_finite())
                 || !coordinates.insert(canonical_coordinate_bits(&point.coordinates_um))
@@ -648,6 +646,20 @@ fn canonical_coordinate_bits(coordinates: &[f64]) -> Vec<u64> {
         .collect()
 }
 
+/// Reject `points` unless every ID satisfies `marklab_core::is_valid_identifier`.
+fn require_point_ids(points: &[TopologyPointInput], subject: &str) -> Result<(), TopologyError> {
+    if points
+        .iter()
+        .any(|point| !marklab_core::is_valid_identifier(&point.id))
+    {
+        return Err(TopologyError::Invalid(format!(
+            "{subject} {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +699,48 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("unique finite"));
+    }
+
+    fn witness_request(
+        points: Vec<TopologyPointInput>,
+    ) -> Result<WitnessPersistenceWorkerRequest, TopologyError> {
+        WitnessPersistenceWorkerRequest::new(
+            WitnessPersistenceSpec {
+                points,
+                landmark_method: LandmarkMethod::FarthestPoint,
+                landmark_count: 2,
+                maximum_dimension: 1,
+                nu: 0,
+                max_scale_um: 2.0,
+                coefficient_field: 2,
+                maximum_simplices: 7,
+                timeout_seconds: 1,
+            },
+            "lock".into(),
+            "worker".into(),
+        )
+    }
+
+    #[test]
+    fn witness_request_applies_the_identifier_rule_to_point_ids() {
+        let points = |first: &str| {
+            vec![
+                point(first, &[0.0, 0.0]),
+                point("b", &[1.0, 0.0]),
+                point("c", &[0.0, 1.0]),
+            ]
+        };
+        assert!(witness_request(points(&"a".repeat(255))).is_ok());
+        for invalid in ["a ".to_owned(), "a".repeat(256)] {
+            assert_eq!(
+                witness_request(points(&invalid)).unwrap_err().to_string(),
+                format!(
+                    "invalid topology specification: witness point id {}",
+                    marklab_core::IDENTIFIER_RULE
+                ),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

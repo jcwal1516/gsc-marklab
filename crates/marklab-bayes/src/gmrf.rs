@@ -1,3 +1,4 @@
+use crate::validation::{identifier_error, is_valid_identifier};
 use std::collections::BTreeSet;
 
 use thiserror::Error;
@@ -122,9 +123,12 @@ fn constraint_row_basis(spec: &GmrfSpec) -> Result<Vec<Vec<f64>>, GmrfDensityErr
     let mut names = BTreeSet::new();
     let mut basis = Vec::with_capacity(spec.constraints.len());
     for constraint in &spec.constraints {
-        if constraint.name.is_empty()
-            || constraint.name.trim() != constraint.name
-            || !names.insert(constraint.name.as_str())
+        if !is_valid_identifier(&constraint.name) {
+            return Err(GmrfDensityError::InvalidInput(identifier_error(
+                "GMRF constraint name",
+            )));
+        }
+        if !names.insert(constraint.name.as_str())
             || constraint.coefficients.len() != spec.dimension
             || constraint
                 .coefficients

@@ -1,3 +1,4 @@
+use crate::validation::{identifier_error, is_valid_identifier};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -90,10 +91,12 @@ pub fn validate_spatial_weights(
     }
     region_ids.sort();
     for (index, region_id) in region_ids.iter().enumerate() {
-        if region_id.is_empty()
-            || region_id.trim() != region_id
-            || (index > 0 && region_ids[index - 1] == *region_id)
-        {
+        if !is_valid_identifier(region_id) {
+            return Err(SpatialWeightsError::InvalidInput(identifier_error(
+                "spatial weights region_id",
+            )));
+        }
+        if index > 0 && region_ids[index - 1] == *region_id {
             return Err(SpatialWeightsError::InvalidInput(
                 "region IDs must be exact, non-empty, and unique".into(),
             ));

@@ -496,8 +496,5 @@ fn invalid(error: impl std::fmt::Display) -> RegisteredSerialVoxelKError {
 /// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
 /// field that breaks `marklab_core::is_valid_identifier`.
 fn identifier_error(subject: &str) -> String {
-    format!(
-        "{subject} must be a nonempty identifier of at most 255 bytes without surrounding \
-         whitespace or control characters"
-    )
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }

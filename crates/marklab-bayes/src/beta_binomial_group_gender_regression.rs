@@ -1,7 +1,8 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256,
-    validate_mcse_summary as validate_supported_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary as validate_supported_summary,
+    SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,8 +144,8 @@ impl BetaBinomialGroupGenderRegressionWorkerRequest {
         let mut support = BTreeMap::<(String, String), usize>::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !identities.insert(patient.patient_id.as_str())
+            require_identifier("beta-binomial group/gender patient_id", &patient.patient_id)?;
+            if !identities.insert(patient.patient_id.as_str())
                 || ![
                     spec.reference_group.as_str(),
                     spec.comparison_group.as_str(),

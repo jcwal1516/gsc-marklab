@@ -18,7 +18,9 @@
 - Every identifier is checked by one rule, in Rust and in the Python workers: nonempty, at most
   255 UTF-8 bytes, no surrounding whitespace, no control characters. Padded or over-long
   identifiers that some inputs used to accept, strip or truncate are rejected with a message
-  stating the rule. A shared fixture is tested against both implementations.
+  stating the rule. A shared fixture is tested against both implementations. Study-object IDs
+  in the Bayes models that were capped at 128 bytes now accept 255; names that become model
+  labels keep their own rule.
 
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
   `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional
@@ -42,7 +44,10 @@
   `inspect-slide`, `smoke`, the graph commands, the SPACE tables and the `analyze` timing and
   trace files now fail with "output already exists: <path>" and publish each file complete or
   not at all, as every other command already did. `analyze` checks its timing and trace
-  destinations before doing any work.
+  destinations before doing any work. `extract-region` publishes its PNG the same way and,
+  with `--force`, replaces an existing file through a staging file.
+
+- Cohort commands state the 512 MiB input limit they enforce; several messages said 16 MiB.
 
 - Add `pathology regional-assay` for registered capture membership, gated summaries, reference geometry, patient-held-out regional evaluation and frozen H&E-only scoring.
 

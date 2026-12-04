@@ -37,10 +37,7 @@ pub(crate) struct RunArgs {
 }
 
 pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
-    let file = open_input_file(
-        &args.input,
-        Some("hierarchical Max-T input must be a regular file within 16 MiB"),
-    )?;
+    let file = open_input_file(&args.input, Some("hierarchical Max-T input"))?;
     let input = read_input(file).map_err(|error| match error {
         CliError::Input(message) => CohortError::Input(message),
         CliError::Csv(error) => CohortError::Input(error.to_string()),

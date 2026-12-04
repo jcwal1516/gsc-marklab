@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use marklab_bayes::{
     sha256_hex, GaussianHierarchyInputIdentity, GaussianHierarchySpec,
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::cli_schema::{HierarchicalNormalArgs, HierarchicalNormalModelArgs};
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,45 +83,31 @@ pub(crate) fn execute(
 pub(crate) fn read_patients(
     path: &std::path::Path,
 ) -> Result<Vec<HierarchicalPatientData>, CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CliError::Input(format!(
-            "input must be a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(format!(
-            "input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["patient_id", "observation"]) {
-        return Err(CliError::Input(
-            "hierarchical-normal CSV headers must be exactly: patient_id,observation".into(),
-        ));
-    }
-    let mut grouped = BTreeMap::<String, Vec<f64>>::new();
-    let mut count = 0_usize;
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        grouped
-            .entry(row.patient_id)
-            .or_default()
-            .push(row.observation);
-        count += 1;
-        if count > 100_000 {
-            return Err(CliError::Input("observation count exceeds 100000".into()));
+    super::read_csv_input(path, None, |reader| {
+        if !reader.headers()?.iter().eq(["patient_id", "observation"]) {
+            return Err(CliError::Input(
+                "hierarchical-normal CSV headers must be exactly: patient_id,observation".into(),
+            ));
         }
-    }
-    Ok(grouped
-        .into_iter()
-        .map(|(patient_id, observations)| HierarchicalPatientData {
-            patient_id,
-            observations,
-        })
-        .collect())
+        let mut grouped = BTreeMap::<String, Vec<f64>>::new();
+        let mut count = 0_usize;
+        for row in reader.deserialize::<ObservationRow>() {
+            let row = row?;
+            grouped
+                .entry(row.patient_id)
+                .or_default()
+                .push(row.observation);
+            count += 1;
+            if count > 100_000 {
+                return Err(CliError::Input("observation count exceeds 100000".into()));
+            }
+        }
+        Ok(grouped
+            .into_iter()
+            .map(|(patient_id, observations)| HierarchicalPatientData {
+                patient_id,
+                observations,
+            })
+            .collect())
+    })
 }

@@ -11,7 +11,9 @@ use serde::Deserialize;
 use super::CohortError;
 use crate::bounded_file::{self, BoundedFileError, BoundedReader};
 
-const MAXIMUM_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+/// Size limit of one cohort table, in MiB; [`MAXIMUM_INPUT_BYTES`] and the messages derive from it.
+const MAXIMUM_INPUT_MIB: u64 = 512;
+const MAXIMUM_INPUT_BYTES: u64 = MAXIMUM_INPUT_MIB * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct CsvRecord {
@@ -325,41 +327,45 @@ pub(super) fn read_fingerprints(path: &Path) -> Result<FingerprintInput, CohortE
 }
 
 /// Open a cohort table for streaming: a regular file of at most [`MAXIMUM_INPUT_BYTES`], read
-/// through a reader that fails once more arrive. `invalid_message`, when given, replaces the
-/// default regular-file and size messages.
+/// through a reader that fails once more arrive. `subject`, when given, names the input in one
+/// regular-file and size message, `"{subject} must be a regular file within N MiB"` with N
+/// [`MAXIMUM_INPUT_MIB`], in place of the default messages.
 pub(super) fn open_input_file(
     path: &Path,
-    invalid_message: Option<&'static str>,
+    subject: Option<&'static str>,
 ) -> Result<BoundedReader<File>, CohortError> {
     bounded_file::open_stream(path, MAXIMUM_INPUT_BYTES)
-        .map_err(|error| input_error(path, invalid_message, error))
+        .map_err(|error| input_error(path, subject, error))
 }
 
 /// Read a whole cohort table of at most [`MAXIMUM_INPUT_BYTES`]; see [`open_input_file`].
 pub(super) fn read_input_file(
     path: &Path,
-    invalid_message: Option<&'static str>,
+    subject: Option<&'static str>,
 ) -> Result<Vec<u8>, CohortError> {
-    bounded_file::read(path, MAXIMUM_INPUT_BYTES)
-        .map_err(|error| input_error(path, invalid_message, error))
+    bounded_file::read(path, MAXIMUM_INPUT_BYTES).map_err(|error| input_error(path, subject, error))
 }
 
-/// Report a failed bounded open or read as the cohort family's input error.
+/// Report a failed bounded open or read as the cohort family's input error; a `subject` is
+/// only given for a cohort table read within [`MAXIMUM_INPUT_BYTES`].
 pub(super) fn input_error(
     path: &Path,
-    invalid_message: Option<&'static str>,
+    subject: Option<&'static str>,
     error: BoundedFileError,
 ) -> CohortError {
-    match error {
-        BoundedFileError::NotRegular => CohortError::Input(match invalid_message {
-            Some(message) => message.into(),
-            None => format!("input must be a regular file: {}", path.display()),
-        }),
-        BoundedFileError::TooLarge { limit } => CohortError::Input(match invalid_message {
-            Some(message) => message.into(),
-            None => format!("input exceeds the {limit}-byte limit"),
-        }),
-        BoundedFileError::Io(source) => CohortError::Output {
+    match (error, subject) {
+        (BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. }, Some(subject)) => {
+            CohortError::Input(format!(
+                "{subject} must be a regular file within {MAXIMUM_INPUT_MIB} MiB"
+            ))
+        }
+        (BoundedFileError::NotRegular, None) => {
+            CohortError::Input(format!("input must be a regular file: {}", path.display()))
+        }
+        (BoundedFileError::TooLarge { limit }, None) => {
+            CohortError::Input(format!("input exceeds the {limit}-byte limit"))
+        }
+        (BoundedFileError::Io(source), _) => CohortError::Output {
             path: path.to_owned(),
             source,
         },

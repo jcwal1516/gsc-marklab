@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
@@ -147,9 +148,8 @@ impl MultiOutputGpWorkerRequest {
         let mut output_a_values = BTreeSet::new();
         let mut output_b_values = BTreeSet::new();
         for row in &spec.observations {
-            if row.coordinate_id.is_empty()
-                || row.coordinate_id.trim() != row.coordinate_id
-                || !row.x_um.is_finite()
+            require_identifier("multi-output coordinate_id", &row.coordinate_id)?;
+            if !row.x_um.is_finite()
                 || !row.output_a.is_finite()
                 || !row.output_b.is_finite()
                 || !ids.insert(row.coordinate_id.as_str())
@@ -170,11 +170,8 @@ impl MultiOutputGpWorkerRequest {
         }
         let mut prediction_ids = BTreeSet::new();
         for row in &spec.predictions {
-            if row.prediction_id.is_empty()
-                || row.prediction_id.trim() != row.prediction_id
-                || !row.x_um.is_finite()
-                || !prediction_ids.insert(row.prediction_id.as_str())
-            {
+            require_identifier("multi-output prediction_id", &row.prediction_id)?;
+            if !row.x_um.is_finite() || !prediction_ids.insert(row.prediction_id.as_str()) {
                 return Err(BayesError::InvalidSpec(
                     "prediction IDs must be exact and unique with finite coordinates".into(),
                 ));

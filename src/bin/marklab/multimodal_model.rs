@@ -217,10 +217,6 @@ pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
     run_cli(command).map_err(into_marklab_error)
 }
 
-/// How every identifier rejection here describes `marklab_core::is_valid_identifier`'s rule.
-const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
-     surrounding whitespace or control characters";
-
 /// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
 fn require_identifiers<'a>(
     fields: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -229,7 +225,10 @@ fn require_identifiers<'a>(
         .into_iter()
         .find(|(_, value)| !marklab_core::is_valid_identifier(value))
     {
-        Some((subject, _)) => Err(CliError::Input(format!("{subject} {IDENTIFIER_RULE}"))),
+        Some((subject, _)) => Err(CliError::Input(format!(
+            "{subject} {}",
+            marklab_core::IDENTIFIER_RULE
+        ))),
         None => Ok(()),
     }
 }

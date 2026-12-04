@@ -14,10 +14,19 @@ pub(crate) use marklab_core::is_valid_identifier;
 /// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
 /// field that breaks [`is_valid_identifier`].
 pub(crate) fn identifier_error(subject: impl std::fmt::Display) -> String {
-    format!(
-        "{subject} must be a nonempty identifier of at most 255 bytes without surrounding \
-         whitespace or control characters"
-    )
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
+}
+
+/// Reject `value` as an invalid specification unless it satisfies [`is_valid_identifier`].
+pub(crate) fn require_identifier(
+    subject: impl std::fmt::Display,
+    value: &str,
+) -> Result<(), BayesError> {
+    if is_valid_identifier(value) {
+        Ok(())
+    } else {
+        Err(BayesError::InvalidSpec(identifier_error(subject)))
+    }
 }
 
 /// Exact identity of one position; either signed zero is the same coordinate on every axis.
@@ -27,8 +36,11 @@ pub(crate) fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
     coordinates.map(|value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
 }
 
-/// A user-supplied name or identifier: nonempty, at most 128 bytes, without surrounding
-/// whitespace and without control characters.
+/// A user-supplied name that becomes a model variable, level or parameter label: nonempty,
+/// at most 128 bytes, without surrounding whitespace and without control characters.
+///
+/// Identifiers of study objects (patients, slides, regions, sites, groups, points) use
+/// [`is_valid_identifier`] instead.
 pub(crate) fn is_exact_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128

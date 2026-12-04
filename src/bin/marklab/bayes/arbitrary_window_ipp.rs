@@ -10,7 +10,7 @@ use marklab::{
     ObservationWindow2D, ObservationWindowLimits,
 };
 
-use super::{publish_json, validate_input, CliError};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
@@ -121,18 +121,17 @@ pub(crate) fn execute(
 }
 
 fn read_csv<T: serde::de::DeserializeOwned>(path: &Path, label: &str) -> Result<Vec<T>, CliError> {
-    validate_file(path, label)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    reader
-        .deserialize()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(CliError::Csv)
-}
-
-fn validate_file(path: &Path, label: &str) -> Result<(), CliError> {
-    validate_input(
+    super::read_csv_input(
         path,
-        &format!("arbitrary-window IPP {label} must be a regular file within 16 MiB"),
+        Some(&format!(
+            "arbitrary-window IPP {label} must be a regular file within 16 MiB"
+        )),
+        |reader| {
+            reader
+                .deserialize()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(CliError::Csv)
+        },
     )
 }
 

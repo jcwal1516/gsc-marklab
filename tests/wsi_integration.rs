@@ -288,6 +288,51 @@ fn slide_cli_writes_pretty_metadata_json_and_exact_size_png() {
 }
 
 #[test]
+fn extract_region_force_replaces_the_output_through_a_staging_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let png = dir.path().join("region.png");
+    std::fs::write(&png, b"previous output").expect("existing output");
+    let extract = |force: bool| {
+        let mut command = Command::cargo_bin("marklab").expect("binary");
+        command.args([
+            "extract-region",
+            raw_fixture("j2k").to_str().unwrap(),
+            "--x",
+            "3",
+            "--y",
+            "2",
+            "--width",
+            "5",
+            "--height",
+            "4",
+            "--output",
+            png.to_str().unwrap(),
+        ]);
+        if force {
+            command.arg("--force");
+        }
+        command.assert()
+    };
+
+    extract(false).failure().stderr(predicate::str::contains(
+        "refusing to overwrite existing output",
+    ));
+    assert_eq!(
+        std::fs::read(&png).expect("kept output"),
+        b"previous output"
+    );
+
+    extract(true).success();
+    let decoded = image::open(&png).expect("PNG").to_rgba8();
+    assert_eq!(decoded.dimensions(), (5, 4));
+    let entries = std::fs::read_dir(dir.path())
+        .expect("output directory")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, ["region.png"], "no staging file remains");
+}
+
+#[test]
 fn inspect_slide_defaults_to_pretty_json_on_stdout() {
     Command::cargo_bin("marklab")
         .expect("binary")

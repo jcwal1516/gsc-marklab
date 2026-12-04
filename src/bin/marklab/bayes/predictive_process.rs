@@ -4,7 +4,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::PredictiveProcessArgs;
-use super::{publish_json, validate_input, CliError};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,51 +97,51 @@ pub(super) fn run(args: PredictiveProcessArgs) -> Result<(), CliError> {
 }
 
 fn read_coordinates(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["coordinate_id", "x_um"]) {
-        return Err(CliError::Input(
-            "predictive-process headers must be exactly: coordinate_id,x_um".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<CoordinateRow>() {
-        let row = row?;
-        rows.push(FieldCoordinate1D {
-            id: row.coordinate_id,
-            x_um: row.x_um,
-        });
-        if rows.len() > 2_000 {
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["coordinate_id", "x_um"]) {
             return Err(CliError::Input(
-                "predictive-process coordinate count exceeds 2000".into(),
+                "predictive-process headers must be exactly: coordinate_id,x_um".into(),
             ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<CoordinateRow>() {
+            let row = row?;
+            rows.push(FieldCoordinate1D {
+                id: row.coordinate_id,
+                x_um: row.x_um,
+            });
+            if rows.len() > 2_000 {
+                return Err(CliError::Input(
+                    "predictive-process coordinate count exceeds 2000".into(),
+                ));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 fn read_knots(path: &std::path::Path) -> Result<Vec<FieldCoordinate1D>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["knot_id", "x_um"]) {
-        return Err(CliError::Input(
-            "predictive-process knot headers must be exactly: knot_id,x_um".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<KnotRow>() {
-        let row = row?;
-        rows.push(FieldCoordinate1D {
-            id: row.knot_id,
-            x_um: row.x_um,
-        });
-        if rows.len() > 128 {
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["knot_id", "x_um"]) {
             return Err(CliError::Input(
-                "predictive-process knot count exceeds 128".into(),
+                "predictive-process knot headers must be exactly: knot_id,x_um".into(),
             ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<KnotRow>() {
+            let row = row?;
+            rows.push(FieldCoordinate1D {
+                id: row.knot_id,
+                x_um: row.x_um,
+            });
+            if rows.len() > 128 {
+                return Err(CliError::Input(
+                    "predictive-process knot count exceeds 128".into(),
+                ));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 const INPUT_FILE_MESSAGE: &str =

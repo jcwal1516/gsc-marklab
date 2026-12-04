@@ -7,7 +7,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::CarDensityArgs;
-use super::{publish_json, validate_input, CliError};
+use super::{publish_json, CliError};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum CliCarMode {
@@ -129,62 +129,62 @@ pub(super) fn run(args: CarDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["region_id"]) {
-        return Err(CliError::Input(
-            "CAR region headers must be exactly: region_id".into(),
-        ));
-    }
-    reader
-        .deserialize::<RegionRow>()
-        .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
-        .collect()
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["region_id"]) {
+            return Err(CliError::Input(
+                "CAR region headers must be exactly: region_id".into(),
+            ));
+        }
+        reader
+            .deserialize::<RegionRow>()
+            .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
+            .collect()
+    })
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["source_region", "target_region", "weight"])
-    {
-        return Err(CliError::Input(
-            "CAR edge headers must be exactly: source_region,target_region,weight".into(),
-        ));
-    }
-    reader
-        .deserialize::<EdgeRow>()
-        .map(|row| {
-            row.map(|row| SpatialEdge {
-                source_region: row.source_region,
-                target_region: row.target_region,
-                weight: row.weight,
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["source_region", "target_region", "weight"])
+        {
+            return Err(CliError::Input(
+                "CAR edge headers must be exactly: source_region,target_region,weight".into(),
+            ));
+        }
+        reader
+            .deserialize::<EdgeRow>()
+            .map(|row| {
+                row.map(|row| SpatialEdge {
+                    source_region: row.source_region,
+                    target_region: row.target_region,
+                    weight: row.weight,
+                })
+                .map_err(CliError::from)
             })
-            .map_err(CliError::from)
-        })
-        .collect()
+            .collect()
+    })
 }
 
 fn read_field(path: &std::path::Path) -> Result<Vec<RegionFieldValue>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["region_id", "value"]) {
-        return Err(CliError::Input(
-            "CAR field headers must be exactly: region_id,value".into(),
-        ));
-    }
-    reader
-        .deserialize::<FieldRow>()
-        .map(|row| {
-            row.map(|row| RegionFieldValue {
-                region_id: row.region_id,
-                value: row.value,
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["region_id", "value"]) {
+            return Err(CliError::Input(
+                "CAR field headers must be exactly: region_id,value".into(),
+            ));
+        }
+        reader
+            .deserialize::<FieldRow>()
+            .map(|row| {
+                row.map(|row| RegionFieldValue {
+                    region_id: row.region_id,
+                    value: row.value,
+                })
+                .map_err(CliError::from)
             })
-            .map_err(CliError::from)
-        })
-        .collect()
+            .collect()
+    })
 }
 
 const INPUT_FILE_MESSAGE: &str = "CAR input must be a regular file within the 16 MiB limit";

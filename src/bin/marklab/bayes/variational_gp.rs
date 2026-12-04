@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::cli_schema::VariationalGpArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, validate_input, CliError};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pymc_variational_gp_worker.py";
 
@@ -92,56 +92,56 @@ pub(super) fn run(args: VariationalGpArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<GpObservation>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["observation_id", "x_um", "value"])
-    {
-        return Err(CliError::Input(
-            "variational GP headers must be exactly: observation_id,x_um,value".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        rows.push(GpObservation {
-            observation_id: row.observation_id,
-            x_um: row.x_um,
-            value: row.value,
-        });
-        if rows.len() > 2_000 {
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["observation_id", "x_um", "value"])
+        {
             return Err(CliError::Input(
-                "variational GP observation count exceeds 2000".into(),
+                "variational GP headers must be exactly: observation_id,x_um,value".into(),
             ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<ObservationRow>() {
+            let row = row?;
+            rows.push(GpObservation {
+                observation_id: row.observation_id,
+                x_um: row.x_um,
+                value: row.value,
+            });
+            if rows.len() > 2_000 {
+                return Err(CliError::Input(
+                    "variational GP observation count exceeds 2000".into(),
+                ));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["prediction_id", "x_um"]) {
-        return Err(CliError::Input(
-            "variational GP prediction headers must be exactly: prediction_id,x_um".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<PredictionRow>() {
-        let row = row?;
-        rows.push(GpPredictionCoordinate {
-            prediction_id: row.prediction_id,
-            x_um: row.x_um,
-        });
-        if rows.len() > 2_048 {
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["prediction_id", "x_um"]) {
             return Err(CliError::Input(
-                "variational GP prediction count exceeds 2048".into(),
+                "variational GP prediction headers must be exactly: prediction_id,x_um".into(),
             ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<PredictionRow>() {
+            let row = row?;
+            rows.push(GpPredictionCoordinate {
+                prediction_id: row.prediction_id,
+                x_um: row.x_um,
+            });
+            if rows.len() > 2_048 {
+                return Err(CliError::Input(
+                    "variational GP prediction count exceeds 2048".into(),
+                ));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 const INPUT_FILE_MESSAGE: &str =

@@ -1,3 +1,4 @@
+use crate::validation::{identifier_error, is_valid_identifier};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
@@ -85,9 +86,12 @@ pub fn multitype_papangelou(
     }
     let mut baseline = BTreeMap::new();
     for b in &spec.baselines {
-        if b.type_id.is_empty()
-            || b.type_id.trim() != b.type_id
-            || !b.log_baseline_per_um2.is_finite()
+        if !is_valid_identifier(&b.type_id) {
+            return Err(MultitypeError::Invalid(identifier_error(
+                "multitype baseline type_id",
+            )));
+        }
+        if !b.log_baseline_per_um2.is_finite()
             || baseline
                 .insert(b.type_id.as_str(), b.log_baseline_per_um2)
                 .is_some()
@@ -137,9 +141,12 @@ pub fn multitype_papangelou(
     }
     let mut ids = HashSet::new();
     for p in &spec.points {
-        if p.point_id.is_empty()
-            || p.point_id.trim() != p.point_id
-            || !ids.insert(p.point_id.as_str())
+        if !is_valid_identifier(&p.point_id) {
+            return Err(MultitypeError::Invalid(identifier_error(
+                "multitype point_id",
+            )));
+        }
+        if !ids.insert(p.point_id.as_str())
             || !baseline.contains_key(p.type_id.as_str())
             || ![p.x_um, p.y_um].into_iter().all(f64::is_finite)
             || (p.x_um == spec.proposal_x_um && p.y_um == spec.proposal_y_um)

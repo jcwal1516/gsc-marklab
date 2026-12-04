@@ -1,6 +1,8 @@
 use super::{
     project_runtime::{native_runtime_provenance, source_artifact},
-    spatial_project::{prepare, write_output, PrepareRequest, PreparedSpatialProject},
+    spatial_project::{
+        prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
+    },
 };
 use crate::{
     spatial::{
@@ -84,6 +86,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "isotropic-pair-correlation-store",
+        analysis: SpatialAnalysis::Isotropic,
         source_change_message:
             "isotropic pair-correlation source changed while its durable input was prepared",
     })?;

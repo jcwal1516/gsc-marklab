@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
@@ -115,9 +116,8 @@ impl MetaAnalysisWorkerRequest {
         spec.sites
             .sort_by(|left, right| left.site_id.cmp(&right.site_id));
         for (index, site) in spec.sites.iter().enumerate() {
-            if site.site_id.is_empty()
-                || site.site_id.trim() != site.site_id
-                || !site.effect.is_finite()
+            require_identifier("meta-analysis site_id", &site.site_id)?;
+            if !site.effect.is_finite()
                 || !site.standard_error.is_finite()
                 || site.standard_error <= 0.0
                 || !site.covariate.is_finite()

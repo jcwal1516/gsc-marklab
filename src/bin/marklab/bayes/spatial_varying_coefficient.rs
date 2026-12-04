@@ -8,7 +8,7 @@ use marklab_bayes::{
 
 use super::cli_schema::SpatialVaryingCoefficientArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pymc_spatial_varying_coefficient_worker.py";
 
@@ -219,43 +219,43 @@ fn read_observations(
     global_predictor_name: &str,
     spatial_predictor_name: &str,
 ) -> Result<Vec<SpatialCoefficientObservation>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "spatial coefficient input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq([
-        "coordinate_id",
-        "x_um",
-        "y",
-        global_predictor_name,
-        spatial_predictor_name,
-    ]) {
-        return Err(CliError::Input(format!(
+        Some("spatial coefficient input must be a regular file within the 16 MiB limit"),
+        |reader| {
+            if !reader.headers()?.iter().eq([
+                "coordinate_id",
+                "x_um",
+                "y",
+                global_predictor_name,
+                spatial_predictor_name,
+            ]) {
+                return Err(CliError::Input(format!(
             "spatial coefficient headers must be exactly: coordinate_id,x_um,y,{global_predictor_name},{spatial_predictor_name}"
         )));
-    }
-    let mut observations = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        let parse = |index: usize, field: &str| {
-            record[index].parse::<f64>().map_err(|_| {
-                CliError::Input(format!("spatial coefficient {field} must be numeric"))
-            })
-        };
-        observations.push(SpatialCoefficientObservation {
-            coordinate_id: record[0].to_owned(),
-            x_um: parse(1, "x_um")?,
-            outcome: parse(2, "y")?,
-            global_predictor: parse(3, global_predictor_name)?,
-            spatial_predictor: parse(4, spatial_predictor_name)?,
-        });
-        if observations.len() > 64 {
-            return Err(CliError::Input(
-                "spatial coefficient observation count exceeds 64".into(),
-            ));
-        }
-    }
-    Ok(observations)
+            }
+            let mut observations = Vec::new();
+            for record in reader.records() {
+                let record = record?;
+                let parse = |index: usize, field: &str| {
+                    record[index].parse::<f64>().map_err(|_| {
+                        CliError::Input(format!("spatial coefficient {field} must be numeric"))
+                    })
+                };
+                observations.push(SpatialCoefficientObservation {
+                    coordinate_id: record[0].to_owned(),
+                    x_um: parse(1, "x_um")?,
+                    outcome: parse(2, "y")?,
+                    global_predictor: parse(3, global_predictor_name)?,
+                    spatial_predictor: parse(4, spatial_predictor_name)?,
+                });
+                if observations.len() > 64 {
+                    return Err(CliError::Input(
+                        "spatial coefficient observation count exceeds 64".into(),
+                    ));
+                }
+            }
+            Ok(observations)
+        },
+    )
 }

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::cli_schema::MetaAnalysisArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pymc_meta_analysis_worker.py";
 
@@ -67,34 +67,34 @@ pub(super) fn run(args: MetaAnalysisArgs) -> Result<(), CliError> {
 }
 
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEstimate>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "meta-analysis input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["site_id", "effect", "standard_error", "covariate"])
-    {
-        return Err(CliError::Input(
+        Some("meta-analysis input must be a regular file within the 16 MiB limit"),
+        |reader| {
+            if !reader
+                .headers()?
+                .iter()
+                .eq(["site_id", "effect", "standard_error", "covariate"])
+            {
+                return Err(CliError::Input(
             "meta-analysis CSV headers must be exactly: site_id,effect,standard_error,covariate"
                 .into(),
         ));
-    }
-    let mut sites = Vec::new();
-    for row in reader.deserialize::<SiteRow>() {
-        let row = row?;
-        sites.push(SiteEstimate {
-            site_id: row.site_id,
-            effect: row.effect,
-            standard_error: row.standard_error,
-            covariate: row.covariate,
-        });
-        if sites.len() > 10_000 {
-            return Err(CliError::Input("site count exceeds 10000".into()));
-        }
-    }
-    Ok(sites)
+            }
+            let mut sites = Vec::new();
+            for row in reader.deserialize::<SiteRow>() {
+                let row = row?;
+                sites.push(SiteEstimate {
+                    site_id: row.site_id,
+                    effect: row.effect,
+                    standard_error: row.standard_error,
+                    covariate: row.covariate,
+                });
+                if sites.len() > 10_000 {
+                    return Err(CliError::Input("site count exceeds 10000".into()));
+                }
+            }
+            Ok(sites)
+        },
+    )
 }

@@ -185,10 +185,7 @@ impl Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<ClusterCovariatePatientRecord>, CohortError> {
-    let bytes = read_input_file(
-        path,
-        Some("cluster-covariate input must be a regular file within 16 MiB"),
-    )?;
+    let bytes = read_input_file(path, Some("cluster-covariate input"))?;
     read_records_from_bytes(&bytes)
 }
 

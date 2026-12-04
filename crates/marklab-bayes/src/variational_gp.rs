@@ -1,6 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
 use crate::validation::position_key;
+use crate::validation::require_identifier;
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -142,9 +143,8 @@ impl VariationalGpWorkerRequest {
         let mut ids = HashSet::new();
         let mut coordinates = BTreeSet::new();
         for row in &spec.observations {
-            if row.observation_id.is_empty()
-                || row.observation_id.trim() != row.observation_id
-                || !row.x_um.is_finite()
+            require_identifier("variational GP observation_id", &row.observation_id)?;
+            if !row.x_um.is_finite()
                 || !row.value.is_finite()
                 || !ids.insert(row.observation_id.as_str())
                 || !coordinates.insert(position_key([row.x_um]))
@@ -156,11 +156,8 @@ impl VariationalGpWorkerRequest {
         }
         let mut prediction_ids = HashSet::new();
         for row in &spec.predictions {
-            if row.prediction_id.is_empty()
-                || row.prediction_id.trim() != row.prediction_id
-                || !row.x_um.is_finite()
-                || !prediction_ids.insert(row.prediction_id.as_str())
-            {
+            require_identifier("variational GP prediction_id", &row.prediction_id)?;
+            if !row.x_um.is_finite() || !prediction_ids.insert(row.prediction_id.as_str()) {
                 return Err(BayesError::InvalidSpec(
                     "variational GP predictions require exact unique IDs and finite coordinates"
                         .into(),

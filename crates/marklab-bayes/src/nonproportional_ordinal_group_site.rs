@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -91,9 +92,15 @@ impl NonproportionalOrdinalGroupSiteWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        if !is_exact_name(&spec.reference_group)
-            || !is_exact_name(&spec.comparison_group)
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "nonproportional ordinal reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "nonproportional ordinal comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !(2..=8).contains(&spec.ordered_levels.len())
             || !spec.cutpoint_prior_sd.is_finite()
             || spec.cutpoint_prior_sd <= 0.0
@@ -125,9 +132,9 @@ impl NonproportionalOrdinalGroupSiteWorkerRequest {
         let mut site_groups = BTreeMap::<String, [usize; 2]>::new();
         let mut level_counts = vec![0_usize; spec.ordered_levels.len()];
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !is_exact_name(&patient.site_id)
-                || !patient_ids.insert(patient.patient_id.as_str())
+            require_identifier("nonproportional ordinal patient_id", &patient.patient_id)?;
+            require_identifier("nonproportional ordinal site_id", &patient.site_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.outcome_code as usize >= spec.ordered_levels.len()
             {

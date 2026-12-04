@@ -19,7 +19,34 @@ pub(super) struct PrepareRequest<'a> {
     pub mask: &'a Path,
     pub memory_budget_mib: usize,
     pub store_id: &'static str,
+    pub analysis: SpatialAnalysis,
     pub source_change_message: &'static str,
+}
+
+/// The analysis a command runs on the prepared pattern, which names the retained-byte limit
+/// error reported when the cells exceed the memory budget while they load.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SpatialAnalysis {
+    Isotropic,
+    Translation,
+    Inhomogeneous,
+}
+
+impl SpatialAnalysis {
+    fn over_budget_message(self, required: usize, maximum: usize) -> String {
+        match self {
+            Self::Isotropic => {
+                IsotropicSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+            }
+            Self::Translation => {
+                TranslationSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+            }
+            Self::Inhomogeneous => {
+                InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }
+                    .to_string()
+            }
+        }
+    }
 }
 
 pub(super) struct PreparedSpatialProject {
@@ -49,7 +76,7 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedSpatialProj
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
     let pattern =
         load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
-            over_budget_message(request.store_id, required, maximum)
+            request.analysis.over_budget_message(required, maximum)
         })?;
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
@@ -105,22 +132,4 @@ pub(super) fn load_cells_within_budget(
         Ok(())
     };
     Ok(PatternLoader::new(mask).load_within(cells, &admit)?.pattern)
-}
-
-/// The over-budget error of the analysis that the command owning `store_id` runs.
-fn over_budget_message(store_id: &str, required: usize, maximum: usize) -> String {
-    match store_id {
-        "isotropic-spatial-store" | "isotropic-pair-correlation-store" => {
-            IsotropicSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
-        }
-        "translation-spatial-store" | "translation-pair-correlation-store" => {
-            TranslationSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
-        }
-        "inhomogeneous-spatial-store"
-        | "inhomogeneous-pair-correlation-store"
-        | "gaussian-bandwidth-selected-spatial-store" => {
-            InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
-        }
-        _ => format!("analysis requires {required} retained bytes; maximum is {maximum}"),
-    }
 }

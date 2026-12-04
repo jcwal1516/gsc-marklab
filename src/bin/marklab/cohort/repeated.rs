@@ -111,10 +111,7 @@ impl From<RepeatedFreedmanLaneResult> for Output {
 fn read_records(path: &std::path::Path) -> Result<Vec<RepeatedMeasureRecord>, CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(open_input_file(
-            path,
-            Some("repeated input must be a regular file within 16 MiB"),
-        )?);
+        .from_reader(open_input_file(path, Some("repeated input"))?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

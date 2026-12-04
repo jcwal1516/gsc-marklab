@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::cli_schema::AnisotropicGp3dArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, validate_input, CliError};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_pymc_anisotropic_gp3d_worker.py";
 
@@ -95,64 +95,64 @@ pub(super) fn run(args: AnisotropicGp3dArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<AnisotropicGp3dObservation>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["observation_id", "x_um", "y_um", "z_um", "value"])
-    {
-        return Err(CliError::Input(
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["observation_id", "x_um", "y_um", "z_um", "value"])
+        {
+            return Err(CliError::Input(
             "anisotropic 3-D GP observation headers must be exactly: observation_id,x_um,y_um,z_um,value"
                 .into(),
         ));
-    }
-    let mut values = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        values.push(AnisotropicGp3dObservation {
-            observation_id: row.observation_id,
-            coordinates_um: [row.x_um, row.y_um, row.z_um],
-            value: row.value,
-        });
-        if values.len() > 64 {
-            return Err(CliError::Input(
-                "anisotropic 3-D GP observation count exceeds 64".into(),
-            ));
         }
-    }
-    Ok(values)
+        let mut values = Vec::new();
+        for row in reader.deserialize::<ObservationRow>() {
+            let row = row?;
+            values.push(AnisotropicGp3dObservation {
+                observation_id: row.observation_id,
+                coordinates_um: [row.x_um, row.y_um, row.z_um],
+                value: row.value,
+            });
+            if values.len() > 64 {
+                return Err(CliError::Input(
+                    "anisotropic 3-D GP observation count exceeds 64".into(),
+                ));
+            }
+        }
+        Ok(values)
+    })
 }
 
 fn read_predictions(
     path: &std::path::Path,
 ) -> Result<Vec<AnisotropicGp3dPredictionCoordinate>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["prediction_id", "x_um", "y_um", "z_um"])
-    {
-        return Err(CliError::Input(
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["prediction_id", "x_um", "y_um", "z_um"])
+        {
+            return Err(CliError::Input(
             "anisotropic 3-D GP prediction headers must be exactly: prediction_id,x_um,y_um,z_um"
                 .into(),
         ));
-    }
-    let mut values = Vec::new();
-    for row in reader.deserialize::<PredictionRow>() {
-        let row = row?;
-        values.push(AnisotropicGp3dPredictionCoordinate {
-            prediction_id: row.prediction_id,
-            coordinates_um: [row.x_um, row.y_um, row.z_um],
-        });
-        if values.len() > 512 {
-            return Err(CliError::Input(
-                "anisotropic 3-D GP prediction count exceeds 512".into(),
-            ));
         }
-    }
-    Ok(values)
+        let mut values = Vec::new();
+        for row in reader.deserialize::<PredictionRow>() {
+            let row = row?;
+            values.push(AnisotropicGp3dPredictionCoordinate {
+                prediction_id: row.prediction_id,
+                coordinates_um: [row.x_um, row.y_um, row.z_um],
+            });
+            if values.len() > 512 {
+                return Err(CliError::Input(
+                    "anisotropic 3-D GP prediction count exceeds 512".into(),
+                ));
+            }
+        }
+        Ok(values)
+    })
 }
 
 const INPUT_FILE_MESSAGE: &str =

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::cli_schema::PoissonLogRateLaplaceArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_scipy_pytensor_laplace_worker.py";
 
@@ -63,34 +63,34 @@ pub(super) fn run(args: PoissonLogRateLaplaceArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<PoissonExposureObservation>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "Poisson Laplace input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["observation_id", "count", "exposure"])
-    {
-        return Err(CliError::Input(
-            "Poisson Laplace headers must be exactly: observation_id,count,exposure".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        observations.push(PoissonExposureObservation {
-            observation_id: row.observation_id,
-            count: row.count,
-            exposure: row.exposure,
-        });
-        if observations.len() > 100_000 {
-            return Err(CliError::Input(
-                "Poisson Laplace observation count exceeds 100000".into(),
-            ));
-        }
-    }
-    Ok(observations)
+        Some("Poisson Laplace input must be a regular file within the 16 MiB limit"),
+        |reader| {
+            if !reader
+                .headers()?
+                .iter()
+                .eq(["observation_id", "count", "exposure"])
+            {
+                return Err(CliError::Input(
+                    "Poisson Laplace headers must be exactly: observation_id,count,exposure".into(),
+                ));
+            }
+            let mut observations = Vec::new();
+            for row in reader.deserialize::<ObservationRow>() {
+                let row = row?;
+                observations.push(PoissonExposureObservation {
+                    observation_id: row.observation_id,
+                    count: row.count,
+                    exposure: row.exposure,
+                });
+                if observations.len() > 100_000 {
+                    return Err(CliError::Input(
+                        "Poisson Laplace observation count exceeds 100000".into(),
+                    ));
+                }
+            }
+            Ok(observations)
+        },
+    )
 }

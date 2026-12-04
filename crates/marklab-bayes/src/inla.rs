@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
@@ -179,9 +180,8 @@ fn validate_spec(spec: &mut PoissonInlaSpec) -> Result<(), BayesError> {
     let mut count_total = 0_u64;
     let mut exposure_total = 0.0;
     for (index, observation) in spec.observations.iter().enumerate() {
-        if observation.observation_id.is_empty()
-            || observation.observation_id.trim() != observation.observation_id
-            || !observation.exposure.is_finite()
+        require_identifier("INLA-style observation_id", &observation.observation_id)?;
+        if !observation.exposure.is_finite()
             || observation.exposure <= 0.0
             || observation.count > i64::MAX as u64
             || (index > 0

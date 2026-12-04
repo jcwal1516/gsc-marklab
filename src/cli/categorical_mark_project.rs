@@ -35,6 +35,44 @@ pub(super) struct PrepareRequest<'a> {
     pub mask: &'a Path,
     pub memory_budget_mib: usize,
     pub store_id: &'static str,
+    pub analysis: CategoricalAnalysis,
+}
+
+/// The analysis a command runs on the prepared marks, which names the retained-byte limit
+/// error reported when the cells exceed the memory budget while they load.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CategoricalAnalysis {
+    Pair,
+    CrossPairCorrelation,
+    InhomogeneousCrossPairCorrelation,
+    /// The scalar variogram, whose analysis has no retained-byte limit.
+    ScalarVariogram,
+}
+
+impl CategoricalAnalysis {
+    /// The over-budget error of the analysis, or `None` when it has no retained-byte limit.
+    fn over_budget_message(self) -> Option<fn(usize, usize) -> String> {
+        match self {
+            Self::Pair => Some(|required, maximum| {
+                CategoricalPairError::RetainedByteLimitExceeded { required, maximum }.to_string()
+            }),
+            Self::CrossPairCorrelation => Some(|required, maximum| {
+                CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
+                    required,
+                    maximum,
+                }
+                .to_string()
+            }),
+            Self::InhomogeneousCrossPairCorrelation => Some(|required, maximum| {
+                InhomogeneousCategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
+                    required,
+                    maximum,
+                }
+                .to_string()
+            }),
+            Self::ScalarVariogram => None,
+        }
+    }
 }
 
 pub(super) struct PreparedCategoricalMarkProject {
@@ -78,7 +116,7 @@ fn prepare_with_nucleus_area(
     let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&window_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = match over_budget_message(request.store_id) {
+    let pattern = match request.analysis.over_budget_message() {
         Some(message) => load_cells_within_budget(&mask, request.cells, memory_bytes, message)?,
         None => PatternLoader::new(&mask).load(request.cells)?,
     };
@@ -343,28 +381,4 @@ fn publish_record(
         .register_artifact(record)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
     Ok(id)
-}
-
-/// The over-budget error of the analysis that the command owning `store_id` runs, or `None`
-/// for a command whose analysis has no retained-byte limit (the scalar variogram).
-fn over_budget_message(store_id: &str) -> Option<fn(usize, usize) -> String> {
-    match store_id {
-        "categorical-pair-store" => Some(|required, maximum| {
-            CategoricalPairError::RetainedByteLimitExceeded { required, maximum }.to_string()
-        }),
-        "categorical-cross-g-store"
-        | "translation-categorical-cross-g-store"
-        | "isotropic-categorical-cross-g-store" => Some(|required, maximum| {
-            CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded { required, maximum }
-                .to_string()
-        }),
-        "inhomogeneous-categorical-cross-g-store" => Some(|required, maximum| {
-            InhomogeneousCategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
-                required,
-                maximum,
-            }
-            .to_string()
-        }),
-        _ => None,
-    }
 }

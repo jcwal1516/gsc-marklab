@@ -8,7 +8,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::ValidateWeightsArgs;
-use super::{publish_json, validate_input, CliError};
+use super::{publish_json, CliError};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum CliSymmetry {
@@ -101,48 +101,48 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["region_id"]) {
-        return Err(CliError::Input(
-            "region headers must be exactly: region_id".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<RegionRow>() {
-        rows.push(row?.region_id);
-        if rows.len() > 100_000 {
-            return Err(CliError::Input("region count exceeds 100000".into()));
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader.headers()?.iter().eq(["region_id"]) {
+            return Err(CliError::Input(
+                "region headers must be exactly: region_id".into(),
+            ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<RegionRow>() {
+            rows.push(row?.region_id);
+            if rows.len() > 100_000 {
+                return Err(CliError::Input("region count exceeds 100000".into()));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    validate_input(path, INPUT_FILE_MESSAGE)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["source_region", "target_region", "weight"])
-    {
-        return Err(CliError::Input(
-            "edge headers must be exactly: source_region,target_region,weight".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<EdgeRow>() {
-        let row = row?;
-        rows.push(SpatialEdge {
-            source_region: row.source_region,
-            target_region: row.target_region,
-            weight: row.weight,
-        });
-        if rows.len() > 2_000_000 {
-            return Err(CliError::Input("edge count exceeds 2000000".into()));
+    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
+        if !reader
+            .headers()?
+            .iter()
+            .eq(["source_region", "target_region", "weight"])
+        {
+            return Err(CliError::Input(
+                "edge headers must be exactly: source_region,target_region,weight".into(),
+            ));
         }
-    }
-    Ok(rows)
+        let mut rows = Vec::new();
+        for row in reader.deserialize::<EdgeRow>() {
+            let row = row?;
+            rows.push(SpatialEdge {
+                source_region: row.source_region,
+                target_region: row.target_region,
+                weight: row.weight,
+            });
+            if rows.len() > 2_000_000 {
+                return Err(CliError::Input("edge count exceeds 2000000".into()));
+            }
+        }
+        Ok(rows)
+    })
 }
 
 const INPUT_FILE_MESSAGE: &str =

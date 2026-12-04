@@ -14,7 +14,9 @@ use crate::{
 
 use super::{
     project_runtime::{native_runtime_provenance, source_artifact},
-    spatial_project::{prepare, write_output, PrepareRequest, PreparedSpatialProject},
+    spatial_project::{
+        prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
+    },
 };
 
 #[derive(clap::Args, Debug)]
@@ -83,6 +85,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "isotropic-spatial-store",
+        analysis: SpatialAnalysis::Isotropic,
         source_change_message:
             "isotropic spatial source changed while its durable input was prepared",
     })?;

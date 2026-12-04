@@ -105,10 +105,7 @@ fn read_curves(
 ) -> Result<(Vec<FunctionalDifferenceCurve>, Vec<f64>), CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(open_input_file(
-            path,
-            Some("functional equivalence input must be a regular file within 16 MiB"),
-        )?);
+        .from_reader(open_input_file(path, Some("functional equivalence input"))?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

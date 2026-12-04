@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::cli_schema::PsisLooArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, run_worker, CliError};
 
 const WORKER: &str = "marklab_arviz_psis_loo_worker.py";
 
@@ -66,35 +66,35 @@ pub(super) fn run(args: PsisLooArgs) -> Result<(), CliError> {
 fn read_log_likelihood(
     path: &std::path::Path,
 ) -> Result<Vec<PointwiseLogLikelihoodDraw>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "PSIS-LOO input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["chain", "draw", "unit_id", "log_likelihood"])
-    {
-        return Err(CliError::Input(
-            "PSIS-LOO headers must be exactly: chain,draw,unit_id,log_likelihood".into(),
-        ));
-    }
-    let mut draws = Vec::new();
-    for row in reader.deserialize::<LogLikelihoodRow>() {
-        let row = row?;
-        draws.push(PointwiseLogLikelihoodDraw {
-            chain: row.chain,
-            draw: row.draw,
-            unit_id: row.unit_id,
-            log_likelihood: row.log_likelihood,
-        });
-        if draws.len() > 500_000 {
-            return Err(CliError::Input(
-                "PSIS-LOO log-likelihood matrix exceeds 500000 values".into(),
-            ));
-        }
-    }
-    Ok(draws)
+        Some("PSIS-LOO input must be a regular file within the 16 MiB limit"),
+        |reader| {
+            if !reader
+                .headers()?
+                .iter()
+                .eq(["chain", "draw", "unit_id", "log_likelihood"])
+            {
+                return Err(CliError::Input(
+                    "PSIS-LOO headers must be exactly: chain,draw,unit_id,log_likelihood".into(),
+                ));
+            }
+            let mut draws = Vec::new();
+            for row in reader.deserialize::<LogLikelihoodRow>() {
+                let row = row?;
+                draws.push(PointwiseLogLikelihoodDraw {
+                    chain: row.chain,
+                    draw: row.draw,
+                    unit_id: row.unit_id,
+                    log_likelihood: row.log_likelihood,
+                });
+                if draws.len() > 500_000 {
+                    return Err(CliError::Input(
+                        "PSIS-LOO log-likelihood matrix exceeds 500000 values".into(),
+                    ));
+                }
+            }
+            Ok(draws)
+        },
+    )
 }

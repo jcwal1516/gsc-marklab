@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::is_sha256;
+use crate::validation::require_identifier;
 use crate::validation::{
     all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
 };
@@ -116,9 +117,8 @@ impl StudentTHierarchyWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut observations = 0_usize;
         for (index, patient) in spec.patients.iter().enumerate() {
-            if patient.patient_id.is_empty()
-                || patient.patient_id.trim() != patient.patient_id
-                || (index > 0 && spec.patients[index - 1].patient_id == patient.patient_id)
+            require_identifier("Student-t hierarchy patient_id", &patient.patient_id)?;
+            if (index > 0 && spec.patients[index - 1].patient_id == patient.patient_id)
                 || patient.observations.len() < 2
                 || patient.observations.iter().any(|value| !value.is_finite())
             {

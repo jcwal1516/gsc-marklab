@@ -7,7 +7,7 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{input_error, publication::publish_json, CohortError};
-use crate::bounded_file::{self, BoundedFileError};
+use crate::bounded_file;
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -80,13 +80,8 @@ pub(crate) fn prepare(
     maximum_assignment_endpoint_evaluations: u64,
     memory_budget_mib: usize,
 ) -> Result<PreparedMaxTCalibration, CohortError> {
-    let input_bytes =
-        bounded_file::read(&input, MAXIMUM_INPUT_BYTES).map_err(|error| match error {
-            BoundedFileError::TooLarge { limit } => {
-                CohortError::Input(format!("Max-T calibration input exceeds {limit} bytes"))
-            }
-            error => input_error(&input, None, error),
-        })?;
+    let input_bytes = bounded_file::read(&input, MAXIMUM_INPUT_BYTES)
+        .map_err(|error| input_error(&input, None, error))?;
     let records = parse_records(&input_bytes)?;
     let memory_budget_bytes = memory_budget_mib
         .checked_mul(1024 * 1024)

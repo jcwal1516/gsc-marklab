@@ -1,7 +1,8 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256,
-    validate_mcse_summary as validate_supported_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary as validate_supported_summary,
+    SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,9 +157,9 @@ impl BetaBinomialGroupGenderSlideHierarchyWorkerRequest {
         let mut patients = BTreeMap::<String, (String, String, usize)>::new();
         let mut total_trials = 0_u64;
         for slide in &slides {
-            if !is_exact_name(&slide.slide_id)
-                || !slide_ids.insert(slide.slide_id.as_str())
-                || !is_exact_name(&slide.patient_id)
+            require_identifier("beta-binomial group/gender slide_id", &slide.slide_id)?;
+            require_identifier("beta-binomial group/gender patient_id", &slide.patient_id)?;
+            if !slide_ids.insert(slide.slide_id.as_str())
                 || ![
                     spec.reference_group.as_str(),
                     spec.comparison_group.as_str(),

@@ -14,7 +14,9 @@ use crate::{
 };
 
 use super::{
-    categorical_mark_project::{prepare_nucleus_area, write_output, PrepareRequest},
+    categorical_mark_project::{
+        prepare_nucleus_area, write_output, CategoricalAnalysis, PrepareRequest,
+    },
     project_runtime::native_runtime_provenance,
 };
 
@@ -69,6 +71,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "scalar-variogram-store",
+        analysis: CategoricalAnalysis::ScalarVariogram,
     })?;
     let input = DeclaredScalarPatternInput::from_mark_table(
         &prepared.project,

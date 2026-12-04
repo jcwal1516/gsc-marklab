@@ -1,7 +1,8 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256,
-    validate_mcse_summary as validate_supported_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary as validate_supported_summary,
+    SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,11 +100,15 @@ impl BetaBinomialGroupRegressionWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        if spec.reference_group.is_empty()
-            || spec.reference_group.trim() != spec.reference_group
-            || spec.comparison_group.is_empty()
-            || spec.comparison_group.trim() != spec.comparison_group
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "beta-binomial group regression reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "beta-binomial group regression comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !spec.intercept_prior_mean.is_finite()
             || [
                 spec.intercept_prior_sd,
@@ -127,8 +132,8 @@ impl BetaBinomialGroupRegressionWorkerRequest {
         let mut group_counts = BTreeMap::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !ids.insert(patient.patient_id.as_str())
+            require_identifier("beta-binomial group patient_id", &patient.patient_id)?;
+            if !ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.trials == 0
                 || patient.successes > patient.trials

@@ -93,3 +93,54 @@ c,b,1\n",
         serde_json::json!(["sum_to_zero:a,b,c"])
     );
 }
+
+#[test]
+fn csv_inputs_must_be_regular_files_within_the_limit() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let regions = directory.path().join("regions.csv");
+    fs::write(&regions, "region_id\na\nb\nc\n").expect("regions");
+    let edges = directory.path().join("edges.csv");
+    fs::write(
+        &edges,
+        "source_region,target_region,weight\na,b,1\nb,a,1\nb,c,1\nc,b,1\n",
+    )
+    .expect("edges");
+    let oversized = directory.path().join("oversized.csv");
+    fs::File::create(&oversized)
+        .expect("oversized field")
+        .set_len(16 * 1024 * 1024 + 1)
+        .expect("sparse length");
+
+    for field in [directory.path(), oversized.as_path()] {
+        Command::cargo_bin("marklab")
+            .expect("binary")
+            .args([
+                "bayes",
+                "car-density",
+                "--regions",
+                regions.to_str().unwrap(),
+                "--edges",
+                edges.to_str().unwrap(),
+                "--field",
+                field.to_str().unwrap(),
+                "--mode",
+                "proper",
+                "--tau",
+                "1.5",
+                "--rho",
+                "0.2",
+                "--constraint-tolerance",
+                "0.000000000001",
+                "--island-policy",
+                "reject",
+                "--out",
+                directory.path().join("density.json").to_str().unwrap(),
+            ])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(
+                "CAR input must be a regular file within the 16 MiB limit",
+            ));
+    }
+    assert!(!directory.path().join("density.json").exists());
+}

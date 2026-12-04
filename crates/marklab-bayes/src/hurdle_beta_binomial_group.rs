@@ -1,4 +1,5 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
-    validation::{diagnostics_satisfy_policy, is_exact_name, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -116,9 +117,15 @@ impl HurdleBetaBinomialGroupWorkerRequest {
             spec.abundance_group_effect_prior_sd,
             spec.concentration_prior_sd,
         ];
-        if !is_exact_name(&spec.reference_group)
-            || !is_exact_name(&spec.comparison_group)
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "hurdle beta-binomial reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "hurdle beta-binomial comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !spec.presence_intercept_prior_mean.is_finite()
             || !spec.abundance_intercept_prior_mean.is_finite()
             || scales
@@ -141,8 +148,8 @@ impl HurdleBetaBinomialGroupWorkerRequest {
         let mut positive_counts = BTreeMap::<&str, usize>::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !patient_ids.insert(patient.patient_id.as_str())
+            require_identifier("hurdle beta-binomial patient_id", &patient.patient_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.trials == 0
                 || patient.successes > patient.trials

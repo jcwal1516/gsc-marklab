@@ -267,6 +267,7 @@ mod ordinal_site_heldout;
 mod worker_process;
 
 pub(crate) use crate::cli_error::{into_marklab_error, CliError};
+use crate::bounded_file::{BoundedFileError, BoundedReader};
 
 /// Keep migrated scientific validators in their original CLI error categories.
 pub(crate) fn protocol_error(error: marklab_bayes::BayesError) -> CliError {
@@ -310,13 +311,64 @@ pub(crate) fn read_input(
     read_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
 }
 
-/// Fail with `invalid_message` unless `path` names a regular file of at most
-/// [`MAXIMUM_INPUT_BYTES`]. The caller streams the file afterwards.
-pub(crate) fn validate_input(
+/// Parse the CSV input at `path` with `parse`, reading a regular file of at most
+/// [`MAXIMUM_INPUT_BYTES`] through a reader that fails once more bytes arrive, so a file that
+/// is swapped or grows after the check is rejected rather than read past the limit.
+///
+/// `invalid_message`, when given, is reported when `path` is not a regular file or holds more
+/// than the limit, including excess that arrives while `parse` runs; otherwise the message
+/// names the path or the limit.
+pub(crate) fn read_csv_input<T>(
     path: &std::path::Path,
-    invalid_message: &str,
-) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
+    invalid_message: Option<&str>,
+    parse: impl FnOnce(&mut csv::Reader<BoundedReader<std::fs::File>>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let stream = crate::bounded_file::open_stream(path, MAXIMUM_INPUT_BYTES)
+        .map_err(|error| input_error(path, invalid_message, error))?;
+    parse_bounded_csv(stream, MAXIMUM_INPUT_BYTES, path, invalid_message, parse)
+}
+
+/// Run `parse` over `stream`; once more than `limit` bytes have arrived, any outcome is the
+/// too-large input error rather than the CSV error the parser saw.
+fn parse_bounded_csv<R: std::io::Read, T>(
+    stream: BoundedReader<R>,
+    limit: u64,
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    parse: impl FnOnce(&mut csv::Reader<BoundedReader<R>>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let mut reader = csv::ReaderBuilder::new().from_reader(stream);
+    let parsed = parse(&mut reader);
+    if reader.get_ref().exceeded() {
+        return Err(input_error(
+            path,
+            invalid_message,
+            BoundedFileError::TooLarge { limit },
+        ));
+    }
+    parsed
+}
+
+fn input_error(
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    error: BoundedFileError,
+) -> CliError {
+    match (error, invalid_message) {
+        (BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. }, Some(message)) => {
+            CliError::Input(message.into())
+        }
+        (BoundedFileError::NotRegular, None) => {
+            CliError::Input(format!("input must be a regular file: {}", path.display()))
+        }
+        (BoundedFileError::TooLarge { limit }, None) => {
+            CliError::Input(format!("input exceeds the {limit}-byte limit"))
+        }
+        (BoundedFileError::Io(source), _) => CliError::Io {
+            path: path.to_owned(),
+            source,
+        },
+    }
 }
 
 pub(crate) use cli_schema::{
@@ -328,3 +380,38 @@ pub(crate) use cli_schema::{
     OrdinalGroupSiteHierarchyModelArgs, OrdinalSiteHeldoutComparisonModelArgs,
     StudentTHierarchyModelArgs, TestCellPatchComplementarityArgs,
 };
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::*;
+
+    fn parse_records(
+        bytes: &[u8],
+        limit: u64,
+        invalid_message: Option<&str>,
+    ) -> Result<usize, CliError> {
+        parse_bounded_csv(
+            BoundedReader::new(Cursor::new(bytes.to_vec()), limit),
+            limit,
+            Path::new("input.csv"),
+            invalid_message,
+            |reader| Ok(reader.records().collect::<Result<Vec<_>, _>>()?.len()),
+        )
+    }
+
+    #[test]
+    fn csv_input_past_the_limit_reports_the_input_message_not_a_csv_error() {
+        let csv = b"id\na\nb\n";
+        assert_eq!(parse_records(csv, 7, Some("fixture")).expect("at the limit"), 2);
+        assert!(matches!(
+            parse_records(csv, 6, Some("fixture input exceeds 16 MiB")),
+            Err(CliError::Input(message)) if message == "fixture input exceeds 16 MiB"
+        ));
+        assert!(matches!(
+            parse_records(csv, 6, None),
+            Err(CliError::Input(message)) if message == "input exceeds the 6-byte limit"
+        ));
+    }
+}

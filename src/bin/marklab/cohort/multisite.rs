@@ -184,10 +184,7 @@ impl From<MultisiteInferenceResult> for Output {
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEffect>, CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(open_input_file(
-            path,
-            Some("multisite input must be a regular file within 16 MiB"),
-        )?);
+        .from_reader(open_input_file(path, Some("multisite input"))?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -217,10 +214,7 @@ fn read_patient_records(
 ) -> Result<Vec<MultisitePatientEndpoint>, CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(open_input_file(
-            path,
-            Some("multisite patient input must be a regular file within 16 MiB"),
-        )?);
+        .from_reader(open_input_file(path, Some("multisite patient input"))?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?
@@ -248,10 +242,7 @@ fn read_patient_records(
 fn read_covariate_records(
     path: &std::path::Path,
 ) -> Result<Vec<MultisiteCovariatePatientRecord>, CohortError> {
-    let bytes = read_input_file(
-        path,
-        Some("multisite covariate input must be a regular file within 16 MiB"),
-    )?;
+    let bytes = read_input_file(path, Some("multisite covariate input"))?;
     read_covariate_records_from_bytes(&bytes)
 }
 

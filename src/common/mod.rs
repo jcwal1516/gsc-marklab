@@ -9,10 +9,6 @@ pub(crate) mod stats;
 /// It is part of translation cache identities so a `geo` upgrade cannot reuse old results.
 pub(crate) const GEO_IDENTITY: &str = "geo=0.33.1";
 
-/// How every identifier rejection describes [`bounded_label`]'s rule, after the field's name.
-pub(crate) const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes \
-     without surrounding whitespace or control characters";
-
 /// Whether `value` is a declared identifier, name or provenance text a recipe may carry.
 ///
 /// This is the one identifier rule of `marklab_core::is_valid_identifier`: nonempty, at most
@@ -22,9 +18,10 @@ pub(crate) fn bounded_label(value: &str) -> bool {
     marklab_core::is_valid_identifier(value)
 }
 
-/// `"{subject} {IDENTIFIER_RULE}"`, the rejection message for one identifier field.
+/// `"{subject} {IDENTIFIER_RULE}"`, the rejection message for one identifier field that
+/// breaks [`bounded_label`]'s rule.
 pub(crate) fn identifier_error(subject: impl std::fmt::Display) -> String {
-    format!("{subject} {IDENTIFIER_RULE}")
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }
 
 /// Free text (labels, units, codebook levels) that is not an identifier: nonempty, at most
