@@ -7,12 +7,18 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+};
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Output as FitOutput;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_bayes::AgreementStatus;
@@ -50,81 +56,16 @@ struct AgreementFitArgs {
     /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
     #[arg(long)]
     input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total node type rows.
-    #[arg(long)]
-    maximum_total_node_type_rows: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
-    /// Upper bound on draw node type work.
-    #[arg(long)]
-    maximum_draw_node_type_work: u64,
+    #[command(flatten)]
+    levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    kernel: InferredKernelPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: MultitypeLgcpLimitArgs,
     /// Upper bound on kernel cube work.
     #[arg(long)]
     maximum_kernel_cube_work: u64,
@@ -140,31 +81,11 @@ impl AgreementFitArgs {
     fn into_fit(self) -> FitArgs {
         FitArgs {
             input: self.input,
-            reference_group: self.reference_group,
-            comparison_group: self.comparison_group,
-            reference_type: self.reference_type,
-            intercept_prior_mean: self.intercept_prior_mean,
-            intercept_prior_sd: self.intercept_prior_sd,
-            group_effect_prior_sd: self.group_effect_prior_sd,
-            covariate_effect_prior_sd: self.covariate_effect_prior_sd,
-            patient_sd_prior_scale: self.patient_sd_prior_scale,
-            pattern_sd_prior_scale: self.pattern_sd_prior_scale,
-            field_amplitude_prior_scale: self.field_amplitude_prior_scale,
-            field_length_scale_prior_scale_um: self.field_length_scale_prior_scale_um,
-            jitter: self.jitter,
-            chains: self.chains,
-            tune: self.tune,
-            draws: self.draws,
-            target_accept: self.target_accept,
-            seed: self.seed,
-            maximum_patients: self.maximum_patients,
-            maximum_patterns: self.maximum_patterns,
-            maximum_types: self.maximum_types,
-            maximum_nodes_per_pattern: self.maximum_nodes_per_pattern,
-            maximum_total_nodes: self.maximum_total_nodes,
-            maximum_total_node_type_rows: self.maximum_total_node_type_rows,
-            maximum_total_events: self.maximum_total_events,
-            maximum_draw_node_type_work: self.maximum_draw_node_type_work,
+            levels: self.levels,
+            priors: self.priors,
+            kernel: self.kernel,
+            nuts: self.nuts,
+            limits: self.limits,
             maximum_kernel_cube_work: self.maximum_kernel_cube_work,
             maximum_tree_depth: self.maximum_tree_depth,
             timeout_seconds: self.timeout_seconds,

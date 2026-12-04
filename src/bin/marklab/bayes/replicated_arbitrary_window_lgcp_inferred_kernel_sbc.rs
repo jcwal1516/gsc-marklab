@@ -8,11 +8,16 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::NutsSamplingSpec;
 
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::{
+    ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+};
 use super::replicated_arbitrary_window_lgcp_inferred_kernel;
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::PreparedReplicatedArbitraryWindowLgcpInferredKernel;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -23,75 +28,19 @@ const WORKER: &str =
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
+    #[command(flatten)]
+    inputs: ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    kernel: InferredKernelPriorArgs,
     /// Number of simulated datasets used for posterior calibration.
     #[arg(long)]
     replicates: u32,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     maximum_draw_node_work: u64,
@@ -131,37 +80,14 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             "inferred-kernel replicated LGCP SBC controls are invalid".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: args.chains,
-        tune_per_chain: args.tune,
-        draws_per_chain: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-    };
+    let sampling = args.nuts.spec();
     let prepared = replicated_arbitrary_window_lgcp_inferred_kernel::prepare(
         crate::bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs {
-            input: args.input,
-            reference_group: args.reference_group,
-            comparison_group: args.comparison_group,
-            intercept_prior_mean: args.intercept_prior_mean,
-            intercept_prior_sd: args.intercept_prior_sd,
-            group_effect_prior_sd: args.group_effect_prior_sd,
-            covariate_effect_prior_sd: args.covariate_effect_prior_sd,
-            patient_sd_prior_scale: args.patient_sd_prior_scale,
-            pattern_sd_prior_scale: args.pattern_sd_prior_scale,
-            field_amplitude_prior_scale: args.field_amplitude_prior_scale,
-            field_length_scale_prior_scale_um: args.field_length_scale_prior_scale_um,
-            jitter: args.jitter,
-            chains: sampling.chains,
-            tune: sampling.tune_per_chain,
-            draws: sampling.draws_per_chain,
-            target_accept: sampling.target_accept,
-            seed: sampling.seed,
-            maximum_patients: args.maximum_patients,
-            maximum_patterns: args.maximum_patterns,
-            maximum_nodes_per_pattern: args.maximum_nodes_per_pattern,
-            maximum_total_nodes: args.maximum_total_nodes,
-            maximum_total_events: args.maximum_total_events,
+            inputs: args.inputs,
+            priors: args.priors,
+            kernel: args.kernel,
+            nuts: args.nuts.clone(),
+            limits: args.limits.clone(),
             maximum_draw_node_work: args.maximum_draw_node_work,
             maximum_kernel_cube_work: args.maximum_kernel_cube_work,
             maximum_tree_depth: args.maximum_tree_depth,
@@ -170,13 +96,13 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         },
     )?;
     let maximum_simulated_nodes = u64::from(args.replicates)
-        .checked_mul(args.maximum_total_nodes as u64)
+        .checked_mul(args.limits.maximum_total_nodes as u64)
         .ok_or_else(|| CliError::Input("inferred-kernel SBC node work overflows".into()))?;
     let maximum_total_iterations = u64::from(args.replicates)
-        .checked_mul(u64::from(args.chains))
+        .checked_mul(u64::from(args.nuts.chains))
         .and_then(|value| {
-            u64::from(args.tune)
-                .checked_add(u64::from(args.draws))
+            u64::from(args.nuts.tune)
+                .checked_add(u64::from(args.nuts.draws))
                 .and_then(|iterations| value.checked_mul(iterations))
         })
         .ok_or_else(|| CliError::Input("inferred-kernel SBC iterations overflow".into()))?;

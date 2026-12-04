@@ -18,42 +18,23 @@ use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 
 use super::arbitrary_window_ipp;
+use super::arbitrary_window_ipp::{
+    ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+};
 use super::arbitrary_window_ipp_membership;
 use super::publish_json;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 
 const WORKER: &str = "marklab_pymc_arbitrary_window_lgcp_worker.py";
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct Arguments {
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(crate) events: PathBuf,
-    /// Table binding observed events to their declared components or quadrature cells.
-    #[arg(long)]
-    pub(crate) event_membership: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(crate) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(crate) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(crate) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(crate) coefficient_prior_sd: f64,
+// Fixed latent-field covariance of the Gaussian-process intensity models.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct LgcpFieldArgs {
     /// Amplitude of the latent spatial field covariance.
     #[arg(long)]
     pub(crate) field_amplitude: f64,
@@ -63,30 +44,11 @@ pub(crate) struct Arguments {
     /// Diagonal stabilization added to covariance matrices.
     #[arg(long)]
     pub(crate) jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(crate) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(crate) maximum_quadrature_nodes: usize,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(crate) maximum_draw_node_work: u64,
+}
+
+// Posterior predictive simulation settings of the arbitrary-window LGCP commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct LgcpPredictionArgs {
     /// Number of posterior predictive simulations.
     #[arg(long)]
     pub(crate) prediction_replicates: u32,
@@ -102,6 +64,25 @@ pub(crate) struct Arguments {
     /// Upper bound on neighbor pairs.
     #[arg(long)]
     pub(crate) maximum_neighbor_pairs: usize,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Arguments {
+    #[command(flatten)]
+    pub(crate) inputs: ArbitraryWindowMembershipInputArgs,
+    #[command(flatten)]
+    pub(crate) priors: ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    pub(crate) field: LgcpFieldArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: ArbitraryWindowLimitArgs,
+    /// Upper bound on draw node work.
+    #[arg(long)]
+    pub(crate) maximum_draw_node_work: u64,
+    #[command(flatten)]
+    pub(crate) prediction: LgcpPredictionArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(crate) timeout_seconds: u64,
@@ -124,31 +105,32 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
 }
 
 pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgcpFit, CliError> {
-    if !(4..=36).contains(&arguments.maximum_quadrature_nodes)
+    if !(4..=36).contains(&arguments.limits.maximum_quadrature_nodes)
         || arguments.maximum_draw_node_work == 0
         || arguments.maximum_draw_node_work > 1_000_000
-        || !arguments.neighbor_radius_um.is_finite()
-        || arguments.neighbor_radius_um <= 0.0
-        || arguments.maximum_neighbor_pairs == 0
-        || arguments.maximum_neighbor_pairs > 1_000_000
+        || !arguments.prediction.neighbor_radius_um.is_finite()
+        || arguments.prediction.neighbor_radius_um <= 0.0
+        || arguments.prediction.maximum_neighbor_pairs == 0
+        || arguments.prediction.maximum_neighbor_pairs > 1_000_000
     {
         return Err(CliError::Input(
             "arbitrary-window LGCP requires 4..36 nodes and bounded positive draw-node work".into(),
         ));
     }
     let maximum_work = arguments
+        .limits
         .maximum_events
-        .checked_add(arguments.maximum_quadrature_nodes)
+        .checked_add(arguments.limits.maximum_quadrature_nodes)
         .ok_or_else(|| CliError::Input("arbitrary-window LGCP work overflows".into()))?;
     let mut prepared = arbitrary_window_ipp::prepare(
-        arguments.events.clone(),
-        arguments.quadrature.clone(),
-        arguments.window.clone(),
+        arguments.inputs.events.clone(),
+        arguments.inputs.quadrature.clone(),
+        arguments.inputs.window.clone(),
         0.0,
         0.0,
         marklab::spatial::ArbitraryWindowIppLimits {
-            maximum_events: arguments.maximum_events,
-            maximum_quadrature_nodes: arguments.maximum_quadrature_nodes,
+            maximum_events: arguments.limits.maximum_events,
+            maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
             maximum_work,
             maximum_retained_bytes: 16 * 1024 * 1024,
         },
@@ -163,20 +145,14 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
         .sort_by(|left, right| left.node_id.cmp(&right.node_id));
     let identity = arbitrary_window_ipp::execute(&prepared)?;
     let membership = arbitrary_window_ipp_membership::prepare(
-        &arguments.event_membership,
+        &arguments.inputs.event_membership,
         &prepared.spec.events,
         &prepared.spec.quadrature,
     )?;
     let nodes = prepared.spec.quadrature.len();
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
-    let draw_node_work = u64::from(arguments.chains)
-        .checked_mul(u64::from(arguments.draws))
+    let sampling = arguments.nuts.spec();
+    let draw_node_work = u64::from(arguments.nuts.chains)
+        .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|draws| draws.checked_mul(nodes as u64))
         .ok_or_else(|| CliError::Input("arbitrary-window LGCP draw work overflows".into()))?;
     if draw_node_work > arguments.maximum_draw_node_work {
@@ -187,18 +163,20 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
     }
     let (physical_covariance, physical_cholesky) = covariance_and_cholesky(
         &prepared.spec.quadrature,
-        arguments.field_amplitude,
-        arguments.field_length_scale_um,
-        arguments.jitter,
+        arguments.field.field_amplitude,
+        arguments.field.field_length_scale_um,
+        arguments.field.jitter,
     )?;
     let neighbor_pairs = arbitrary_window_ipp_membership::physical_neighbor_pairs(
         &prepared.spec.quadrature,
-        arguments.neighbor_radius_um,
+        arguments.prediction.neighbor_radius_um,
     )?;
-    if neighbor_pairs.is_empty() || neighbor_pairs.len() > arguments.maximum_neighbor_pairs {
+    if neighbor_pairs.is_empty()
+        || neighbor_pairs.len() > arguments.prediction.maximum_neighbor_pairs
+    {
         return Err(CliError::Input(format!(
             "arbitrary-window LGCP neighbor pairs must be 1..={}: observed {}",
-            arguments.maximum_neighbor_pairs,
+            arguments.prediction.maximum_neighbor_pairs,
             neighbor_pairs.len()
         )));
     }
@@ -255,10 +233,10 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
         physical_covariance,
         physical_cholesky,
         neighbor_pairs,
-        neighbor_radius_um: arguments.neighbor_radius_um,
-        maximum_neighbor_pairs: arguments.maximum_neighbor_pairs,
-        maximum_events: arguments.maximum_events,
-        maximum_quadrature_nodes: arguments.maximum_quadrature_nodes,
+        neighbor_radius_um: arguments.prediction.neighbor_radius_um,
+        maximum_neighbor_pairs: arguments.prediction.maximum_neighbor_pairs,
+        maximum_events: arguments.limits.maximum_events,
+        maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
         maximum_draw_node_work: arguments.maximum_draw_node_work,
         dense_factorization_work_units: nodes as u64 * nodes as u64 * nodes as u64,
     };
@@ -294,16 +272,16 @@ fn source_request(
     environment_digest: String,
     worker_digest: String,
 ) -> Result<GriddedLgcpFitWorkerRequest, CliError> {
-    let intercept_prior_mean = arguments.intercept_prior_mean;
-    let intercept_prior_sd = arguments.intercept_prior_sd;
-    let coefficient_prior_mean = arguments.coefficient_prior_mean;
-    let coefficient_prior_sd = arguments.coefficient_prior_sd;
-    let field_amplitude = arguments.field_amplitude;
-    let field_length_scale_um = arguments.field_length_scale_um;
-    let jitter = arguments.jitter;
-    let prediction_replicates = arguments.prediction_replicates;
-    let prediction_seed = arguments.prediction_seed;
-    let maximum_predictive_points = arguments.maximum_predictive_points;
+    let intercept_prior_mean = arguments.priors.intercept_prior_mean;
+    let intercept_prior_sd = arguments.priors.intercept_prior_sd;
+    let coefficient_prior_mean = arguments.priors.coefficient_prior_mean;
+    let coefficient_prior_sd = arguments.priors.coefficient_prior_sd;
+    let field_amplitude = arguments.field.field_amplitude;
+    let field_length_scale_um = arguments.field.field_length_scale_um;
+    let jitter = arguments.field.jitter;
+    let prediction_replicates = arguments.prediction.prediction_replicates;
+    let prediction_seed = arguments.prediction.prediction_seed;
+    let maximum_predictive_points = arguments.prediction.maximum_predictive_points;
     let timeout_seconds = arguments.timeout_seconds;
 
     let dimension = physical_nodes.len();

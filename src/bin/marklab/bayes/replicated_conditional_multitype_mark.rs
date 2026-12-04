@@ -9,12 +9,13 @@ use std::path::PathBuf;
 use marklab_bayes::is_worker_timeout;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
-use marklab_bayes::NutsSamplingSpec;
 
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
 use super::publish_json;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -24,26 +25,9 @@ const WORKER: &str = "marklab_pymc_replicated_conditional_multitype_mark_worker.
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
+// Group-effect and variance priors of the replicated conditional multitype mark commands.
 #[derive(Clone, Debug, clap::Args)]
-pub(crate) struct Args {
-    /// CSV of points with pattern_id, patient_id, group, point_id, x_um, y_um and type_id.
-    #[arg(long)]
-    pub(crate) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(crate) reference_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    pub(crate) reference_type: String,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    pub(crate) radius_um: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(crate) intercept_prior_sd: f64,
-    /// Prior scale for interaction.
-    #[arg(long)]
-    pub(crate) interaction_prior_sd: f64,
+pub(crate) struct MarkHierarchyPriorArgs {
     /// Prior scale for group effect.
     #[arg(long)]
     pub(crate) group_effect_prior_sd: f64,
@@ -53,42 +37,30 @@ pub(crate) struct Args {
     /// Prior scale for pattern standard deviation.
     #[arg(long)]
     pub(crate) pattern_sd_prior_scale: f64,
-    /// Number of independent posterior sampling chains.
+}
+
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct Args {
+    /// CSV of points with pattern_id, patient_id, group, point_id, x_um, y_um and type_id.
     #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
+    pub(crate) input: PathBuf,
+    /// Group level used as the regression reference.
     #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
+    pub(crate) reference_group: String,
+    #[command(flatten)]
+    pub(crate) model: ConditionalMarkModelArgs,
+    #[command(flatten)]
+    pub(crate) hierarchy: MarkHierarchyPriorArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
     /// Upper bound on patterns.
     #[arg(long)]
     pub(crate) maximum_patterns: usize,
-    /// Upper bound on points.
-    #[arg(long)]
-    pub(crate) maximum_points: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    pub(crate) maximum_types: usize,
-    /// Upper bound on neighbor visits.
-    #[arg(long)]
-    pub(crate) maximum_neighbor_visits: u64,
-    /// Upper bound on edges.
-    #[arg(long)]
-    pub(crate) maximum_edges: usize,
-    /// Upper bound on draw parameter work.
-    #[arg(long)]
-    pub(crate) maximum_draw_parameter_work: u64,
+    #[command(flatten)]
+    pub(crate) limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.
     #[arg(long)]
     pub(crate) maximum_working_bytes: usize,
@@ -158,7 +130,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     let mut points = reader
         .deserialize::<CsvPoint>()
         .collect::<Result<Vec<_>, _>>()?;
-    if !(24..=args.maximum_points).contains(&points.len()) {
+    if !(24..=args.limits.maximum_points).contains(&points.len()) {
         return Err(CliError::Input(
             "replicated conditional-mark point count is invalid".into(),
         ));
@@ -174,15 +146,15 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .collect::<Vec<_>>();
     type_ids.sort();
     type_ids.dedup();
-    if !(3..=args.maximum_types.min(8)).contains(&type_ids.len())
-        || !type_ids.contains(&args.reference_type)
+    if !(3..=args.limits.maximum_types.min(8)).contains(&type_ids.len())
+        || !type_ids.contains(&args.model.reference_type)
     {
         return Err(CliError::Input(
             "replicated conditional-mark type identities are invalid".into(),
         ));
     }
-    type_ids.retain(|value| value != &args.reference_type);
-    type_ids.insert(0, args.reference_type.clone());
+    type_ids.retain(|value| value != &args.model.reference_type);
+    type_ids.insert(0, args.model.reference_type.clone());
     let type_index = type_ids
         .iter()
         .enumerate()
@@ -315,8 +287,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
                 if !distance.is_finite() {
                     return Err(CliError::Input("neighbor distance is nonfinite".into()));
                 }
-                if distance <= args.radius_um {
-                    if edges.len() == args.maximum_edges {
+                if distance <= args.model.radius_um {
+                    if edges.len() == args.limits.maximum_edges {
                         return Err(CliError::Input(
                             "replicated conditional-mark edge ceiling exceeded".into(),
                         ));
@@ -347,10 +319,10 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
             edge_count: edges.len() - edge_begin,
         });
     }
-    if neighbor_visits > args.maximum_neighbor_visits {
+    if neighbor_visits > args.limits.maximum_neighbor_visits {
         return Err(CliError::Input(format!(
             "replicated conditional-mark neighbor visits exceed maximum: {neighbor_visits} > {}",
-            args.maximum_neighbor_visits
+            args.limits.maximum_neighbor_visits
         )));
     }
 
@@ -382,13 +354,13 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .and_then(|value| value.checked_add((patients.len() + patterns.len()) * free_per_level))
         .and_then(|value| value.checked_add(4))
         .ok_or_else(|| CliError::Input("parameter count overflows".into()))?;
-    let completed_draws = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let completed_draws = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .ok_or_else(|| CliError::Input("completed draws overflow".into()))?;
     let draw_parameter_work = completed_draws
         .checked_mul(parameter_count as u64)
         .ok_or_else(|| CliError::Input("draw-parameter work overflows".into()))?;
-    if draw_parameter_work > args.maximum_draw_parameter_work {
+    if draw_parameter_work > args.limits.maximum_draw_parameter_work {
         return Err(CliError::Input(
             "replicated conditional-mark draw-parameter work exceeds maximum".into(),
         ));
@@ -414,12 +386,12 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     let resources = Resources {
         maximum_patients: args.maximum_patients,
         maximum_patterns: args.maximum_patterns,
-        maximum_points: args.maximum_points,
-        maximum_types: args.maximum_types,
-        maximum_neighbor_visits: args.maximum_neighbor_visits,
+        maximum_points: args.limits.maximum_points,
+        maximum_types: args.limits.maximum_types,
+        maximum_neighbor_visits: args.limits.maximum_neighbor_visits,
         neighbor_visits,
-        maximum_edges: args.maximum_edges,
-        maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+        maximum_edges: args.limits.maximum_edges,
+        maximum_draw_parameter_work: args.limits.maximum_draw_parameter_work,
         draw_parameter_work,
         maximum_working_bytes: args.maximum_working_bytes,
         estimated_working_bytes,
@@ -438,26 +410,20 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         group_ids,
         reference_group: args.reference_group,
         type_ids,
-        reference_type: args.reference_type,
-        radius_um: args.radius_um,
+        reference_type: args.model.reference_type,
+        radius_um: args.model.radius_um,
         patients,
         patterns,
         points: rows,
         edges,
         priors: Priors {
-            intercept_sd: args.intercept_prior_sd,
-            interaction_sd: args.interaction_prior_sd,
-            group_effect_sd: args.group_effect_prior_sd,
-            patient_sd_scale: args.patient_sd_prior_scale,
-            pattern_sd_scale: args.pattern_sd_prior_scale,
+            intercept_sd: args.model.intercept_prior_sd,
+            interaction_sd: args.model.interaction_prior_sd,
+            group_effect_sd: args.hierarchy.group_effect_prior_sd,
+            patient_sd_scale: args.hierarchy.patient_sd_prior_scale,
+            pattern_sd_scale: args.hierarchy.pattern_sd_prior_scale,
         },
-        sampling: NutsSamplingSpec {
-            chains: args.chains,
-            tune_per_chain: args.tune,
-            draws_per_chain: args.draws,
-            target_accept: args.target_accept,
-            seed: args.seed,
-        },
+        sampling: args.nuts.spec(),
         diagnostic_policy: DiagnosticPolicy {
             maximum_r_hat: 1.01,
             minimum_bulk_ess: 400.0,
@@ -566,29 +532,29 @@ pub(crate) fn backend_contract() -> Result<BackendContract, CliError> {
 
 fn validate_controls(args: &Args) -> Result<(), CliError> {
     let scales = [
-        args.radius_um,
-        args.intercept_prior_sd,
-        args.interaction_prior_sd,
-        args.group_effect_prior_sd,
-        args.patient_sd_prior_scale,
-        args.pattern_sd_prior_scale,
+        args.model.radius_um,
+        args.model.intercept_prior_sd,
+        args.model.interaction_prior_sd,
+        args.hierarchy.group_effect_prior_sd,
+        args.hierarchy.patient_sd_prior_scale,
+        args.hierarchy.pattern_sd_prior_scale,
     ];
     if args.reference_group.is_empty()
-        || args.reference_type.is_empty()
+        || args.model.reference_type.is_empty()
         || scales
             .iter()
             .any(|value| !value.is_finite() || *value <= 0.0)
-        || !(2..=8).contains(&args.chains)
-        || !(100..=100_000).contains(&args.tune)
-        || !(100..=100_000).contains(&args.draws)
-        || !(0.5..1.0).contains(&args.target_accept)
+        || !(2..=8).contains(&args.nuts.chains)
+        || !(100..=100_000).contains(&args.nuts.tune)
+        || !(100..=100_000).contains(&args.nuts.draws)
+        || !(0.5..1.0).contains(&args.nuts.target_accept)
         || !(4..=64).contains(&args.maximum_patients)
         || !(8..=256).contains(&args.maximum_patterns)
-        || !(24..=100_000).contains(&args.maximum_points)
-        || !(3..=8).contains(&args.maximum_types)
-        || args.maximum_neighbor_visits == 0
-        || args.maximum_edges == 0
-        || args.maximum_draw_parameter_work == 0
+        || !(24..=100_000).contains(&args.limits.maximum_points)
+        || !(3..=8).contains(&args.limits.maximum_types)
+        || args.limits.maximum_neighbor_visits == 0
+        || args.limits.maximum_edges == 0
+        || args.limits.maximum_draw_parameter_work == 0
         || args.maximum_working_bytes == 0
         || !(10..=14).contains(&args.maximum_tree_depth)
         || !is_worker_timeout(args.timeout_seconds)

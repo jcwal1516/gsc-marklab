@@ -5,82 +5,30 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_sensiti
 use std::path::PathBuf;
 
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
+use super::replicated_arbitrary_window_lgcp_fit::{
+    ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+};
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
+    #[command(flatten)]
+    inputs: ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    field: LgcpFieldArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ReplicatedLgcpLimitArgs,
     /// Upper bound on total draw node work.
     #[arg(long)]
     maximum_total_draw_node_work: u64,
@@ -125,9 +73,9 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
         Definition::length("field_length_scale_lower", 0.5),
         Definition::length("field_length_scale_upper", 2.0),
     ];
-    let per_fit_work = u64::from(arguments.chains)
-        .checked_mul(u64::from(arguments.draws))
-        .and_then(|draws| draws.checked_mul(arguments.maximum_total_nodes as u64))
+    let per_fit_work = u64::from(arguments.nuts.chains)
+        .checked_mul(u64::from(arguments.nuts.draws))
+        .and_then(|draws| draws.checked_mul(arguments.limits.maximum_total_nodes as u64))
         .ok_or_else(|| CliError::Input("replicated LGCP sensitivity work overflows".into()))?;
     let total_draw_node_work = per_fit_work
         .checked_mul(definitions.len() as u64)
@@ -140,43 +88,32 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             arguments.maximum_total_draw_node_work
         )));
     }
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
     let mut fits = Vec::with_capacity(definitions.len());
     for definition in definitions {
-        let patient_scale = arguments.patient_sd_prior_scale * definition.patient_scale_multiplier;
-        let pattern_scale = arguments.pattern_sd_prior_scale * definition.pattern_scale_multiplier;
-        let amplitude = arguments.field_amplitude * definition.amplitude_multiplier;
-        let length = arguments.field_length_scale_um * definition.length_multiplier;
+        let patient_scale =
+            arguments.priors.patient_sd_prior_scale * definition.patient_scale_multiplier;
+        let pattern_scale =
+            arguments.priors.pattern_sd_prior_scale * definition.pattern_scale_multiplier;
+        let amplitude = arguments.field.field_amplitude * definition.amplitude_multiplier;
+        let length = arguments.field.field_length_scale_um * definition.length_multiplier;
         let prepared = replicated_arbitrary_window_lgcp_fit::prepare(
             crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-                input: arguments.input.clone(),
-                reference_group: arguments.reference_group.clone(),
-                comparison_group: arguments.comparison_group.clone(),
-                intercept_prior_mean: arguments.intercept_prior_mean,
-                intercept_prior_sd: arguments.intercept_prior_sd,
-                group_effect_prior_sd: arguments.group_effect_prior_sd,
-                covariate_effect_prior_sd: arguments.covariate_effect_prior_sd,
-                patient_sd_prior_scale: patient_scale,
-                pattern_sd_prior_scale: pattern_scale,
-                field_amplitude: amplitude,
-                field_length_scale_um: length,
-                jitter: arguments.jitter,
-                chains: sampling.chains,
-                tune: sampling.tune_per_chain,
-                draws: sampling.draws_per_chain,
-                target_accept: sampling.target_accept,
-                seed: sampling.seed,
-                maximum_patients: arguments.maximum_patients,
-                maximum_patterns: arguments.maximum_patterns,
-                maximum_nodes_per_pattern: arguments.maximum_nodes_per_pattern,
-                maximum_total_nodes: arguments.maximum_total_nodes,
-                maximum_total_events: arguments.maximum_total_events,
+                inputs: arguments.inputs.clone(),
+                priors: ReplicatedWindowPriorArgs {
+                    intercept_prior_mean: arguments.priors.intercept_prior_mean,
+                    intercept_prior_sd: arguments.priors.intercept_prior_sd,
+                    group_effect_prior_sd: arguments.priors.group_effect_prior_sd,
+                    covariate_effect_prior_sd: arguments.priors.covariate_effect_prior_sd,
+                    patient_sd_prior_scale: patient_scale,
+                    pattern_sd_prior_scale: pattern_scale,
+                },
+                field: LgcpFieldArgs {
+                    field_amplitude: amplitude,
+                    field_length_scale_um: length,
+                    jitter: arguments.field.jitter,
+                },
+                nuts: arguments.nuts.clone(),
+                limits: arguments.limits.clone(),
                 maximum_draw_node_work: per_fit_work,
                 timeout_seconds: arguments.timeout_seconds,
                 out: std::path::PathBuf::new(),

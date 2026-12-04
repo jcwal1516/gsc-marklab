@@ -7,13 +7,17 @@ use std::path::PathBuf;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
+use super::replicated_arbitrary_window_lgcp_fit::{
+    ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+};
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -21,35 +25,9 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_lgcp_inferred_kernel_worker.py";
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct Arguments {
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    pub(crate) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(crate) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(crate) comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(crate) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(crate) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(crate) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(crate) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(crate) pattern_sd_prior_scale: f64,
+// Kernel hyperprior scales of the inferred-kernel replicated-window commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct InferredKernelPriorArgs {
     /// Prior scale for field amplitude.
     #[arg(long)]
     pub(crate) field_amplitude_prior_scale: f64,
@@ -59,36 +37,20 @@ pub(crate) struct Arguments {
     /// Diagonal stabilization added to covariance matrices.
     #[arg(long)]
     pub(crate) jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(crate) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(crate) maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(crate) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(crate) maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(crate) maximum_total_events: u64,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Arguments {
+    #[command(flatten)]
+    pub(crate) inputs: ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(crate) priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(crate) kernel: InferredKernelPriorArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(crate) maximum_draw_node_work: u64,
@@ -144,9 +106,9 @@ pub(crate) fn prepare(
     arguments: Arguments,
 ) -> Result<PreparedReplicatedArbitraryWindowLgcpInferredKernel, CliError> {
     if ![
-        arguments.field_amplitude_prior_scale,
-        arguments.field_length_scale_prior_scale_um,
-        arguments.jitter,
+        arguments.kernel.field_amplitude_prior_scale,
+        arguments.kernel.field_length_scale_prior_scale_um,
+        arguments.kernel.jitter,
     ]
     .into_iter()
     .all(|value| value.is_finite() && value > 0.0)
@@ -158,37 +120,17 @@ pub(crate) fn prepare(
             "replicated inferred-kernel LGCP controls are invalid".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
     let source = replicated_arbitrary_window_lgcp_fit::prepare(
         crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-            input: arguments.input,
-            reference_group: arguments.reference_group,
-            comparison_group: arguments.comparison_group,
-            intercept_prior_mean: arguments.intercept_prior_mean,
-            intercept_prior_sd: arguments.intercept_prior_sd,
-            group_effect_prior_sd: arguments.group_effect_prior_sd,
-            covariate_effect_prior_sd: arguments.covariate_effect_prior_sd,
-            patient_sd_prior_scale: arguments.patient_sd_prior_scale,
-            pattern_sd_prior_scale: arguments.pattern_sd_prior_scale,
-            field_amplitude: arguments.field_amplitude_prior_scale,
-            field_length_scale_um: arguments.field_length_scale_prior_scale_um,
-            jitter: arguments.jitter,
-            chains: sampling.chains,
-            tune: sampling.tune_per_chain,
-            draws: sampling.draws_per_chain,
-            target_accept: sampling.target_accept,
-            seed: sampling.seed,
-            maximum_patients: arguments.maximum_patients,
-            maximum_patterns: arguments.maximum_patterns,
-            maximum_nodes_per_pattern: arguments.maximum_nodes_per_pattern,
-            maximum_total_nodes: arguments.maximum_total_nodes,
-            maximum_total_events: arguments.maximum_total_events,
+            inputs: arguments.inputs,
+            priors: arguments.priors,
+            field: LgcpFieldArgs {
+                field_amplitude: arguments.kernel.field_amplitude_prior_scale,
+                field_length_scale_um: arguments.kernel.field_length_scale_prior_scale_um,
+                jitter: arguments.kernel.jitter,
+            },
+            nuts: arguments.nuts,
+            limits: arguments.limits,
             maximum_draw_node_work: arguments.maximum_draw_node_work,
             timeout_seconds: arguments.timeout_seconds,
             out: std::path::PathBuf::new(),
@@ -205,9 +147,9 @@ pub(crate) fn prepare(
         )));
     }
     let kernel_priors = KernelPriors {
-        field_amplitude_scale: arguments.field_amplitude_prior_scale,
-        field_length_scale_scale_um: arguments.field_length_scale_prior_scale_um,
-        jitter: arguments.jitter,
+        field_amplitude_scale: arguments.kernel.field_amplitude_prior_scale,
+        field_length_scale_scale_um: arguments.kernel.field_length_scale_prior_scale_um,
+        jitter: arguments.kernel.jitter,
     };
     let resources = KernelResources {
         maximum_kernel_cube_work: arguments.maximum_kernel_cube_work,

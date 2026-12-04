@@ -7,12 +7,15 @@ use std::path::PathBuf;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::FitState;
 
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
 use super::publish_json;
 use super::replicated_conditional_multitype_mark;
 use super::replicated_conditional_multitype_mark::Args as FitArgs;
+use super::replicated_conditional_multitype_mark::MarkHierarchyPriorArgs;
 use super::replicated_conditional_multitype_mark::Output as FitOutput;
 use super::replicated_conditional_multitype_mark_numpyro;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -30,63 +33,20 @@ pub(crate) struct Args {
     /// Group level used as the regression reference.
     #[arg(long)]
     reference_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    radius_um: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for interaction.
-    #[arg(long)]
-    interaction_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
+    #[command(flatten)]
+    model: ConditionalMarkModelArgs,
+    #[command(flatten)]
+    hierarchy: MarkHierarchyPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
     /// Upper bound on patients.
     #[arg(long)]
     maximum_patients: usize,
     /// Upper bound on patterns.
     #[arg(long)]
     maximum_patterns: usize,
-    /// Upper bound on points.
-    #[arg(long)]
-    maximum_points: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on neighbor visits.
-    #[arg(long)]
-    maximum_neighbor_visits: u64,
-    /// Upper bound on edges.
-    #[arg(long)]
-    maximum_edges: usize,
-    /// Upper bound on draw parameter work.
-    #[arg(long)]
-    maximum_draw_parameter_work: u64,
+    #[command(flatten)]
+    limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: usize,
@@ -128,25 +88,17 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let prepared = replicated_conditional_multitype_mark::prepare(FitArgs {
         input: args.input,
         reference_group: args.reference_group.clone(),
-        reference_type: args.reference_type.clone(),
-        radius_um: args.radius_um,
-        intercept_prior_sd: args.intercept_prior_sd,
-        interaction_prior_sd: args.interaction_prior_sd,
-        group_effect_prior_sd: args.group_effect_prior_sd,
-        patient_sd_prior_scale: args.patient_sd_prior_scale,
-        pattern_sd_prior_scale: args.pattern_sd_prior_scale,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
+        model: ConditionalMarkModelArgs {
+            reference_type: args.model.reference_type.clone(),
+            radius_um: args.model.radius_um,
+            intercept_prior_sd: args.model.intercept_prior_sd,
+            interaction_prior_sd: args.model.interaction_prior_sd,
+        },
+        hierarchy: args.hierarchy.clone(),
+        nuts: args.nuts.clone(),
         maximum_patients: args.maximum_patients,
         maximum_patterns: args.maximum_patterns,
-        maximum_points: args.maximum_points,
-        maximum_types: args.maximum_types,
-        maximum_neighbor_visits: args.maximum_neighbor_visits,
-        maximum_edges: args.maximum_edges,
-        maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+        limits: args.limits.clone(),
         maximum_working_bytes: args.maximum_working_bytes,
         maximum_tree_depth: args.pymc_maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
@@ -157,8 +109,8 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     pymc.validate_for(
         &input_sha256,
         &args.reference_group,
-        &args.reference_type,
-        args.radius_um,
+        &args.model.reference_type,
+        args.model.radius_um,
         &backend,
     )
     .map_err(super::protocol_error)?;

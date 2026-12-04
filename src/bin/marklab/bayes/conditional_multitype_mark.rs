@@ -9,12 +9,12 @@ use std::path::PathBuf;
 use marklab_bayes::is_worker_timeout;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
-use marklab_bayes::NutsSamplingSpec;
 
 use super::publish_json;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -24,11 +24,9 @@ const WORKER: &str = "marklab_pymc_conditional_multitype_mark_worker.py";
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
+// Reference type, neighbourhood radius and priors of the conditional multitype mark models.
 #[derive(Clone, Debug, clap::Args)]
-pub(crate) struct Args {
-    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
-    #[arg(long)]
-    pub(crate) input: PathBuf,
+pub(crate) struct ConditionalMarkModelArgs {
     /// Point-type label used as the model reference.
     #[arg(long)]
     pub(crate) reference_type: String,
@@ -41,21 +39,11 @@ pub(crate) struct Args {
     /// Prior scale for interaction.
     #[arg(long)]
     pub(crate) interaction_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
+}
+
+// Input-size and work limits of the conditional multitype mark commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ConditionalMarkLimitArgs {
     /// Upper bound on points.
     #[arg(long)]
     pub(crate) maximum_points: usize,
@@ -71,6 +59,19 @@ pub(crate) struct Args {
     /// Upper bound on draw parameter work.
     #[arg(long)]
     pub(crate) maximum_draw_parameter_work: u64,
+}
+
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct Args {
+    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
+    #[arg(long)]
+    pub(crate) input: PathBuf,
+    #[command(flatten)]
+    pub(crate) model: ConditionalMarkModelArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.
     #[arg(long)]
     pub(crate) maximum_working_bytes: usize,
@@ -145,7 +146,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     let mut points = reader
         .deserialize::<CsvPoint>()
         .collect::<Result<Vec<_>, _>>()?;
-    if !(6..=args.maximum_points).contains(&points.len()) {
+    if !(6..=args.limits.maximum_points).contains(&points.len()) {
         return Err(CliError::Input(
             "conditional multitype point count is invalid".into(),
         ));
@@ -158,15 +159,15 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .collect::<Vec<_>>();
     type_ids.sort();
     type_ids.dedup();
-    if !(3..=args.maximum_types.min(8)).contains(&type_ids.len())
-        || !type_ids.contains(&args.reference_type)
+    if !(3..=args.limits.maximum_types.min(8)).contains(&type_ids.len())
+        || !type_ids.contains(&args.model.reference_type)
     {
         return Err(CliError::Input(
             "conditional multitype types or reference are invalid".into(),
         ));
     }
-    type_ids.retain(|value| value != &args.reference_type);
-    type_ids.insert(0, args.reference_type.clone());
+    type_ids.retain(|value| value != &args.model.reference_type);
+    type_ids.insert(0, args.model.reference_type.clone());
     let type_index = type_ids
         .iter()
         .enumerate()
@@ -176,10 +177,10 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .checked_mul(points.len().saturating_sub(1) as u64)
         .and_then(|value| value.checked_div(2))
         .ok_or_else(|| CliError::Input("conditional multitype neighbor work overflows".into()))?;
-    if visits > args.maximum_neighbor_visits {
+    if visits > args.limits.maximum_neighbor_visits {
         return Err(CliError::Input(format!(
             "conditional multitype neighbor visits exceed maximum: {visits} > {}",
-            args.maximum_neighbor_visits
+            args.limits.maximum_neighbor_visits
         )));
     }
     let mut counts = vec![vec![0_u32; type_ids.len()]; points.len()];
@@ -191,8 +192,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
             if !distance.is_finite() {
                 return Err(CliError::Input("neighbor distance is nonfinite".into()));
             }
-            if distance <= args.radius_um {
-                if edges.len() == args.maximum_edges {
+            if distance <= args.model.radius_um {
+                if edges.len() == args.limits.maximum_edges {
                     return Err(CliError::Input(
                         "conditional multitype edge ceiling exceeded".into(),
                     ));
@@ -211,13 +212,13 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         ));
     }
     let parameter_count = type_ids.len() - 1 + type_ids.len() * (type_ids.len() + 1) / 2 - 1;
-    let completed_draws = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let completed_draws = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .ok_or_else(|| CliError::Input("completed draws overflow".into()))?;
     let draw_parameter_work = completed_draws
         .checked_mul(parameter_count as u64)
         .ok_or_else(|| CliError::Input("draw-parameter work overflows".into()))?;
-    if draw_parameter_work > args.maximum_draw_parameter_work {
+    if draw_parameter_work > args.limits.maximum_draw_parameter_work {
         return Err(CliError::Input(
             "conditional multitype draw-parameter work exceeds maximum".into(),
         ));
@@ -240,20 +241,14 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
             "conditional multitype working-byte estimate exceeds maximum".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: args.chains,
-        tune_per_chain: args.tune,
-        draws_per_chain: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-    };
+    let sampling = args.nuts.spec();
     let resources = Resources {
-        maximum_points: args.maximum_points,
-        maximum_types: args.maximum_types,
-        maximum_neighbor_visits: args.maximum_neighbor_visits,
+        maximum_points: args.limits.maximum_points,
+        maximum_types: args.limits.maximum_types,
+        maximum_neighbor_visits: args.limits.maximum_neighbor_visits,
         neighbor_visits: visits,
-        maximum_edges: args.maximum_edges,
-        maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+        maximum_edges: args.limits.maximum_edges,
+        maximum_draw_parameter_work: args.limits.maximum_draw_parameter_work,
         draw_parameter_work,
         maximum_working_bytes: args.maximum_working_bytes,
         estimated_working_bytes,
@@ -279,13 +274,13 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         backend: backend.clone(),
         input_sha256: sha256_hex(&input_bytes),
         type_ids: type_ids.clone(),
-        reference_type: args.reference_type.clone(),
-        radius_um: args.radius_um,
+        reference_type: args.model.reference_type.clone(),
+        radius_um: args.model.radius_um,
         points: rows,
         edges,
         priors: Priors {
-            intercept_sd: args.intercept_prior_sd,
-            interaction_sd: args.interaction_prior_sd,
+            intercept_sd: args.model.intercept_prior_sd,
+            interaction_sd: args.model.interaction_prior_sd,
         },
         sampling,
         diagnostic_policy: DiagnosticPolicy {
@@ -388,17 +383,17 @@ pub(crate) fn backend_contract() -> Result<BackendContract, CliError> {
 
 fn validate_controls(args: &Args) -> Result<(), CliError> {
     if ![
-        args.radius_um,
-        args.intercept_prior_sd,
-        args.interaction_prior_sd,
+        args.model.radius_um,
+        args.model.intercept_prior_sd,
+        args.model.interaction_prior_sd,
     ]
     .into_iter()
     .all(|value| value.is_finite() && value > 0.0)
-        || !(3..=8).contains(&args.maximum_types)
-        || args.maximum_points < 6
-        || args.maximum_neighbor_visits == 0
-        || args.maximum_edges == 0
-        || args.maximum_draw_parameter_work == 0
+        || !(3..=8).contains(&args.limits.maximum_types)
+        || args.limits.maximum_points < 6
+        || args.limits.maximum_neighbor_visits == 0
+        || args.limits.maximum_edges == 0
+        || args.limits.maximum_draw_parameter_work == 0
         || args.maximum_working_bytes == 0
         || !(10..=14).contains(&args.maximum_tree_depth)
         || !is_worker_timeout(args.timeout_seconds)

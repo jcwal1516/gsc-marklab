@@ -12,29 +12,78 @@ use marklab::{
 
 use super::{publish_json, CliError};
 
-#[derive(Debug, Args)]
-pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
+// Event, quadrature and window inputs of the arbitrary-window commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowInputArgs {
     /// Observed point events with coordinates and model covariates.
     #[arg(long)]
-    events: PathBuf,
+    pub(crate) events: PathBuf,
     /// Quadrature nodes, weights and covariates for spatial integration.
     #[arg(long)]
-    quadrature: PathBuf,
+    pub(crate) quadrature: PathBuf,
     /// Observation-window geometry used for spatial integration or edge correction.
     #[arg(long)]
-    window: PathBuf,
+    pub(crate) window: PathBuf,
+}
+
+// Event, membership, quadrature and window inputs of the arbitrary-window commands
+// that bind events to quadrature cells.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowMembershipInputArgs {
+    /// Observed point events with coordinates and model covariates.
+    #[arg(long)]
+    pub(crate) events: PathBuf,
+    /// Table binding observed events to their declared components or quadrature cells.
+    #[arg(long)]
+    pub(crate) event_membership: PathBuf,
+    /// Quadrature nodes, weights and covariates for spatial integration.
+    #[arg(long)]
+    pub(crate) quadrature: PathBuf,
+    /// Observation-window geometry used for spatial integration or edge correction.
+    #[arg(long)]
+    pub(crate) window: PathBuf,
+}
+
+// Intercept and coefficient priors of the arbitrary-window models.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowPriorArgs {
+    /// Prior mean for intercept.
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) intercept_prior_mean: f64,
+    /// Prior scale for intercept.
+    #[arg(long)]
+    pub(crate) intercept_prior_sd: f64,
+    /// Prior mean for coefficient.
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) coefficient_prior_mean: f64,
+    /// Prior scale for coefficient.
+    #[arg(long)]
+    pub(crate) coefficient_prior_sd: f64,
+}
+
+// Input-size limits of the arbitrary-window commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowLimitArgs {
+    /// Upper bound on events.
+    #[arg(long)]
+    pub(crate) maximum_events: usize,
+    /// Upper bound on quadrature nodes.
+    #[arg(long)]
+    pub(crate) maximum_quadrature_nodes: usize,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
+    #[command(flatten)]
+    inputs: ArbitraryWindowInputArgs,
     /// Intercept on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     intercept: f64,
     /// Covariate coefficient on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     coefficient: f64,
-    /// Upper bound on events.
-    #[arg(long)]
-    maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    limits: ArbitraryWindowLimitArgs,
     /// Upper bound on work.
     #[arg(long)]
     maximum_work: usize,
@@ -53,13 +102,19 @@ pub(crate) struct PreparedArbitraryWindowIpp {
 
 pub(super) fn run(args: ArbitraryWindowIppLikelihoodArgs) -> Result<(), CliError> {
     let ArbitraryWindowIppLikelihoodArgs {
-        events: events_path,
-        quadrature: quadrature_path,
-        window: window_path,
+        inputs:
+            ArbitraryWindowInputArgs {
+                events: events_path,
+                quadrature: quadrature_path,
+                window: window_path,
+            },
         intercept,
         coefficient,
-        maximum_events,
-        maximum_quadrature_nodes,
+        limits:
+            ArbitraryWindowLimitArgs {
+                maximum_events,
+                maximum_quadrature_nodes,
+            },
         maximum_work,
         maximum_retained_bytes,
         out: output_path,

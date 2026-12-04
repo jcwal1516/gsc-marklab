@@ -17,27 +17,16 @@ pub(crate) struct ArbitraryWindowIppProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
     /// Intercept on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     pub(super) intercept: f64,
     /// Covariate coefficient on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     pub(super) coefficient: f64,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on work.
     #[arg(long)]
     pub(super) maximum_work: usize,
@@ -54,35 +43,14 @@ pub(crate) struct ArbitraryWindowIppFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
@@ -169,65 +137,21 @@ pub(crate) struct ArbitraryWindowLgcpFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Table binding observed events to their declared components or quadrature cells.
-    #[arg(long)]
-    pub(super) event_membership: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(super) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(super) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowMembershipInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) field: crate::bayes::LgcpFieldArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
-    /// Number of posterior predictive simulations.
-    #[arg(long)]
-    pub(super) prediction_replicates: u32,
-    /// Random seed for posterior predictive simulation.
-    #[arg(long)]
-    pub(super) prediction_seed: u64,
-    /// Upper bound on predictive points.
-    #[arg(long)]
-    pub(super) maximum_predictive_points: u64,
-    /// Neighborhood radius in micrometers.
-    #[arg(long)]
-    pub(super) neighbor_radius_um: f64,
-    /// Upper bound on neighbor pairs.
-    #[arg(long)]
-    pub(super) maximum_neighbor_pairs: usize,
+    #[command(flatten)]
+    pub(super) prediction: crate::bayes::LgcpPredictionArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(super) timeout_seconds: u64,
@@ -241,59 +165,16 @@ pub(crate) struct ReplicatedArbitraryWindowLgcpFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(super) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(super) comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(super) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(super) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(super) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(super) pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(super) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(super) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) field: crate::bayes::LgcpFieldArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(super) maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(super) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(super) maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(super) maximum_total_events: u64,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
@@ -310,59 +191,16 @@ pub(crate) struct ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(super) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(super) comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(super) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(super) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(super) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(super) pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    pub(super) field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    pub(super) field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) kernel: crate::bayes::InferredKernelPriorArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(super) maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(super) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(super) maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(super) maximum_total_events: u64,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,

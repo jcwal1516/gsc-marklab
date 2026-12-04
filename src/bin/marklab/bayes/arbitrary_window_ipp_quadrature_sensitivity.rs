@@ -5,11 +5,12 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_quadrature_sensitiv
 use std::path::PathBuf;
 
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 
+use super::arbitrary_window_ipp::{ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs};
 use super::arbitrary_window_ipp_fit;
 use super::publish_json;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -30,39 +31,12 @@ pub(crate) struct Arguments {
     /// Fine version of: quadrature nodes, weights and covariates for spatial integration.
     #[arg(long)]
     fine_quadrature: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    coefficient_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on events.
-    #[arg(long)]
-    maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    priors: ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ArbitraryWindowLimitArgs,
     /// Upper bound on total draw node work.
     #[arg(long)]
     maximum_total_draw_node_work: u64,
@@ -87,13 +61,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
             "quadrature sensitivity threshold or total work bound is invalid".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
+    let sampling = arguments.nuts.spec();
     let definitions = [
         ("coarse", arguments.coarse_quadrature),
         ("baseline", arguments.baseline_quadrature),
@@ -107,19 +75,19 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
                 events_path: arguments.events.clone(),
                 quadrature_path: quadrature,
                 window_path: arguments.window.clone(),
-                intercept_prior_mean: arguments.intercept_prior_mean,
-                intercept_prior_sd: arguments.intercept_prior_sd,
-                coefficient_prior_mean: arguments.coefficient_prior_mean,
-                coefficient_prior_sd: arguments.coefficient_prior_sd,
+                intercept_prior_mean: arguments.priors.intercept_prior_mean,
+                intercept_prior_sd: arguments.priors.intercept_prior_sd,
+                coefficient_prior_mean: arguments.priors.coefficient_prior_mean,
+                coefficient_prior_sd: arguments.priors.coefficient_prior_sd,
                 sampling: sampling.clone(),
-                maximum_events: arguments.maximum_events,
-                maximum_quadrature_nodes: arguments.maximum_quadrature_nodes,
+                maximum_events: arguments.limits.maximum_events,
+                maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
                 maximum_draw_node_work: arguments.maximum_total_draw_node_work,
                 timeout_seconds: arguments.timeout_seconds,
             })?,
         ));
     }
-    let completed_draws = u64::from(arguments.chains) * u64::from(arguments.draws);
+    let completed_draws = u64::from(arguments.nuts.chains) * u64::from(arguments.nuts.draws);
     let total_draw_node_work = prepared.iter().try_fold(0_u64, |work, (_, fit)| {
         work.checked_add(completed_draws * fit.input.spec.quadrature.len() as u64)
     });

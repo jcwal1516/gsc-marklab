@@ -5,14 +5,15 @@ pub(crate) use marklab_bayes::protocol::conditional_multitype_mark_sbc::{
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::NutsSamplingSpec;
 
 use super::conditional_multitype_mark;
 use super::conditional_multitype_mark::Args as FitArgs;
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
 use super::publish_json;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -25,51 +26,15 @@ pub(crate) struct Args {
     /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
     #[arg(long)]
     input: PathBuf,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    radius_um: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for interaction.
-    #[arg(long)]
-    interaction_prior_sd: f64,
+    #[command(flatten)]
+    model: ConditionalMarkModelArgs,
     /// Number of simulated datasets used for posterior calibration.
     #[arg(long)]
     replicates: u32,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on points.
-    #[arg(long)]
-    maximum_points: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on neighbor visits.
-    #[arg(long)]
-    maximum_neighbor_visits: u64,
-    /// Upper bound on edges.
-    #[arg(long)]
-    maximum_edges: usize,
-    /// Upper bound on draw parameter work.
-    #[arg(long)]
-    maximum_draw_parameter_work: u64,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: usize,
@@ -121,29 +86,12 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             "conditional multitype SBC controls are invalid".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: args.chains,
-        tune_per_chain: args.tune,
-        draws_per_chain: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-    };
+    let sampling = args.nuts.spec();
     let prepared = conditional_multitype_mark::prepare(FitArgs {
         input: args.input,
-        reference_type: args.reference_type,
-        radius_um: args.radius_um,
-        intercept_prior_sd: args.intercept_prior_sd,
-        interaction_prior_sd: args.interaction_prior_sd,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-        maximum_points: args.maximum_points,
-        maximum_types: args.maximum_types,
-        maximum_neighbor_visits: args.maximum_neighbor_visits,
-        maximum_edges: args.maximum_edges,
-        maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+        model: args.model,
+        nuts: args.nuts.clone(),
+        limits: args.limits,
         maximum_working_bytes: args.maximum_working_bytes,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
@@ -181,10 +129,10 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         .and_then(|value| value.checked_add(state_count.checked_mul(16)?))
         .ok_or_else(|| CliError::Input("SBC enumeration bytes overflow".into()))?;
     let total_iterations = u64::from(args.replicates)
-        .checked_mul(u64::from(args.chains))
+        .checked_mul(u64::from(args.nuts.chains))
         .and_then(|value| {
-            u64::from(args.tune)
-                .checked_add(u64::from(args.draws))
+            u64::from(args.nuts.tune)
+                .checked_add(u64::from(args.nuts.draws))
                 .and_then(|iterations| value.checked_mul(iterations))
         })
         .ok_or_else(|| CliError::Input("SBC total iterations overflow".into()))?;

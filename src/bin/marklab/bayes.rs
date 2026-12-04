@@ -19,6 +19,8 @@ mod arbitrary_window_lgcp_sbc;
 mod arbitrary_window_lgcp_sensitivity;
 pub(super) use arbitrary_window_ipp::{
     execute as execute_arbitrary_window_ipp, prepare as prepare_arbitrary_window_ipp,
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs,
+    ArbitraryWindowPriorArgs,
 };
 pub(super) use arbitrary_window_ipp_fit::{
     execute as execute_arbitrary_window_ipp_fit, prepare as prepare_arbitrary_window_ipp_fit,
@@ -27,6 +29,7 @@ pub(super) use arbitrary_window_ipp_fit::{
 pub(super) use arbitrary_window_lgcp_fit::{
     execute as execute_arbitrary_window_lgcp_fit, prepare as prepare_arbitrary_window_lgcp_fit,
     Arguments as ArbitraryWindowLgcpFitArgs, FitResult as ArbitraryWindowLgcpFitResult,
+    LgcpFieldArgs, LgcpPredictionArgs,
 };
 
 pub(crate) use arbitrary_window_ipp_spatial_ppc::{
@@ -161,7 +164,7 @@ mod unbalanced_fused_gromov;
 pub(super) use replicated_arbitrary_window_lgcp_inferred_kernel::{
     execute as execute_replicated_arbitrary_window_lgcp_inferred_kernel,
     prepare as prepare_replicated_arbitrary_window_lgcp_inferred_kernel,
-    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs, InferredKernelPriorArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpInferredKernelResult,
 };
 pub(crate) mod correlated_replicated_arbitrary_window_multitype_lgcp;
@@ -187,7 +190,8 @@ mod replicated_arbitrary_window_multitype_lgcp_sensitivity;
 pub(super) use replicated_arbitrary_window_lgcp_fit::{
     execute as execute_replicated_arbitrary_window_lgcp_fit,
     prepare as prepare_replicated_arbitrary_window_lgcp_fit,
-    Arguments as ReplicatedArbitraryWindowLgcpFitArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpFitArgs, ReplicatedLgcpInputArgs,
+    ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpFitResult,
 };
 pub(super) use replicated_arbitrary_window_multitype_lgcp::{
@@ -258,6 +262,40 @@ impl NutsArgs {
         }
     }
 }
+
+// Posterior sampling flags shared by the arbitrary-window, replicated-window and
+// conditional mark commands. Their help text differs from `NutsArgs`.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct PosteriorSamplingArgs {
+    /// Number of independent posterior sampling chains.
+    #[arg(long)]
+    pub(crate) chains: u32,
+    /// Warmup iterations per posterior sampling chain.
+    #[arg(long)]
+    pub(crate) tune: u32,
+    /// Posterior draws retained per chain after warmup.
+    #[arg(long)]
+    pub(crate) draws: u32,
+    /// Target NUTS acceptance probability.
+    #[arg(long)]
+    pub(crate) target_accept: f64,
+    /// Random seed for reproducible simulation or inference.
+    #[arg(long)]
+    pub(crate) seed: u64,
+}
+
+impl PosteriorSamplingArgs {
+    pub(crate) fn spec(&self) -> NutsSamplingSpec {
+        NutsSamplingSpec {
+            chains: self.chains,
+            tune_per_chain: self.tune,
+            draws_per_chain: self.draws,
+            target_accept: self.target_accept,
+            seed: self.seed,
+        }
+    }
+}
+
 pub(crate) mod gaussian_crossed_nested_hierarchy;
 mod nonproportional_ordinal_group_site;
 mod normal_mean;

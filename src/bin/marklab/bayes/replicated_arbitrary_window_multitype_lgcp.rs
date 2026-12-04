@@ -12,13 +12,15 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::DiagnosticPolicy;
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 use serde::Deserialize;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -28,11 +30,9 @@ const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_wo
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
+// Compared group levels and reference point type of the multitype LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
-pub(crate) struct Args {
-    /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
-    #[arg(long)]
-    pub(crate) input: PathBuf,
+pub(crate) struct MultitypeLgcpLevelArgs {
     /// Group level used as the regression reference.
     #[arg(long)]
     pub(crate) reference_group: String,
@@ -42,48 +42,11 @@ pub(crate) struct Args {
     /// Point-type label used as the model reference.
     #[arg(long)]
     pub(crate) reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(crate) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(crate) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(crate) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(crate) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(crate) pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(crate) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(crate) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(crate) jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
+}
+
+// Input-size and work limits of the multitype LGCP commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct MultitypeLgcpLimitArgs {
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
@@ -108,6 +71,23 @@ pub(crate) struct Args {
     /// Upper bound on draw node type work.
     #[arg(long)]
     pub(crate) maximum_draw_node_type_work: u64,
+}
+
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct Args {
+    /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
+    #[arg(long)]
+    pub(crate) input: PathBuf,
+    #[command(flatten)]
+    pub(crate) levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    pub(crate) priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(crate) field: LgcpFieldArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(crate) timeout_seconds: u64,
@@ -298,14 +278,14 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
         .collect::<Vec<_>>();
     type_ids.sort();
     type_ids.dedup();
-    if !(3..=args.maximum_types).contains(&type_ids.len()) {
+    if !(3..=args.limits.maximum_types).contains(&type_ids.len()) {
         return Err(CliError::Input(
             "replicated multitype LGCP type count is invalid".into(),
         ));
     }
     let reference = type_ids
         .iter()
-        .position(|identity| identity == &args.reference_type)
+        .position(|identity| identity == &args.levels.reference_type)
         .ok_or_else(|| CliError::Input("reference type is absent".into()))?;
     let reference_type = type_ids.remove(reference);
     type_ids.insert(0, reference_type);
@@ -329,7 +309,7 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
             _ => {}
         }
     }
-    if patient_groups.len() > args.maximum_patients {
+    if patient_groups.len() > args.limits.maximum_patients {
         return Err(CliError::Input(
             "replicated multitype LGCP patient ceiling exceeded".into(),
         ));
@@ -337,9 +317,9 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
     let patients = patient_groups
         .iter()
         .map(|(patient_id, group)| {
-            let group_index = if group == &args.reference_group {
+            let group_index = if group == &args.levels.reference_group {
                 0
-            } else if group == &args.comparison_group {
+            } else if group == &args.levels.comparison_group {
                 1
             } else {
                 return Err(CliError::Input(
@@ -365,7 +345,7 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
             .or_default()
             .push(row);
     }
-    if !(16..=args.maximum_patterns).contains(&by_pattern.len()) {
+    if !(16..=args.limits.maximum_patterns).contains(&by_pattern.len()) {
         return Err(CliError::Input(
             "replicated multitype LGCP pattern count is invalid".into(),
         ));
@@ -403,7 +383,7 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
         for row in pattern_rows {
             by_node.entry(row.node_id.clone()).or_default().push(row);
         }
-        if !(4..=args.maximum_nodes_per_pattern).contains(&by_node.len()) {
+        if !(4..=args.limits.maximum_nodes_per_pattern).contains(&by_node.len()) {
             return Err(CliError::Input(
                 "replicated multitype LGCP node count is invalid".into(),
             ));
@@ -470,9 +450,9 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
             dimension,
             cholesky_block(
                 &block_rows,
-                args.field_amplitude,
-                args.field_length_scale_um,
-                args.jitter,
+                args.field.field_amplitude,
+                args.field.field_length_scale_um,
+                args.field.jitter,
             )?,
         ));
         patterns.push(Pattern {
@@ -497,15 +477,9 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
             }
         }
     }
-    let sampling = NutsSamplingSpec {
-        chains: args.chains,
-        tune_per_chain: args.tune,
-        draws_per_chain: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-    };
-    let draw_work = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let sampling = args.nuts.spec();
+    let draw_work = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .and_then(|value| value.checked_mul(node_type_counts.len() as u64))
         .ok_or_else(|| CliError::Input("multitype draw work overflows".into()))?;
     let repository = marklab::backend::python_backend_assets_root()?;
@@ -514,37 +488,37 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
         version: 1,
         backend: worker_identity(&repository, WORKER)?.contract("pymc", PYMC_VERSION),
         input_sha256: sha256_hex(&bytes),
-        reference_group: args.reference_group,
-        comparison_group: args.comparison_group,
+        reference_group: args.levels.reference_group,
+        comparison_group: args.levels.comparison_group,
         type_ids,
-        reference_type: args.reference_type,
+        reference_type: args.levels.reference_type,
         patients,
         patterns,
         nodes,
         node_type_counts,
         cholesky,
         priors: Priors {
-            intercept_mean: args.intercept_prior_mean,
-            intercept_sd: args.intercept_prior_sd,
-            group_effect_sd: args.group_effect_prior_sd,
-            covariate_effect_sd: args.covariate_effect_prior_sd,
-            patient_sd_scale: args.patient_sd_prior_scale,
-            pattern_sd_scale: args.pattern_sd_prior_scale,
-            field_amplitude: args.field_amplitude,
-            field_length_scale_um: args.field_length_scale_um,
-            jitter: args.jitter,
+            intercept_mean: args.priors.intercept_prior_mean,
+            intercept_sd: args.priors.intercept_prior_sd,
+            group_effect_sd: args.priors.group_effect_prior_sd,
+            covariate_effect_sd: args.priors.covariate_effect_prior_sd,
+            patient_sd_scale: args.priors.patient_sd_prior_scale,
+            pattern_sd_scale: args.priors.pattern_sd_prior_scale,
+            field_amplitude: args.field.field_amplitude,
+            field_length_scale_um: args.field.field_length_scale_um,
+            jitter: args.field.jitter,
         },
         sampling,
         diagnostic_policy: DiagnosticPolicy::default(),
         resources: Resources {
-            maximum_patients: args.maximum_patients,
-            maximum_patterns: args.maximum_patterns,
-            maximum_types: args.maximum_types,
-            maximum_nodes_per_pattern: args.maximum_nodes_per_pattern,
-            maximum_total_nodes: args.maximum_total_nodes,
-            maximum_total_node_type_rows: args.maximum_total_node_type_rows,
-            maximum_total_events: args.maximum_total_events,
-            maximum_draw_node_type_work: args.maximum_draw_node_type_work,
+            maximum_patients: args.limits.maximum_patients,
+            maximum_patterns: args.limits.maximum_patterns,
+            maximum_types: args.limits.maximum_types,
+            maximum_nodes_per_pattern: args.limits.maximum_nodes_per_pattern,
+            maximum_total_nodes: args.limits.maximum_total_nodes,
+            maximum_total_node_type_rows: args.limits.maximum_total_node_type_rows,
+            maximum_total_events: args.limits.maximum_total_events,
+            maximum_draw_node_type_work: args.limits.maximum_draw_node_type_work,
             draw_node_type_work: draw_work,
             timeout_seconds: args.timeout_seconds,
         },
@@ -553,29 +527,29 @@ fn prepare_request(args: Args) -> Result<WorkerRequest, CliError> {
 
 fn validate_controls(args: &Args) -> Result<(), CliError> {
     let scales = [
-        args.intercept_prior_mean,
-        args.intercept_prior_sd,
-        args.group_effect_prior_sd,
-        args.covariate_effect_prior_sd,
-        args.patient_sd_prior_scale,
-        args.pattern_sd_prior_scale,
-        args.field_amplitude,
-        args.field_length_scale_um,
-        args.jitter,
+        args.priors.intercept_prior_mean,
+        args.priors.intercept_prior_sd,
+        args.priors.group_effect_prior_sd,
+        args.priors.covariate_effect_prior_sd,
+        args.priors.patient_sd_prior_scale,
+        args.priors.pattern_sd_prior_scale,
+        args.field.field_amplitude,
+        args.field.field_length_scale_um,
+        args.field.jitter,
     ];
-    if args.reference_group.is_empty()
-        || args.reference_group == args.comparison_group
-        || args.reference_type.is_empty()
+    if args.levels.reference_group.is_empty()
+        || args.levels.reference_group == args.levels.comparison_group
+        || args.levels.reference_type.is_empty()
         || !scales.into_iter().all(f64::is_finite)
         || scales[1..].iter().any(|value| *value <= 0.0)
-        || !(8..=32).contains(&args.maximum_patients)
-        || !(16..=64).contains(&args.maximum_patterns)
-        || !(3..=8).contains(&args.maximum_types)
-        || !(4..=36).contains(&args.maximum_nodes_per_pattern)
-        || !(64..=512).contains(&args.maximum_total_nodes)
-        || args.maximum_total_node_type_rows == 0
-        || args.maximum_total_events == 0
-        || args.maximum_draw_node_type_work == 0
+        || !(8..=32).contains(&args.limits.maximum_patients)
+        || !(16..=64).contains(&args.limits.maximum_patterns)
+        || !(3..=8).contains(&args.limits.maximum_types)
+        || !(4..=36).contains(&args.limits.maximum_nodes_per_pattern)
+        || !(64..=512).contains(&args.limits.maximum_total_nodes)
+        || args.limits.maximum_total_node_type_rows == 0
+        || args.limits.maximum_total_events == 0
+        || args.limits.maximum_draw_node_type_work == 0
         || args.timeout_seconds == 0
         || args.timeout_seconds > 3600
     {
@@ -647,16 +621,16 @@ fn validate_hierarchy_and_work(
     let events = rows
         .iter()
         .try_fold(0_u64, |total, row| total.checked_add(row.count));
-    let work = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let work = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .and_then(|value| value.checked_mul(rows.len() as u64));
     if pattern_counts.iter().any(|count| !(2..=4).contains(count))
         || reference_patients < 4
         || comparison_patients < 4
-        || nodes.len() > args.maximum_total_nodes
-        || rows.len() > args.maximum_total_node_type_rows
-        || events.is_none_or(|value| value > args.maximum_total_events)
-        || work.is_none_or(|value| value > args.maximum_draw_node_type_work)
+        || nodes.len() > args.limits.maximum_total_nodes
+        || rows.len() > args.limits.maximum_total_node_type_rows
+        || events.is_none_or(|value| value > args.limits.maximum_total_events)
+        || work.is_none_or(|value| value > args.limits.maximum_draw_node_type_work)
     {
         return Err(CliError::Input(
             "replicated multitype LGCP hierarchy or work ceiling differs".into(),
