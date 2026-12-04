@@ -303,6 +303,24 @@ fn he_csv_rejects_whitespace_only_cell_type() {
 }
 
 #[test]
+fn library_input_rejects_a_padded_cell_type_instead_of_trimming_it() {
+    let mut input = multimodal_input();
+    input.he_cells[1].cell_type = Some(" tumor".into());
+
+    let err = multimodal_engine()
+        .analyze_run(&input)
+        .expect_err("a padded cell_type is rejected, never trimmed");
+
+    assert!(
+        err.to_string().contains(&format!(
+            "he_cells[1].cell_type {}",
+            marklab_core::IDENTIFIER_RULE
+        )),
+        "{err}"
+    );
+}
+
+#[test]
 fn he_csv_rejects_invalid_probability() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("he_bad_probability.csv");

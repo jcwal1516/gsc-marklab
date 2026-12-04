@@ -892,6 +892,69 @@ fn batch_id_cannot_escape_output_root() {
     );
 }
 
+#[test]
+fn batch_rejects_a_repeated_id_before_running_any_row() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cells = dir.path().join("cells.csv");
+    let mask = dir.path().join("mask.geojson");
+    let config = dir.path().join("config.toml");
+    let manifest = dir.path().join("manifest.csv");
+    let out = dir.path().join("batch");
+
+    fs::write(
+        &cells,
+        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
+0.0,0.0,1,case_001,post,MSH6,true,true\n\
+1.0,0.0,0,case_001,post,MSH6,true,true\n\
+2.0,0.0,1,case_001,post,MSH6,true,true\n\
+3.0,0.0,0,case_001,post,MSH6,true,true\n",
+    )
+    .expect("write cells");
+    fs::write(
+        &mask,
+        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+    )
+    .expect("write mask");
+    write_config(&config);
+    let row = |id: &str| format!("{id},{},{}\n", cells.display(), mask.display());
+    fs::write(
+        &manifest,
+        format!(
+            "id,cells,mask\n{}{}{}",
+            row("first"),
+            row("second"),
+            row("first")
+        ),
+    )
+    .expect("manifest");
+
+    let output = Command::cargo_bin("marklab")
+        .expect("bin")
+        .args([
+            "batch",
+            "--manifest",
+            manifest.to_str().expect("manifest path"),
+            "--config",
+            config.to_str().expect("config path"),
+            "--out",
+            out.to_str().expect("output path"),
+            "--threads",
+            "1",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let stderr = String::from_utf8(output).expect("stderr");
+
+    assert!(
+        stderr.contains("id `first` appears in both row 2 and row 4"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn batch_cli_prefers_batch_level_parallelism_for_multiple_rows() {

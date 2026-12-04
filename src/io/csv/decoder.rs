@@ -135,24 +135,33 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
             r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
         )
         .expect("mask");
-        let load = |region: &str| {
+        let load = |case_id: &str, region: &str| {
             fs::write(
                 &path,
                 format!(
                     "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_region\n\
-                     0,0,1,case,post,MSH6,true,true,r1\n\
-                     1,0,0,case,post,MSH6,true,true,{region}\n"
+                     0,0,1,{case_id},post,MSH6,true,true,r1\n\
+                     1,0,0,{case_id},post,MSH6,true,true,{region}\n"
                 ),
             )
             .expect("write fixture");
             crate::io::PatternLoader::new(&mask).load(&path)
         };
 
-        load("").expect("an empty cell is missing");
-        let error = load("r1 ").expect_err("a padded value is rejected, never trimmed");
+        load("case", "").expect("an empty cell is missing");
+        let error = load("case", "r1 ").expect_err("a padded value is rejected, never trimmed");
         assert!(
             error.to_string().contains(&format!(
                 "CSV row 3 slide_region {}",
+                marklab_core::IDENTIFIER_RULE
+            )),
+            "{error}"
+        );
+        // The required case metadata follows the same rule.
+        let error = load("case ", "r1").expect_err("a padded case_id is rejected");
+        assert!(
+            error.to_string().contains(&format!(
+                "CSV row 2 case_id {}",
                 marklab_core::IDENTIFIER_RULE
             )),
             "{error}"

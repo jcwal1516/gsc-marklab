@@ -19,7 +19,8 @@ pub fn fuse_registered_cells(
     validate_meta(meta)?;
 
     let mut fused = Vec::with_capacity(he_cells.len() + ihc_cells.len());
-    for cell in he_cells {
+    for (index, cell) in he_cells.iter().enumerate() {
+        validate_cell_type(index, cell.cell_type.as_deref())?;
         validate_coordinates("H&E", &cell.cell_id, cell.x_um, cell.y_um)?;
         let (x_um_registered, y_um_registered) = he_to_ihc.apply(cell.x_um, cell.y_um);
         validate_coordinates(
@@ -101,6 +102,17 @@ fn validate_required_meta_field(name: &str, value: &str) -> Result<()> {
         Err(MarklabError::Schema(identifier_error(format_args!(
             "FusionMeta.{name}"
         ))))
+    }
+}
+
+/// An H&E `cell_type` is optional and an empty one is missing; any other value must be an
+/// identifier, rejected rather than trimmed.
+fn validate_cell_type(index: usize, cell_type: Option<&str>) -> Result<()> {
+    match cell_type {
+        Some(value) if !value.is_empty() && !bounded_label(value) => Err(MarklabError::Schema(
+            identifier_error(format_args!("he_cells[{index}].cell_type")),
+        )),
+        _ => Ok(()),
     }
 }
 

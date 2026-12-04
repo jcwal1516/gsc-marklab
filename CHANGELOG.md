@@ -101,6 +101,12 @@
 - The repeated-measures test rejects more than 1,000,000 rows, the cap its sibling cohort
   tests already apply.
 
+- `marklab batch` rejects a manifest in which two rows share an ID, naming the ID and both rows,
+  before it runs any row; before, the earlier rows ran and the repeat failed late on its output
+  directory. CSV and Parquet cell tables reject a `case_id`, `timepoint` or `protein` that is
+  empty, padded, over 255 bytes or contains control characters. The multimodal library API
+  rejects a padded H&E `cell_type` instead of trimming it.
+
 - `project scalar-variogram` stops loading cells once the kept cells exceed
   `--memory-budget-mib`, as the other project commands do, instead of reading up to the fixed
   1 GiB table cap.

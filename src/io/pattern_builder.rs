@@ -23,9 +23,10 @@ struct CategoricalStratumEncoder {
 type EncodedCategoricalStratum = (Box<[u32]>, Box<[String]>);
 
 impl CategoricalStratumEncoder {
+    /// Encode one row's level. Every caller passes a value already checked by
+    /// `normalize_row_metadata` or trimmed by `InternalControlState`, so it is never trimmed here.
     fn push_optional(&mut self, value: Option<&str>) {
         let normalized = value
-            .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("__missing__");
         self.saw_nonmissing |= normalized != "__missing__";
@@ -485,13 +486,25 @@ impl<'a> PatternBuilder<'a> {
     }
 }
 
-/// Treat an empty metadata cell as missing and reject any other value that is not an
-/// identifier; values are never trimmed.
+/// Reject a required case column that is not an identifier, treat an empty optional metadata
+/// cell as missing and reject any other optional value that is not an identifier; values are
+/// never trimmed.
 fn normalize_row_metadata(
     row: &mut DecodedCellRow,
     source_name: &str,
     row_number: usize,
 ) -> Result<()> {
+    for (column, value) in [
+        ("case_id", &row.case_id),
+        ("timepoint", &row.timepoint),
+        ("protein", &row.protein),
+    ] {
+        if !bounded_label(value) {
+            return Err(MarklabError::Schema(identifier_error(format_args!(
+                "{source_name} row {row_number} {column}"
+            ))));
+        }
+    }
     for (column, value) in [
         ("slide_id", &mut row.slide_id),
         ("section_id", &mut row.section_id),
