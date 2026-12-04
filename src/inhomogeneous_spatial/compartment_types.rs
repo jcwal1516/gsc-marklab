@@ -8,7 +8,10 @@ use crate::spatial::{
     ClassicalWindowSummary, InhomogeneousPairCorrelationPoint, PairCorrelationKernel,
 };
 
-use super::{InhomogeneousSpatialError, InhomogeneousSpatialInference, InhomogeneousSpatialPoint};
+use super::{
+    g_types::validate_pair_bandwidth, InhomogeneousSpatialError, InhomogeneousSpatialInference,
+    InhomogeneousSpatialPoint,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -248,17 +251,7 @@ impl PiecewiseCompartmentPairCorrelationConfig {
         intensity: PiecewiseCompartmentSpatialConfig,
         pair_bandwidth_um: f64,
     ) -> Result<Self, InhomogeneousSpatialError> {
-        if !pair_bandwidth_um.is_finite()
-            || pair_bandwidth_um <= 0.0
-            || intensity.radii_um().iter().any(|radius| {
-                *radius <= pair_bandwidth_um || !(*radius + pair_bandwidth_um).is_finite()
-            })
-        {
-            return Err(InhomogeneousSpatialError::InvalidConfig(
-                "pair bandwidth must be finite, positive, below every radius, and have finite support"
-                    .into(),
-            ));
-        }
+        validate_pair_bandwidth(intensity.radii_um(), pair_bandwidth_um)?;
         Ok(Self {
             intensity,
             pair_bandwidth_um,

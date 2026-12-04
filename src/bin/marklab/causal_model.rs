@@ -7,7 +7,7 @@ use marklab_core::backend::sha256_hex;
 use serde::Serialize;
 
 use super::topology::{publish_json, read_input};
-use crate::cli_error::{into_marklab_error, CliError};
+use crate::cli_error::{into_marklab_error, schema_error, CliError};
 use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
@@ -162,13 +162,6 @@ fn publish_checked(
         .validate_identity(backend, &sha256_hex(&bytes))
         .map_err(|message| CliError::Backend(message.into()))?;
     publish_json(&out, &serde_json::to_value(&result)?)
-}
-
-fn schema_error(context: &str, error: serde_json::Error) -> CliError {
-    // Keep serde's field and type detail; it names what to fix in the input file.
-    CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
-        "{context} schema mismatch: {error}"
-    )))
 }
 
 pub(crate) fn execute(command: CausalModelCommand) -> marklab::Result<()> {

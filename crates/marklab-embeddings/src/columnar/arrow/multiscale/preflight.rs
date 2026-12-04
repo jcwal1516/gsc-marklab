@@ -391,7 +391,8 @@ fn validate_record_message(
     Ok(decoded)
 }
 
-fn validate_all_ones(bytes: &[u8]) -> Result<(), ColumnarError> {
+/// Require an all-valid bitmap: every byte set.
+pub(super) fn validate_all_ones(bytes: &[u8]) -> Result<(), ColumnarError> {
     if bytes.iter().any(|byte| *byte != u8::MAX) {
         return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
     }

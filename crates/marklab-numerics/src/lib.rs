@@ -36,6 +36,17 @@ pub fn all_finite(values: &[f64]) -> bool {
     values.iter().all(|value| value.is_finite())
 }
 
+/// Normalize either signed floating-point zero to canonical positive zero; every other value,
+/// NaN included, is returned unchanged.
+#[inline]
+pub fn canonical_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::relative_eq;

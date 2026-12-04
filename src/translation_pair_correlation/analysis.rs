@@ -18,7 +18,10 @@ use crate::{
     common::seeds::SeedEndpoint,
     mark_pair_plan::erl_workspace_bytes,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus, TranslationSpatialError},
-    translation_spatial::edge::{preflight_overlap_complexity, TranslationOverlapBudget},
+    translation_spatial::{
+        edge::{preflight_overlap_complexity, TranslationOverlapBudget},
+        validate_pattern_shape,
+    },
     ObservationWindow2D, Pattern,
 };
 
@@ -246,19 +249,6 @@ fn unavailable_curve(radii_um: &[f64]) -> Vec<TranslationPairCorrelationPoint> {
             upper_g: None,
         })
         .collect()
-}
-
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), TranslationSpatialError> {
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
-        return Err(TranslationSpatialError::InvalidPattern {
-            reason: "coordinate and validity arrays must match complete rows".into(),
-        });
-    }
-    Ok(())
 }
 
 fn retained_byte_estimate(

@@ -126,26 +126,6 @@ pub(super) fn output_bytes_from_counts(
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
 }
 
-pub(super) fn enforce_retained(
-    required: usize,
-    maximum: usize,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
-}
-
-pub(super) fn enforce_working(
-    required: usize,
-    maximum: usize,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{increment_edge_count, MAX_CELL_PATCH_EDGES};

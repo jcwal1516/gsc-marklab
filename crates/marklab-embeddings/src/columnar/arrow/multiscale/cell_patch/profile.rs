@@ -1,6 +1,7 @@
 use arrow::datatypes::Schema;
 use arrow_ipc::{Endianness, Type};
 
+use super::super::super::physical::validate_u64_field;
 use crate::{
     columnar::{
         multiscale::{cell_patch_metadata, validate_cell_patch_domain, CELL_PATCH_METADATA_KEYS},
@@ -172,29 +173,6 @@ fn validate_utf8_field(
             .is_some_and(|children| !children.is_empty())
         || field.type_type() != Type::Utf8
         || field.type_as_utf_8().is_none()
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    Ok(())
-}
-
-fn validate_u64_field(
-    field: arrow_ipc::Field<'_>,
-    name: &str,
-    nullable: bool,
-) -> Result<(), ColumnarError> {
-    let integer = field.type_as_int();
-    if field.name() != Some(name)
-        || field.nullable() != nullable
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Int
-        || integer.is_none_or(|integer| integer.bitWidth() != 64 || integer.is_signed())
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }

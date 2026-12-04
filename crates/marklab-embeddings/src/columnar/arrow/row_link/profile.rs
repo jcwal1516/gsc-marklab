@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use arrow::datatypes::{DataType, Field, Schema};
-use arrow_ipc::Type;
 
 use crate::CellEmbeddingRowLink;
 
 use super::super::{
     super::super::{ArrowIpcFailure, ColumnarError},
-    profile::{arrow_failure, validate_utf8_field},
+    physical::{validate_required_utf8_field, validate_u64_field},
+    profile::arrow_failure,
 };
 
 pub(super) const SCHEMA_ID: &str = "marklab.cell_embedding_row_link";
@@ -62,32 +62,9 @@ pub(super) fn validate_flatbuffer_schema(
     if fields.len() != 3 {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
-    validate_utf8_field(fields.get(0), "cell_id")?;
+    validate_required_utf8_field(fields.get(0), "cell_id")?;
     validate_u64_field(fields.get(1), "source_cell_row", false)?;
     validate_u64_field(fields.get(2), "source_embedding_row", true)?;
-    Ok(())
-}
-
-fn validate_u64_field(
-    field: arrow_ipc::Field<'_>,
-    name: &str,
-    nullable: bool,
-) -> Result<(), ColumnarError> {
-    let integer = field.type_as_int();
-    if field.name() != Some(name)
-        || field.nullable() != nullable
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Int
-        || integer.is_none_or(|integer| integer.bitWidth() != 64 || integer.is_signed())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
     Ok(())
 }
 

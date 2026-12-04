@@ -12,6 +12,7 @@ use super::{retained_bytes, PatchEmbeddingSourceRowLinkEntry, FORMAT, VERSION};
 use crate::{
     multiscale::{
         error::MultiscaleEmbeddingError,
+        json::deserialize_canonical_json,
         records::codec::{
             checked_slots, expect_header, expect_key, parse_artifact, parse_digest, require_hex,
             serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
@@ -53,14 +54,7 @@ pub(super) struct Parsed {
 }
 
 pub(super) fn parse_preflight(bytes: &[u8]) -> Result<Preflight, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let preflight = PreflightSeed
-        .deserialize(&mut deserializer)
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(preflight)
+    deserialize_canonical_json(PreflightSeed, bytes)
 }
 
 struct PreflightSeed;
@@ -154,17 +148,13 @@ pub(super) fn parse_collect(
     entry_count: usize,
 ) -> Result<Parsed, MultiscaleEmbeddingError> {
     let entries = try_vec_capacity::<PatchEmbeddingSourceRowLinkEntry>(entry_count)?;
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = CollectSeed {
-        entry_count,
-        entries,
-    }
-    .deserialize(&mut deserializer)
-    .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(
+        CollectSeed {
+            entry_count,
+            entries,
+        },
+        bytes,
+    )
 }
 
 struct CollectSeed {

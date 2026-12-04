@@ -7,7 +7,9 @@ use serde::{
 };
 
 use super::{ExpectedEntitySet, EXPECTED_VERSION, MAX_EXPECTED_ROWS, MAX_RAW_JSON_STRING_BYTES};
-use crate::multiscale::{entity::EntitySpec, error::MultiscaleEmbeddingError};
+use crate::multiscale::{
+    entity::EntitySpec, error::MultiscaleEmbeddingError, json::deserialize_canonical_json,
+};
 
 pub(super) fn preflight_json_string_lengths(bytes: &[u8]) -> Result<(), MultiscaleEmbeddingError> {
     let mut index = 0_usize;
@@ -81,14 +83,7 @@ impl ExpectedPreflight {
 pub(super) fn parse_preflight<I: EntitySpec>(
     bytes: &[u8],
 ) -> Result<ExpectedPreflight, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let preflight = ExpectedPreflightSeed::<I>(PhantomData)
-        .deserialize(&mut deserializer)
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(preflight)
+    deserialize_canonical_json(ExpectedPreflightSeed::<I>(PhantomData), bytes)
 }
 
 struct ExpectedPreflightSeed<I>(PhantomData<I>);
@@ -189,17 +184,13 @@ pub(super) fn parse_expected<I: EntitySpec>(
     bytes: &[u8],
     expected_count: usize,
 ) -> Result<ParsedExpected<I>, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = ExpectedCollectSeed::<I> {
-        expected_count,
-        marker: PhantomData,
-    }
-    .deserialize(&mut deserializer)
-    .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(
+        ExpectedCollectSeed::<I> {
+            expected_count,
+            marker: PhantomData,
+        },
+        bytes,
+    )
 }
 
 struct ExpectedCollectSeed<I> {

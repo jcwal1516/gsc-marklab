@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use serde::Serialize;
+use serde::{de::DeserializeSeed, Serialize};
 
 use super::error::MultiscaleEmbeddingError;
 
@@ -14,6 +14,21 @@ pub(super) fn canonical_json_len<T: Serialize>(
         .length
         .checked_add(1)
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
+}
+
+/// Decode one JSON document with `seed`; anything but whitespace after it is rejected.
+pub(super) fn deserialize_canonical_json<'de, S: DeserializeSeed<'de>>(
+    seed: S,
+    bytes: &'de [u8],
+) -> Result<S::Value, MultiscaleEmbeddingError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = seed
+        .deserialize(&mut deserializer)
+        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
+    deserializer
+        .end()
+        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
+    Ok(value)
 }
 
 pub(super) fn encode_canonical_json<T: Serialize>(

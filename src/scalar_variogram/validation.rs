@@ -4,6 +4,7 @@ use marklab_project::ContentDigest;
 
 use super::{ScalarVariogramBin, ScalarVariogramError};
 use crate::{
+    common::finite::coordinate_key,
     geom::window::ObservationWindow2D,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
 };
@@ -64,7 +65,7 @@ pub(super) fn validate_points(
         if !window.contains(x[row], y[row]) {
             return Err(ScalarVariogramError::PointOutsideWindow { row });
         }
-        let key = (canonical_bits(x[row]), canonical_bits(y[row]));
+        let key = coordinate_key(x[row], y[row]);
         if let Some(first_row) = coordinates.insert(key, row) {
             return Err(ScalarVariogramError::DuplicatePoint {
                 first_row,
@@ -73,22 +74,6 @@ pub(super) fn validate_points(
         }
     }
     Ok(())
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
-}
-
-pub(super) fn normalize_zero(value: f64) -> f64 {
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
 }
 
 pub(crate) fn pair_plan_digest(

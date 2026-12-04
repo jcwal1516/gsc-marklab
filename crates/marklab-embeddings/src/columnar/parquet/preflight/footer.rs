@@ -21,6 +21,7 @@ use crate::{
 
 use super::super::{
     compact::{is_canonical_compact, BoundedCompactProtocol, CompactLimits},
+    physical::read_exact_at,
     profile::{
         CREATED_BY, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES,
         MAXIMUM_PAGE_HEADER_BYTES, MAXIMUM_ROWS, METADATA_KEYS, PARQUET_MAGIC, ROW_GROUP_ROWS,
@@ -210,17 +211,6 @@ pub(in crate::columnar::parquet) fn prepare_cell_embedding_table_parquet_reader<
         },
         metadata: stock_metadata,
     })
-}
-
-pub(in crate::columnar::parquet) fn read_exact_at<R: Read + Seek + ?Sized>(
-    reader: &mut R,
-    offset: u64,
-    buffer: &mut [u8],
-) -> Result<(), ColumnarError> {
-    reader
-        .seek(SeekFrom::Start(offset))
-        .and_then(|_| reader.read_exact(buffer))
-        .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))
 }
 
 pub(in crate::columnar::parquet) fn declared_table_logical_digest_parquet_reader<

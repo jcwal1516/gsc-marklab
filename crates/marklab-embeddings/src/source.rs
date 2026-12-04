@@ -42,6 +42,17 @@ fn enforce_retained(
     Ok(())
 }
 
+fn io_error(operation: SourceIoOperation, error: &std::io::Error) -> SourceBundleError {
+    SourceBundleError::Io {
+        operation,
+        reason: if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            SourceIoFailure::UnexpectedEnd
+        } else {
+            SourceIoFailure::Other
+        },
+    }
+}
+
 /// Explicit file, retained-memory, and decoded-value budgets for one source bundle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceBundleBudgets {

@@ -530,7 +530,7 @@ pub(in crate::columnar::parquet) fn validate_f32(
     Ok(())
 }
 
-/// The multiscale error for a rejected level stream.
+/// The crate error for a rejected level stream.
 pub(in crate::columnar::parquet) fn level_error(error: LevelStreamError) -> ColumnarError {
     match error {
         LevelStreamError::Invalid => parquet_failure(ParquetFailure::InvalidPage),

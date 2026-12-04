@@ -3,8 +3,8 @@ use marklab_project::{ArtifactCatalog, ArtifactId, LocalArtifactStore};
 use super::{
     managed::{require_available, require_canonical_payload},
     record::{
-        require_dependencies, require_record_profile, require_source_matrix_profile,
-        required_record,
+        require_dependencies, require_distinct_roles, require_record_profile,
+        require_source_matrix_profile, required_record,
     },
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
     VerifiedDerivedSlideEmbeddingArtifactGraph,
@@ -305,17 +305,6 @@ fn source_profile(
         EmbeddingEntityKind::Region => Ok(MatrixPhysicalProfile::Region),
         EmbeddingEntityKind::Slide => binding_mismatch(MultiscaleEmbeddingArtifactRole::Provenance),
     }
-}
-
-fn require_distinct_roles(
-    roles: &[(MultiscaleEmbeddingArtifactRole, ArtifactId); 8],
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let mut ids = roles.map(|(_, id)| id);
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(MultiscaleEmbeddingArtifactGraphError::RoleAlias);
-    }
-    Ok(())
 }
 
 fn binding_mismatch<T>(

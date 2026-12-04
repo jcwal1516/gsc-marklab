@@ -301,38 +301,41 @@ fn count_pair_edges(
     graph
         .edges
         .iter()
-        .filter(|edge| edge_matches_pair(labels[edge.source], labels[edge.target], pair))
+        .filter(|edge| pair.matches(labels[edge.source], labels[edge.target]))
         .count()
 }
 
-fn edge_matches_pair(
-    left: Option<PrimaryLabelId>,
-    right: Option<PrimaryLabelId>,
-    pair: EncodedLabelPair,
-) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) if pair.a == pair.b => {
-            pair.a == Some(left) && pair.b == Some(right)
-        }
-        (Some(left), Some(right)) => {
-            (pair.a == Some(left) && pair.b == Some(right))
-                || (pair.b == Some(left) && pair.a == Some(right))
-        }
-        _ => false,
-    }
-}
-
+/// One label pair resolved against a run's primary label encoding; either side is absent when
+/// no cell carries that label.
 #[derive(Clone, Copy)]
-struct EncodedLabelPair {
-    a: Option<PrimaryLabelId>,
-    b: Option<PrimaryLabelId>,
+pub(crate) struct EncodedLabelPair {
+    pub(crate) a: Option<PrimaryLabelId>,
+    pub(crate) b: Option<PrimaryLabelId>,
 }
 
 impl EncodedLabelPair {
-    fn new(labels: &PrimaryLabelEncoding, pair: &LabelPair) -> Self {
+    pub(crate) fn new(labels: &PrimaryLabelEncoding, pair: &LabelPair) -> Self {
         Self {
             a: labels.id_for(&pair.label_a),
             b: labels.id_for(&pair.label_b),
+        }
+    }
+
+    /// Whether one edge joins this pair; a same-label pair needs both ends in that label.
+    pub(crate) fn matches(
+        self,
+        left: Option<PrimaryLabelId>,
+        right: Option<PrimaryLabelId>,
+    ) -> bool {
+        match (left, right) {
+            (Some(left), Some(right)) if self.a == self.b => {
+                self.a == Some(left) && self.b == Some(right)
+            }
+            (Some(left), Some(right)) => {
+                (self.a == Some(left) && self.b == Some(right))
+                    || (self.b == Some(left) && self.a == Some(right))
+            }
+            _ => false,
         }
     }
 }

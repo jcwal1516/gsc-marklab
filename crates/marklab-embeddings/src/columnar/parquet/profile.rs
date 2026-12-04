@@ -9,7 +9,9 @@ use parquet::{
     },
 };
 
-use super::super::{CellEmbeddingTablePhysicalBindings, ColumnarError};
+use super::super::{
+    arrow::physical::validity_bytes, CellEmbeddingTablePhysicalBindings, ColumnarError,
+};
 
 pub(super) const PARQUET_MAGIC: &[u8; 4] = b"PAR1";
 pub(super) const TRAILER_BYTES: usize = 8;
@@ -126,9 +128,9 @@ pub(super) fn embedding_decoded_bytes(
             .and_then(|value| value.checked_mul(size_of::<i32>()))
             .and_then(|value| value.checked_mul(2))
             .ok_or(ColumnarError::SizeOverflow)?;
-        let validity = bitmap_bytes(rows)?
+        let validity = validity_bytes(rows)?
             .checked_mul(3)
-            .and_then(|value| value.checked_add(bitmap_bytes(components).ok()?))
+            .and_then(|value| value.checked_add(validity_bytes(components).ok()?))
             .ok_or(ColumnarError::SizeOverflow)?;
         required = required
             .checked_add(
@@ -146,11 +148,4 @@ pub(super) fn embedding_decoded_bytes(
         .and_then(|value| value.checked_add(status_bytes))
         .ok_or(ColumnarError::SizeOverflow)?;
     u64::try_from(required).map_err(|_| ColumnarError::SizeOverflow)
-}
-
-fn bitmap_bytes(values: usize) -> Result<usize, ColumnarError> {
-    values
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)
 }

@@ -16,7 +16,10 @@ use crate::multiscale::json::{
 };
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
-    json::{canonical_json_len, encode_canonical_json, matches_canonical_json},
+    json::{
+        canonical_json_len, deserialize_canonical_json, encode_canonical_json,
+        matches_canonical_json,
+    },
     records::codec::{
         expect_header, expect_key, parse_artifact, parse_digest, preflight_json_strings,
         require_decoded, require_hex, serialize_artifact, serialize_digest,
@@ -113,14 +116,7 @@ struct Parsed<'a> {
 }
 
 fn parse(bytes: &[u8]) -> Result<Parsed<'_>, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = ParsedSeed
-        .deserialize(&mut deserializer)
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(ParsedSeed, bytes)
 }
 
 struct ParsedSeed;

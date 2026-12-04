@@ -9,7 +9,7 @@ use marklab_bayes::advanced::{
 use marklab_core::backend::sha256_hex;
 
 use super::topology::{publish_json, read_input, read_required};
-use crate::cli_error::{into_marklab_error, CliError};
+use crate::cli_error::{into_marklab_error, schema_error, CliError};
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
@@ -233,13 +233,6 @@ pub(crate) fn validate_nonstationary_result(
         .request
         .validate_nonstationary(result, &sha256_hex(&prepared.request_bytes))
         .map_err(|message| CliError::Backend(message.into()))
-}
-
-fn schema_error(context: &str, error: serde_json::Error) -> CliError {
-    // Keep serde's field and type detail; it names what to fix in the input file.
-    CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
-        "{context} schema mismatch: {error}"
-    )))
 }
 
 pub(crate) fn execute_command(command: AdvancedBayesCommand) -> marklab::Result<()> {

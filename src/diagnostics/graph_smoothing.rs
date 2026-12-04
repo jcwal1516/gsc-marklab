@@ -4,7 +4,10 @@ use crate::{
         cells::FusedCell,
         labels::{PrimaryLabelEncoding, PrimaryLabelId},
     },
-    neighborhood::{enrichment::LabelPair, graph::SpatialGraph},
+    neighborhood::{
+        enrichment::{EncodedLabelPair, LabelPair},
+        graph::SpatialGraph,
+    },
     output::GraphSmoothingSummary,
 };
 
@@ -183,34 +186,6 @@ fn score_pair(
         } else {
             score_sum / graph.edges.len() as f64
         },
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EncodedLabelPair {
-    a: Option<PrimaryLabelId>,
-    b: Option<PrimaryLabelId>,
-}
-
-impl EncodedLabelPair {
-    fn new(labels: &PrimaryLabelEncoding, pair: &LabelPair) -> Self {
-        Self {
-            a: labels.id_for(&pair.label_a),
-            b: labels.id_for(&pair.label_b),
-        }
-    }
-
-    fn matches(self, left: Option<PrimaryLabelId>, right: Option<PrimaryLabelId>) -> bool {
-        match (left, right) {
-            (Some(left), Some(right)) if self.a == self.b => {
-                self.a == Some(left) && self.b == Some(right)
-            }
-            (Some(left), Some(right)) => {
-                (self.a == Some(left) && self.b == Some(right))
-                    || (self.b == Some(left) && self.a == Some(right))
-            }
-            _ => false,
-        }
     }
 }
 

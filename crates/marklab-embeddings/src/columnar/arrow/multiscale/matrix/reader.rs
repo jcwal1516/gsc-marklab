@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array, StringArray};
+use arrow::array::{Array, FixedSizeListArray, Float32Array};
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
@@ -13,10 +13,12 @@ use crate::{
 };
 
 use super::{
+    super::string_column,
     preflight::{preflight_reader, MultiscaleMatrixArrowPreflight},
     profile::{arrow_failure, schema, COLUMN_COUNT},
 };
 use crate::columnar::{
+    admission::validate_identity,
     multiscale::{
         enforce_file_budget, enforce_retained_budget, matrix_dependencies,
         MatrixPhysicalAccumulator, MultiscaleMatrixTable,
@@ -215,7 +217,11 @@ fn validate_bytes(
         table,
         budgets,
     )?;
-    validate_identity(preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode_arrow(source, table, preflight, budgets)?;
     Ok(preflight)
 }
@@ -243,7 +249,11 @@ pub(crate) fn validate_reader<R: Read + Seek + ?Sized>(
     enforce_file_budget(encoded_len, budgets)?;
     validate_record(record, encoded_len, table)?;
     let preflight = preflight_reader(reader, record.content().digest(), table, budgets)?;
-    validate_identity(preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode_arrow(reader, table, preflight, budgets)?;
     Ok(preflight)
 }
@@ -366,27 +376,4 @@ fn validate_record(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-fn validate_identity(
-    preflight: MultiscaleMatrixArrowPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if preflight.encoded_byte_len() != record.content().byte_len()
-        || preflight.content_digest() != record.content().digest()
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
 }

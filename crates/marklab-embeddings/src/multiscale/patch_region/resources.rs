@@ -58,23 +58,3 @@ fn retained_bytes<T>(
         },
     )
 }
-
-pub(super) fn enforce_retained(
-    required: usize,
-    maximum: usize,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
-}
-
-pub(super) fn enforce_working(
-    required: usize,
-    maximum: usize,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
-}

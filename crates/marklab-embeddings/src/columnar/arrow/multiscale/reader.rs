@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::{Array, Int64Array, StringArray};
+use arrow::array::{Array, Int64Array};
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
@@ -16,9 +16,11 @@ use super::{
         preflight_reader, PatchFootprintArrowPreflight, PatchOverlapArrowPreflight,
     },
     profile::{arrow_failure, expected_schema, SpatialArrowProfile},
+    string_column,
 };
 use crate::{
     columnar::{
+        admission::validate_identity,
         multiscale::{
             enforce_file_budget, enforce_retained_budget, footprint_dependencies,
             overlap_dependencies,
@@ -435,16 +437,6 @@ fn decode_arrow<R: Read + Seek>(
     }
     Ok(())
 }
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
-}
 
 fn i64_column(
     batch: &arrow::record_batch::RecordBatch,
@@ -469,17 +461,6 @@ fn validate_record(
         || record.dependencies() != dependencies
         || !record_matches_encoding(record, role, SpatialPhysicalEncoding::Arrow, row_count)
     {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn validate_identity(
-    digest: marklab_project::ContentDigest,
-    encoded_len: u64,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if digest != record.content().digest() || encoded_len != record.content().byte_len() {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())

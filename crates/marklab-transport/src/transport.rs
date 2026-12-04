@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use marklab_core::backend::ClaimStatus;
 use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
+use marklab_numerics::canonical_zero;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -781,14 +782,6 @@ fn log_sum_exp(values: impl Iterator<Item = f64>) -> f64 {
             .map(|value| (value - maximum).exp())
             .sum::<f64>()
             .ln()
-}
-
-fn canonical_zero(value: f64) -> f64 {
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
 }
 
 #[cfg(test)]

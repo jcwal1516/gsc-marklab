@@ -1,3 +1,8 @@
+use arrow::array::{Array, StringArray, UInt64Array};
+
+use super::physical::parquet_failure;
+use crate::columnar::{ColumnarError, ParquetFailure};
+
 pub(in crate::columnar::parquet) mod cell_patch;
 pub(in crate::columnar::parquet) mod matrix;
 pub(in crate::columnar::parquet) mod patch_region;
@@ -55,3 +60,26 @@ pub use reader::{
     verify_patch_overlap_graph_parquet_bytes, verify_patch_overlap_graph_parquet_from_store,
 };
 pub use writer::{write_patch_footprint_set_parquet, write_patch_overlap_graph_parquet};
+
+/// Downcast one stock-decoded column, rejecting an unexpected physical type.
+fn string_column(
+    batch: &arrow::record_batch::RecordBatch,
+    index: usize,
+) -> Result<&StringArray, ColumnarError> {
+    batch
+        .column(index)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
+}
+
+fn u64_column(
+    batch: &arrow::record_batch::RecordBatch,
+    index: usize,
+) -> Result<&UInt64Array, ColumnarError> {
+    batch
+        .column(index)
+        .as_any()
+        .downcast_ref::<UInt64Array>()
+        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
+}

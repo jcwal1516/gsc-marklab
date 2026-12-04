@@ -1,6 +1,7 @@
 use std::fmt;
 
 use marklab_data::{CellId, CoordinateFrameId, PatchId};
+use marklab_numerics::canonical_zero;
 use marklab_project::{ArtifactId, ContentDigest};
 
 use super::super::error::MultiscaleEmbeddingError;
@@ -343,13 +344,5 @@ impl CellPatchEdge {
     /// Exact interpolation weight, absent in contained-shared mode.
     pub fn weight(&self) -> Option<CellPatchWeight> {
         self.weight
-    }
-}
-
-pub(super) fn canonical_zero(value: f64) -> f64 {
-    if value == 0.0 {
-        0.0
-    } else {
-        value
     }
 }

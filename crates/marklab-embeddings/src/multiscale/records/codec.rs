@@ -170,6 +170,16 @@ pub(in crate::multiscale) fn require_retained(
     Ok(())
 }
 
+pub(in crate::multiscale) fn require_working(
+    required: usize,
+    maximum: usize,
+) -> Result<(), MultiscaleEmbeddingError> {
+    if required > maximum {
+        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded { required, maximum });
+    }
+    Ok(())
+}
+
 pub(super) fn checked_slots<T>(count: usize) -> Result<usize, MultiscaleEmbeddingError> {
     count
         .checked_mul(size_of::<T>())

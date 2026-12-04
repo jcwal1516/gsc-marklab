@@ -17,7 +17,10 @@ use crate::{
     permutation::envelopes::GlobalEnvelope,
 };
 
-use super::{enrichment::LabelPair, label_permutation::LabelPermutationPlan};
+use super::{
+    enrichment::{EncodedLabelPair, LabelPair},
+    label_permutation::LabelPermutationPlan,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -177,34 +180,6 @@ impl CrossInteractionPlan {
             }
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EncodedLabelPair {
-    a: Option<PrimaryLabelId>,
-    b: Option<PrimaryLabelId>,
-}
-
-impl EncodedLabelPair {
-    fn new(labels: &PrimaryLabelEncoding, pair: &LabelPair) -> Self {
-        Self {
-            a: labels.id_for(&pair.label_a),
-            b: labels.id_for(&pair.label_b),
-        }
-    }
-
-    fn matches(self, left: Option<PrimaryLabelId>, right: Option<PrimaryLabelId>) -> bool {
-        match (left, right) {
-            (Some(left), Some(right)) if self.a == self.b => {
-                self.a == Some(left) && self.b == Some(right)
-            }
-            (Some(left), Some(right)) => {
-                (self.a == Some(left) && self.b == Some(right))
-                    || (self.b == Some(left) && self.a == Some(right))
-            }
-            _ => false,
-        }
     }
 }
 

@@ -7,7 +7,10 @@ use marklab_project::{
     VerifiedReaderError,
 };
 
-use crate::{CellEmbeddingRowLink, ExpectedCellSet, VerifiedCellEmbeddingRowLinkArtifact};
+use crate::{
+    columnar::admission::validate_identity, CellEmbeddingRowLink, ExpectedCellSet,
+    VerifiedCellEmbeddingRowLinkArtifact,
+};
 
 use super::{
     super::{
@@ -39,7 +42,11 @@ pub fn validate_cell_embedding_row_link_arrow_bytes(
     validate_record(record, encoded_byte_len, row_link)?;
     let preflight =
         preflight_cell_embedding_row_link_arrow_bytes(bytes, expected, row_link, budgets)?;
-    validate_preflight_identity(preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode_row_link_arrow(Cursor::new(bytes), row_link, preflight, budgets)
 }
 
@@ -79,7 +86,11 @@ pub(crate) fn validate_cell_embedding_row_link_arrow_reader<R: Read + Seek + ?Si
         row_link,
         budgets,
     )?;
-    validate_preflight_identity(preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode_row_link_arrow(reader, row_link, preflight, budgets)
 }
 
@@ -112,18 +123,6 @@ pub fn verify_cell_embedding_row_link_arrow_from_store(
             &crate::columnar::CellEmbeddingRowLinkVerifyContext { expected, row_link },
         )
     })
-}
-
-fn validate_preflight_identity(
-    preflight: CellEmbeddingRowLinkArrowPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if preflight.content_digest() != record.content().digest()
-        || preflight.encoded_byte_len() != record.content().byte_len()
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
 }
 
 fn decode_row_link_arrow<R: Read + Seek>(

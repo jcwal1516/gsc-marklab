@@ -7,8 +7,9 @@ use serde::{
 };
 
 use super::{CellPatchLinkProducer, FORMAT, VERSION};
-use crate::multiscale::records::codec::{
-    expect_header, expect_key, parse_artifact, require_hex, serialize_artifact,
+use crate::multiscale::{
+    json::deserialize_canonical_json,
+    records::codec::{expect_header, expect_key, parse_artifact, require_hex, serialize_artifact},
 };
 
 pub(super) struct Parsed<'a> {
@@ -23,14 +24,7 @@ pub(super) struct Parsed<'a> {
 pub(super) fn parse(
     bytes: &[u8],
 ) -> Result<Parsed<'_>, crate::multiscale::error::MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = ParsedSeed
-        .deserialize(&mut deserializer)
-        .map_err(|_| crate::multiscale::error::MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| crate::multiscale::error::MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(ParsedSeed, bytes)
 }
 
 struct ParsedSeed;

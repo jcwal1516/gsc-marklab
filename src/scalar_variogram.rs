@@ -3,13 +3,12 @@ use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::ContentDigest;
 use thiserror::Error;
 
-use crate::scalar_mark::ScalarMarkId;
+use crate::{common::finite::canonical_zero, scalar_mark::ScalarMarkId};
 
 mod evaluation;
 mod validation;
 mod workflow;
 
-use validation::normalize_zero;
 pub(crate) use validation::pair_plan_digest;
 pub use workflow::{scalar_semivariogram, scalar_semivariogram_permutation};
 
@@ -29,8 +28,8 @@ impl ScalarVariogramBin {
             return Err(ScalarVariogramError::InvalidBins);
         }
         Ok(Self {
-            lower_um: normalize_zero(lower_um),
-            upper_um: normalize_zero(upper_um),
+            lower_um: canonical_zero(lower_um),
+            upper_um: canonical_zero(upper_um),
         })
     }
 

@@ -1,11 +1,12 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::{Array, StringArray, UInt64Array};
+use arrow::array::Array;
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
     columnar::{
+        admission::validate_identity,
         multiscale::{enforce_file_budget, enforce_retained_budget},
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
@@ -14,6 +15,7 @@ use crate::{
 };
 
 use super::{
+    super::{string_column, u64_column},
     preflight::{
         preflight_patch_region_link_arrow_bytes, preflight_reader, PatchRegionArrowPreflight,
     },
@@ -31,7 +33,11 @@ pub fn validate_patch_region_link_arrow_bytes(
     enforce_file_budget(encoded_len, budgets)?;
     validate_record(record, encoded_len, link)?;
     let preflight = preflight_patch_region_link_arrow_bytes(bytes, link, budgets)?;
-    validate_identity(&preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode(
         Cursor::new(bytes),
         link,
@@ -66,7 +72,11 @@ pub(crate) fn validate_patch_region_link_arrow_reader<R: Read + Seek + ?Sized>(
     enforce_file_budget(encoded_len, budgets)?;
     validate_record(record, encoded_len, link)?;
     let preflight = preflight_reader(reader, record.content().digest(), link, budgets)?;
-    validate_identity(&preflight, record)?;
+    validate_identity(
+        preflight.content_digest(),
+        preflight.encoded_byte_len(),
+        record,
+    )?;
     decode(
         reader,
         link,
@@ -191,38 +201,4 @@ fn validate_record(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-fn validate_identity(
-    preflight: &PatchRegionArrowPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if preflight.content_digest() != record.content().digest()
-        || preflight.encoded_byte_len() != record.content().byte_len()
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
-}
-
-fn u64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&UInt64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
 }

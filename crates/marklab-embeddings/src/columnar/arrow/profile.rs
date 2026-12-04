@@ -8,6 +8,7 @@ pub(super) use super::super::{
     enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
 };
 use super::super::{ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError};
+use super::physical::validate_required_utf8_field;
 
 pub(super) const ARROW_MAGIC: &[u8; 6] = b"ARROW1";
 pub(super) const CONTINUATION_MARKER: &[u8; 4] = &[0xff; 4];
@@ -71,7 +72,7 @@ pub(super) fn validate_flatbuffer_schema(
     if fields.len() != 3 {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
-    validate_utf8_field(fields.get(0), "cell_id")?;
+    validate_required_utf8_field(fields.get(0), "cell_id")?;
     let embedding = fields.get(1);
     if embedding.name() != Some("embedding")
         || embedding.nullable()
@@ -113,29 +114,8 @@ pub(super) fn validate_flatbuffer_schema(
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
-    validate_utf8_field(fields.get(2), "embedding_status")?;
+    validate_required_utf8_field(fields.get(2), "embedding_status")?;
     u32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)
-}
-
-pub(super) fn validate_utf8_field(
-    field: arrow_ipc::Field<'_>,
-    name: &str,
-) -> Result<(), ColumnarError> {
-    if field.name() != Some(name)
-        || field.nullable()
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Utf8
-        || field.type_as_utf_8().is_none()
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    Ok(())
 }
 
 pub(super) fn validate_application_metadata(

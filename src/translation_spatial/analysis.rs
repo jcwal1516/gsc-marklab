@@ -235,7 +235,7 @@ fn unavailable_curve(radii_um: &[f64]) -> Vec<TranslationKlPoint> {
         .collect()
 }
 
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), TranslationSpatialError> {
+pub(crate) fn validate_pattern_shape(pattern: &Pattern) -> Result<(), TranslationSpatialError> {
     if pattern.x_um.len() != pattern.len()
         || pattern.y_um.len() != pattern.len()
         || pattern.valid.len() != pattern.len()

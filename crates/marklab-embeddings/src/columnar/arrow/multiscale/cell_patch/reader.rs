@@ -1,11 +1,12 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::{Array, StringArray, UInt64Array};
+use arrow::array::Array;
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
     columnar::{
+        admission::validate_identity,
         multiscale::{cell_patch_dependencies, enforce_file_budget, enforce_retained_budget},
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
@@ -15,6 +16,7 @@ use crate::{
 };
 
 use super::{
+    super::{string_column, u64_column},
     preflight::{
         preflight_cell_patch_assignment_table_arrow_bytes,
         preflight_cell_patch_edge_table_arrow_bytes, preflight_reader,
@@ -349,37 +351,4 @@ fn validate_record(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-fn validate_identity(
-    digest: marklab_project::ContentDigest,
-    encoded_len: u64,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if digest != record.content().digest() || encoded_len != record.content().byte_len() {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
-}
-
-fn u64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&UInt64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
 }

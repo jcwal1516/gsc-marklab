@@ -1,4 +1,4 @@
-use crate::columnar::arrow::multiscale::preflight::preflight_summary;
+use crate::columnar::arrow::multiscale::preflight::{preflight_summary, validate_all_ones};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use arrow_ipc::convert::try_fb_to_schema;
@@ -406,13 +406,6 @@ fn validate_edge_rows(
             .iter()
             .map(|row| row.weight().map_or(0, |weight| weight.denominator())),
     )
-}
-
-fn validate_all_ones(bytes: &[u8]) -> Result<(), ColumnarError> {
-    if bytes.iter().any(|byte| *byte != u8::MAX) {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    Ok(())
 }
 
 fn validate_weight_bitmap(

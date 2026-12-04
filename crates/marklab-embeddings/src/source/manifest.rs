@@ -4,8 +4,8 @@ use marklab_project::{ArtifactReadSeek, ContentDigest};
 use serde::Deserialize;
 
 use super::{
-    ManifestFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind, SourceIoFailure,
-    SourceIoOperation,
+    io_error, ManifestFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
+    SourceIoFailure, SourceIoOperation,
 };
 
 const MAX_MANIFEST_FILE_BYTES: u64 = 64 * 1024;
@@ -164,17 +164,6 @@ fn read_exact(
         }
     }
     Ok(())
-}
-
-fn io_error(operation: SourceIoOperation, error: &std::io::Error) -> SourceBundleError {
-    SourceBundleError::Io {
-        operation,
-        reason: if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            SourceIoFailure::UnexpectedEnd
-        } else {
-            SourceIoFailure::Other
-        },
-    }
 }
 
 fn manifest_error(reason: ManifestFailure) -> SourceBundleError {

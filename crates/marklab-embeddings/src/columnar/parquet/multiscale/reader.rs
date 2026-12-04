@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use arrow::array::{Array, Int64Array, RecordBatchReader, StringArray};
+use arrow::array::{Array, Int64Array, RecordBatchReader};
 use bytes::Bytes;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 use parquet::{
@@ -26,9 +26,11 @@ use super::{
         PatchOverlapParquetPreflight,
     },
     profile::{expected_schema, SpatialParquetProfile},
+    string_column,
 };
 use crate::{
     columnar::{
+        admission::validate_identity,
         multiscale::{
             enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
             footprint_dependencies, overlap_dependencies,
@@ -68,7 +70,7 @@ pub fn validate_patch_footprint_set_parquet_bytes(
         None,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = PatchFootprintParquetPreflight::from_common(&prepared);
     decode_parquet(
         &mut Cursor::new(bytes),
@@ -111,7 +113,7 @@ pub fn validate_patch_overlap_graph_parquet_bytes(
         Some(overlap),
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = PatchOverlapParquetPreflight::from_common(&prepared);
     decode_parquet(
         &mut Cursor::new(bytes),
@@ -156,7 +158,7 @@ pub fn validate_patch_footprint_set_parquet_from_store(
             None,
             budgets,
         )?;
-        validate_identity(&prepared, record)?;
+        validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
         let summary = PatchFootprintParquetPreflight::from_common(&prepared);
         decode_parquet(
             reader,
@@ -203,7 +205,7 @@ pub fn validate_patch_overlap_graph_parquet_from_store(
             Some(overlap),
             budgets,
         )?;
-        validate_identity(&prepared, record)?;
+        validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
         let summary = PatchOverlapParquetPreflight::from_common(&prepared);
         decode_parquet(
             reader,
@@ -506,17 +508,6 @@ fn estimate_group_peak(group: &RowGroupMetaData) -> Result<usize, ColumnarError>
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
 fn i64_column(
     batch: &arrow::record_batch::RecordBatch,
     index: usize,
@@ -549,18 +540,6 @@ pub(in crate::columnar::parquet) fn validate_record(
     Ok(())
 }
 
-fn validate_identity(
-    prepared: &CommonParquetPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if prepared.content_digest != record.content().digest()
-        || prepared.encoded_byte_len != record.content().byte_len()
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
 pub(crate) fn verify_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     record: &ArtifactRecord,
@@ -586,7 +565,7 @@ pub(crate) fn verify_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>
         None,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     decode_parquet(
         reader,
         SpatialParquetProfile::Footprint,
@@ -628,7 +607,7 @@ pub(crate) fn verify_patch_overlap_graph_parquet_reader<R: Read + Seek + ?Sized>
         Some(values.overlap),
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     decode_parquet(
         reader,
         SpatialParquetProfile::Overlap,

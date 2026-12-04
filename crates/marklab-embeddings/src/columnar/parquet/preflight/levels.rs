@@ -2,7 +2,7 @@ use crate::columnar::{ColumnarError, ParquetFailure};
 
 use super::parquet_failure;
 pub(super) use crate::columnar::parquet::levels::LevelPattern;
-use crate::columnar::parquet::levels::{check_level_stream, LevelStreamError};
+use crate::columnar::parquet::{levels::check_level_stream, physical::level_error};
 
 pub(super) fn validate_level_stream(
     bytes: &[u8],
@@ -10,14 +10,6 @@ pub(super) fn validate_level_stream(
     pattern: LevelPattern,
 ) -> Result<(), ColumnarError> {
     check_level_stream(bytes, expected_values, |index| pattern.level(index)).map_err(level_error)
-}
-
-/// The crate error for a rejected level stream.
-pub(in crate::columnar::parquet) fn level_error(error: LevelStreamError) -> ColumnarError {
-    match error {
-        LevelStreamError::Invalid => parquet_failure(ParquetFailure::InvalidPage),
-        LevelStreamError::Overflow => ColumnarError::SizeOverflow,
-    }
 }
 
 pub(super) fn validate_plain_byte_arrays(

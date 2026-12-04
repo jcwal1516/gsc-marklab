@@ -231,7 +231,7 @@ fn unavailable_curve(radii_um: &[f64]) -> Vec<IsotropicKlPoint> {
         .collect()
 }
 
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), IsotropicSpatialError> {
+pub(crate) fn validate_pattern_shape(pattern: &Pattern) -> Result<(), IsotropicSpatialError> {
     if pattern.x_um.len() != pattern.len()
         || pattern.y_um.len() != pattern.len()
         || pattern.valid.len() != pattern.len()

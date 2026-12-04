@@ -9,6 +9,7 @@ use serde::{
 use super::{SupportEvidence, FORMAT, VERSION};
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
+    json::deserialize_canonical_json,
     records::{
         binding::{BindingWireRef, MultiscaleArtifactBinding},
         codec::{expect_header, expect_key},
@@ -25,14 +26,7 @@ pub(super) struct Parsed<'a> {
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Parsed<'_>, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = ParsedSeed
-        .deserialize(&mut deserializer)
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(ParsedSeed, bytes)
 }
 
 struct ParsedSeed;

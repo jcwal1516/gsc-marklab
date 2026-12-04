@@ -25,6 +25,14 @@ pub(super) struct BoundarySegment {
     global_index: usize,
 }
 
+/// Axis-aligned bounding box of the closed segment from `start` to `end`.
+pub(crate) fn segment_envelope(start: Point, end: Point) -> AABB<Point> {
+    AABB::from_corners(
+        [start[0].min(end[0]), start[1].min(end[1])],
+        [start[0].max(end[0]), start[1].max(end[1])],
+    )
+}
+
 impl BoundarySegment {
     pub(super) fn distance_2_to(&self, point: Point) -> f64 {
         segment_distance_2(self.start, self.end, point)
@@ -52,16 +60,7 @@ impl RTreeObject for BoundarySegment {
     type Envelope = AABB<Point>;
 
     fn envelope(&self) -> Self::Envelope {
-        AABB::from_corners(
-            [
-                self.start[0].min(self.end[0]),
-                self.start[1].min(self.end[1]),
-            ],
-            [
-                self.start[0].max(self.end[0]),
-                self.start[1].max(self.end[1]),
-            ],
-        )
+        segment_envelope(self.start, self.end)
     }
 }
 

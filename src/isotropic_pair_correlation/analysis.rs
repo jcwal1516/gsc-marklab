@@ -16,7 +16,7 @@ use crate::{
         ClassicalSpatialLimits, SpatialGeometryPlan2D,
     },
     common::seeds::SeedEndpoint,
-    isotropic_spatial::edge::IsotropicArcBudget,
+    isotropic_spatial::{edge::IsotropicArcBudget, validate_pattern_shape},
     mark_pair_plan::erl_workspace_bytes,
     spatial::{IsotropicSpatialError, PairCorrelationKernel, PairCorrelationPointStatus},
     ObservationWindow2D, Pattern,
@@ -245,19 +245,6 @@ fn unavailable_curve(radii_um: &[f64]) -> Vec<IsotropicPairCorrelationPoint> {
             upper_g: None,
         })
         .collect()
-}
-
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), IsotropicSpatialError> {
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
-        return Err(IsotropicSpatialError::InvalidPattern {
-            reason: "coordinate and validity arrays must match complete rows".into(),
-        });
-    }
-    Ok(())
 }
 
 fn retained_byte_estimate(

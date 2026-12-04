@@ -155,6 +155,19 @@ fn content_kind(role: MultiscaleEmbeddingArtifactRole) -> &'static str {
     }
 }
 
+/// Reject a role table in which two roles name one artifact.
+#[cfg(feature = "parquet")]
+pub(super) fn require_distinct_roles<const N: usize>(
+    roles: &[(MultiscaleEmbeddingArtifactRole, ArtifactId); N],
+) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
+    let mut ids = roles.map(|(_, id)| id);
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(MultiscaleEmbeddingArtifactGraphError::RoleAlias);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "parquet")]
 pub(super) fn require_source_matrix_profile(
     record: &ArtifactRecord,

@@ -9,14 +9,14 @@ use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
 use crate::CellEmbeddingRowLink;
 
 use super::super::super::{
-    enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget, ColumnarError,
-    EmbeddingColumnarBudgets, RowLinkColumnarWriteSummary,
+    arrow::physical::validity_bytes, enforce_decoded_budget, enforce_retained_budget,
+    enforce_row_group_budget, ColumnarError, EmbeddingColumnarBudgets, RowLinkColumnarWriteSummary,
 };
 use super::{
     super::{
         profile::{MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
-            estimate_metadata_retained_bytes, validity_bytes, ParquetDigestingWriter,
+            estimate_metadata_retained_bytes, ParquetDigestingWriter,
             MAXIMUM_ENCODED_FOOTER_BASE_BYTES, MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP,
             WRITER_FIXED_RETAINED_BYTES,
         },

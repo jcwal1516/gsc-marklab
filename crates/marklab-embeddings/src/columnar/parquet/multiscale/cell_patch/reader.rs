@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use arrow::array::{Array, RecordBatchReader, StringArray, UInt64Array};
+use arrow::array::{Array, RecordBatchReader};
 use bytes::Bytes;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 use parquet::{
@@ -20,6 +20,7 @@ use crate::{
 
 use super::{
     super::super::physical::validated_stock_group_range,
+    super::{string_column, u64_column},
     preflight::{
         parquet_failure, prepare_reader, CellPatchAssignmentParquetPreflight,
         CellPatchEdgeParquetPreflight, CommonParquetPreflight,
@@ -28,6 +29,7 @@ use super::{
 };
 use crate::{
     columnar::{
+        admission::validate_identity,
         multiscale::{
             assignment_decoded_bytes, cell_patch_dependencies, edge_decoded_bytes,
             enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
@@ -192,7 +194,7 @@ fn validate_borrowed<T>(
         link,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = summarize(&prepared);
     decode_parquet(&mut source, profile, link, prepared, budgets)?;
     Ok(summary)
@@ -219,7 +221,7 @@ fn validate_managed<R: Read + Seek + ?Sized, T>(
         link,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = summarize(&prepared);
     decode_parquet(reader, profile, link, prepared, budgets)?;
     Ok(summary)
@@ -532,28 +534,6 @@ fn estimate_group_peak(
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
-fn u64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&UInt64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
 pub(in crate::columnar::parquet) fn validate_record(
     record: &ArtifactRecord,
     encoded_len: u64,
@@ -569,18 +549,6 @@ pub(in crate::columnar::parquet) fn validate_record(
         row_count,
     ) || record.dependencies() != cell_patch_dependencies(link)
         || record.content().byte_len() != encoded_len
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn validate_identity(
-    prepared: &CommonParquetPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if prepared.content_digest != record.content().digest()
-        || prepared.encoded_byte_len != record.content().byte_len()
     {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }

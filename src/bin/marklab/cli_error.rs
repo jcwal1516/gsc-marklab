@@ -67,6 +67,14 @@ pub(crate) fn require_identifiers<'a>(
     }
 }
 
+/// Report a JSON decode failure for `context` as a schema mismatch.
+pub(crate) fn schema_error(context: &str, error: serde_json::Error) -> CliError {
+    // Keep serde's field and type detail; it names what to fix in the input file.
+    CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
+        "{context} schema mismatch: {error}"
+    )))
+}
+
 pub(crate) fn into_marklab_error(error: CliError) -> marklab::MarklabError {
     match error {
         CliError::Input(message) => marklab::MarklabError::Validation(message),

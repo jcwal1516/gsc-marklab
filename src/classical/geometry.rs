@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, io::Write};
 use marklab_project::ContentDigest;
 
 use crate::{
+    common::finite::coordinate_key,
     geom::{spatial_index::SpatialIndex2D, window::ObservationWindow2D},
     spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
 };
@@ -72,7 +73,7 @@ impl SpatialGeometryPlan2D {
             if boundary_distance < 0.0 {
                 return Err(ClassicalSpatialError::PointOutsideWindow { row });
             }
-            let key = (canonical_bits(x_um), canonical_bits(y_um));
+            let key = coordinate_key(x_um, y_um);
             if let Some(first_row) = coordinate_rows.insert(key, row) {
                 return Err(ClassicalSpatialError::DuplicatePoint {
                     first_row,
@@ -223,12 +224,4 @@ fn write_digest_part(
         .write_all(&(part.len() as u128).to_be_bytes())
         .and_then(|()| writer.write_all(part))
         .map_err(|_| ClassicalSpatialError::SizeOverflow)
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
 }

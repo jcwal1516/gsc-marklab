@@ -8,15 +8,7 @@ use serde::{
     Serialize, Serializer,
 };
 
-/// Normalize either signed floating-point zero to canonical positive zero.
-#[inline]
-pub(crate) fn canonical_zero(value: f64) -> f64 {
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
-}
+pub(crate) use marklab_numerics::canonical_zero;
 
 /// Exact identity of one planar position; either signed zero is the same coordinate.
 #[inline]

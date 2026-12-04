@@ -15,7 +15,10 @@ use crate::{CellEmbeddingTable, EmbeddingStatus};
 
 use super::{
     super::{
-        arrow::{build_embedding_record_batch, validate_embedding_table_bindings},
+        arrow::{
+            build_embedding_record_batch, physical::validity_bytes,
+            validate_embedding_table_bindings,
+        },
         enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
         CellEmbeddingTablePhysicalBindings, ColumnarError, ColumnarWriteSummary,
         EmbeddingColumnarBudgets,
@@ -307,13 +310,6 @@ pub(super) fn estimate_metadata_retained_bytes_for_columns(
             .ok_or(ColumnarError::SizeOverflow)?,
     )
     .ok_or(ColumnarError::SizeOverflow)
-}
-
-pub(super) fn validity_bytes(values: usize) -> Result<usize, ColumnarError> {
-    values
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 pub(super) struct ParquetDigestingWriter<'a> {
