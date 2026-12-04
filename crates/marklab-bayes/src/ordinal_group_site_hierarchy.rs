@@ -9,7 +9,7 @@ use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     ordinal_group::{OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive},
-    validation::{diagnostics_satisfy_policy, is_exact_name, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -135,13 +135,10 @@ impl OrdinalGroupSiteHierarchyWorkerRequest {
                 "ordinal site hierarchy controls or identities are invalid".into(),
             ));
         }
-        if spec
-            .ordered_levels
-            .iter()
-            .any(|level| !is_exact_name(level))
-            || spec.ordered_levels.iter().collect::<BTreeSet<_>>().len()
-                != spec.ordered_levels.len()
-        {
+        for level in &spec.ordered_levels {
+            require_identifier("ordinal site hierarchy level", level)?;
+        }
+        if spec.ordered_levels.iter().collect::<BTreeSet<_>>().len() != spec.ordered_levels.len() {
             return Err(BayesError::InvalidSpec(
                 "ordinal site hierarchy levels are invalid".into(),
             ));

@@ -1,6 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
-use crate::validation::is_exact_name;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 
 use std::{
@@ -75,8 +75,8 @@ impl NormalMeanPriorSensitivitySpec {
         self.priors
             .sort_by(|left, right| left.prior_name.cmp(&right.prior_name));
         for (index, prior) in self.priors.iter().enumerate() {
-            if !is_exact_name(&prior.prior_name)
-                || !prior.prior_mean.is_finite()
+            require_identifier("normal-mean prior-sensitivity prior_name", &prior.prior_name)?;
+            if !prior.prior_mean.is_finite()
                 || !prior.prior_sd.is_finite()
                 || prior.prior_sd <= 0.0
                 || (index > 0 && self.priors[index - 1].prior_name == prior.prior_name)

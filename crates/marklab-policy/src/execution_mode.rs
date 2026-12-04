@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{ExecutionModeKind, PolicyError};
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,14 +225,23 @@ fn validate(spec: &ExecutionModeSelectionSpec) -> Result<(), PolicyError> {
             "data/resource/mode/error requirements are invalid".into(),
         ));
     }
+    if spec
+        .available_backends
+        .iter()
+        .any(|backend| !is_valid_identifier(backend))
+    {
+        return Err(PolicyError::Invalid(format!(
+            "available backend ID {IDENTIFIER_RULE}"
+        )));
+    }
     let mut backends = HashSet::new();
     if spec
         .available_backends
         .iter()
-        .any(|backend| backend.trim().is_empty() || !backends.insert(backend.as_str()))
+        .any(|backend| !backends.insert(backend.as_str()))
     {
         return Err(PolicyError::Invalid(
-            "available backend IDs must be unique and nonempty".into(),
+            "available backend IDs must be unique".into(),
         ));
     }
     let mut modes = HashSet::new();
@@ -242,14 +252,19 @@ fn validate(spec: &ExecutionModeSelectionSpec) -> Result<(), PolicyError> {
                 .validated_max_error
                 .is_some_and(|value| value.is_finite() && value >= 0.0),
         };
-        if mode.mode_id.trim().is_empty()
-            || mode.required_backend.trim().is_empty()
-            || !modes.insert(mode.mode_id.as_str())
-            || !error_valid
-        {
+        for (field, value) in [
+            ("mode_id", &mode.mode_id),
+            ("required_backend", &mode.required_backend),
+        ] {
+            if !is_valid_identifier(value) {
+                return Err(PolicyError::Invalid(format!(
+                    "execution mode {field} {IDENTIFIER_RULE}"
+                )));
+            }
+        }
+        if !modes.insert(mode.mode_id.as_str()) || !error_valid {
             return Err(PolicyError::Invalid(
-                "mode IDs/backends must be nonempty and unique with kind-correct error bounds"
-                    .into(),
+                "mode IDs must be unique with kind-correct error bounds".into(),
             ));
         }
     }

@@ -251,8 +251,10 @@ mod tests {
             let error = strauss_statistics(&points, 1.0, 10).unwrap_err();
             assert_eq!(
                 error.to_string(),
-                "invalid Strauss specification: Strauss point_id must be a nonempty identifier \
-                 of at most 255 bytes without surrounding whitespace or control characters"
+                format!(
+                    "invalid Strauss specification: Strauss point_id {}",
+                    marklab_core::IDENTIFIER_RULE
+                )
             );
         }
     }

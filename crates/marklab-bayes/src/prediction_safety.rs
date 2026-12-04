@@ -172,14 +172,18 @@ pub fn mahalanobis_ood_score(
                 "OOD unit_id",
             )));
         }
-        if unit.domain.trim().is_empty()
-            || !ids.insert(unit.unit_id.as_str())
+        if !is_valid_identifier(&unit.domain) {
+            return Err(PredictionSafetyError::Invalid(identifier_error(
+                "OOD unit domain",
+            )));
+        }
+        if !ids.insert(unit.unit_id.as_str())
             || !matches!(unit.split.as_str(), "train" | "validation" | "test")
             || unit.representation.len() != dimension
             || unit.representation.iter().any(|value| !value.is_finite())
         {
             return Err(PredictionSafetyError::Invalid(
-                "OOD unit identity, split, domain, or representation is invalid".into(),
+                "OOD unit identity, split, or representation is invalid".into(),
             ));
         }
     }

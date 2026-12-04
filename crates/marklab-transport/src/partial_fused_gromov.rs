@@ -3,8 +3,8 @@ use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, same_plan, same_values, structural_objective, valid_structure,
-    valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_plan, same_values,
+    structural_objective, valid_structure, valid_support,
 };
 use crate::{FgwPlanEntry, FgwSupport};
 use marklab_core::backend::versions::POT_VERSION;
@@ -102,6 +102,7 @@ impl PartialFusedGromovWassersteinWorkerRequest {
 }
 
 fn validate_spec(spec: &PartialFusedGromovWassersteinSpec) -> Result<(), WorkerError> {
+    require_support_ids("partial FGW", &spec.source, &spec.target)?;
     let rows = spec.source.len();
     let columns = spec.target.len();
     let feature_dimension = spec.source.first().map_or(0, |row| row.features.len());

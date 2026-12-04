@@ -20,7 +20,8 @@ use marklab_core::backend::{BackendContract, ClaimStatus, FitState, WorkerBacken
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, same_values, valid_structure, valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_values, valid_structure,
+    valid_support,
 };
 use crate::{FgwPlanEntry, FgwSupport};
 
@@ -127,6 +128,7 @@ fn finite_in(value: f64, low: f64, high: f64) -> bool {
 }
 
 fn validate_spec(spec: &UnbalancedFusedGromovWassersteinSpec) -> Result<(), WorkerError> {
+    require_support_ids("unbalanced FGW", &spec.source, &spec.target)?;
     let rows = spec.source.len();
     let columns = spec.target.len();
     let dimension = spec.source.first().map_or(0, |row| row.features.len());

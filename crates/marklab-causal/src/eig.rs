@@ -2,7 +2,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::CausalError;
+use crate::{require_identifier, CausalError};
 use marklab_core::backend::ClaimStatus;
 
 const MAXIMUM_LIKELIHOOD_EVALUATIONS: u64 = 250_000_000;
@@ -207,8 +207,8 @@ pub fn estimate_gaussian_expected_information_gain(
 }
 
 fn validate(spec: &GaussianEigSpec) -> Result<u64, CausalError> {
-    if spec.candidate_id.trim().is_empty()
-        || !spec.prior_mean.is_finite()
+    require_identifier("Gaussian EIG candidate_id", &spec.candidate_id)?;
+    if !spec.prior_mean.is_finite()
         || !spec.prior_sd.is_finite()
         || spec.prior_sd <= 0.0
         || !spec.sensitivity.is_finite()

@@ -11,8 +11,7 @@ use crate::ClaimStatus;
 use crate::{
     hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
     validation::{
-        diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_scalar_summary,
-        SummarySupport,
+        diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport,
     },
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
@@ -160,15 +159,11 @@ impl NegativeBinomialHierarchyWorkerRequest {
 
 fn validate_controls(spec: &NegativeBinomialHierarchySpec) -> Result<(), BayesError> {
     for (value, name) in [
-        (&spec.area_unit, "area unit"),
-        (&spec.predictor_name, "predictor name"),
-        (&spec.predictor_unit, "predictor unit"),
+        (&spec.area_unit, "area_unit"),
+        (&spec.predictor_name, "predictor_name"),
+        (&spec.predictor_unit, "predictor_unit"),
     ] {
-        if !is_exact_name(value) {
-            return Err(BayesError::InvalidSpec(format!(
-                "negative-binomial hierarchy {name} must be an exact nonempty string"
-            )));
-        }
+        require_identifier(format!("negative-binomial hierarchy {name}"), value)?;
     }
     let p = &spec.priors;
     if !p.intercept_mean.is_finite()

@@ -5,8 +5,8 @@ use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, same_plan, structural_objective, valid_structure,
-    valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_plan, structural_objective,
+    valid_structure, valid_support,
 };
 
 use marklab_core::backend::versions::POT_VERSION;
@@ -122,6 +122,7 @@ fn validate_spec(spec: &FusedGromovWassersteinSpec) -> Result<(), WorkerError> {
             "FGW dimensions or controls are invalid".into(),
         ));
     }
+    require_support_ids("FGW", &spec.source, &spec.target)?;
     let feature_dimension = spec.source.first().map_or(0, |row| row.features.len());
     if !(1..=128).contains(&feature_dimension)
         || !valid_support(&spec.source, feature_dimension, |_| true)

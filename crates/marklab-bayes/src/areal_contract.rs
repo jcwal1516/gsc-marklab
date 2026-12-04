@@ -47,13 +47,10 @@ pub(crate) fn validate_spec(spec: ArealSpec<'_>, model: &str) -> Result<(), Baye
         }
     }
     for (index, predictor) in spec.predictor_names.iter().enumerate() {
-        if predictor.is_empty()
-            || predictor.trim() != predictor
-            || predictor == "intercept"
-            || spec.predictor_names[..index].contains(predictor)
-        {
+        require_identifier(format!("{model} predictor name"), predictor)?;
+        if predictor == "intercept" || spec.predictor_names[..index].contains(predictor) {
             return Err(BayesError::InvalidSpec(format!(
-                "{model} predictor names must be exact, unique, and not intercept"
+                "{model} predictor names must be unique and not intercept"
             )));
         }
     }

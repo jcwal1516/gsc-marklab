@@ -169,13 +169,10 @@ fn validate_spec(spec: &SarFitSpec) -> Result<(), BayesError> {
         }
     }
     for (index, predictor) in spec.predictor_names.iter().enumerate() {
-        if predictor.is_empty()
-            || predictor.trim() != predictor
-            || predictor == "intercept"
-            || spec.predictor_names[..index].contains(predictor)
-        {
+        require_identifier("SAR fit predictor name", predictor)?;
+        if predictor == "intercept" || spec.predictor_names[..index].contains(predictor) {
             return Err(BayesError::InvalidSpec(
-                "SAR fit predictor names must be exact, unique, and not intercept".into(),
+                "SAR fit predictor names must be unique and not intercept".into(),
             ));
         }
     }

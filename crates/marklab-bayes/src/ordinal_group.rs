@@ -8,7 +8,7 @@ use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
-    validation::{diagnostics_satisfy_policy, is_exact_name, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -109,13 +109,10 @@ impl OrdinalGroupWorkerRequest {
                 "ordinal-group controls or identities are invalid".into(),
             ));
         }
-        if spec
-            .ordered_levels
-            .iter()
-            .any(|level| !is_exact_name(level))
-            || spec.ordered_levels.iter().collect::<BTreeSet<_>>().len()
-                != spec.ordered_levels.len()
-        {
+        for level in &spec.ordered_levels {
+            require_identifier("ordinal-group ordered level", level)?;
+        }
+        if spec.ordered_levels.iter().collect::<BTreeSet<_>>().len() != spec.ordered_levels.len() {
             return Err(BayesError::InvalidSpec(
                 "ordinal-group ordered levels are invalid".into(),
             ));

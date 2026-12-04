@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::validation::{identifier_error, is_valid_identifier};
 use crate::{DiagonalPolicy, NormalizationPolicy, SymmetryPolicy, ValidatedSpatialWeights};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -156,15 +157,23 @@ fn validate_spec(spec: &SarSpec) -> Result<(), SarError> {
             "SAR response/design/coefficient dimensions are inconsistent".into(),
         ));
     }
+    if spec
+        .predictor_names
+        .iter()
+        .any(|name| !is_valid_identifier(name))
+    {
+        return Err(SarError::InvalidInput(identifier_error(
+            "SAR predictor name",
+        )));
+    }
     let mut names = BTreeSet::new();
-    if spec.predictor_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || name == "intercept"
-            || !names.insert(name.as_str())
-    }) {
+    if spec
+        .predictor_names
+        .iter()
+        .any(|name| name == "intercept" || !names.insert(name.as_str()))
+    {
         return Err(SarError::InvalidInput(
-            "SAR predictor names must be exact, unique, and not intercept".into(),
+            "SAR predictor names must be unique and not intercept".into(),
         ));
     }
     if !spec.intercept.is_finite()

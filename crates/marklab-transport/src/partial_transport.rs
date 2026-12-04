@@ -8,6 +8,7 @@ use crate::TransportMass;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 const RELATIVE_TOLERANCE: f64 = 1e-8;
 const FEASIBILITY_TOLERANCE: f64 = 1e-8;
@@ -110,13 +111,14 @@ impl PartialTransportWorkerRequest {
 }
 
 fn validate_support(rows: &[TransportMass], label: &str) -> Result<(), WorkerError> {
+    if rows.iter().any(|row| !is_valid_identifier(&row.id)) {
+        return Err(WorkerError::InvalidSpec(format!(
+            "partial transport {label} id {IDENTIFIER_RULE}"
+        )));
+    }
     let mut ids = HashSet::new();
     if rows.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
+        !ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
     }) || rows.iter().all(|row| row.mass == 0.0)
     {
         return Err(WorkerError::InvalidSpec(format!(

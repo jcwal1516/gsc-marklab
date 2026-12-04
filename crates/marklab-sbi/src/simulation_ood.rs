@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::SbiError;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,26 +181,42 @@ fn validate(spec: &SimulationOodSpec) -> Result<(), SbiError> {
         .checked_mul(spec.reference_simulations.len() as u64)
         .and_then(|value| value.checked_mul(dimension as u64))
         .ok_or_else(|| SbiError::Invalid("simulation OOD work overflowed".into()))?;
+    let simulations = || {
+        spec.reference_simulations
+            .iter()
+            .chain(&spec.calibration_simulations)
+    };
+    for (subject, valid) in [
+        (
+            "feature name",
+            spec.feature_names.iter().all(|name| is_valid_identifier(name)),
+        ),
+        (
+            "simulation_id",
+            simulations().all(|row| is_valid_identifier(&row.simulation_id)),
+        ),
+        (
+            "observation_id",
+            is_valid_identifier(&spec.observed.observation_id),
+        ),
+    ] {
+        if !valid {
+            return Err(SbiError::Invalid(format!(
+                "simulation OOD {subject} {IDENTIFIER_RULE}"
+            )));
+        }
+    }
     let mut feature_names = BTreeSet::new();
     let features_valid = spec
         .feature_names
         .iter()
-        .all(|name| !name.is_empty() && name.trim() == name && feature_names.insert(name));
+        .all(|name| feature_names.insert(name));
     let mut ids = BTreeSet::new();
-    let rows_valid = spec
-        .reference_simulations
-        .iter()
-        .chain(&spec.calibration_simulations)
-        .all(|row| {
-            !row.simulation_id.is_empty()
-                && row.simulation_id.trim() == row.simulation_id
-                && ids.insert(row.simulation_id.as_str())
-                && row.summary.len() == dimension
-                && row.summary.iter().all(|value| value.is_finite())
-        })
-        && !spec.observed.observation_id.is_empty()
-        && spec.observed.observation_id.trim() == spec.observed.observation_id
-        && !ids.contains(spec.observed.observation_id.as_str())
+    let rows_valid = simulations().all(|row| {
+        ids.insert(row.simulation_id.as_str())
+            && row.summary.len() == dimension
+            && row.summary.iter().all(|value| value.is_finite())
+    }) && !ids.contains(spec.observed.observation_id.as_str())
         && spec.observed.summary.len() == dimension
         && spec.observed.summary.iter().all(|value| value.is_finite());
     if !counts || visits > spec.maximum_distance_visits || !features_valid || !rows_valid {
@@ -231,4 +248,48 @@ fn knn_score(query: &[f64], reference: &[Vec<f64>], k: usize) -> f64 {
         .collect::<Vec<_>>();
     distances.sort_by(f64::total_cmp);
     distances[..k].iter().sum::<f64>() / k as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(feature_name: String) -> SimulationOodSpec {
+        let row = |simulation_id: &str, value: f64| SimulationSummary {
+            simulation_id: simulation_id.into(),
+            summary: vec![value],
+        };
+        SimulationOodSpec {
+            feature_names: vec![feature_name],
+            reference_simulations: vec![row("r1", 0.0), row("r2", 1.0), row("r3", 2.0)],
+            calibration_simulations: vec![
+                row("c1", 0.5),
+                row("c2", 1.5),
+                row("c3", 1.0),
+                row("c4", 2.5),
+            ],
+            observed: SimulationOodObservation {
+                observation_id: "o1".into(),
+                summary: vec![1.2],
+            },
+            k: 1,
+            calibration_quantile: 0.5,
+            maximum_distance_visits: 1_000,
+        }
+    }
+
+    #[test]
+    fn feature_names_follow_the_identifier_rule() {
+        detect_simulation_ood(spec("f".repeat(255))).expect("255-byte feature name");
+        for invalid in ["f".repeat(256), "f\u{7}1".into(), " f1".into()] {
+            let error = detect_simulation_ood(spec(invalid.clone())).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "invalid SBI specification: simulation OOD feature name {IDENTIFIER_RULE}"
+                ),
+                "{invalid:?}"
+            );
+        }
+    }
 }

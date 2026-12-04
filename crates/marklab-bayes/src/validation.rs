@@ -11,8 +11,8 @@ pub(crate) enum SummarySupport {
 pub(crate) use marklab_core::backend::is_sha256;
 pub(crate) use marklab_core::is_valid_identifier;
 
-/// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
-/// field that breaks [`is_valid_identifier`].
+/// `"{subject} {IDENTIFIER_RULE}"` ([`marklab_core::IDENTIFIER_RULE`]), the rejection message
+/// for one identifier field that breaks [`is_valid_identifier`].
 pub(crate) fn identifier_error(subject: impl std::fmt::Display) -> String {
     format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }
@@ -34,18 +34,6 @@ pub(crate) fn require_identifier(
 /// `protocol::conditional_multitype_mark` keeps its own planar copy of this rule.
 pub(crate) fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
     coordinates.map(|value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
-}
-
-/// A user-supplied name that becomes a model variable, level or parameter label: nonempty,
-/// at most 128 bytes, without surrounding whitespace and without control characters.
-///
-/// Identifiers of study objects (patients, slides, regions, sites, groups, points) use
-/// [`is_valid_identifier`] instead.
-pub(crate) fn is_exact_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }
 
 pub(crate) use marklab_numerics::all_finite;
@@ -121,9 +109,11 @@ mod tests {
 
     #[test]
     fn exact_names_reject_empty_padded_oversized_and_control_strings() {
-        assert!(is_exact_name("patient-01"));
-        assert!(is_exact_name("site A"));
-        assert!(is_exact_name(&"x".repeat(128)));
+        // Model names, levels and labels once stopped at 128 bytes; the shared rule allows 255.
+        assert!(is_valid_identifier("patient-01"));
+        assert!(is_valid_identifier("site A"));
+        assert!(is_valid_identifier(&"x".repeat(128)));
+        assert!(is_valid_identifier(&"x".repeat(255)));
         for invalid in [
             "",
             " patient",
@@ -132,9 +122,9 @@ mod tests {
             "patient\u{7f}",
             "pa\ntient",
         ] {
-            assert!(!is_exact_name(invalid), "{invalid:?}");
+            assert!(!is_valid_identifier(invalid), "{invalid:?}");
         }
-        assert!(!is_exact_name(&"x".repeat(129)));
+        assert!(!is_valid_identifier(&"x".repeat(256)));
     }
 
     #[test]

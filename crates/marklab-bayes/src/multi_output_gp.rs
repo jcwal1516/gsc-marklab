@@ -102,16 +102,8 @@ impl MultiOutputGpWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        for (name, label) in [
-            (&spec.output_a_name, "output A name"),
-            (&spec.output_b_name, "output B name"),
-        ] {
-            if name.is_empty() || name.trim() != name {
-                return Err(BayesError::InvalidSpec(format!(
-                    "{label} must be exact and non-empty"
-                )));
-            }
-        }
+        require_identifier("multi-output output_a_name", &spec.output_a_name)?;
+        require_identifier("multi-output output_b_name", &spec.output_b_name)?;
         if spec.output_a_name == spec.output_b_name {
             return Err(BayesError::InvalidSpec(
                 "multi-output names must differ".into(),

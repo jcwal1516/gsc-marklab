@@ -87,11 +87,7 @@ impl MetaAnalysisWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        if spec.covariate_name.is_empty() || spec.covariate_name.trim() != spec.covariate_name {
-            return Err(BayesError::InvalidSpec(
-                "covariate name must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        require_identifier("meta-analysis covariate_name", &spec.covariate_name)?;
         if !spec.new_site_covariate.is_finite() || !spec.global_prior_mean.is_finite() {
             return Err(BayesError::InvalidSpec(
                 "new-site covariate and global prior mean must be finite".into(),

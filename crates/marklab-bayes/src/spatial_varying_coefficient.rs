@@ -163,13 +163,14 @@ fn validate_spec(spec: &mut SpatialVaryingCoefficientSpec) -> Result<(), BayesEr
             "spatial coefficient model requires 8-64 observations".into(),
         ));
     }
-    for name in [&spec.global_predictor_name, &spec.spatial_predictor_name] {
-        if name.is_empty() || name.trim() != name {
-            return Err(BayesError::InvalidSpec(
-                "spatial coefficient predictor names must be exact and nonempty".into(),
-            ));
-        }
-    }
+    require_identifier(
+        "spatial coefficient global_predictor_name",
+        &spec.global_predictor_name,
+    )?;
+    require_identifier(
+        "spatial coefficient spatial_predictor_name",
+        &spec.spatial_predictor_name,
+    )?;
     if spec.global_predictor_name == spec.spatial_predictor_name {
         return Err(BayesError::InvalidSpec(
             "global and spatial predictor names must differ".into(),

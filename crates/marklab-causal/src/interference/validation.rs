@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{CausalError, RandomizedInterferenceSpec, MAXIMUM_PERMUTATIONS};
+use crate::require_identifier;
 
 pub(super) struct CompiledCluster {
     pub(super) members: Vec<usize>,
@@ -22,9 +23,9 @@ pub(super) fn validate_units(spec: &RandomizedInterferenceSpec) -> Result<(), Ca
     }
     let mut ids = HashSet::new();
     for unit in &spec.units {
-        if unit.unit_id.trim().is_empty()
-            || unit.cluster_id.trim().is_empty()
-            || !ids.insert(unit.unit_id.as_str())
+        require_identifier("unit unit_id", &unit.unit_id)?;
+        require_identifier("unit cluster_id", &unit.cluster_id)?;
+        if !ids.insert(unit.unit_id.as_str())
             || !unit.treatment_time.is_finite()
             || !unit.outcome_time.is_finite()
             || unit.treatment_time >= unit.outcome_time
@@ -38,8 +39,8 @@ pub(super) fn validate_units(spec: &RandomizedInterferenceSpec) -> Result<(), Ca
         }
         let mut covariates = HashSet::new();
         for covariate in &unit.baseline_covariates {
-            if covariate.name.trim().is_empty()
-                || !covariates.insert(covariate.name.as_str())
+            require_identifier("baseline covariate name", &covariate.name)?;
+            if !covariates.insert(covariate.name.as_str())
                 || !covariate.value.is_finite()
                 || !covariate.measurement_time.is_finite()
                 || covariate.measurement_time > unit.treatment_time
@@ -73,13 +74,13 @@ pub(super) fn compile_graph(
     let mut edges = BTreeSet::new();
     for edge in &spec.graph_edges {
         let left = unit_indices
-            .get(edge.left_unit.trim())
+            .get(&edge.left_unit)
             .copied()
             .ok_or_else(|| {
                 CausalError::Invalid(format!("graph references missing unit {}", edge.left_unit))
             })?;
         let right = unit_indices
-            .get(edge.right_unit.trim())
+            .get(&edge.right_unit)
             .copied()
             .ok_or_else(|| {
                 CausalError::Invalid(format!("graph references missing unit {}", edge.right_unit))
@@ -116,7 +117,7 @@ pub(super) fn compile_clusters(
     let assignments = spec
         .cluster_assignments
         .iter()
-        .map(|assignment| (assignment.cluster_id.trim(), assignment.treated_units))
+        .map(|assignment| (assignment.cluster_id.as_str(), assignment.treated_units))
         .collect::<BTreeMap<_, _>>();
     if assignments.len() != spec.cluster_assignments.len()
         || assignments.len() != members.len()

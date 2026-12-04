@@ -36,8 +36,17 @@
   255 UTF-8 bytes, no surrounding whitespace, no control characters. Padded or over-long
   identifiers that some inputs used to accept, strip or truncate are rejected with a message
   stating the rule. A shared fixture is tested against both implementations. Study-object IDs
-  in the Bayes models that were capped at 128 bytes now accept 255; names that become model
-  labels keep their own rule.
+  in the Bayes models that were capped at 128 bytes now accept 255, and so do the names that
+  become model labels (ordinal levels, negative-binomial units and predictor names, prior names,
+  the PSIS-LOO model, target and held-out unit, replicated conditional-mark groups and types).
+
+- The Bayes, transport, causal, policy, longitudinal, simulation and SBI crates apply that
+  identifier rule to every ID and name they read. Values that passed when merely non-blank
+  (causal unit, cluster, scenario, matched-set and candidate IDs; policy backend, mode and
+  method IDs; phylogenetic clone, node, patient and specimen IDs; out-of-distribution domains)
+  now follow the full rule. Sparse CAR region IDs and coordinate frames allow 255 bytes instead
+  of 256. Interference and exposure graph edges, cluster assignments and phylogenetic tree edges
+  reject a padded name instead of trimming it to find a match.
 
 - The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
   read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,

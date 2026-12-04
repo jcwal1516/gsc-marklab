@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use marklab_core::backend::ClaimStatus;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -616,20 +617,13 @@ fn validate_unbalanced_spec(spec: &UnbalancedSinkhornSpec) -> Result<(), Transpo
             "unbalanced transport dimensions or controls are invalid".into(),
         ));
     }
+    require_support_ids("unbalanced transport", &spec.source, &spec.target)?;
     let mut source_ids = HashSet::new();
     let mut target_ids = HashSet::new();
     if spec.source.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !source_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
+        !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
     }) || spec.target.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !target_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
+        !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
     }) || spec
         .costs_row_major
         .iter()
@@ -647,6 +641,22 @@ fn validate_unbalanced_spec(spec: &UnbalancedSinkhornSpec) -> Result<(), Transpo
         return Err(TransportError::Invalid(
             "unbalanced transport work exceeds its bound".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Reject the first source or target support ID that breaks the identifier rule.
+fn require_support_ids(
+    model: &str,
+    source: &[TransportMass],
+    target: &[TransportMass],
+) -> Result<(), TransportError> {
+    for (side, rows) in [("source", source), ("target", target)] {
+        if rows.iter().any(|row| !is_valid_identifier(&row.id)) {
+            return Err(TransportError::Invalid(format!(
+                "{model} {side} id {IDENTIFIER_RULE}"
+            )));
+        }
     }
     Ok(())
 }
@@ -678,20 +688,13 @@ fn validate_spec(spec: &SinkhornSpec) -> Result<(), TransportError> {
             "transport dimensions, epsilon, tolerance, or iterations are invalid".into(),
         ));
     }
+    require_support_ids("transport", &spec.source, &spec.target)?;
     let mut source_ids = HashSet::new();
     let mut target_ids = HashSet::new();
     if spec.source.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !source_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
+        !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
     }) || spec.target.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !target_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
+        !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
     }) || spec
         .costs_row_major
         .iter()
@@ -779,5 +782,37 @@ fn canonical_zero(value: f64) -> f64 {
         0.0
     } else {
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_ids_follow_the_identifier_rule() {
+        let spec = |source_id: String| SinkhornSpec {
+            source: vec![TransportMass {
+                id: source_id,
+                mass: 1.0,
+            }],
+            target: vec![TransportMass {
+                id: "t1".into(),
+                mass: 1.0,
+            }],
+            costs_row_major: vec![0.5],
+            epsilon: 0.1,
+            tolerance: 1e-9,
+            maximum_iterations: 100,
+        };
+        sinkhorn_ot(spec("s".repeat(255))).expect("255-byte source id");
+        for invalid in ["s".repeat(256), "s\u{7}1".into(), " s1".into()] {
+            match sinkhorn_ot(spec(invalid.clone())) {
+                Err(TransportError::Invalid(message)) => {
+                    assert_eq!(message, format!("transport source id {IDENTIFIER_RULE}"))
+                }
+                other => panic!("{invalid:?}: {other:?}"),
+            }
+        }
     }
 }

@@ -188,8 +188,8 @@ fn validate_and_sort(spec: &mut DistanceToResourceSpec) -> Result<(), BayesError
     for row in &spec.observations {
         require_identifier("distance observation cell_id", &row.cell_id)?;
         require_identifier("distance observation patient_id", &row.patient_id)?;
-        if invalid_label(&row.compartment)
-            || !cell_ids.insert(row.cell_id.clone())
+        require_identifier("distance observation compartment", &row.compartment)?;
+        if !cell_ids.insert(row.cell_id.clone())
             || [
                 row.x_um,
                 row.y_um,
@@ -212,11 +212,6 @@ fn validate_and_sort(spec: &mut DistanceToResourceSpec) -> Result<(), BayesError
         ));
     }
     Ok(())
-}
-
-/// A compartment label, a model category rather than an identifier.
-fn invalid_label(value: &str) -> bool {
-    value.is_empty() || value.trim() != value
 }
 
 fn derive_distances(spec: &DistanceToResourceSpec) -> Vec<DerivedResourceDistance> {

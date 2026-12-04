@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use marklab_core::backend::WorkerError;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -24,6 +26,25 @@ pub(crate) struct PlanMarginals {
     pub(crate) target: Vec<f64>,
 }
 
+/// Reject the first source or target support ID that breaks the identifier rule; `model` names
+/// the caller in the message. Callers run it before [`valid_support`].
+pub(crate) fn require_support_ids(
+    model: &str,
+    source: &[FgwSupport],
+    target: &[FgwSupport],
+) -> Result<(), WorkerError> {
+    for (side, rows) in [("source", source), ("target", target)] {
+        if rows.iter().any(|row| !is_valid_identifier(&row.id)) {
+            return Err(WorkerError::InvalidSpec(format!(
+                "{model} {side} id {IDENTIFIER_RULE}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Unique IDs, valid masses and finite features of the stated dimension; the IDs themselves are
+/// checked by [`require_support_ids`].
 pub(crate) fn valid_support(
     rows: &[FgwSupport],
     feature_dimension: usize,
@@ -31,9 +52,7 @@ pub(crate) fn valid_support(
 ) -> bool {
     let mut ids = HashSet::new();
     rows.iter().all(|row| {
-        !row.id.trim().is_empty()
-            && row.id.trim() == row.id
-            && ids.insert(row.id.as_str())
+        ids.insert(row.id.as_str())
             && row.mass.is_finite()
             && row.mass > 0.0
             && mass_is_valid(row.mass)

@@ -10,7 +10,7 @@ use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     ordinal_group::{OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive},
     ordinal_group_site_hierarchy::OrdinalGroupSitePatientData,
-    validation::{diagnostics_satisfy_policy, is_exact_name, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -115,13 +115,10 @@ impl NonproportionalOrdinalGroupSiteWorkerRequest {
                 "nonproportional ordinal controls or identities are invalid".into(),
             ));
         }
-        if spec
-            .ordered_levels
-            .iter()
-            .any(|level| !is_exact_name(level))
-            || spec.ordered_levels.iter().collect::<BTreeSet<_>>().len()
-                != spec.ordered_levels.len()
-        {
+        for level in &spec.ordered_levels {
+            require_identifier("nonproportional ordinal level", level)?;
+        }
+        if spec.ordered_levels.iter().collect::<BTreeSet<_>>().len() != spec.ordered_levels.len() {
             return Err(BayesError::InvalidSpec(
                 "nonproportional ordinal levels are invalid".into(),
             ));
