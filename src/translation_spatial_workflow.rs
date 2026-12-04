@@ -1,12 +1,10 @@
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-pub(crate) use crate::observation_window_artifact::full_window_artifact as window_artifact;
 use crate::{
     geom::window::ObservationWindow2D,
-    marked_workflow::pattern_artifact,
     translation_spatial::{
         analyze_translation_spatial_pattern, TranslationSpatialConfig, TranslationSpatialLimits,
         TranslationSpatialResult, TranslationSpatialResultDocument,
@@ -14,22 +12,12 @@ use crate::{
     Pattern,
 };
 
-const NODE_KIND: &str = "translation_spatial_analysis";
 const CONFIG_KIND: &str = "application/vnd.marklab.translation-spatial-config+json;version=1";
-const RESULT_KIND: &str = "application/vnd.marklab.translation-spatial-result+json;version=1";
-const EXECUTION_POLICY: &[u8] =
-    b"serial;exact-polygon-translation-overlap;whole-pattern-conditional-csr;erl";
 const ADAPTER_REVISION: &str = "translation-spatial-analysis-node-v3";
 
 /// Cache-addressed exact translation-corrected homogeneous K/L node.
 pub struct TranslationSpatialAnalysisNode<'a> {
-    node: TypedNode<TranslationSpatialAnalysis<'a>>,
-}
-
-struct TranslationSpatialAnalysis<'a> {
-    pattern: &'a Pattern,
-    window: &'a ObservationWindow2D,
-    config: &'a TranslationSpatialConfig,
+    node: TypedNode<PatternWindowAnalysis<'a, TranslationSpatialConfig>>,
 }
 
 impl<'a> TranslationSpatialAnalysisNode<'a> {
@@ -65,32 +53,16 @@ impl<'a> TranslationSpatialAnalysisNode<'a> {
         implementation_identity: String,
         source_artifacts: Vec<ArtifactRef>,
     ) -> Result<Self, NodeError> {
-        let pattern_ref = pattern_artifact(pattern)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let mut inputs = vec![pattern_ref, window_ref, config_ref.clone()];
-        inputs.extend(source_artifacts);
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_configuration_digest = config_ref.digest();
-        Ok(Self {
-            node: TypedNode {
-                spec,
-                analysis: TranslationSpatialAnalysis {
-                    pattern,
-                    window,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity,
-            },
-        })
+        let node = PatternWindowAnalysis::node(
+            project,
+            id,
+            pattern,
+            window,
+            config,
+            implementation_identity,
+            source_artifacts,
+        )?;
+        Ok(Self { node })
     }
 
     /// Dependency-free graph specification.
@@ -99,41 +71,41 @@ impl<'a> TranslationSpatialAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for TranslationSpatialAnalysis<'_> {
+impl PatternWindowEstimator for TranslationSpatialConfig {
     type Output = TranslationSpatialResult;
-    type Inputs = Vec<ArtifactRef>;
+    const NODE_KIND: &'static str = "translation_spatial_analysis";
+    const RESULT_KIND: &'static str =
+        "application/vnd.marklab.translation-spatial-result+json;version=1";
+    const EXECUTION_POLICY: &'static [u8] =
+        b"serial;exact-polygon-translation-overlap;whole-pattern-conditional-csr;erl";
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let pattern = pattern_artifact(self.pattern)?;
-        crate::workflow_node::verify_input(inputs, 0, &pattern)?;
-        let window = window_artifact(self.window)?;
-        crate::workflow_node::verify_input(inputs, 1, &window)?;
-        let config = config_artifact(self.config)?;
-        crate::workflow_node::verify_input(inputs, 2, &config)
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        let encoded = serde_json::to_vec(&ConfigArtifact {
+            radii_um: self.radii_um(),
+            simulations: self.simulations(),
+            seed: self.seed(),
+            alpha: self.alpha(),
+            limits: self.limits(),
+        })
+        .map_err(NodeError::input)?;
+        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
     }
 
-    fn execute(&self) -> Result<Self::Output, NodeError> {
-        analyze_translation_spatial_pattern(self.pattern, self.window, self.config)
-            .map_err(NodeError::execution)
+    fn analyze(
+        &self,
+        pattern: &Pattern,
+        window: &ObservationWindow2D,
+    ) -> Result<Self::Output, NodeError> {
+        analyze_translation_spatial_pattern(pattern, window, self).map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        TranslationSpatialResultDocument::new(output.clone())
-            .and_then(|document| document.to_json_pretty())
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+    fn encode(output: &Self::Output) -> crate::errors::Result<String> {
+        TranslationSpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let text = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
+    fn decode(text: &str) -> crate::errors::Result<Self::Output> {
         TranslationSpatialResultDocument::from_json(text)
             .map(TranslationSpatialResultDocument::into_analysis)
-            .map_err(NodeError::decode)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
     }
 }
 
@@ -146,16 +118,4 @@ struct ConfigArtifact<'a> {
     seed: u64,
     alpha: f64,
     limits: TranslationSpatialLimits,
-}
-
-fn config_artifact(config: &TranslationSpatialConfig) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        simulations: config.simulations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }

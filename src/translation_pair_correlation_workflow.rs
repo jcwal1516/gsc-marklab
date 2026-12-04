@@ -1,37 +1,25 @@
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    marked_workflow::pattern_artifact,
     spatial::PairCorrelationKernel,
     translation_pair_correlation::{
         analyze_translation_pair_correlation, translation_pair_correlation_configuration_digest,
         TranslationPairCorrelationConfig, TranslationPairCorrelationResult,
         TranslationPairCorrelationResultDocument,
     },
-    translation_spatial_workflow::window_artifact,
-    Pattern,
+    ObservationWindow2D, Pattern,
 };
 
-const NODE_KIND: &str = "translation_pair_correlation_analysis";
 const CONFIG_KIND: &str =
     "application/vnd.marklab.translation-pair-correlation-config+json;version=1";
-const RESULT_KIND: &str =
-    "application/vnd.marklab.translation-pair-correlation-result+json;version=1";
-const EXECUTION_POLICY: &[u8] = b"serial;exact-polygon-translation-overlap;epanechnikov;explicit-bandwidth;whole-pattern-conditional-csr;erl";
 const ADAPTER_REVISION: &str = "translation-pair-correlation-analysis-node-v5";
 
 /// Cache-addressed exact translation-corrected homogeneous pair-correlation node.
 pub struct TranslationPairCorrelationAnalysisNode<'a> {
-    node: TypedNode<TranslationPairCorrelationAnalysis<'a>>,
-}
-
-struct TranslationPairCorrelationAnalysis<'a> {
-    pattern: &'a Pattern,
-    window: &'a crate::ObservationWindow2D,
-    config: &'a TranslationPairCorrelationConfig,
+    node: TypedNode<PatternWindowAnalysis<'a, TranslationPairCorrelationConfig>>,
 }
 
 impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
@@ -40,7 +28,7 @@ impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
         project: &mut MarklabProject,
         id: NodeId,
         pattern: &'a Pattern,
-        window: &'a crate::ObservationWindow2D,
+        window: &'a ObservationWindow2D,
         config: &'a TranslationPairCorrelationConfig,
     ) -> Result<Self, NodeError> {
         Self::new_with_implementation_identity(
@@ -62,37 +50,21 @@ impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
         project: &mut MarklabProject,
         id: NodeId,
         pattern: &'a Pattern,
-        window: &'a crate::ObservationWindow2D,
+        window: &'a ObservationWindow2D,
         config: &'a TranslationPairCorrelationConfig,
         implementation_identity: String,
         source_artifacts: Vec<ArtifactRef>,
     ) -> Result<Self, NodeError> {
-        let pattern_ref = pattern_artifact(pattern)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let mut inputs = vec![pattern_ref, window_ref, config_ref.clone()];
-        inputs.extend(source_artifacts);
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_configuration_digest = config_ref.digest();
-        Ok(Self {
-            node: TypedNode {
-                spec,
-                analysis: TranslationPairCorrelationAnalysis {
-                    pattern,
-                    window,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity,
-            },
-        })
+        let node = PatternWindowAnalysis::node(
+            project,
+            id,
+            pattern,
+            window,
+            config,
+            implementation_identity,
+            source_artifacts,
+        )?;
+        Ok(Self { node })
     }
 
     /// Dependency-free graph specification.
@@ -101,41 +73,43 @@ impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for TranslationPairCorrelationAnalysis<'_> {
+impl PatternWindowEstimator for TranslationPairCorrelationConfig {
     type Output = TranslationPairCorrelationResult;
-    type Inputs = Vec<ArtifactRef>;
+    const NODE_KIND: &'static str = "translation_pair_correlation_analysis";
+    const RESULT_KIND: &'static str =
+        "application/vnd.marklab.translation-pair-correlation-result+json;version=1";
+    const EXECUTION_POLICY: &'static [u8] = b"serial;exact-polygon-translation-overlap;epanechnikov;explicit-bandwidth;whole-pattern-conditional-csr;erl";
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let pattern = pattern_artifact(self.pattern)?;
-        crate::workflow_node::verify_input(inputs, 0, &pattern)?;
-        let window = window_artifact(self.window)?;
-        crate::workflow_node::verify_input(inputs, 1, &window)?;
-        let config = config_artifact(self.config)?;
-        crate::workflow_node::verify_input(inputs, 2, &config)
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        let encoded = serde_json::to_vec(&ConfigArtifact {
+            radii_um: self.radii_um(),
+            bandwidth_um: self.bandwidth_um(),
+            kernel: PairCorrelationKernel::Epanechnikov,
+            simulations: self.simulations(),
+            seed: self.seed(),
+            alpha: self.alpha(),
+            limits: self.limits(),
+            logical_digest: translation_pair_correlation_configuration_digest(self).to_string(),
+        })
+        .map_err(NodeError::input)?;
+        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
     }
 
-    fn execute(&self) -> Result<Self::Output, NodeError> {
-        analyze_translation_pair_correlation(self.pattern, self.window, self.config)
-            .map_err(NodeError::execution)
+    fn analyze(
+        &self,
+        pattern: &Pattern,
+        window: &ObservationWindow2D,
+    ) -> Result<Self::Output, NodeError> {
+        analyze_translation_pair_correlation(pattern, window, self).map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        TranslationPairCorrelationResultDocument::new(output.clone())
-            .and_then(|document| document.to_json_pretty())
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+    fn encode(output: &Self::Output) -> crate::errors::Result<String> {
+        TranslationPairCorrelationResultDocument::new(output.clone())?.to_json_pretty()
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let text = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
+    fn decode(text: &str) -> crate::errors::Result<Self::Output> {
         TranslationPairCorrelationResultDocument::from_json(text)
             .map(TranslationPairCorrelationResultDocument::into_analysis)
-            .map_err(NodeError::decode)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
     }
 }
 
@@ -151,19 +125,4 @@ struct ConfigArtifact<'a> {
     alpha: f64,
     limits: crate::spatial::TranslationSpatialLimits,
     logical_digest: String,
-}
-
-fn config_artifact(config: &TranslationPairCorrelationConfig) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        bandwidth_um: config.bandwidth_um(),
-        kernel: PairCorrelationKernel::Epanechnikov,
-        simulations: config.simulations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits(),
-        logical_digest: translation_pair_correlation_configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }

@@ -2,8 +2,13 @@
 
 use std::borrow::Cow;
 
-use marklab_project::{ArtifactId, ArtifactRef, ContentDigest};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
+use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+
+use crate::{
+    geom::window::ObservationWindow2D, marked_workflow::pattern_artifact,
+    observation_window_artifact::full_window_artifact, Pattern,
+};
 
 /// Model-specific work; codecs and input validation remain with the analysis.
 pub(crate) trait NodeAnalysis {
@@ -101,6 +106,101 @@ pub(crate) fn verify_inputs(
         verify_input(inputs, index, &current)?;
     }
     Ok(())
+}
+
+/// Configuration of an estimator that analyses one pattern in one observation window.
+///
+/// [`PatternWindowAnalysis`] binds the pattern, the full window and this configuration as the
+/// node's first three ordered inputs; the implementation supplies the identities and codec.
+pub(crate) trait PatternWindowEstimator {
+    type Output;
+    const NODE_KIND: &'static str;
+    const RESULT_KIND: &'static str;
+    const EXECUTION_POLICY: &'static [u8];
+
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError>;
+    fn analyze(
+        &self,
+        pattern: &Pattern,
+        window: &ObservationWindow2D,
+    ) -> Result<Self::Output, NodeError>;
+    fn encode(output: &Self::Output) -> crate::errors::Result<String>;
+    fn decode(text: &str) -> crate::errors::Result<Self::Output>;
+}
+
+/// Generic analysis behind the pattern-window-configuration nodes.
+pub(crate) struct PatternWindowAnalysis<'a, C> {
+    pattern: &'a Pattern,
+    window: &'a ObservationWindow2D,
+    config: &'a C,
+}
+
+impl<'a, C: PatternWindowEstimator> PatternWindowAnalysis<'a, C> {
+    /// Register the pattern, window, configuration and source identities and build the node.
+    pub(crate) fn node(
+        project: &mut MarklabProject,
+        id: NodeId,
+        pattern: &'a Pattern,
+        window: &'a ObservationWindow2D,
+        config: &'a C,
+        implementation_identity: String,
+        source_artifacts: Vec<ArtifactRef>,
+    ) -> Result<TypedNode<Self>, NodeError> {
+        let pattern_ref = pattern_artifact(pattern)?;
+        let window_ref = full_window_artifact(window)?;
+        let config_ref = config.config_artifact()?;
+        let spec = NodeSpec::new(id, C::NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
+        let mut inputs = vec![pattern_ref, window_ref, config_ref.clone()];
+        inputs.extend(source_artifacts);
+        for artifact in &inputs {
+            project
+                .register_reference(artifact.clone())
+                .map_err(NodeError::input)?;
+        }
+        Ok(TypedNode {
+            spec,
+            analysis: Self {
+                pattern,
+                window,
+                config,
+            },
+            inputs,
+            configuration_digest: config_ref.digest(),
+            execution_policy: Cow::Borrowed(C::EXECUTION_POLICY),
+            implementation_identity,
+        })
+    }
+}
+
+impl<C: PatternWindowEstimator> NodeAnalysis for PatternWindowAnalysis<'_, C> {
+    type Output = C::Output;
+    type Inputs = Vec<ArtifactRef>;
+
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
+        verify_input(inputs, 0, &pattern_artifact(self.pattern)?)?;
+        verify_input(inputs, 1, &full_window_artifact(self.window)?)?;
+        verify_input(inputs, 2, &self.config.config_artifact()?)
+    }
+
+    fn execute(&self) -> Result<Self::Output, NodeError> {
+        self.config.analyze(self.pattern, self.window)
+    }
+
+    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
+        C::encode(output)
+            .map(String::into_bytes)
+            .map(Vec::into_boxed_slice)
+            .map_err(NodeError::encoding)
+    }
+
+    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
+        let text = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
+        C::decode(text).map_err(NodeError::decode)
+    }
+
+    fn output_kind(&self) -> &'static str {
+        C::RESULT_KIND
+    }
 }
 
 /// Preserve named public wrappers without exposing the private analysis types.

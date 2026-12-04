@@ -4,22 +4,18 @@ use marklab_project::ContentDigest;
 use crate::common::finite::canonical_zero;
 
 use crate::{
-    classical::{sample_conditional_csr, window_summary, SpatialGeometryPlan2D},
-    common::seeds::{derive_seed, SeedEndpoint},
+    classical::{window_summary, ClassicalNullDesign, SpatialGeometryPlan2D},
+    common::seeds::SeedEndpoint,
+    edge_corrected::inference::{
+        conditional_csr_envelope_on_plans, CsrError, CsrResult, CurveEvaluation,
+    },
     mark_pair_plan::erl_workspace_bytes,
-    permutation::envelopes::GlobalEnvelope,
+    spatial::{ClassicalNullModel, ClassicalRandomizationUnit},
     ObservationWindow2D, Pattern,
 };
 
 use super::epanechnikov_weight;
 use super::types::*;
-
-struct Evaluation {
-    points: Vec<PairCorrelationPoint>,
-    values: Vec<f64>,
-    eligible: Vec<bool>,
-    pair_visits: usize,
-}
 
 /// Estimate Epanechnikov-smoothed homogeneous g with standard-border CSR inference.
 pub fn homogeneous_pair_correlation(
@@ -45,67 +41,54 @@ pub fn homogeneous_pair_correlation(
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, config.limits)
             .map_err(dependency)?;
     let mut used_pair_visits = 0_usize;
-    let mut observed = evaluate(
+    let observed = evaluate(
         &observed_plan,
         pattern.len(),
         window.area_um2(),
         config,
         &mut used_pair_visits,
     )?;
-    let observed_pair_visits = observed.pair_visits;
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.simulations)
-        .map_err(|_| HomogeneousPairCorrelationError::AllocationFailed)?;
-    let mut jointly_eligible = observed.eligible.clone();
-    let mut csr_candidate_draws = 0_usize;
-    for simulation in 0..config.simulations {
-        let seed = derive_seed(config.seed, SeedEndpoint::PairCorrelationCsr, simulation);
-        let (x, y) = sample_conditional_csr(
-            window,
-            pattern.len(),
-            seed,
-            &mut csr_candidate_draws,
-            config.limits.maximum_csr_draws,
-        )
-        .map_err(dependency)?;
-        let plan = SpatialGeometryPlan2D::new(&x, &y, window, config.limits).map_err(dependency)?;
-        let evaluated = evaluate(
-            &plan,
-            pattern.len(),
-            window.area_um2(),
-            config,
-            &mut used_pair_visits,
-        )?;
-        for (joint, current) in jointly_eligible.iter_mut().zip(&evaluated.eligible) {
-            *joint &= *current;
-        }
-        simulated.push(evaluated.values);
-    }
-    let inference = if jointly_eligible.iter().any(|eligible| *eligible) {
-        let envelope = GlobalEnvelope::from_curves_with_eligibility(
-            &observed.values,
-            &simulated,
-            config.alpha,
-            &jointly_eligible,
-        )
-        .map_err(dependency)?;
-        for (index, point) in observed.points.iter_mut().enumerate() {
-            if jointly_eligible[index] {
-                point.inference_eligible = true;
-                point.lower_g = Some(canonical_zero(envelope.lower[index]));
-                point.upper_g = Some(canonical_zero(envelope.upper[index]));
-            }
-        }
-        Some(HomogeneousPairCorrelationInference {
-            p_global: canonical_zero(envelope.p_global),
-            erl_depth: canonical_zero(envelope.erl_depth),
-            critical_depth: canonical_zero(envelope.critical_depth),
-            eligible_radius_count: jointly_eligible.iter().filter(|value| **value).count(),
-        })
-    } else {
-        None
+    let observed_pair_visits = used_pair_visits;
+    let null = ClassicalNullDesign {
+        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
+        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
+        conditioned_point_count: pattern.len(),
+        simulations: config.simulations,
+        seed: config.seed,
+        alpha: config.alpha,
     };
+    let CsrResult {
+        curve,
+        inference,
+        candidate_draws: csr_candidate_draws,
+    } = conditional_csr_envelope_on_plans(
+        window,
+        &null,
+        config.limits,
+        SeedEndpoint::PairCorrelationCsr,
+        observed,
+        |_, _, plan| {
+            evaluate(
+                &plan,
+                pattern.len(),
+                window.area_um2(),
+                config,
+                &mut used_pair_visits,
+            )
+        },
+        |point, lower, upper| {
+            point.inference_eligible = true;
+            point.lower_g = Some(lower);
+            point.upper_g = Some(upper);
+        },
+    )
+    .map_err(|error| match error {
+        CsrError::Allocation => HomogeneousPairCorrelationError::AllocationFailed,
+        CsrError::Simulation(reason) | CsrError::Inference(reason) => {
+            HomogeneousPairCorrelationError::Dependency(reason)
+        }
+        CsrError::Evaluation(error) => error,
+    })?;
     Ok(HomogeneousPairCorrelationResult {
         case_id: pattern.meta.case_id.clone(),
         timepoint: pattern.meta.timepoint.clone(),
@@ -125,8 +108,13 @@ pub fn homogeneous_pair_correlation(
         seed: config.seed,
         alpha: config.alpha,
         csr_candidate_draws,
-        curve: observed.points,
-        inference,
+        curve,
+        inference: inference.map(|summary| HomogeneousPairCorrelationInference {
+            p_global: summary.p_global,
+            erl_depth: summary.erl_depth,
+            critical_depth: summary.critical_depth,
+            eligible_radius_count: summary.eligible_radius_count,
+        }),
     })
 }
 
@@ -136,7 +124,7 @@ fn evaluate(
     area_um2: f64,
     config: &HomogeneousPairCorrelationConfig,
     used_pair_visits: &mut usize,
-) -> Result<Evaluation, HomogeneousPairCorrelationError> {
+) -> Result<CurveEvaluation<PairCorrelationPoint>, HomogeneousPairCorrelationError> {
     let radii = &config.radii_um;
     let mut eligible_centers = vec![0_usize; radii.len()];
     let mut support_pairs = vec![0_usize; radii.len()];
@@ -255,11 +243,10 @@ fn evaluate(
             upper_g: None,
         });
     }
-    Ok(Evaluation {
+    Ok(CurveEvaluation {
         points,
         values,
         eligible,
-        pair_visits: *used_pair_visits,
     })
 }
 
