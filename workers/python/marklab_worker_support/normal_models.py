@@ -15,7 +15,15 @@ from . import versions
 from .diagnostics import mean_mcse
 from .nuts_contract import nuts_policy, nuts_resources, nuts_sampling
 from .posterior import summary
-from .protocol import ContractError, exact, integer, is_identifier, number, obj, validate_backend
+from .protocol import (
+    ContractError,
+    envelope,
+    exact,
+    integer,
+    is_identifier,
+    number,
+    obj,
+)
 
 PYMC_REQUEST_FORMAT = "marklab.pymc_worker_request"
 
@@ -178,7 +186,7 @@ def validate_hierarchy_request(
     request: Any, lock_digest: str, worker_digest: str
 ) -> dict[str, Any]:
     """Validate a PyMC Gaussian patient-hierarchy request and return the fit configuration."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -190,17 +198,10 @@ def validate_hierarchy_request(
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], PYMC_REQUEST_FORMAT, "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        PYMC_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
+        backend_path="request.backend",
+        integer_version=True,
     )
     config = hierarchy_model(request["model"], "request.model")
     patient_ids, patient_values = patient_observations(request["patients"], "request.patients")

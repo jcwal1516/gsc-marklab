@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,13 +21,10 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit"
@@ -67,10 +63,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(64 * MIB)
-    config = validate_fixed_kernel_request(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 64 * MIB, validate_fixed_kernel_request, fit)
 
 
 if __name__ == "__main__":

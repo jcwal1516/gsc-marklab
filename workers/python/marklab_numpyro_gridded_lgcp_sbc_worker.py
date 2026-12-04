@@ -33,6 +33,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
@@ -43,7 +44,6 @@ from marklab_worker_support.protocol import (
     seeder,
     sha256_digest,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -56,7 +56,7 @@ MONITORED = ["intercept", "coefficient", "field_raw"]
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -68,17 +68,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "request.source_request_sha256")

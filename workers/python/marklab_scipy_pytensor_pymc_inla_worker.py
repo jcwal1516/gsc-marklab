@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -30,19 +29,16 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 BACKEND_VERSION = f"scipy-{versions.SCIPY}+pytensor-{versions.PYTENSOR}+pymc-{versions.PYMC}"
@@ -50,7 +46,7 @@ NEWTON_STEPS = 64
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -63,17 +59,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="scipy_pytensor_pymc",
-        version=BACKEND_VERSION,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.pymc_worker_request",
+        ("scipy_pytensor_pymc", BACKEND_VERSION, lock_digest, worker_digest),
+        integer_version=True,
     )
 
     model = obj(
@@ -531,10 +519,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(scipy=scipy.__version__, pytensor=pytensor.__version__, pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit)
 
 
 if __name__ == "__main__":

@@ -32,10 +32,9 @@ from .diagnostics import (
 )
 from .protocol import (
     backend_identity,
+    envelope,
     exact,
-    obj,
     sha256_digest,
-    validate_backend,
     worker_digests,
 )
 
@@ -115,16 +114,11 @@ def validate_source_request(
     The source request is validated by the backend-neutral contract with the PyMC worker file's
     own digest. Returns the request, the parsed configuration, and the source request digest.
     """
-    request = obj(request, SOURCE_KEYS | set(extra_keys), "request")
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+    request = envelope(
+        request,
+        SOURCE_KEYS | set(extra_keys),
+        request_format,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = sha256_digest(request["source_request_sha256"], "request.source_request_sha256")

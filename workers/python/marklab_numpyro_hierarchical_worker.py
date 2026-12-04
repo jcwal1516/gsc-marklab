@@ -31,14 +31,13 @@ from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
     exact,
-    obj,
     read_request,
     require_versions,
     run_worker,
     seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -54,7 +53,7 @@ seed_for = seeder("marklab-numpyro-hierarchy-v1")
 def validate_wrapper(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -64,17 +63,9 @@ def validate_wrapper(
             "source_request_sha256",
             "source_request",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_digest = request["source_request_sha256"]

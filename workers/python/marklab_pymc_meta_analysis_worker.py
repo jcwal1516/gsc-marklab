@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -34,13 +33,10 @@ from marklab_worker_support.protocol import (
     is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_meta_analysis_worker_result"
@@ -263,10 +259,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit)
 
 
 if __name__ == "__main__":

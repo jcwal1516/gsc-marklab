@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -20,18 +19,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    serve,
 )
 from marklab_worker_support.sbc import (
     maximum_rank_ecdf_deviation,
@@ -43,16 +39,12 @@ BACKEND_VERSION = f"numpy-{versions.NUMPY}+scipy-{versions.SCIPY}"
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(request, {"format", "version", "backend", "model", "sbc", "resources"}, "request")
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpy_scipy",
-        version=BACKEND_VERSION,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+    request = envelope(
+        request,
+        {"format", "version", "backend", "model", "sbc", "resources"},
+        "marklab.pymc_worker_request",
+        ("numpy_scipy", BACKEND_VERSION, lock_digest, worker_digest),
+        integer_version=True,
     )
 
     model = obj(
@@ -267,10 +259,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(numpy=np.__version__, scipy=scipy.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit)
 
 
 if __name__ == "__main__":

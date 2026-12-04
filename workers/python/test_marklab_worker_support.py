@@ -111,6 +111,40 @@ class BackendIdentityTests(unittest.TestCase):
                 worker_sha256="3" * 64,
             )
 
+    def test_envelope_reports_the_first_failing_check_in_contract_order(self):
+        identity = ("pymc", versions.PYMC, "1" * 64, "2" * 64)
+        keys = {"format", "version", "backend", "data"}
+        valid = {
+            "format": "marklab.test_request",
+            "version": 1,
+            "backend": protocol.backend_identity(*identity),
+            "data": [],
+        }
+        self.assertIs(protocol.envelope(valid, keys, "marklab.test_request", identity), valid)
+        request = {"format": "x", "version": True, "backend": {**valid["backend"]}}
+        request["backend"]["name"] = "numpyro"
+        for expected, repair in [
+            (r"^request fields differ: missing=\['data'\], unknown=\[\]$", {"data": []}),
+            (r"^request\.format must equal 'marklab\.test_request'$", {"format": valid["format"]}),
+            (r"^request\.version must be an integer in \[1, 1\]$", {"version": 1}),
+            (r"^request\.backend\.name must equal 'pymc'$", {}),
+        ]:
+            with self.subTest(expected), self.assertRaisesRegex(ContractError, expected):
+                protocol.envelope(
+                    request,
+                    keys,
+                    "marklab.test_request",
+                    identity,
+                    backend_path="request.backend",
+                    integer_version=True,
+                )
+            request.update(repair)
+        # Without ``integer_version`` the version check is equality, which ``true`` passes.
+        accepted = {**valid, "version": True}
+        self.assertIs(protocol.envelope(accepted, keys, "marklab.test_request", identity), accepted)
+        with self.assertRaisesRegex(ContractError, r"^request\.version must equal 1$"):
+            protocol.envelope({**valid, "version": 2}, keys, "marklab.test_request", identity)
+
     def test_version_drift_is_rejected(self):
         protocol.require_versions(numpy=versions.NUMPY)
         with self.assertRaisesRegex(ContractError, "backend version drift: numpy"):
@@ -220,6 +254,27 @@ class WriterTests(unittest.TestCase):
         with captured_stdout() as buffer:
             with self.assertRaisesRegex(ContractError, "output limit"):
                 protocol.write_result({"x": 1}, max_bytes=len(payload) - 1)
+            self.assertEqual(buffer.getvalue(), b"")
+
+    def test_serve_binds_the_worker_digests_and_bounds_output_by_a_configuration_field(self):
+        worker = WORKER_DIRECTORY / "marklab_pymc_worker.py"
+        digests = list(protocol.worker_digests(worker))
+
+        def validate(request, lock_sha256, worker_sha256):
+            return {**request, "bound": [lock_sha256, worker_sha256] == digests}
+
+        def fit(config, request_sha256, lock_sha256, worker_sha256):
+            return {"bound": config["bound"], "request_sha256": request_sha256}
+
+        raw = b'{"limit": 99}'
+        expected = b'{"bound":true,"request_sha256":"%s"}\n' % protocol.sha256_hex(raw).encode()
+        self.assertEqual(len(expected), 99)
+        with stdin_of(raw), captured_stdout() as buffer:
+            protocol.serve(worker, len(raw), validate, fit, output_limit="limit")
+        self.assertEqual(buffer.getvalue(), expected)
+        with stdin_of(b'{"limit": 98}'), captured_stdout() as buffer:
+            with self.assertRaisesRegex(ContractError, "98-byte output limit"):
+                protocol.serve(worker, len(raw), validate, fit, output_limit="limit")
             self.assertEqual(buffer.getvalue(), b"")
 
 

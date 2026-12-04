@@ -21,12 +21,12 @@ from .diagnostics import divergence_count, minimum_ebfmi, rank_convergence, tree
 from .protocol import (
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
     obj,
     sha256_digest,
-    validate_backend,
 )
 from .replicated_lgcp import center_within_groups, expected_counts
 from .sbc import calibration_passes, rank_and_coverage, rank_summary
@@ -40,7 +40,7 @@ def validate_sbc_request(
     validate_source: Callable[[Any], dict[str, Any]],
 ) -> dict[str, Any]:
     """Validate an SBC request whose source request ``validate_source`` turns into a config."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -52,17 +52,8 @@ def validate_sbc_request(
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        request_format,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_digest = sha256_digest(request["source_request_sha256"], "source request digest")

@@ -29,15 +29,14 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
-    obj,
     read_request,
     require_versions,
     run_worker,
     seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -51,7 +50,7 @@ SBC_PARAMETERS = ("intercept", "coefficient", "total_expected_count")
 def validate(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -64,17 +63,8 @@ def validate(
             "maximum_generated_count",
             "maximum_total_work",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     config = source_contract.validate_request(

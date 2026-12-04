@@ -335,3 +335,60 @@ def run_worker(
         print(f"{failure_label}: {type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(2) from error
     raise SystemExit(status)
+
+
+def envelope(
+    request: Any,
+    keys: Collection[str],
+    request_format: str,
+    backend: tuple[str, str, str, str],
+    *,
+    backend_path: str = "backend",
+    integer_version: bool = False,
+) -> dict[str, Any]:
+    """Check a request's field set, ``format``, ``version`` and ``backend``, in that order.
+
+    ``keys`` is the request's whole field set. The version must equal 1; ``integer_version``
+    also refuses ``true`` and ``1.0``. ``backend`` is ``(name, version, lock_sha256,
+    worker_sha256)`` as ``validate_backend`` takes them, checked under ``backend_path``.
+    """
+    request = obj(request, keys, "request")
+    exact(request["format"], request_format, "request.format")
+    if integer_version:
+        integer(request["version"], "request.version", 1, 1)
+    else:
+        exact(request["version"], 1, "request.version")
+    name, version, lock_sha256, worker_sha256 = backend
+    validate_backend(
+        request["backend"],
+        backend_path,
+        name=name,
+        version=version,
+        lock_sha256=lock_sha256,
+        worker_sha256=worker_sha256,
+    )
+    return request
+
+
+def serve(
+    worker_file: str | Path,
+    max_input_bytes: int,
+    validate: Callable[[Any, str, str], Any],
+    fit: Callable[[Any, str, str, str], Any],
+    *,
+    output_limit: int | str = DEFAULT_MAX_OUTPUT_BYTES,
+) -> None:
+    """Answer one request from stdin: validate it, fit it and write the result to stdout.
+
+    ``validate(request, lock_sha256, worker_sha256)`` returns the configuration that
+    ``fit(configuration, request_sha256, lock_sha256, worker_sha256)`` turns into the result.
+    ``output_limit`` is the result's byte bound, or the name of the configuration field that
+    holds it. Errors propagate to the caller, normally ``run_worker``.
+    """
+    lock_sha256, worker_sha256 = worker_digests(worker_file)
+    raw = read_request(max_input_bytes)
+    configuration = validate(json.loads(raw), lock_sha256, worker_sha256)
+    result = fit(configuration, sha256_hex(raw), lock_sha256, worker_sha256)
+    if isinstance(output_limit, str):
+        output_limit = configuration[output_limit]
+    write_result(result, max_bytes=output_limit)

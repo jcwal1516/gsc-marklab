@@ -16,7 +16,7 @@ import numpy as np
 import ot
 
 from . import versions
-from .protocol import ContractError, exact, obj, validate_backend
+from .protocol import ContractError, envelope, obj
 
 MAXIMUM_SUPPORT_POINTS = 32
 SUPPORT_KEYS = frozenset({"id", "mass", "features"})
@@ -60,16 +60,12 @@ def validate_request(
     worker_sha256: str,
 ) -> dict[str, Any]:
     """Check the request shape and backend identity shared by both FGW contracts."""
-    request = obj(request, REQUEST_KEYS | set(extra_request_keys), "request")
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="pot",
-        version=versions.POT,
-        lock_sha256=lock_sha256,
-        worker_sha256=worker_sha256,
+    request = envelope(
+        request,
+        REQUEST_KEYS | set(extra_request_keys),
+        request_format,
+        ("pot", versions.POT, lock_sha256, worker_sha256),
+        backend_path="request.backend",
     )
     for support in ("source", "target"):
         rows = request[support]

@@ -20,13 +20,12 @@ from marklab_worker_support.logistic_calibration import fit_penalized_logistic
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
     obj,
     read_request,
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -38,7 +37,7 @@ MAXIMUM_REQUEST_BYTES = 122 * MIB
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -50,17 +49,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "l2_penalty",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.scipy_grouped_conformal_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_grouped_conformal_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     patients = request["patients"]
     feature_names = request["feature_names"]

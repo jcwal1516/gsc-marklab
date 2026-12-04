@@ -32,16 +32,15 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
     exact,
     integer,
-    obj,
     read_request,
     require_versions,
     run_worker,
     seeder,
     sha256_digest,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -64,7 +63,7 @@ MONITORED = [
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -75,17 +74,8 @@ def validate(
             "source_request",
             "maximum_tree_depth",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source request digest")

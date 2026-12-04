@@ -34,6 +34,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
@@ -43,7 +44,6 @@ from marklab_worker_support.protocol import (
     run_worker,
     seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -55,7 +55,7 @@ PARAMETERS = ["global_mean", "between_patient_sd"]
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -68,17 +68,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "diagnostic_policy",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
 

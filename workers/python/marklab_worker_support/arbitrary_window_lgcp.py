@@ -12,13 +12,13 @@ from .arbitrary_window import neighbor_pairs, validate_input_identity
 from .gridded_lgcp import validate_request as validate_gridded_request
 from .protocol import (
     ContractError,
+    envelope,
     exact,
     integer,
     is_identifier,
     number,
     obj,
     sha256_digest,
-    validate_backend,
 )
 
 SOURCE_WORKER = "marklab_pymc_arbitrary_window_lgcp_worker.py"
@@ -58,7 +58,7 @@ def validate_request(
     np.ndarray,
     list[tuple[int, int]],
 ]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -80,17 +80,8 @@ def validate_request(
             "maximum_draw_node_work",
             "dense_factorization_work_units",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     sha256_digest(request["source_request_sha256"], "source_request_sha256")
     validate_input_identity(request["input"])

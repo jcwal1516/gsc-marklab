@@ -20,12 +20,12 @@ from .multitype_lgcp import moment_check
 from .protocol import (
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
     obj,
     sha256_digest,
-    validate_backend,
 )
 
 REQUEST_KEYS = frozenset(
@@ -61,16 +61,11 @@ def validate_request(
     left to the caller. Returns the request and the configuration extended with the
     replicate count, the thresholds, and the source request digest.
     """
-    request = obj(request, REQUEST_KEYS, "request")
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpy",
-        version=versions.NUMPY,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+    request = envelope(
+        request,
+        REQUEST_KEYS,
+        request_format,
+        ("numpy", versions.NUMPY, lock_sha, worker_sha),
     )
     exact(request["numpy_version"], versions.NUMPY, "request.numpy_version")
     source_sha = sha256_digest(request["source_request_sha256"], "request.source_request_sha256")

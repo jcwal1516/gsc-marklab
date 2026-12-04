@@ -21,13 +21,12 @@ from marklab_worker_support.standardization import inactive_mask, inactive_names
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
     obj,
     read_request,
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -39,7 +38,7 @@ MAXIMUM_REQUEST_BYTES = 100 * MIB
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -53,17 +52,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "ood_validation_quantile",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.scipy_mixture_of_experts_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_mixture_of_experts_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     keys = {
         "patient_id",

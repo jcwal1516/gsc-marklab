@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -20,17 +19,14 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 BACKEND_VERSION = f"scipy-{versions.SCIPY}"
@@ -38,7 +34,7 @@ FINITE_FIT_FIELDS = {"kappa_parent_per_um2", "sigma_um", "mu_offspring", "object
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -51,17 +47,9 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
             "maximum_iterations",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="scipy",
-        version=BACKEND_VERSION,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        "marklab.pymc_worker_request",
+        ("scipy", BACKEND_VERSION, lock_sha, worker_sha),
+        integer_version=True,
     )
     model = obj(
         request["model"],
@@ -274,11 +262,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="maximum_output_bytes")
 
 
 if __name__ == "__main__":

@@ -19,14 +19,13 @@ from marklab_worker_support import versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
     is_identifier,
     obj,
     read_request,
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -62,7 +61,7 @@ MODEL_GROUPS = [
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -75,17 +74,9 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "ridge_alphas",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.scipy_cell_patch_complementarity_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_cell_patch_complementarity_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     names = obj(request["feature_names"], FEATURE_GROUPS, "request.feature_names")
     for group in FEATURE_GROUPS:

@@ -34,6 +34,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     number,
@@ -43,7 +44,6 @@ from marklab_worker_support.protocol import (
     run_worker,
     seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -55,7 +55,7 @@ PYMC_WORKER = "marklab_pymc_conditional_multitype_mark_worker.py"
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -67,17 +67,8 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = request["source_request_sha256"]
