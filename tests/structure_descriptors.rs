@@ -163,6 +163,25 @@ fn kriging_hold_out_uses_only_other_blocks() {
     assert!(isolated.targets[0].prediction.is_some());
 }
 
+#[test]
+fn kriging_rejects_a_repeated_target_id() {
+    let mut request: Value = serde_json::from_slice(&kriging_request(300.0)).unwrap();
+    request["targets"] = json!([
+        {"id": "t", "x_um": 25.0, "y_um": 40.0},
+        {"id": "u", "x_um": 30.0, "y_um": 40.0},
+        {"id": "t", "x_um": 35.0, "y_um": 40.0}
+    ]);
+    let error =
+        marklab::structure::ordinary_kriging_from_json(&serde_json::to_vec(&request).unwrap())
+            .expect_err("a repeated target id makes result rows ambiguous");
+    assert!(
+        error
+            .to_string()
+            .contains("kriging target id `t` appears at both targets[0] and targets[2]"),
+        "{error}"
+    );
+}
+
 fn bond_request(points: &[(f64, f64)], symmetry: u32, rule: Value, extent: f64) -> Vec<u8> {
     let cells = points
         .iter()
