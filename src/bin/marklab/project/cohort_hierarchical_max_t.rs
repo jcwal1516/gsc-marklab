@@ -208,9 +208,11 @@ fn preflight(
         require_identifier("ordered endpoint family name", &family.family)?;
     }
     let mut family_names = HashSet::new();
-    if input.families.iter().any(|family| {
-        !family_names.insert(family.family.as_str()) || family.endpoints.is_empty()
-    }) {
+    if input
+        .families
+        .iter()
+        .any(|family| !family_names.insert(family.family.as_str()) || family.endpoints.is_empty())
+    {
         return Err(CliError::Input(
             "ordered endpoint families require exact unique names and nonempty members".into(),
         ));

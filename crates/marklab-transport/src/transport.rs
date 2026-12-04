@@ -620,14 +620,17 @@ fn validate_unbalanced_spec(spec: &UnbalancedSinkhornSpec) -> Result<(), Transpo
     require_support_ids("unbalanced transport", &spec.source, &spec.target)?;
     let mut source_ids = HashSet::new();
     let mut target_ids = HashSet::new();
-    if spec.source.iter().any(|row| {
-        !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
-    }) || spec.target.iter().any(|row| {
-        !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
-    }) || spec
-        .costs_row_major
+    if spec
+        .source
         .iter()
-        .any(|cost| !cost.is_finite() || *cost < 0.0)
+        .any(|row| !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0)
+        || spec.target.iter().any(|row| {
+            !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
+        })
+        || spec
+            .costs_row_major
+            .iter()
+            .any(|cost| !cost.is_finite() || *cost < 0.0)
         || spec.source.iter().all(|row| row.mass == 0.0)
         || spec.target.iter().all(|row| row.mass == 0.0)
     {
@@ -691,14 +694,17 @@ fn validate_spec(spec: &SinkhornSpec) -> Result<(), TransportError> {
     require_support_ids("transport", &spec.source, &spec.target)?;
     let mut source_ids = HashSet::new();
     let mut target_ids = HashSet::new();
-    if spec.source.iter().any(|row| {
-        !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
-    }) || spec.target.iter().any(|row| {
-        !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
-    }) || spec
-        .costs_row_major
+    if spec
+        .source
         .iter()
-        .any(|cost| !cost.is_finite() || *cost < 0.0)
+        .any(|row| !source_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0)
+        || spec.target.iter().any(|row| {
+            !target_ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
+        })
+        || spec
+            .costs_row_major
+            .iter()
+            .any(|cost| !cost.is_finite() || *cost < 0.0)
     {
         return Err(TransportError::Invalid(
             "transport identities, masses, or costs are invalid".into(),

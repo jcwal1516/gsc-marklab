@@ -37,9 +37,7 @@ pub(super) fn validate_entities(
                 "uptake cell_id {IDENTIFIER_RULE}"
             )));
         }
-        if !cell.linear_uptake_per_time.is_finite()
-            || cell.linear_uptake_per_time < 0.0
-        {
+        if !cell.linear_uptake_per_time.is_finite() || cell.linear_uptake_per_time < 0.0 {
             return Err(SimulationError::Invalid("invalid uptake cell".into()));
         }
     }

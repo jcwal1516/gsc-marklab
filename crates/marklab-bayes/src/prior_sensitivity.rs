@@ -75,7 +75,10 @@ impl NormalMeanPriorSensitivitySpec {
         self.priors
             .sort_by(|left, right| left.prior_name.cmp(&right.prior_name));
         for (index, prior) in self.priors.iter().enumerate() {
-            require_identifier("normal-mean prior-sensitivity prior_name", &prior.prior_name)?;
+            require_identifier(
+                "normal-mean prior-sensitivity prior_name",
+                &prior.prior_name,
+            )?;
             if !prior.prior_mean.is_finite()
                 || !prior.prior_sd.is_finite()
                 || prior.prior_sd <= 0.0

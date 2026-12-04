@@ -88,7 +88,10 @@ impl GriddedLgcpSensitivityResult {
         let mut names = BTreeSet::new();
         for run in &runs {
             let scenario = &run.scenario;
-            require_identifier("gridded LGCP sensitivity scenario_id", &scenario.scenario_id)?;
+            require_identifier(
+                "gridded LGCP sensitivity scenario_id",
+                &scenario.scenario_id,
+            )?;
             if !names.insert(scenario.scenario_id.as_str())
                 || !finite(&[
                     scenario.intercept_prior_sd,

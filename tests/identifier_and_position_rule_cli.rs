@@ -262,15 +262,16 @@ fn gmrf_rejects_padded_and_oversized_region_ids() {
 fn json_command(directory: &Path, command: &[&str], fixture: &Value) -> Vec<String> {
     let input = directory.join("input.json");
     fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
-    let mut args = command.iter().map(|part| part.to_string()).collect::<Vec<_>>();
+    let mut args = command
+        .iter()
+        .map(|part| part.to_string())
+        .collect::<Vec<_>>();
     args.extend(["--input".into(), input.to_str().unwrap().into()]);
     args
 }
 
 fn persistence_comparison_stratum(directory: &Path, id: &str) -> Vec<String> {
-    let diagram = |patient: &str, group: &str, stratum: &str| {
-        json!({"patient_id": patient, "group": group, "stratum": stratum, "finite_pairs": [{"birth": 0.0, "death": 1.0}]})
-    };
+    let diagram = |patient: &str, group: &str, stratum: &str| json!({"patient_id": patient, "group": group, "stratum": stratum, "finite_pairs": [{"birth": 0.0, "death": 1.0}]});
     let fixture = json!({
         "diagrams": [diagram("a1", "A", "all"), diagram("a2", "A", "all"), diagram("b1", "B", id), diagram("b2", "B", "all")],
         "metric": "bottleneck_linf",
@@ -317,7 +318,9 @@ fn cohort_max_t_project_endpoint_name(directory: &Path, id: &str) -> Vec<String>
     let input = directory.join("endpoints.csv");
     let mut rows = String::from("patient_id,group,endpoint,value\n");
     for (patient, group) in [("a-1", "A"), ("a-2", "A"), ("b-1", "B"), ("b-2", "B")] {
-        rows.push_str(&format!("{patient},{group},{id},1\n{patient},{group},e2,2\n"));
+        rows.push_str(&format!(
+            "{patient},{group},{id},1\n{patient},{group},e2,2\n"
+        ));
     }
     fs::write(&input, rows).expect("endpoint fixture");
     let project = directory.join("project");

@@ -201,7 +201,10 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
     require_identifiers(spec.diagrams.iter().flat_map(|diagram| {
         [
-            ("persistence comparison patient_id", diagram.patient_id.as_str()),
+            (
+                "persistence comparison patient_id",
+                diagram.patient_id.as_str(),
+            ),
             ("persistence comparison group", diagram.group.as_str()),
             ("persistence comparison stratum", diagram.stratum.as_str()),
         ]

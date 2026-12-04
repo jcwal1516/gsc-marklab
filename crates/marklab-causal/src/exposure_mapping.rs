@@ -290,12 +290,9 @@ fn compile_graph(
         let left = indices.get(&edge.left_unit).copied().ok_or_else(|| {
             CausalError::Invalid(format!("edge references missing unit {}", edge.left_unit))
         })?;
-        let right = indices
-            .get(&edge.right_unit)
-            .copied()
-            .ok_or_else(|| {
-                CausalError::Invalid(format!("edge references missing unit {}", edge.right_unit))
-            })?;
+        let right = indices.get(&edge.right_unit).copied().ok_or_else(|| {
+            CausalError::Invalid(format!("edge references missing unit {}", edge.right_unit))
+        })?;
         let key = if left < right {
             (left, right)
         } else {

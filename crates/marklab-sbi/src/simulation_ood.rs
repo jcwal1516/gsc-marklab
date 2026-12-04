@@ -189,7 +189,9 @@ fn validate(spec: &SimulationOodSpec) -> Result<(), SbiError> {
     for (subject, valid) in [
         (
             "feature name",
-            spec.feature_names.iter().all(|name| is_valid_identifier(name)),
+            spec.feature_names
+                .iter()
+                .all(|name| is_valid_identifier(name)),
         ),
         (
             "simulation_id",
@@ -285,9 +287,7 @@ mod tests {
             let error = detect_simulation_ood(spec(invalid.clone())).unwrap_err();
             assert_eq!(
                 error.to_string(),
-                format!(
-                    "invalid SBI specification: simulation OOD feature name {IDENTIFIER_RULE}"
-                ),
+                format!("invalid SBI specification: simulation OOD feature name {IDENTIFIER_RULE}"),
                 "{invalid:?}"
             );
         }

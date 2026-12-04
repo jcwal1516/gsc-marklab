@@ -408,8 +408,14 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
 fn validate_point_set_generators(spec: &PointSetGeneratorsSpec) -> Result<(), CliError> {
     require_identifiers(spec.patterns.iter().flat_map(|pattern| {
         [
-            ("point-set generator pattern_id", pattern.pattern_id.as_str()),
-            ("point-set generator patient_id", pattern.patient_id.as_str()),
+            (
+                "point-set generator pattern_id",
+                pattern.pattern_id.as_str(),
+            ),
+            (
+                "point-set generator patient_id",
+                pattern.patient_id.as_str(),
+            ),
         ]
     }))?;
     let context_dimension = spec

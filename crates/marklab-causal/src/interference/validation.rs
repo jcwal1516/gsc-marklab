@@ -73,18 +73,12 @@ pub(super) fn compile_graph(
     let mut adjacency = vec![Vec::new(); spec.units.len()];
     let mut edges = BTreeSet::new();
     for edge in &spec.graph_edges {
-        let left = unit_indices
-            .get(&edge.left_unit)
-            .copied()
-            .ok_or_else(|| {
-                CausalError::Invalid(format!("graph references missing unit {}", edge.left_unit))
-            })?;
-        let right = unit_indices
-            .get(&edge.right_unit)
-            .copied()
-            .ok_or_else(|| {
-                CausalError::Invalid(format!("graph references missing unit {}", edge.right_unit))
-            })?;
+        let left = unit_indices.get(&edge.left_unit).copied().ok_or_else(|| {
+            CausalError::Invalid(format!("graph references missing unit {}", edge.left_unit))
+        })?;
+        let right = unit_indices.get(&edge.right_unit).copied().ok_or_else(|| {
+            CausalError::Invalid(format!("graph references missing unit {}", edge.right_unit))
+        })?;
         let key = if left < right {
             (left, right)
         } else {

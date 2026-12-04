@@ -10,9 +10,7 @@ use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    validation::{
-        diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport,
-    },
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };

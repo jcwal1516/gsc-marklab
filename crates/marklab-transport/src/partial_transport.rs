@@ -117,9 +117,10 @@ fn validate_support(rows: &[TransportMass], label: &str) -> Result<(), WorkerErr
         )));
     }
     let mut ids = HashSet::new();
-    if rows.iter().any(|row| {
-        !ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0
-    }) || rows.iter().all(|row| row.mass == 0.0)
+    if rows
+        .iter()
+        .any(|row| !ids.insert(row.id.as_str()) || !row.mass.is_finite() || row.mass < 0.0)
+        || rows.iter().all(|row| row.mass == 0.0)
     {
         return Err(WorkerError::InvalidSpec(format!(
             "partial transport {label} support is invalid"
