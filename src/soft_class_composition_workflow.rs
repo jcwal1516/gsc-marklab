@@ -1,5 +1,5 @@
 use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -44,32 +44,22 @@ impl<'a> SoftClassCompositionAnalysisNode<'a> {
             .map_err(NodeError::input)?;
         let pattern = pattern_artifact(input.pattern())?;
         let config = config_artifact(declared.digest(), mark_id, limits)?;
-        let inputs = [pattern, declared, config.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=soft-class-composition-node-v1",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: SoftClassCompositionAnalysis {
-                    input,
-                    mark_id,
-                    limits,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let configuration_digest = config.digest();
+        let analysis = SoftClassCompositionAnalysis {
+            input,
+            mark_id,
+            limits,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern, declared, config],
+            configuration_digest,
+            adapter_identity("soft-class-composition-node-v1"),
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {

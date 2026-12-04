@@ -1,4 +1,4 @@
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -34,26 +34,16 @@ impl<'a> CompartmentFragmentationAnalysisNode<'a> {
         partition: &'a BinaryCompartmentPartition2D,
     ) -> Result<Self, NodeError> {
         let partition_ref = partition_artifact(partition)?;
-        project
-            .register_reference(partition_ref.clone())
-            .map_err(NodeError::input)?;
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_inputs = [partition_ref];
-        let node_configuration_digest = partition.descriptor().logical_digest;
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=compartment-fragmentation-node-v1",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: CompartmentFragmentationAnalysis { partition },
-                inputs: node_inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            CompartmentFragmentationAnalysis { partition },
+            [partition_ref],
+            partition.descriptor().logical_digest,
+            adapter_identity("compartment-fragmentation-node-v1"),
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {

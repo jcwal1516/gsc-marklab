@@ -1,6 +1,6 @@
 use crate::result_vocabulary::{MarkNormalization, ProbabilityRowNullModel};
 use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -46,33 +46,23 @@ impl<'a> SoftPairMixingAnalysisNode<'a> {
         let pattern = pattern_artifact(input.pattern())?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(declared.digest(), window, mark_id, config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=soft-pair-mixing-node-v1",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: SoftPairMixingAnalysis {
-                    input,
-                    window,
-                    mark_id,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let configuration_digest = config_ref.digest();
+        let analysis = SoftPairMixingAnalysis {
+            input,
+            window,
+            mark_id,
+            config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern, declared, window_ref, config_ref],
+            configuration_digest,
+            adapter_identity("soft-pair-mixing-node-v1"),
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {

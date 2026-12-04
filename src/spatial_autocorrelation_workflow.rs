@@ -1,5 +1,5 @@
-use crate::workflow_node::{NodeAnalysis, TypedNode};
-use std::{io, str::FromStr};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use std::{borrow::Cow, io, str::FromStr};
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
@@ -66,39 +66,32 @@ impl<'input, 'pattern, 'window, 'design>
         let pattern = pattern_artifact(input.pattern())?;
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let window_ref = window_artifact(window)?;
-        for artifact in [&pattern, &declared, &window_ref] {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
         let configuration = configuration_bytes(&mark_id, radius_um, weight_policy, design, limits);
         let execution_policy = execution_policy(design, limits);
-        let node_spec =
-            NodeSpec::new(id, "global_moran", 1, Vec::new()).map_err(NodeError::input)?;
-        let node_inputs = [pattern, declared, window_ref];
-        let node_configuration_digest = ContentDigest::from_bytes(&configuration);
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={MORAN_ADAPTER_REVISION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: GlobalMoranAnalysis {
-                    input,
-                    window,
-                    mark_id,
-                    radius_um,
-                    weight_policy,
-                    design,
-                    limits,
-                },
-                inputs: node_inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Owned(execution_policy),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let kind = NodeKind {
+            kind: "global_moran",
+            version: 1,
+            execution_policy: Cow::Owned(execution_policy),
+        };
+        let analysis = GlobalMoranAnalysis {
+            input,
+            window,
+            mark_id,
+            radius_um,
+            weight_policy,
+            design,
+            limits,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            kind,
+            analysis,
+            [pattern, declared, window_ref],
+            ContentDigest::from_bytes(&configuration),
+            adapter_identity(MORAN_ADAPTER_REVISION),
+        )?;
+        Ok(Self { node })
     }
 
     /// Return the exact versioned source-node specification.
