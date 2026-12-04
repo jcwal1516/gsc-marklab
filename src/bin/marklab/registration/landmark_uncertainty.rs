@@ -5,6 +5,7 @@ use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::super::topology::{publish_json, read_input};
+use super::lddmm_landmarks::{require_identifiers, unique_points};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -107,13 +108,25 @@ pub(super) fn run_landmark_uncertainty(input: PathBuf, out: PathBuf) -> Result<(
 }
 
 fn validate_landmark_uncertainty(spec: &LandmarkUncertaintySpec) -> Result<(), CliError> {
-    let unique_points = |points: &[[f64; 2]]| {
-        let mut unique = HashSet::new();
-        points.iter().all(|point| {
-            point.iter().all(|value| value.is_finite())
-                && unique.insert((point[0].to_bits(), point[1].to_bits()))
-        })
-    };
+    require_identifiers(
+        [
+            (
+                "landmark uncertainty source_frame",
+                spec.source_frame.as_str(),
+            ),
+            (
+                "landmark uncertainty target_frame",
+                spec.target_frame.as_str(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            spec.source_cells
+                .iter()
+                .chain(&spec.target_cells)
+                .map(|cell| ("landmark uncertainty cell_id", cell.cell_id.as_str())),
+        ),
+    )?;
     let feature_count = spec
         .source_cells
         .first()
@@ -122,19 +135,13 @@ fn validate_landmark_uncertainty(spec: &LandmarkUncertaintySpec) -> Result<(), C
     let valid_cells = |cells: &[RegistrationCell]| {
         let mut ids = HashSet::new();
         cells.iter().all(|cell| {
-            !cell.cell_id.trim().is_empty()
-                && cell.cell_id.trim() == cell.cell_id
-                && ids.insert(cell.cell_id.as_str())
+            ids.insert(cell.cell_id.as_str())
                 && cell.coordinates_um.iter().all(|value| value.is_finite())
                 && cell.features.len() == feature_count
                 && cell.features.iter().all(|value| value.is_finite())
         })
     };
-    if spec.source_frame.trim().is_empty()
-        || spec.source_frame.trim() != spec.source_frame
-        || spec.target_frame.trim().is_empty()
-        || spec.target_frame.trim() != spec.target_frame
-        || spec.source_frame == spec.target_frame
+    if spec.source_frame == spec.target_frame
         || !(4..=128).contains(&spec.source_landmarks.len())
         || spec.source_landmarks.len() != spec.target_landmarks.len()
         || !unique_points(&spec.source_landmarks)

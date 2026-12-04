@@ -5,6 +5,7 @@ use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::super::topology::{publish_json, read_input};
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -121,6 +122,27 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 }
 
 fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("atlas atlas_id", spec.atlas_id.as_str()))
+            .chain(spec.reference_samples.iter().flat_map(|sample| {
+                [
+                    ("atlas sample_id", sample.sample_id.as_str()),
+                    ("atlas sample patient_id", sample.patient_id.as_str()),
+                    ("atlas sample site_id", sample.site_id.as_str()),
+                ]
+            }))
+            .chain(
+                spec.queries
+                    .iter()
+                    .map(|query| ("atlas query_id", query.query_id.as_str())),
+            )
+            .chain(spec.perturbations.iter().map(|perturbation| {
+                (
+                    "atlas perturbation_id",
+                    perturbation.perturbation_id.as_str(),
+                )
+            })),
+    )?;
     let feature_count = spec.representation.feature_names.len();
     let mut feature_names = HashSet::new();
     let valid_feature_names = spec.representation.feature_names.iter().all(|name| {
@@ -134,13 +156,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
         patients.insert(sample.patient_id.as_str());
         sites.insert(sample.site_id.as_str());
         domains.insert(sample.domain.as_str());
-        !sample.sample_id.trim().is_empty()
-            && sample.sample_id.trim() == sample.sample_id
-            && sample_ids.insert(sample.sample_id.as_str())
-            && !sample.patient_id.trim().is_empty()
-            && sample.patient_id.trim() == sample.patient_id
-            && !sample.site_id.trim().is_empty()
-            && sample.site_id.trim() == sample.site_id
+        sample_ids.insert(sample.sample_id.as_str())
             && !sample.domain.trim().is_empty()
             && sample.domain.trim() == sample.domain
             && sample.features.len() == feature_count
@@ -157,9 +173,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     });
     let mut query_ids = HashSet::new();
     let valid_queries = spec.queries.iter().all(|query| {
-        !query.query_id.trim().is_empty()
-            && query.query_id.trim() == query.query_id
-            && query_ids.insert(query.query_id.as_str())
+        query_ids.insert(query.query_id.as_str())
             && query.features.len() == feature_count
             && query.features.iter().all(|value| value.is_finite())
             && query
@@ -169,9 +183,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     });
     let mut perturbation_ids = HashSet::new();
     let valid_perturbations = spec.perturbations.iter().all(|perturbation| {
-        !perturbation.perturbation_id.trim().is_empty()
-            && perturbation.perturbation_id.trim() == perturbation.perturbation_id
-            && perturbation_ids.insert(perturbation.perturbation_id.as_str())
+        perturbation_ids.insert(perturbation.perturbation_id.as_str())
             && perturbation.feature_shift.len() == feature_count
             && perturbation
                 .feature_shift
@@ -180,9 +192,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
             && perturbation.subsample_fraction.is_finite()
             && (0.5..=1.0).contains(&perturbation.subsample_fraction)
     });
-    if spec.atlas_id.trim().is_empty()
-        || spec.atlas_id.trim() != spec.atlas_id
-        || spec.representation.modality != "measured_region_features"
+    if spec.representation.modality != "measured_region_features"
         || spec.representation.model_version.trim().is_empty()
         || spec.representation.stain.trim().is_empty()
         || !(1..=128).contains(&feature_count)

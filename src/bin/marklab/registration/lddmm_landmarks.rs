@@ -78,19 +78,41 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
     publish_json(&out, &result)
 }
 
+/// How every identifier rejection in `registration` describes
+/// `marklab_core::is_valid_identifier`'s rule.
+const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
+     surrounding whitespace or control characters";
+
+/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
+pub(super) fn require_identifiers<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), CliError> {
+    match fields
+        .into_iter()
+        .find(|(_, value)| !marklab_core::is_valid_identifier(value))
+    {
+        Some((subject, _)) => Err(CliError::Input(format!("{subject} {IDENTIFIER_RULE}"))),
+        None => Ok(()),
+    }
+}
+
+/// Whether every landmark is finite and no two share a position; either signed zero is the
+/// same coordinate.
+pub(super) fn unique_points(points: &[[f64; 2]]) -> bool {
+    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
+    let mut unique = HashSet::new();
+    points.iter().all(|point| {
+        point.iter().all(|value| value.is_finite())
+            && unique.insert(point.map(|value| canonical(value).to_bits()))
+    })
+}
+
 fn validate_lddmm_landmarks(spec: &LddmmLandmarkSpec) -> Result<(), CliError> {
-    let unique_points = |points: &[[f64; 2]]| {
-        let mut unique = HashSet::new();
-        points.iter().all(|point| {
-            point.iter().all(|value| value.is_finite())
-                && unique.insert((point[0].to_bits(), point[1].to_bits()))
-        })
-    };
-    if spec.source_frame.trim().is_empty()
-        || spec.source_frame.trim() != spec.source_frame
-        || spec.target_frame.trim().is_empty()
-        || spec.target_frame.trim() != spec.target_frame
-        || spec.source_frame == spec.target_frame
+    require_identifiers([
+        ("LDDMM source_frame", spec.source_frame.as_str()),
+        ("LDDMM target_frame", spec.target_frame.as_str()),
+    ])?;
+    if spec.source_frame == spec.target_frame
         || !(3..=64).contains(&spec.source_landmarks.len())
         || spec.source_landmarks.len() != spec.target_landmarks.len()
         || !unique_points(&spec.source_landmarks)

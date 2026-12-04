@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::validation::{identifier_error, is_valid_identifier};
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StraussPoint {
@@ -165,9 +167,12 @@ pub(crate) fn validate_points(points: &[StraussPoint]) -> Result<(), StraussErro
     }
     let mut ids = std::collections::HashSet::with_capacity(points.len());
     for point in points {
-        if point.point_id.is_empty()
-            || point.point_id.trim() != point.point_id
-            || !point.x_um.is_finite()
+        if !is_valid_identifier(&point.point_id) {
+            return Err(StraussError::InvalidSpec(identifier_error(
+                "Strauss point_id",
+            )));
+        }
+        if !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || !ids.insert(point.point_id.as_str())
         {
@@ -233,5 +238,22 @@ mod tests {
         .unwrap();
         assert_eq!(isolated.papangelou_per_um2, 2.0);
         assert_eq!(interacting.papangelou_per_um2, 0.0);
+    }
+
+    #[test]
+    fn padded_or_oversized_point_ids_are_rejected_by_the_identifier_rule() {
+        for point_id in [" a".to_owned(), "a".repeat(256)] {
+            let points = [StraussPoint {
+                point_id,
+                x_um: 0.0,
+                y_um: 0.0,
+            }];
+            let error = strauss_statistics(&points, 1.0, 10).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid Strauss specification: Strauss point_id must be a nonempty identifier \
+                 of at most 255 bytes without surrounding whitespace or control characters"
+            );
+        }
     }
 }

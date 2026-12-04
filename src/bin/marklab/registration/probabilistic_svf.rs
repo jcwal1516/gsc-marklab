@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 
@@ -84,12 +85,20 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
 }
 
 fn validate_probabilistic_svf(spec: &ProbabilisticSvfSpec) -> Result<(), CliError> {
+    require_identifiers([
+        (
+            "probabilistic SVF registration fixed frame",
+            spec.fixed.frame.as_str(),
+        ),
+        (
+            "probabilistic SVF registration moving frame",
+            spec.moving.frame.as_str(),
+        ),
+    ])?;
     let height = spec.fixed.pixels.len();
     let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
     let valid_image = |image: &RegistrationImage| {
-        !image.frame.trim().is_empty()
-            && image.frame.trim() == image.frame
-            && image.spacing_um == spec.fixed.spacing_um
+        image.spacing_um == spec.fixed.spacing_um
             && image
                 .spacing_um
                 .iter()

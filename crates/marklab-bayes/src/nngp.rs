@@ -5,6 +5,8 @@ use thiserror::Error;
 
 use marklab_numerics::dense;
 
+use crate::validation::position_key;
+
 use marklab_numerics::kernel::matern32;
 
 #[derive(Clone, Debug, Serialize)]
@@ -75,7 +77,7 @@ pub fn build_nngp(mut spec: NngpSpec) -> Result<NngpPlan, NngpError> {
             || !row.x_um.is_finite()
             || !row.field_value.is_finite()
             || !ids.insert(row.coordinate_id.as_str())
-            || !coordinates.insert(row.x_um.to_bits())
+            || !coordinates.insert(position_key([row.x_um]))
         {
             return Err(NngpError::InvalidInput(
                 "coordinate IDs/positions must be exact, finite, and unique with finite field values"
@@ -247,6 +249,25 @@ mod tests {
         let difference =
             (nngp_log_density(&plan).unwrap() - full_gp_log_density(&plan).unwrap()).abs();
         assert!(difference <= 1e-9, "{difference}");
+    }
+
+    #[test]
+    fn signed_zero_is_one_coordinate() {
+        let error = build_nngp(NngpSpec {
+            mean: 0.0,
+            amplitude: 1.0,
+            length_scale_um: 1.5,
+            neighbors: 1,
+            jitter: 1e-12,
+            variance_tolerance: 1e-12,
+            observations: vec![point("c-0", 0.0, 0.2), point("c-1", -0.0, -0.1)],
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid NNGP input: coordinate IDs/positions must be exact, finite, and unique \
+             with finite field values"
+        );
     }
 
     fn point(id: &str, x_um: f64, field_value: f64) -> NngpObservation {

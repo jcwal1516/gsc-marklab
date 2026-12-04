@@ -7,11 +7,14 @@ use std::{io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{output::publish_exclusive_file, MarklabError, Result};
+use crate::{
+    common::{bounded_label, identifier_error},
+    output::publish_exclusive_file,
+    MarklabError, Result,
+};
 
 #[cfg(feature = "parquet")]
 const METADATA_KEY: &str = "marklab.feature_table";
-const MAXIMUM_ID_BYTES: usize = 256;
 
 /// What the features describe and how they were made.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -61,8 +64,10 @@ pub(super) fn write_feature_table(path: &Path, table: &FeatureTable) -> Result<(
 }
 
 pub(super) fn check_id(id: &str, row: usize) -> Result<()> {
-    if id.is_empty() || id.len() > MAXIMUM_ID_BYTES {
-        bail!("feature table row {row}: an id must be 1 to {MAXIMUM_ID_BYTES} bytes");
+    if !bounded_label(id) {
+        return Err(MarklabError::Validation(identifier_error(format_args!(
+            "feature table row {row}: id"
+        ))));
     }
     Ok(())
 }

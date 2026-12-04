@@ -5,6 +5,8 @@ use thiserror::Error;
 
 use marklab_numerics::dense;
 
+use crate::validation::position_key;
+
 use marklab_numerics::kernel::matern32;
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,7 +148,7 @@ fn validate_and_sort(
             || coordinate.id.trim() != coordinate.id
             || !coordinate.x_um.is_finite()
             || !ids.insert(coordinate.id.as_str())
-            || !values.insert(coordinate.x_um.to_bits())
+            || !values.insert(position_key([coordinate.x_um]))
         {
             return Err(PredictiveProcessError::InvalidInput(format!(
                 "{kind} IDs and positions must be exact, finite, and unique"
@@ -174,6 +176,22 @@ mod tests {
         assert!(plan.residual_variances[0] <= 1e-9);
         assert!(plan.residual_variances[1] > 0.0);
         assert!(plan.residual_variances[2] <= 1e-9);
+    }
+
+    #[test]
+    fn signed_zero_is_one_coordinate() {
+        let error = low_rank_predictive_process(PredictiveProcessSpec {
+            amplitude: 1.0,
+            length_scale_um: 1.0,
+            jitter: 1e-12,
+            diagonal_correction: true,
+            coordinates: vec![point("c-0", 0.0), point("c-1", -0.0), point("c-2", 2.0)],
+            knots: vec![point("k-0", 0.0), point("k-1", 2.0)],
+        })
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("IDs and positions must be exact, finite, and unique"));
     }
 
     fn point(id: &str, x_um: f64) -> FieldCoordinate1D {

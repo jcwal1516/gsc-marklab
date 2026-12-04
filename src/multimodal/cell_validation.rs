@@ -9,7 +9,7 @@ pub(super) fn validate_cell_id(path: &Path, row_number: usize, cell_id: &str) ->
             path,
             row_number,
             Some(cell_id),
-            &identifier_error("cell_id is required and"),
+            &identifier_error("cell_id"),
         ));
     }
     Ok(())

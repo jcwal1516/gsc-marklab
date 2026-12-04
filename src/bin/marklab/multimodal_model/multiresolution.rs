@@ -5,7 +5,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::MultiresolutionFactorSpec;
-use super::worker_assets;
+use super::{require_identifiers, require_row_widths, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -68,6 +68,27 @@ pub(super) fn run_multiresolution_factor(input: PathBuf, out: PathBuf) -> Result
 
 fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(), CliError> {
     let feature_count = spec.feature_names.len();
+    require_identifiers(
+        std::iter::once(("multiresolution factor matrix_id", spec.matrix_id.as_str()))
+            .chain(spec.rows.iter().map(|row| {
+                (
+                    "multiresolution factor row entity_id",
+                    row.entity_id.as_str(),
+                )
+            }))
+            .chain(
+                spec.scales
+                    .iter()
+                    .map(|scale| ("multiresolution factor scale_id", scale.scale_id.as_str())),
+            ),
+    )?;
+    require_row_widths(
+        "multiresolution factor",
+        feature_count,
+        spec.rows
+            .iter()
+            .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
+    )?;
     let mut features = HashSet::new();
     let valid_features = spec.feature_names.iter().all(|name| {
         !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
@@ -79,11 +100,7 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
             previous_entity.is_none_or(|previous| previous < row.entity_id.as_str());
         previous_entity = Some(row.entity_id.as_str());
         canonical_order
-            && !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
             && entities.insert(row.entity_id.as_str())
-            && row.values.len() == feature_count
-            && row.observed.len() == feature_count
             && row.values.iter().all(|value| value.is_finite())
             && row.observed.iter().any(|value| *value)
     });
@@ -92,9 +109,7 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
     let mut scale_ids = HashSet::new();
     let mut physical_scales = HashSet::new();
     let valid_scales = spec.scales.iter().all(|scale| {
-        !scale.scale_id.trim().is_empty()
-            && scale.scale_id.trim() == scale.scale_id
-            && scale_ids.insert(scale.scale_id.as_str())
+        scale_ids.insert(scale.scale_id.as_str())
             && scale.physical_scale_um.is_finite()
             && scale.physical_scale_um > 0.0
             && physical_scales.insert(scale.physical_scale_um.to_bits())
@@ -111,9 +126,7 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
     let parameter_count = spec.scales.iter().fold(0usize, |count, scale| {
         count.saturating_add((scale.basis_columns.len() + feature_count) * scale.factors)
     });
-    if spec.matrix_id.trim().is_empty()
-        || spec.matrix_id.trim() != spec.matrix_id
-        || spec.entity_level != "region"
+    if spec.entity_level != "region"
         || spec.likelihood != "gaussian"
         || !(2..=32).contains(&feature_count)
         || !valid_features

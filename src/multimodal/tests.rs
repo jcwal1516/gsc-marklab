@@ -282,7 +282,10 @@ fn he_csv_rejects_blank_cell_id() {
     .expect("write");
 
     let err = load_he_cell_table_csv(&path).expect_err("blank cell_id should fail");
-    assert!(err.to_string().contains("cell_id is required"));
+    assert!(err.to_string().contains(
+        "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
+         whitespace or control characters"
+    ));
 }
 
 #[test]
@@ -374,7 +377,10 @@ fn ihc_csv_rejects_blank_cell_id() {
     .expect("write");
 
     let err = load_ihc_cell_table_csv(&path).expect_err("blank cell_id should fail");
-    assert!(err.to_string().contains("cell_id is required"));
+    assert!(err.to_string().contains(
+        "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
+         whitespace or control characters"
+    ));
 }
 
 #[test]

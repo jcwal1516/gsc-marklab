@@ -5,7 +5,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::SpatialMatrixFactorSpec;
-use super::worker_assets;
+use super::{require_identifiers, require_row_widths, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -72,17 +72,36 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
 
 fn validate_spatial_matrix_factor(spec: &SpatialMatrixFactorSpec) -> Result<(), CliError> {
     let feature_count = spec.feature_names.len();
+    require_identifiers(
+        [
+            ("spatial matrix factor matrix_id", spec.matrix_id.as_str()),
+            (
+                "spatial matrix factor graph_id",
+                spec.graph.graph_id.as_str(),
+            ),
+        ]
+        .into_iter()
+        .chain(spec.rows.iter().map(|row| {
+            (
+                "spatial matrix factor row entity_id",
+                row.entity_id.as_str(),
+            )
+        })),
+    )?;
+    require_row_widths(
+        "spatial matrix factor",
+        feature_count,
+        spec.rows
+            .iter()
+            .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
+    )?;
     let mut features = HashSet::new();
     let valid_features = spec.feature_names.iter().all(|name| {
         !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
     });
     let mut entities = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
-            && row.values.len() == feature_count
-            && row.observed.len() == feature_count
+        entities.insert(row.entity_id.as_str())
             && row.values.iter().all(|value| value.is_finite())
             && row.observed.iter().any(|value| *value)
     });
@@ -104,9 +123,7 @@ fn validate_spatial_matrix_factor(spec: &SpatialMatrixFactorSpec) -> Result<(), 
         valid
     });
     let total_parameters = (spec.rows.len() + feature_count).saturating_mul(spec.factors);
-    if spec.matrix_id.trim().is_empty()
-        || spec.matrix_id.trim() != spec.matrix_id
-        || spec.entity_level != "region"
+    if spec.entity_level != "region"
         || spec.likelihood != "gaussian"
         || !(2..=64).contains(&feature_count)
         || !valid_features
@@ -117,7 +134,6 @@ fn validate_spatial_matrix_factor(spec: &SpatialMatrixFactorSpec) -> Result<(), 
             .iter()
             .any(|row| row.observed.iter().any(|value| !*value))
         || !enough_observed
-        || spec.graph.graph_id.trim().is_empty()
         || spec.graph.normalization != "unnormalized_laplacian"
         || spec.graph.edges.is_empty()
         || !valid_edges

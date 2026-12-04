@@ -1,5 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::{identifier_error, is_valid_identifier};
 use marklab_numerics::relative_eq;
 use marklab_numerics::sigmoid;
 
@@ -65,8 +66,12 @@ impl PredictionCalibrationWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut ids = HashSet::with_capacity(spec.rows.len());
         for row in &spec.rows {
-            if row.patient_id.trim().is_empty()
-                || !ids.insert(row.patient_id.as_str())
+            if !is_valid_identifier(&row.patient_id) {
+                return Err(BayesError::InvalidSpec(identifier_error(
+                    "calibration patient_id",
+                )));
+            }
+            if !ids.insert(row.patient_id.as_str())
                 || !matches!(row.split.as_str(), "training_oof" | "test")
                 || !row.score.is_finite()
                 || row.label > 1

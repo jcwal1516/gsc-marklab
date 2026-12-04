@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -151,7 +153,7 @@ impl MultiOutputGpWorkerRequest {
                 || !row.output_a.is_finite()
                 || !row.output_b.is_finite()
                 || !ids.insert(row.coordinate_id.as_str())
-                || !coordinates.insert(row.x_um.to_bits())
+                || !coordinates.insert(position_key([row.x_um]))
             {
                 return Err(BayesError::InvalidSpec(
                     "multi-output rows require exact unique IDs/coordinates and finite values"
@@ -499,4 +501,58 @@ pub struct MultiOutputGpFit {
     pub posterior_predictive: MultiOutputPosteriorPredictive,
     pub seed: u64,
     pub request_sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_output_gp_treats_signed_zero_as_one_coordinate() {
+        let observations = [0.0, 1.0, 2.0, 3.0, -0.0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, x_um)| MultiOutputGpObservation {
+                coordinate_id: format!("c-{index}"),
+                x_um,
+                output_a: index as f64,
+                output_b: -(index as f64),
+            })
+            .collect();
+        let result = MultiOutputGpWorkerRequest::new(
+            MultiOutputGpSpec {
+                output_a_name: "a".into(),
+                output_b_name: "b".into(),
+                mean_prior_sd: 1.0,
+                amplitude_prior_sd: 1.0,
+                length_scale_prior_sd_um: 1.0,
+                loading_b_prior_sd: 1.0,
+                noise_a_sd: 1.0,
+                noise_b_sd: 1.0,
+                jitter: 1e-6,
+                observations,
+                predictions: vec![GpPredictionCoordinate {
+                    prediction_id: "p-1".into(),
+                    x_um: 0.5,
+                }],
+            },
+            NutsSamplingSpec {
+                chains: 2,
+                tune_per_chain: 100,
+                draws_per_chain: 100,
+                target_accept: 0.9,
+                seed: 1,
+            },
+            "lock".into(),
+            "worker".into(),
+            60,
+        );
+        match result {
+            Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                message,
+                "multi-output rows require exact unique IDs/coordinates and finite values"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 }

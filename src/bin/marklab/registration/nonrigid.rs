@@ -4,6 +4,7 @@ use std::{collections::HashSet, path::PathBuf};
 use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 
@@ -81,15 +82,23 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
 }
 
 fn validate_nonrigid(spec: &NonrigidSpec) -> Result<(), CliError> {
+    require_identifiers([
+        (
+            "nonrigid registration fixed frame",
+            spec.fixed.frame.as_str(),
+        ),
+        (
+            "nonrigid registration moving frame",
+            spec.moving.frame.as_str(),
+        ),
+    ])?;
     let height = spec.fixed.pixels.len();
     let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
     let valid_image = |image: &RegistrationImage| {
-        !image.frame.trim().is_empty()
-            && image.frame.trim() == image.frame
-            && image
-                .spacing_um
-                .iter()
-                .all(|value| value.is_finite() && *value > 0.0)
+        image
+            .spacing_um
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
             && image.pixels.len() == height
             && image
                 .pixels

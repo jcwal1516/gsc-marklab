@@ -22,7 +22,12 @@
 
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
   `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional
-  multitype mark and 3-D point inputs.
+  multitype mark, 3-D point, landmark registration, spatial latent factor and GP, NNGP and
+  predictive-process inputs.
+
+- `multimodal matrix-factor`, `multiresolution-factor`, `spatial-latent-factor` and
+  `spatial-matrix-factor` report a row whose `values` or `observed` array is shorter than the
+  feature list as a validation error instead of panicking.
 
 - Input files must be regular files: a directory or FIFO is rejected instead of blocking or
   failing obscurely. Configuration, manifests, result documents and masks are capped at 16 MiB,

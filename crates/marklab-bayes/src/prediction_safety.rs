@@ -4,6 +4,8 @@ use serde::Serialize;
 use std::collections::HashSet;
 use thiserror::Error;
 
+use crate::validation::{identifier_error, is_valid_identifier};
+
 const MAXIMUM_OOD_UNITS: usize = 100_000;
 const MAXIMUM_OOD_DIMENSIONS: usize = 128;
 
@@ -89,9 +91,12 @@ pub fn apply_abstention(
     input: PredictionForAbstention,
     policy: AbstentionPolicy,
 ) -> Result<AbstentionDecision, PredictionSafetyError> {
-    if input.prediction_id.trim().is_empty()
-        || input.prediction_id.trim() != input.prediction_id
-        || !input.prediction.is_finite()
+    if !is_valid_identifier(&input.prediction_id) {
+        return Err(PredictionSafetyError::Invalid(identifier_error(
+            "prediction_id",
+        )));
+    }
+    if !input.prediction.is_finite()
         || !input.uncertainty.is_finite()
         || input.uncertainty < 0.0
         || !input.ood_score.is_finite()
@@ -162,8 +167,12 @@ pub fn mahalanobis_ood_score(
         .sort_by(|left, right| left.unit_id.cmp(&right.unit_id));
     let mut ids = HashSet::with_capacity(spec.units.len());
     for unit in &spec.units {
-        if unit.unit_id.trim().is_empty()
-            || unit.domain.trim().is_empty()
+        if !is_valid_identifier(&unit.unit_id) {
+            return Err(PredictionSafetyError::Invalid(identifier_error(
+                "OOD unit_id",
+            )));
+        }
+        if unit.domain.trim().is_empty()
             || !ids.insert(unit.unit_id.as_str())
             || !matches!(unit.split.as_str(), "train" | "validation" | "test")
             || unit.representation.len() != dimension

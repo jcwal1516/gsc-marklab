@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::{
     gp::GpPosteriorPredictive,
@@ -140,7 +142,7 @@ impl AnisotropicGp3dWorkerRequest {
                     .any(|value| !value.is_finite())
                 || !observation.value.is_finite()
                 || !observation_ids.insert(observation.observation_id.as_str())
-                || !coordinate_bits.insert(observation.coordinates_um.map(f64::to_bits))
+                || !coordinate_bits.insert(position_key(observation.coordinates_um))
             {
                 return Err(BayesError::InvalidSpec(
                     "3-D GP observation IDs/coordinates must be exact, finite, and unique".into(),
@@ -609,6 +611,17 @@ mod tests {
                 assert!(result.unwrap_err().to_string().contains("work"));
             }
         }
+    }
+
+    #[test]
+    fn anisotropic_gp_treats_signed_zero_as_one_coordinate() {
+        let mut coordinates = grid_coordinates();
+        assert_eq!(coordinates[2], [0.0, 1.0, 0.0]);
+        coordinates.push([-0.0, 1.0, 0.0]);
+        let error = request(coordinates, 1).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("3-D GP observation IDs/coordinates must be exact, finite, and unique"));
     }
 
     fn grid_coordinates() -> Vec<[f64; 3]> {

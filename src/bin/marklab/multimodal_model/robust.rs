@@ -5,7 +5,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{DropoutRobustSpec, JointPathologySpec};
-use super::worker_assets;
+use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -75,16 +75,27 @@ pub(super) fn run_joint_pathology(input: PathBuf, out: PathBuf) -> Result<(), Cl
 }
 
 fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("joint pathology project_id", spec.project_id.as_str()))
+            .chain(
+                spec.patients
+                    .iter()
+                    .map(|patient| ("joint pathology patient id", patient.as_str())),
+            )
+            .chain(
+                spec.regions
+                    .iter()
+                    .map(|region| ("joint pathology region_id", region.region_id.as_str())),
+            ),
+    )?;
     let mut patients = HashSet::new();
-    let valid_patients = spec.patients.iter().all(|patient| {
-        !patient.trim().is_empty() && patient.trim() == patient && patients.insert(patient.as_str())
-    });
+    let valid_patients = spec
+        .patients
+        .iter()
+        .all(|patient| patients.insert(patient.as_str()));
     let mut regions = HashSet::new();
     let valid_regions = spec.regions.iter().all(|region| {
-        !region.region_id.trim().is_empty()
-            && region.region_id.trim() == region.region_id
-            && regions.insert(region.region_id.as_str())
-            && patients.contains(region.patient_id.as_str())
+        regions.insert(region.region_id.as_str()) && patients.contains(region.patient_id.as_str())
     });
     let mut observed_regions = HashSet::new();
     let valid_region_observations = spec.region_observations.iter().all(|observation| {
@@ -126,9 +137,7 @@ fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
             })
     }) && spec.model_spec.clone.feature_names.len() == 1
         && spec.model_spec.clinical.feature_names.len() == 1;
-    if spec.project_id.trim().is_empty()
-        || spec.project_id.trim() != spec.project_id
-        || !(4..=64).contains(&spec.patients.len())
+    if !(4..=64).contains(&spec.patients.len())
         || !valid_patients
         || !(spec.patients.len()..=256).contains(&spec.regions.len())
         || !valid_regions
@@ -223,14 +232,28 @@ pub(super) fn run_dropout_robust(input: PathBuf, out: PathBuf) -> Result<(), Cli
 }
 
 fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
+    require_identifiers(
+        spec.design
+            .modalities
+            .iter()
+            .map(|modality| ("dropout design modality id", modality.id.as_str()))
+            .chain(
+                spec.rows
+                    .iter()
+                    .map(|row| ("dropout row entity_id", row.entity_id.as_str())),
+            )
+            .chain(
+                spec.dropout_patterns
+                    .iter()
+                    .map(|pattern| ("dropout pattern_id", pattern.pattern_id.as_str())),
+            ),
+    )?;
     let train_count = spec.rows.iter().filter(|row| row.split == "train").count();
     let test_count = spec.rows.iter().filter(|row| row.split == "test").count();
     let mut modality_ids = HashSet::new();
     let valid_modalities = spec.design.modalities.iter().all(|modality| {
         let mut features = HashSet::new();
-        !modality.id.trim().is_empty()
-            && modality.id.trim() == modality.id
-            && modality_ids.insert(modality.id.as_str())
+        modality_ids.insert(modality.id.as_str())
             && modality.measurement_status == "measured"
             && modality.likelihood == "gaussian"
             && (1..=64).contains(&modality.feature_names.len())
@@ -242,9 +265,7 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
     });
     let mut entities = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
+        entities.insert(row.entity_id.as_str())
             && matches!(row.split.as_str(), "train" | "test")
             && row.views.len() == spec.design.modalities.len()
             && row
@@ -271,9 +292,7 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
-        !pattern.pattern_id.trim().is_empty()
-            && pattern.pattern_id.trim() == pattern.pattern_id
-            && pattern_ids.insert(pattern.pattern_id.as_str())
+        pattern_ids.insert(pattern.pattern_id.as_str())
             && !retained.is_empty()
             && retained.len() == pattern.retained_modalities.len()
             && retained.len() < spec.design.modalities.len()

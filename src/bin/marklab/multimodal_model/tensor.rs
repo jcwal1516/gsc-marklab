@@ -5,7 +5,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::TensorFactorSpec;
-use super::worker_assets;
+use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -76,6 +76,7 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
 }
 
 fn validate_tensor_factor(spec: &TensorFactorSpec) -> Result<(), CliError> {
+    require_identifiers([("tensor factor tensor_id", spec.tensor_id.as_str())])?;
     let mut modes = HashSet::new();
     let valid_modes = spec
         .mode_names
@@ -123,9 +124,7 @@ fn validate_tensor_factor(spec: &TensorFactorSpec) -> Result<(), CliError> {
     } else {
         usize::MAX
     };
-    if spec.tensor_id.trim().is_empty()
-        || spec.tensor_id.trim() != spec.tensor_id
-        || spec.mode_names.len() != 3
+    if spec.mode_names.len() != 3
         || spec.shape.len() != 3
         || !valid_modes
         || spec

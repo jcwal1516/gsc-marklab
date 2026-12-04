@@ -8,7 +8,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{HierarchicalFactorSpec, MatrixFactorSpec, MofaSpec};
-use super::worker_assets;
+use super::{require_identifiers, require_row_widths, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -80,6 +80,20 @@ pub(super) fn run_hierarchical_factor(input: PathBuf, out: PathBuf) -> Result<()
 }
 
 fn validate_hierarchical_factor(spec: &HierarchicalFactorSpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("hierarchical factor model_id", spec.model_id.as_str()))
+            .chain(
+                spec.entities
+                    .iter()
+                    .map(|entity| ("hierarchical factor entity_id", entity.entity_id.as_str())),
+            )
+            .chain(spec.modalities.iter().map(|modality| {
+                (
+                    "hierarchical factor modality_id",
+                    modality.modality_id.as_str(),
+                )
+            })),
+    )?;
     let mut entity_ids = HashSet::new();
     let entity_map = spec
         .entities
@@ -99,17 +113,12 @@ fn validate_hierarchical_factor(spec: &HierarchicalFactorSpec) -> Result<(), Cli
             .as_deref()
             .and_then(|parent| entity_map.get(parent))
             .map(|parent| parent.level.as_str());
-        !entity.entity_id.trim().is_empty()
-            && entity.entity_id.trim() == entity.entity_id
-            && entity_ids.insert(entity.entity_id.as_str())
-            && parent_level == expected_parent
+        entity_ids.insert(entity.entity_id.as_str()) && parent_level == expected_parent
     });
     let mut modality_ids = HashSet::new();
     let valid_modalities = spec.modalities.iter().all(|modality| {
         let mut attachments = HashSet::new();
-        !modality.modality_id.trim().is_empty()
-            && modality.modality_id.trim() == modality.modality_id
-            && modality_ids.insert(modality.modality_id.as_str())
+        modality_ids.insert(modality.modality_id.as_str())
             && matches!(
                 modality.entity_level.as_str(),
                 "patient" | "specimen" | "region" | "cell"
@@ -136,9 +145,7 @@ fn validate_hierarchical_factor(spec: &HierarchicalFactorSpec) -> Result<(), Cli
                         .is_some_and(|entity| entity.level == modality.entity_level)
             })
     });
-    if spec.model_id.trim().is_empty()
-        || spec.model_id.trim() != spec.model_id
-        || !(1..=32).contains(&spec.latent_dimensions)
+    if !(1..=32).contains(&spec.latent_dimensions)
         || spec.entities.is_empty()
         || spec.entities.len() > 100_000
         || !spec.entities.iter().any(|entity| entity.level == "patient")
@@ -208,17 +215,27 @@ pub(super) fn run_matrix_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
 
 fn validate_matrix_factor(spec: &MatrixFactorSpec) -> Result<(), CliError> {
     let feature_count = spec.feature_names.len();
+    require_identifiers(
+        std::iter::once(("matrix factor matrix_id", spec.matrix_id.as_str())).chain(
+            spec.rows
+                .iter()
+                .map(|row| ("matrix factor row entity_id", row.entity_id.as_str())),
+        ),
+    )?;
+    require_row_widths(
+        "matrix factor",
+        feature_count,
+        spec.rows
+            .iter()
+            .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
+    )?;
     let mut features = HashSet::new();
     let valid_features = spec.feature_names.iter().all(|name| {
         !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
     });
     let mut entities = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
-            && row.values.len() == feature_count
-            && row.observed.len() == feature_count
+        entities.insert(row.entity_id.as_str())
             && row.values.iter().all(|value| value.is_finite())
             && row.observed.iter().any(|value| *value)
     });
@@ -228,9 +245,7 @@ fn validate_matrix_factor(spec: &MatrixFactorSpec) -> Result<(), CliError> {
         .any(|row| row.observed.iter().any(|value| !*value));
     let enough_observed = (0..feature_count)
         .all(|feature| spec.rows.iter().filter(|row| row.observed[feature]).count() >= 8);
-    if spec.matrix_id.trim().is_empty()
-        || spec.matrix_id.trim() != spec.matrix_id
-        || spec.entity_level != "patient"
+    if spec.entity_level != "patient"
         || spec.likelihood != "gaussian"
         || !(2..=128).contains(&feature_count)
         || !valid_features
@@ -300,6 +315,23 @@ pub(super) fn run_mofa(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 }
 
 fn validate_mofa(spec: &MofaSpec) -> Result<(), CliError> {
+    require_identifiers(
+        spec.design
+            .coordinate_frame
+            .iter()
+            .map(|frame| ("MOFA coordinate_frame", frame.as_str()))
+            .chain(
+                spec.design
+                    .modalities
+                    .iter()
+                    .map(|modality| ("MOFA modality id", modality.id.as_str())),
+            )
+            .chain(
+                spec.rows
+                    .iter()
+                    .map(|row| ("MOFA row entity_id", row.entity_id.as_str())),
+            ),
+    )?;
     let train_count = spec.rows.iter().filter(|row| row.split == "train").count();
     let test_count = spec.rows.iter().filter(|row| row.split == "test").count();
     let total_features = spec
@@ -311,9 +343,7 @@ fn validate_mofa(spec: &MofaSpec) -> Result<(), CliError> {
     let mut modality_ids = HashSet::new();
     let valid_modalities = spec.design.modalities.iter().all(|modality| {
         let mut features = HashSet::new();
-        !modality.id.trim().is_empty()
-            && modality.id.trim() == modality.id
-            && modality_ids.insert(modality.id.as_str())
+        modality_ids.insert(modality.id.as_str())
             && modality.measurement_status == "measured"
             && modality.likelihood == "gaussian"
             && (1..=128).contains(&modality.feature_names.len())
@@ -325,9 +355,7 @@ fn validate_mofa(spec: &MofaSpec) -> Result<(), CliError> {
     });
     let mut entity_ids = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entity_ids.insert(row.entity_id.as_str())
+        entity_ids.insert(row.entity_id.as_str())
             && matches!(row.split.as_str(), "train" | "test")
             && row.views.len() == spec.design.modalities.len()
             && row
@@ -351,11 +379,6 @@ fn validate_mofa(spec: &MofaSpec) -> Result<(), CliError> {
     });
     if spec.design.entity_level != "patient"
         || spec.design.missingness_assumption != "structurally_absent_or_mar"
-        || spec
-            .design
-            .coordinate_frame
-            .as_ref()
-            .is_some_and(|frame| frame.trim().is_empty())
         || !(2..=8).contains(&spec.design.modalities.len())
         || !valid_modalities
         || !valid_rows

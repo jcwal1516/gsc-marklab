@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -131,7 +133,7 @@ impl ExactGpWorkerRequest {
                 || !observation.x_um.is_finite()
                 || !observation.value.is_finite()
                 || !observation_ids.insert(observation.observation_id.as_str())
-                || !coordinate_bits.insert(observation.x_um.to_bits())
+                || !coordinate_bits.insert(position_key([observation.x_um]))
             {
                 return Err(BayesError::InvalidSpec(
                     "observation IDs/coordinates must be exact, finite, and unique".into(),
@@ -457,38 +459,47 @@ mod tests {
 
     #[test]
     fn exact_gp_rejects_duplicate_observation_coordinate() {
-        let result = ExactGpWorkerRequest::new(
-            ExactGpSpec {
-                mean_prior_mean: 0.0,
-                mean_prior_sd: 5.0,
-                amplitude_prior_sd: 2.0,
-                length_scale_prior_sd_um: 5.0,
-                noise_prior_sd: 1.0,
-                jitter: 1e-6,
-                observations: vec![
-                    observation("o-1", 0.0),
-                    observation("o-2", 1.0),
-                    observation("o-3", 2.0),
-                    observation("o-4", 3.0),
-                    observation("o-5", 3.0),
-                ],
-                predictions: vec![GpPredictionCoordinate {
-                    prediction_id: "p-1".into(),
-                    x_um: 0.5,
-                }],
-            },
-            NutsSamplingSpec {
-                chains: 2,
-                tune_per_chain: 500,
-                draws_per_chain: 1_000,
-                target_accept: 0.9,
-                seed: 1,
-            },
-            "lock".into(),
-            "worker".into(),
-            180,
-        );
-        assert!(matches!(result, Err(BayesError::InvalidSpec(_))));
+        // Either signed zero is the same coordinate.
+        for duplicate in [3.0, -0.0] {
+            let result = ExactGpWorkerRequest::new(
+                ExactGpSpec {
+                    mean_prior_mean: 0.0,
+                    mean_prior_sd: 5.0,
+                    amplitude_prior_sd: 2.0,
+                    length_scale_prior_sd_um: 5.0,
+                    noise_prior_sd: 1.0,
+                    jitter: 1e-6,
+                    observations: vec![
+                        observation("o-1", 0.0),
+                        observation("o-2", 1.0),
+                        observation("o-3", 2.0),
+                        observation("o-4", 3.0),
+                        observation("o-5", duplicate),
+                    ],
+                    predictions: vec![GpPredictionCoordinate {
+                        prediction_id: "p-1".into(),
+                        x_um: 0.5,
+                    }],
+                },
+                NutsSamplingSpec {
+                    chains: 2,
+                    tune_per_chain: 500,
+                    draws_per_chain: 1_000,
+                    target_accept: 0.9,
+                    seed: 1,
+                },
+                "lock".into(),
+                "worker".into(),
+                180,
+            );
+            match result {
+                Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                    message, "observation IDs/coordinates must be exact, finite, and unique",
+                    "{duplicate}"
+                ),
+                other => panic!("{duplicate}: {other:?}"),
+            }
+        }
     }
 
     fn observation(observation_id: &str, x_um: f64) -> GpObservation {

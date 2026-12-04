@@ -9,6 +9,23 @@ pub(crate) enum SummarySupport {
 }
 
 pub(crate) use marklab_core::backend::is_sha256;
+pub(crate) use marklab_core::is_valid_identifier;
+
+/// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
+/// field that breaks [`is_valid_identifier`].
+pub(crate) fn identifier_error(subject: impl std::fmt::Display) -> String {
+    format!(
+        "{subject} must be a nonempty identifier of at most 255 bytes without surrounding \
+         whitespace or control characters"
+    )
+}
+
+/// Exact identity of one position; either signed zero is the same coordinate on every axis.
+///
+/// `protocol::conditional_multitype_mark` keeps its own planar copy of this rule.
+pub(crate) fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
+    coordinates.map(|value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
+}
 
 /// A user-supplied name or identifier: nonempty, at most 128 bytes, without surrounding
 /// whitespace and without control characters.

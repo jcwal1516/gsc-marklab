@@ -216,3 +216,46 @@ fn run_kernel_fusion(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
     run_cli(command).map_err(into_marklab_error)
 }
+
+/// How every identifier rejection here describes `marklab_core::is_valid_identifier`'s rule.
+const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
+     surrounding whitespace or control characters";
+
+/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
+fn require_identifiers<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), CliError> {
+    match fields
+        .into_iter()
+        .find(|(_, value)| !marklab_core::is_valid_identifier(value))
+    {
+        Some((subject, _)) => Err(CliError::Input(format!("{subject} {IDENTIFIER_RULE}"))),
+        None => Ok(()),
+    }
+}
+
+/// Reject the first `(entity_id, values, observed)` matrix row whose `values` or `observed`
+/// length is not `feature_count`, before anything indexes a row by feature.
+fn require_row_widths<'a>(
+    command: &str,
+    feature_count: usize,
+    rows: impl IntoIterator<Item = (&'a str, usize, usize)>,
+) -> Result<(), CliError> {
+    for (entity_id, values, observed) in rows {
+        for (field, length) in [("values", values), ("observed", observed)] {
+            if length != feature_count {
+                return Err(CliError::Input(format!(
+                    "{command} row `{entity_id}` has {length} `{field}` entries; expected \
+                     {feature_count}, one per feature name"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Exact identity of one planar position; either signed zero is the same coordinate.
+fn position_key([x, y]: [f64; 2]) -> (u64, u64) {
+    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
+    (canonical(x).to_bits(), canonical(y).to_bits())
+}

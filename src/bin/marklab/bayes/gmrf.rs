@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use super::cli_schema::GmrfDensityArgs;
 use super::{publish_json, validate_input, CliError};
 
+/// How identifier rejections here describe `marklab_core::is_valid_identifier`'s rule.
+const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
+     surrounding whitespace or control characters";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegionRow {
@@ -92,14 +96,19 @@ fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
         .deserialize::<RegionRow>()
         .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
         .collect::<Result<Vec<_>, _>>()?;
+    if !region_ids
+        .iter()
+        .all(|region_id| marklab_core::is_valid_identifier(region_id))
+    {
+        return Err(CliError::Input(format!("GMRF region_id {IDENTIFIER_RULE}")));
+    }
     region_ids.sort();
     if region_ids.len() < 2
         || region_ids.len() > 256
-        || region_ids.iter().enumerate().any(|(index, region_id)| {
-            region_id.is_empty()
-                || region_id.trim() != region_id
-                || (index > 0 && region_ids[index - 1] == *region_id)
-        })
+        || region_ids
+            .iter()
+            .enumerate()
+            .any(|(index, region_id)| index > 0 && region_ids[index - 1] == *region_id)
     {
         return Err(CliError::Input(
             "GMRF requires 2-256 exact unique region IDs".into(),
@@ -228,11 +237,12 @@ fn read_constraints(
         let index = *indices.get(row.region_id.as_str()).ok_or_else(|| {
             CliError::Input(format!("unknown constraint region {}", row.region_id))
         })?;
-        if row.constraint_id.is_empty()
-            || row.constraint_id.trim() != row.constraint_id
-            || !row.coefficient.is_finite()
-            || !stored.insert((row.constraint_id.clone(), index))
-        {
+        if !marklab_core::is_valid_identifier(&row.constraint_id) {
+            return Err(CliError::Input(format!(
+                "GMRF constraint_id {IDENTIFIER_RULE}"
+            )));
+        }
+        if !row.coefficient.is_finite() || !stored.insert((row.constraint_id.clone(), index)) {
             return Err(CliError::Input(
                 "GMRF constraint entries require exact names, unique regions, and finite coefficients"
                     .into(),

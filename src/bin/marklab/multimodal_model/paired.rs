@@ -7,7 +7,7 @@ use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
-use super::worker_assets;
+use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
@@ -171,6 +171,23 @@ fn validate_paired(
     design_message: &str,
     feature_message: &str,
 ) -> Result<(), CliError> {
+    require_identifiers(
+        [
+            ("paired design modality_x id", design.modality_x.id.as_str()),
+            ("paired design modality_y id", design.modality_y.id.as_str()),
+        ]
+        .into_iter()
+        .chain(
+            design
+                .coordinate_frame
+                .iter()
+                .map(|frame| ("paired design coordinate_frame", frame.as_str())),
+        )
+        .chain(
+            rows.iter()
+                .map(|row| ("paired row entity_id", row.entity_id.as_str())),
+        ),
+    )?;
     let dx = design.modality_x.feature_names.len();
     let dy = design.modality_y.feature_names.len();
     let valid_design = design.entity_level == "patient"
@@ -179,11 +196,7 @@ fn validate_paired(
         && design.modality_y.measurement_status == "measured"
         && design.modality_x.likelihood == "gaussian"
         && design.modality_y.likelihood == "gaussian"
-        && design.missingness_assumption == "complete_paired_rows"
-        && design
-            .coordinate_frame
-            .as_ref()
-            .is_none_or(|frame| !frame.trim().is_empty());
+        && design.missingness_assumption == "complete_paired_rows";
     let train_count = rows.iter().filter(|row| row.split == "train").count();
     let test_count = rows.iter().filter(|row| row.split == "test").count();
     let mut entity_ids = HashSet::new();
@@ -197,9 +210,7 @@ fn validate_paired(
         || !(1..=dx.min(dy)).contains(&latent_dimensions)
         || !valid_controls
         || rows.iter().any(|row| {
-            row.entity_id.trim().is_empty()
-                || row.entity_id.trim() != row.entity_id
-                || !entity_ids.insert(row.entity_id.as_str())
+            !entity_ids.insert(row.entity_id.as_str())
                 || !matches!(row.split.as_str(), "train" | "test")
                 || row.x.len() != dx
                 || row.y.len() != dy
