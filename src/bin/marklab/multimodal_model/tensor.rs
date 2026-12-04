@@ -76,12 +76,18 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
 }
 
 fn validate_tensor_factor(spec: &TensorFactorSpec) -> Result<(), CliError> {
-    require_identifiers([("tensor factor tensor_id", spec.tensor_id.as_str())])?;
+    require_identifiers(
+        std::iter::once(("tensor factor tensor_id", spec.tensor_id.as_str())).chain(
+            spec.mode_names
+                .iter()
+                .map(|mode| ("tensor factor mode name", mode.as_str())),
+        ),
+    )?;
     let mut modes = HashSet::new();
     let valid_modes = spec
         .mode_names
         .iter()
-        .all(|mode| !mode.trim().is_empty() && mode.trim() == mode && modes.insert(mode.as_str()));
+        .all(|mode| modes.insert(mode.as_str()));
     let total_entries = spec
         .shape
         .iter()

@@ -17,6 +17,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.cluster-covariate-patient-rows-csv;version=1";
@@ -176,14 +177,11 @@ fn preflight(
         maximum_ols_work,
         ..
     } = limits;
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    require_identifier("cluster-covariate group label", group_a)?;
+    require_identifier("cluster-covariate group label", group_b)?;
+    if group_a == group_b {
         return Err(CliError::Input(
-            "cluster-covariate group labels must be non-empty, exact, and distinct".into(),
+            "cluster-covariate group labels must be distinct".into(),
         ));
     }
     if permutations == 0 || permutations > 1_000_000 {
@@ -211,11 +209,9 @@ fn preflight(
     }
     let mut clusters = BTreeMap::<&str, bool>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.cluster_id.is_empty()
-            || record.cluster_id.trim() != record.cluster_id
-            || !record.outcome.is_finite()
+        require_identifier("cluster-covariate patient_id", &record.patient_id)?;
+        require_identifier("cluster-covariate cluster_id", &record.cluster_id)?;
+        if !record.outcome.is_finite()
             || record.covariate_names != covariate_names
             || record.covariates.len() != covariate_names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

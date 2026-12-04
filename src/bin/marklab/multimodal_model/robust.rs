@@ -5,7 +5,7 @@ use marklab_topology::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{DropoutRobustSpec, JointPathologySpec};
-use super::{require_identifiers, worker_assets};
+use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -86,6 +86,18 @@ fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
                 spec.regions
                     .iter()
                     .map(|region| ("joint pathology region_id", region.region_id.as_str())),
+            )
+            .chain(
+                [
+                    &spec.model_spec.morphology,
+                    &spec.model_spec.ihc,
+                    &spec.model_spec.omics,
+                    &spec.model_spec.clone,
+                    &spec.model_spec.clinical,
+                ]
+                .into_iter()
+                .flat_map(|block| &block.feature_names)
+                .map(|name| ("joint pathology feature name", name.as_str())),
             ),
     )?;
     let mut patients = HashSet::new();
@@ -132,9 +144,10 @@ fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
             && block.likelihood == *likelihood
             && !block.feature_names.is_empty()
             && block.feature_names.len() <= 32
-            && block.feature_names.iter().all(|name| {
-                !name.trim().is_empty() && name.trim() == name && names.insert(name.as_str())
-            })
+            && block
+                .feature_names
+                .iter()
+                .all(|name| names.insert(name.as_str()))
     }) && spec.model_spec.clone.feature_names.len() == 1
         && spec.model_spec.clinical.feature_names.len() == 1;
     if !(4..=64).contains(&spec.patients.len())
@@ -238,6 +251,13 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
             .iter()
             .map(|modality| ("dropout design modality id", modality.id.as_str()))
             .chain(
+                spec.design
+                    .modalities
+                    .iter()
+                    .flat_map(|modality| &modality.feature_names)
+                    .map(|feature| ("dropout design feature name", feature.as_str())),
+            )
+            .chain(
                 spec.rows
                     .iter()
                     .map(|row| ("dropout row entity_id", row.entity_id.as_str())),
@@ -257,11 +277,10 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
             && modality.measurement_status == "measured"
             && modality.likelihood == "gaussian"
             && (1..=64).contains(&modality.feature_names.len())
-            && modality.feature_names.iter().all(|feature| {
-                !feature.trim().is_empty()
-                    && feature.trim() == feature
-                    && features.insert(feature.as_str())
-            })
+            && modality
+                .feature_names
+                .iter()
+                .all(|feature| features.insert(feature.as_str()))
     });
     let mut entities = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
@@ -319,6 +338,7 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
         || !(2..=8).contains(&spec.design.modalities.len())
         || !valid_modalities
         || !valid_rows
+        || spec.rows.len() > MAXIMUM_PATIENT_ROWS
         || train_count < 12
         || test_count < 4
         || !(1..=maximum_latent).contains(&spec.latent_dimensions)

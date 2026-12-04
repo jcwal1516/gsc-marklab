@@ -20,6 +20,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-endpoint-vectors-csv;version=1";
 const OUTPUT_KIND: &str = "application/vnd.marklab.cohort-max-t+json;version=2";
@@ -231,15 +232,10 @@ fn preflight(
         maximum_permutation_endpoint_evaluations,
         ..
     } = limits;
-    if group_a.trim().is_empty()
-        || group_b.trim().is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
-        return Err(CliError::Input(
-            "group labels must be non-empty, exact, and distinct".into(),
-        ));
+    require_identifier("group label", group_a)?;
+    require_identifier("group label", group_b)?;
+    if group_a == group_b {
+        return Err(CliError::Input("group labels must be distinct".into()));
     }
     if permutations == 0 || permutations > 1_000_000 {
         return Err(CliError::Input(
@@ -265,20 +261,21 @@ fn preflight(
     let endpoints = &patients[0].endpoints;
     if endpoints.is_empty()
         || endpoints.len() > maximum_endpoints
-        || endpoints.iter().any(|endpoint| endpoint.trim().is_empty())
         || endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len()
     {
         return Err(CliError::Input(format!(
             "cohort Max-T endpoints must be unique, complete, nonempty, and within maximum_endpoints {maximum_endpoints}"
         )));
     }
+    for endpoint in endpoints {
+        require_identifier("cohort Max-T endpoint name", endpoint)?;
+    }
     let mut patient_ids = HashSet::new();
     let mut group_a_count = 0;
     let mut group_b_count = 0;
     for patient in patients {
-        if patient.patient_id.trim().is_empty()
-            || patient.patient_id.trim() != patient.patient_id
-            || !patient_ids.insert(patient.patient_id.as_str())
+        require_identifier("cohort Max-T patient_id", &patient.patient_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str())
             || patient.endpoints != *endpoints
             || patient.values.len() != endpoints.len()
             || patient.values.iter().any(|value| !value.is_finite())

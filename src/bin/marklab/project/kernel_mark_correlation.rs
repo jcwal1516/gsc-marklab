@@ -20,6 +20,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.kernel-embedding-points-csv;version=1";
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
@@ -233,13 +234,14 @@ fn validate_input(rows: &[KernelEmbeddingRow], feature_names: &[String]) -> Resu
             "kernel object count or embedding dimension is invalid".into(),
         ));
     }
+    for name in feature_names {
+        require_identifier("kernel feature name", name)?;
+    }
     let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(CliError::Input(
             "kernel feature names must be unique exact embedding_* names".into(),
         ));
@@ -249,11 +251,9 @@ fn validate_input(rows: &[KernelEmbeddingRow], feature_names: &[String]) -> Resu
     let mut unit_splits = HashMap::new();
     let mut split_counts = HashMap::<&str, usize>::new();
     for row in rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.biological_unit.is_empty()
-            || row.biological_unit.trim() != row.biological_unit
+        require_identifier("kernel object_id", &row.object_id)?;
+        require_identifier("kernel biological_unit", &row.biological_unit)?;
+        if !identifiers.insert(row.object_id.as_str())
             || !matches!(row.split.as_str(), "train" | "validation" | "test")
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()

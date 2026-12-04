@@ -4,16 +4,14 @@ use std::fs;
 
 use assert_cmd::Command;
 
-#[test]
-fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("dropout.json");
-    let rows = (0..24)
+/// A dropout request of `row_count` patients; the last six are held out.
+fn dropout_request(row_count: usize) -> serde_json::Value {
+    let rows = (0..row_count)
         .map(|index| {
             let z = (index as f64 - 11.5) / 5.0;
             serde_json::json!({
                 "entity_id":format!("p{index:02}"),
-                "split":if index < 18 {"train"} else {"test"},
+                "split":if index < row_count - 6 {"train"} else {"test"},
                 "views":[
                     {"values":[z,0.5*z]},
                     {"values":[1.5*z,-z]}
@@ -21,7 +19,7 @@ fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
             })
         })
         .collect::<Vec<_>>();
-    let fixture = serde_json::json!({
+    serde_json::json!({
         "design":{
             "entity_level":"patient",
             "modalities":[
@@ -43,10 +41,17 @@ fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
         "maximum_iterations":500,
         "seed":43,
         "timeout_seconds":60
-    });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
+    })
+}
 
+/// Run `dropout-robust` on `fixture`, writing the result to `output`.
+fn train(
+    directory: &std::path::Path,
+    fixture: &serde_json::Value,
+    output: &std::path::Path,
+) -> assert_cmd::assert::Assert {
+    let input = directory.join("dropout.json");
+    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
     Command::cargo_bin("marklab")
         .expect("binary")
         .args([
@@ -58,7 +63,25 @@ fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
             output.to_str().unwrap(),
         ])
         .assert()
-        .success();
+}
+
+#[test]
+fn modality_dropout_rejects_more_patient_rows_than_the_sibling_factor_models_accept() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    train(directory.path(), &dropout_request(10_001), &output)
+        .code(1)
+        .stderr(predicates::str::contains(
+            "modality dropout requires measured patient Gaussian views",
+        ));
+    assert!(!output.exists());
+}
+
+#[test]
+fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    train(directory.path(), &dropout_request(24), &output).success();
 
     let result: serde_json::Value =
         serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");

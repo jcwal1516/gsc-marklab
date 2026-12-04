@@ -14,7 +14,7 @@ mod tensor;
 mod validation;
 mod worker_assets;
 
-use crate::cli_error::{into_marklab_error, CliError};
+use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
 use matrix::{run_hierarchical_factor, run_matrix_factor, run_mofa};
 use multiresolution::run_multiresolution_factor;
 use paired::{run_bayesian_pcca, run_pcca};
@@ -217,21 +217,8 @@ pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
     run_cli(command).map_err(into_marklab_error)
 }
 
-/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
-fn require_identifiers<'a>(
-    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<(), CliError> {
-    match fields
-        .into_iter()
-        .find(|(_, value)| !marklab_core::is_valid_identifier(value))
-    {
-        Some((subject, _)) => Err(CliError::Input(format!(
-            "{subject} {}",
-            marklab_core::IDENTIFIER_RULE
-        ))),
-        None => Ok(()),
-    }
-}
+/// Most patient rows a patient-level factor model accepts.
+const MAXIMUM_PATIENT_ROWS: usize = 10_000;
 
 /// Reject the first `(entity_id, values, observed)` matrix row whose `values` or `observed`
 /// length is not `feature_count`, before anything indexes a row by feature.

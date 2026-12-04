@@ -5,6 +5,7 @@ use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
 use super::super::topology::{publish_json, read_input};
+pub(super) use crate::cli_error::require_identifiers;
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -76,22 +77,6 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
         ));
     }
     publish_json(&out, &result)
-}
-
-/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
-pub(super) fn require_identifiers<'a>(
-    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<(), CliError> {
-    match fields
-        .into_iter()
-        .find(|(_, value)| !marklab_core::is_valid_identifier(value))
-    {
-        Some((subject, _)) => Err(CliError::Input(format!(
-            "{subject} {}",
-            marklab_core::IDENTIFIER_RULE
-        ))),
-        None => Ok(()),
-    }
 }
 
 /// Whether every landmark is finite and no two share a position; either signed zero is the

@@ -4,11 +4,8 @@ use std::fs;
 
 use assert_cmd::Command;
 
-#[test]
-fn hierarchical_factor_graph_preserves_nested_replication_and_attachment_levels() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("hierarchy.json");
-    let fixture = serde_json::json!({
+fn hierarchy() -> serde_json::Value {
+    serde_json::json!({
         "model_id":"nested_pathology_factors",
         "latent_dimensions":2,
         "entities":[
@@ -22,10 +19,17 @@ fn hierarchical_factor_graph_preserves_nested_replication_and_attachment_levels(
             {"modality_id":"clinical","entity_level":"patient","entity_ids":["p1"],"measurement_status":"measured","likelihood":"gaussian"},
             {"modality_id":"morphology","entity_level":"cell","entity_ids":["c1","c2"],"measurement_status":"measured","likelihood":"gaussian"}
         ]
-    });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
+    })
+}
 
+/// Run `hierarchical-factor` on `fixture`, writing the result to `output`.
+fn compile(
+    directory: &std::path::Path,
+    fixture: &serde_json::Value,
+    output: &std::path::Path,
+) -> assert_cmd::assert::Assert {
+    let input = directory.join("hierarchy.json");
+    fs::write(&input, serde_json::to_vec_pretty(fixture).unwrap()).expect("fixture");
     Command::cargo_bin("marklab")
         .expect("binary")
         .args([
@@ -37,7 +41,28 @@ fn hierarchical_factor_graph_preserves_nested_replication_and_attachment_levels(
             output.to_str().unwrap(),
         ])
         .assert()
-        .success();
+}
+
+#[test]
+fn hierarchical_factor_rejects_a_patient_whose_parent_is_not_in_the_input() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    let mut fixture = hierarchy();
+    fixture["entities"][0]["parent_id"] = serde_json::json!("cohort-root");
+    compile(directory.path(), &fixture, &output)
+        .code(1)
+        .stderr(predicates::str::contains(
+            "hierarchical factor entity `p1` names parent_id `cohort-root`, which is not an \
+             entity in the input",
+        ));
+    assert!(!output.exists());
+}
+
+#[test]
+fn hierarchical_factor_graph_preserves_nested_replication_and_attachment_levels() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    compile(directory.path(), &hierarchy(), &output).success();
 
     let result: serde_json::Value =
         serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");

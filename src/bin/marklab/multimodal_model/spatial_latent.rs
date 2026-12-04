@@ -101,6 +101,11 @@ fn validate_spatial_latent_factor(spec: &SpatialLatentFactorSpec) -> Result<(), 
             ),
         ]
         .into_iter()
+        .chain(
+            spec.feature_names
+                .iter()
+                .map(|name| ("spatial latent factor feature name", name.as_str())),
+        )
         .chain(spec.rows.iter().map(|row| {
             (
                 "spatial latent factor row entity_id",
@@ -116,9 +121,10 @@ fn validate_spatial_latent_factor(spec: &SpatialLatentFactorSpec) -> Result<(), 
             .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
     )?;
     let mut features = HashSet::new();
-    let valid_features = spec.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
-    });
+    let valid_features = spec
+        .feature_names
+        .iter()
+        .all(|name| features.insert(name.as_str()));
     let mut entities = HashSet::new();
     let mut coordinates = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {

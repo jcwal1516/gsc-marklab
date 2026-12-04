@@ -179,7 +179,8 @@ fn embedding_spatial_envelope_is_bounded_then_replays_exact_direct_bytes() {
     .assert()
     .failure()
     .stderr(predicates::str::contains(
-        "envelope rows require unique exact identities/strata",
+        "envelope permutation_stratum must be a nonempty identifier of at most 255 bytes \
+         without surrounding whitespace or control characters",
     ));
     assert!(!invalid_project.exists());
     assert!(!invalid_output.exists());

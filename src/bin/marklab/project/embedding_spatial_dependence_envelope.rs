@@ -23,6 +23,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.embedding-envelope-rows-csv;version=1";
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
@@ -268,13 +269,14 @@ fn validate_input(
             "envelope dimensions, alpha, permutations, or resource bound are invalid".into(),
         ));
     }
+    for name in feature_names {
+        require_identifier("envelope feature name", name)?;
+    }
     let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(CliError::Input(
             "envelope feature names must be unique exact embedding_* names".into(),
         ));
@@ -282,11 +284,9 @@ fn validate_input(
     let mut identifiers = HashSet::new();
     let mut strata = BTreeMap::<&str, usize>::new();
     for row in rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.permutation_stratum.is_empty()
-            || row.permutation_stratum.trim() != row.permutation_stratum
+        require_identifier("envelope object_id", &row.object_id)?;
+        require_identifier("envelope permutation_stratum", &row.permutation_stratum)?;
+        if !identifiers.insert(row.object_id.as_str())
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
             || row.embedding.len() != feature_names.len()

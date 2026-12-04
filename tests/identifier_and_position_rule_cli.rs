@@ -3,7 +3,7 @@
 //! commands that used to trim, accept unbounded identifiers, compare raw coordinate bits or
 //! panic on a short matrix row.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -255,6 +255,136 @@ fn gmrf_rejects_padded_and_oversized_region_ids() {
         .code(1)
         .stderr(predicate::str::contains(format!("GMRF region_id {RULE}")));
         assert!(!output.exists());
+    }
+}
+
+/// Write `fixture` as the JSON input of `command` and return its arguments without `--out`.
+fn json_command(directory: &Path, command: &[&str], fixture: &Value) -> Vec<String> {
+    let input = directory.join("input.json");
+    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
+    let mut args = command.iter().map(|part| part.to_string()).collect::<Vec<_>>();
+    args.extend(["--input".into(), input.to_str().unwrap().into()]);
+    args
+}
+
+fn persistence_comparison_stratum(directory: &Path, id: &str) -> Vec<String> {
+    let diagram = |patient: &str, group: &str, stratum: &str| {
+        json!({"patient_id": patient, "group": group, "stratum": stratum, "finite_pairs": [{"birth": 0.0, "death": 1.0}]})
+    };
+    let fixture = json!({
+        "diagrams": [diagram("a1", "A", "all"), diagram("a2", "A", "all"), diagram("b1", "B", id), diagram("b2", "B", "all")],
+        "metric": "bottleneck_linf",
+        "coefficient": 0.0,
+        "maximum_exact_assignments": 100,
+        "timeout_seconds": 30
+    });
+    json_command(directory, &["topology", "compare-persistence"], &fixture)
+}
+
+fn neural_point_process_mark_label(directory: &Path, id: &str) -> Vec<String> {
+    let fixture = json!({
+        "patterns": [],
+        "mark_labels": ["high", id],
+        "architecture": {"hidden_units": 6, "activation": "tanh", "intensity_link": "softplus", "mark_link": "softmax"},
+        "quadrature_grid": 20,
+        "quadrature_reference_grid": 40,
+        "parameter_precision": 0.01,
+        "maximum_iterations": 1000,
+        "seed": 73,
+        "timeout_seconds": 60
+    });
+    json_command(directory, &["neural", "point-process"], &fixture)
+}
+
+fn tensor_factor_mode_name(directory: &Path, id: &str) -> Vec<String> {
+    let fixture = json!({
+        "tensor_id": "patient_region_marker",
+        "mode_names": ["patient", id, "marker"],
+        "shape": [2, 2, 2],
+        "entries": [],
+        "decomposition": "cp",
+        "ranks": [1],
+        "prior_precision": 1.0,
+        "noise_standard_deviation": 0.1,
+        "maximum_iterations": 100,
+        "seed": 5,
+        "timeout_seconds": 30
+    });
+    json_command(directory, &["multimodal", "tensor-factor"], &fixture)
+}
+
+fn cohort_max_t_project_endpoint_name(directory: &Path, id: &str) -> Vec<String> {
+    let input = directory.join("endpoints.csv");
+    let mut rows = String::from("patient_id,group,endpoint,value\n");
+    for (patient, group) in [("a-1", "A"), ("a-2", "A"), ("b-1", "B"), ("b-2", "B")] {
+        rows.push_str(&format!("{patient},{group},{id},1\n{patient},{group},e2,2\n"));
+    }
+    fs::write(&input, rows).expect("endpoint fixture");
+    let project = directory.join("project");
+    [
+        "project",
+        "cohort-max-t",
+        "--project",
+        project.to_str().unwrap(),
+        "--input",
+        input.to_str().unwrap(),
+        "--group-a",
+        "A",
+        "--group-b",
+        "B",
+        "--permutations",
+        "19",
+        "--seed",
+        "41",
+        "--alpha",
+        "0.05",
+        "--maximum-patients",
+        "4",
+        "--maximum-endpoints",
+        "2",
+        "--maximum-patient-endpoint-cells",
+        "8",
+        "--maximum-permutation-endpoint-evaluations",
+        "160",
+        "--memory-budget-mib",
+        "8",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
+/// Writes a request with `id` in one identifier field and returns the arguments without
+/// `--out`; the subject the rejection names.
+type IdentifierCase = (fn(&Path, &str) -> Vec<String>, &'static str);
+
+#[test]
+fn identifiers_newly_checked_by_the_rule_reject_padded_and_oversized_values() {
+    let cases: [IdentifierCase; 4] = [
+        (
+            persistence_comparison_stratum,
+            "persistence comparison stratum",
+        ),
+        (
+            neural_point_process_mark_label,
+            "neural point-process mark label",
+        ),
+        (tensor_factor_mode_name, "tensor factor mode name"),
+        (
+            cohort_max_t_project_endpoint_name,
+            "cohort Max-T endpoint name",
+        ),
+    ];
+    for (request, subject) in cases {
+        for id in invalid_ids() {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let output = directory.path().join("result.json");
+            let mut args = request(directory.path(), &id);
+            args.extend(["--out".into(), output.to_str().unwrap().into()]);
+            marklab(&args.iter().map(String::as_str).collect::<Vec<_>>())
+                .code(1)
+                .stderr(predicate::str::contains(format!("{subject} {RULE}")));
+            assert!(!output.exists());
+        }
     }
 }
 

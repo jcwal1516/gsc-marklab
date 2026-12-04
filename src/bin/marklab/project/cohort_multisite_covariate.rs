@@ -18,6 +18,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.multisite-covariate-patient-rows-csv;version=1";
@@ -181,14 +182,11 @@ fn preflight(
         maximum_ols_work,
         ..
     } = limits;
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    require_identifier("multisite covariate group", group_a)?;
+    require_identifier("multisite covariate group", group_b)?;
+    if group_a == group_b {
         return Err(CliError::Input(
-            "multisite-covariate groups must be distinct exact non-empty labels".into(),
+            "multisite-covariate groups must be distinct".into(),
         ));
     }
     if !alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5 {
@@ -208,17 +206,13 @@ fn preflight(
         )));
     }
     let covariate_names = records[0].covariate_names.clone();
-    if covariate_names.is_empty()
-        || covariate_names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 128
-                || name.trim() != name
-                || name.chars().any(char::is_control)
-        })
-    {
+    if covariate_names.is_empty() {
         return Err(CliError::Input(
             "multisite nuisance names must be 1-32 exact unique bounded names".into(),
         ));
+    }
+    for name in &covariate_names {
+        require_identifier("multisite nuisance name", name)?;
     }
     if covariate_names.len() > maximum_covariates {
         return Err(CliError::Input(format!(
@@ -228,11 +222,9 @@ fn preflight(
     }
     let mut sites = BTreeMap::<&str, (usize, usize, usize)>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.site_id.is_empty()
-            || record.site_id.trim() != record.site_id
-            || !record.endpoint.is_finite()
+        require_identifier("multisite patient_id", &record.patient_id)?;
+        require_identifier("multisite site_id", &record.site_id)?;
+        if !record.endpoint.is_finite()
             || record.covariate_names != covariate_names
             || record.covariates.len() != covariate_names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

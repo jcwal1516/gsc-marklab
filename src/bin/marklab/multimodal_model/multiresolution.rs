@@ -70,6 +70,11 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
     let feature_count = spec.feature_names.len();
     require_identifiers(
         std::iter::once(("multiresolution factor matrix_id", spec.matrix_id.as_str()))
+            .chain(
+                spec.feature_names
+                    .iter()
+                    .map(|name| ("multiresolution factor feature name", name.as_str())),
+            )
             .chain(spec.rows.iter().map(|row| {
                 (
                     "multiresolution factor row entity_id",
@@ -90,9 +95,10 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
             .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
     )?;
     let mut features = HashSet::new();
-    let valid_features = spec.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
-    });
+    let valid_features = spec
+        .feature_names
+        .iter()
+        .all(|name| features.insert(name.as_str()));
     let mut entities = HashSet::new();
     let mut previous_entity: Option<&str> = None;
     let valid_rows = spec.rows.iter().all(|row| {

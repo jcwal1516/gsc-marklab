@@ -15,6 +15,7 @@ use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
+use crate::cli_error::require_identifier;
 use crate::cohort::CliMmdKernel;
 
 use super::cli_schema::{CohortMmdLimits, CohortMmdProjectArgs};
@@ -161,15 +162,10 @@ fn preflight(
         maximum_mmd_evaluations,
         ..
     } = limits;
-    if group_a.trim().is_empty()
-        || group_b.trim().is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
-        return Err(CliError::Input(
-            "group labels must be non-empty, exact, and distinct".into(),
-        ));
+    require_identifier("group label", group_a)?;
+    require_identifier("group label", group_b)?;
+    if group_a == group_b {
+        return Err(CliError::Input("group labels must be distinct".into()));
     }
     if permutations == 0 || permutations > 1_000_000 {
         return Err(CliError::Input(
@@ -197,20 +193,21 @@ fn preflight(
     let features = &fingerprints[0].features;
     if features.is_empty()
         || features.len() > maximum_features
-        || features.iter().any(|feature| feature.trim().is_empty())
         || features.iter().collect::<HashSet<_>>().len() != features.len()
     {
         return Err(CliError::Input(format!(
             "cohort MMD features must be unique, complete, nonempty, and within maximum_features {maximum_features}"
         )));
     }
+    for feature in features {
+        require_identifier("MMD feature name", feature)?;
+    }
     let mut patient_ids = HashSet::new();
     let mut group_a_count = 0;
     let mut group_b_count = 0;
     for fingerprint in fingerprints {
-        if fingerprint.patient_id.trim().is_empty()
-            || fingerprint.patient_id.trim() != fingerprint.patient_id
-            || !patient_ids.insert(fingerprint.patient_id.as_str())
+        require_identifier("cohort MMD patient_id", &fingerprint.patient_id)?;
+        if !patient_ids.insert(fingerprint.patient_id.as_str())
             || fingerprint.features != *features
             || fingerprint.values.len() != features.len()
             || fingerprint.values.iter().any(|value| !value.is_finite())

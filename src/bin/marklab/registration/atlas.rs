@@ -124,11 +124,18 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     require_identifiers(
         std::iter::once(("atlas atlas_id", spec.atlas_id.as_str()))
+            .chain(
+                spec.representation
+                    .feature_names
+                    .iter()
+                    .map(|name| ("atlas feature name", name.as_str())),
+            )
             .chain(spec.reference_samples.iter().flat_map(|sample| {
                 [
                     ("atlas sample_id", sample.sample_id.as_str()),
                     ("atlas sample patient_id", sample.patient_id.as_str()),
                     ("atlas sample site_id", sample.site_id.as_str()),
+                    ("atlas sample domain", sample.domain.as_str()),
                 ]
             }))
             .chain(
@@ -145,9 +152,11 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     )?;
     let feature_count = spec.representation.feature_names.len();
     let mut feature_names = HashSet::new();
-    let valid_feature_names = spec.representation.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && feature_names.insert(name.as_str())
-    });
+    let valid_feature_names = spec
+        .representation
+        .feature_names
+        .iter()
+        .all(|name| feature_names.insert(name.as_str()));
     let mut sample_ids = HashSet::new();
     let mut patients = HashSet::new();
     let mut sites = HashSet::new();
@@ -157,8 +166,6 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
         sites.insert(sample.site_id.as_str());
         domains.insert(sample.domain.as_str());
         sample_ids.insert(sample.sample_id.as_str())
-            && !sample.domain.trim().is_empty()
-            && sample.domain.trim() == sample.domain
             && sample.features.len() == feature_count
             && sample.features.iter().all(|value| value.is_finite())
     });

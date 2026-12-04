@@ -4,30 +4,27 @@ use std::fs;
 
 use assert_cmd::Command;
 
-#[test]
-fn pinned_mofa_recovers_shared_factor_and_structurally_masked_heldout_view() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("mofa.json");
-    let rows = (0..20)
+/// A MOFA request of `row_count` patients; the last four are held out with their second view
+/// masked.
+fn mofa_request(row_count: usize) -> serde_json::Value {
+    let train_count = row_count - 4;
+    let rows = (0..row_count)
         .map(|index| {
             let z = (index as f64 - 9.5) / 3.0;
-            let noise = if (index as usize).is_multiple_of(2) {
-                0.04
-            } else {
-                -0.04
-            };
+            let noise = if index.is_multiple_of(2) { 0.04 } else { -0.04 };
+            let train = index < train_count;
             serde_json::json!({
                 "entity_id": format!("p{index:02}"),
-                "split": if index < 16 { "train" } else { "test" },
+                "split": if train { "train" } else { "test" },
                 "views": [
                     {"values":[z + noise,0.5*z-noise],"observed":[true,true]},
-                    {"values":[1.5*z-noise,-z+noise],"observed":[index < 16,index < 16]},
+                    {"values":[1.5*z-noise,-z+noise],"observed":[train,train]},
                     {"values":[0.8*z+noise,-0.3*z-noise],"observed":[true,true]}
                 ]
             })
         })
         .collect::<Vec<_>>();
-    let fixture = serde_json::json!({
+    serde_json::json!({
         "design": {
             "entity_level":"patient",
             "modalities":[
@@ -44,10 +41,17 @@ fn pinned_mofa_recovers_shared_factor_and_structurally_masked_heldout_view() {
         "convergence_mode":"medium",
         "seed":17,
         "timeout_seconds":60
-    });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
+    })
+}
 
+/// Run `mofa` on `fixture`, writing the result to `output`.
+fn fit(
+    directory: &std::path::Path,
+    fixture: &serde_json::Value,
+    output: &std::path::Path,
+) -> assert_cmd::assert::Assert {
+    let input = directory.join("mofa.json");
+    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
     Command::cargo_bin("marklab")
         .expect("binary")
         .args([
@@ -59,7 +63,25 @@ fn pinned_mofa_recovers_shared_factor_and_structurally_masked_heldout_view() {
             output.to_str().unwrap(),
         ])
         .assert()
-        .success();
+}
+
+#[test]
+fn mofa_rejects_more_patient_rows_than_the_sibling_factor_models_accept() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    fit(directory.path(), &mofa_request(10_001), &output)
+        .code(1)
+        .stderr(predicates::str::contains(
+            "MOFA requires valid measured patient Gaussian views",
+        ));
+    assert!(!output.exists());
+}
+
+#[test]
+fn pinned_mofa_recovers_shared_factor_and_structurally_masked_heldout_view() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output = directory.path().join("result.json");
+    fit(directory.path(), &mofa_request(20), &output).success();
 
     let result: serde_json::Value =
         serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");

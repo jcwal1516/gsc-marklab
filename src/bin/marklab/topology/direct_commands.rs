@@ -7,6 +7,7 @@ use marklab_topology::{
 };
 
 use super::{publish_json, read_input, CliError};
+use crate::cli_error::require_identifiers;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::GUDHI_VERSION;
@@ -198,6 +199,13 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
     let mut spec: PersistenceComparisonSpec = serde_json::from_slice(&bytes)?;
     spec.diagrams
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
+    require_identifiers(spec.diagrams.iter().flat_map(|diagram| {
+        [
+            ("persistence comparison patient_id", diagram.patient_id.as_str()),
+            ("persistence comparison group", diagram.group.as_str()),
+            ("persistence comparison stratum", diagram.stratum.as_str()),
+        ]
+    }))?;
     if spec.diagrams.len() < 4
         || spec.diagrams.len() > 1_000
         || spec.metric != "bottleneck_linf"
@@ -207,10 +215,7 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
         || spec.maximum_exact_assignments > 1_000_000
         || !is_worker_timeout(spec.timeout_seconds)
         || spec.diagrams.iter().enumerate().any(|(index, diagram)| {
-            diagram.patient_id.trim().is_empty()
-                || diagram.group.trim().is_empty()
-                || diagram.stratum.trim().is_empty()
-                || (index > 0 && spec.diagrams[index - 1].patient_id == diagram.patient_id)
+            (index > 0 && spec.diagrams[index - 1].patient_id == diagram.patient_id)
                 || diagram.finite_pairs.iter().any(|pair| {
                     !pair.birth.is_finite() || !pair.death.is_finite() || pair.death < pair.birth
                 })

@@ -45,6 +45,28 @@ impl JsonPublicationError for CliError {
     }
 }
 
+/// Reject `value` unless it satisfies `marklab_core::is_valid_identifier`; the message is
+/// `"{subject} {IDENTIFIER_RULE}"`.
+pub(crate) fn require_identifier(subject: &str, value: &str) -> Result<(), CliError> {
+    require_identifiers([(subject, value)])
+}
+
+/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
+pub(crate) fn require_identifiers<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), CliError> {
+    match fields
+        .into_iter()
+        .find(|(_, value)| !marklab_core::is_valid_identifier(value))
+    {
+        Some((subject, _)) => Err(CliError::Input(format!(
+            "{subject} {}",
+            marklab_core::IDENTIFIER_RULE
+        ))),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn into_marklab_error(error: CliError) -> marklab::MarklabError {
     match error {
         CliError::Input(message) => marklab::MarklabError::Validation(message),

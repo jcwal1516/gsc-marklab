@@ -61,6 +61,18 @@
   and CellViT tables that repeat a `cell_id`, naming the ID and both rows. Ordinary kriging
   rejects repeated target IDs.
 
+- The command-line checks in front of those libraries state the same identifier rule: feature
+  names, tensor mode names, neural mark labels, atlas domains, cohort endpoint, feature, family
+  and nuisance names, group labels, and persistence and embedding strata. Padded cohort Max-T
+  and MMD endpoint and feature names and padded persistence groups and strata, which were
+  accepted, are rejected. Multisite-covariate nuisance names accept 255 bytes instead of 128.
+
+- `multimodal hierarchical-factor` rejects an entity whose `parent_id` names no entity in the
+  input, naming both. MOFA and dropout-robust reject more than 10,000 rows, as the sibling
+  multimodal models already did. The identity of the Python support package recorded by
+  durable project runs covers `.py` files in subpackages, matching the worker source digest;
+  it is unchanged for the current flat package.
+
 - The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
   read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
   covariates, nodes, strata, bins, types and relations. Control characters and over-long values,

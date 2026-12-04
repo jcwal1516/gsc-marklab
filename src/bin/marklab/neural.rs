@@ -6,7 +6,7 @@ use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::topology::{publish_json, read_input};
-use crate::cli_error::{into_marklab_error, CliError};
+use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -406,6 +406,12 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
 }
 
 fn validate_point_set_generators(spec: &PointSetGeneratorsSpec) -> Result<(), CliError> {
+    require_identifiers(spec.patterns.iter().flat_map(|pattern| {
+        [
+            ("point-set generator pattern_id", pattern.pattern_id.as_str()),
+            ("point-set generator patient_id", pattern.patient_id.as_str()),
+        ]
+    }))?;
     let context_dimension = spec
         .patterns
         .first()
@@ -415,11 +421,7 @@ fn validate_point_set_generators(spec: &PointSetGeneratorsSpec) -> Result<(), Cl
     let mut pattern_ids = HashSet::new();
     let mut patient_ids = HashSet::new();
     let valid_patterns = spec.patterns.iter().all(|pattern| {
-        !pattern.pattern_id.trim().is_empty()
-            && pattern.pattern_id.trim() == pattern.pattern_id
-            && pattern_ids.insert(pattern.pattern_id.as_str())
-            && !pattern.patient_id.trim().is_empty()
-            && pattern.patient_id.trim() == pattern.patient_id
+        pattern_ids.insert(pattern.pattern_id.as_str())
             && patient_ids.insert(pattern.patient_id.as_str())
             && matches!(pattern.split.as_str(), "train" | "test")
             && Some(pattern.window) == window
@@ -526,10 +528,28 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
 }
 
 fn validate_point_process(spec: &NeuralPointProcessSpec) -> Result<(), CliError> {
+    require_identifiers(
+        spec.mark_labels
+            .iter()
+            .map(|label| ("neural point-process mark label", label.as_str()))
+            .chain(spec.patterns.iter().flat_map(|pattern| {
+                [
+                    (
+                        "neural point-process pattern_id",
+                        pattern.pattern_id.as_str(),
+                    ),
+                    (
+                        "neural point-process patient_id",
+                        pattern.patient_id.as_str(),
+                    ),
+                ]
+            })),
+    )?;
     let mut labels = HashSet::new();
-    let valid_labels = spec.mark_labels.iter().all(|label| {
-        !label.trim().is_empty() && label.trim() == label && labels.insert(label.as_str())
-    });
+    let valid_labels = spec
+        .mark_labels
+        .iter()
+        .all(|label| labels.insert(label.as_str()));
     let context_dimension = spec
         .patterns
         .first()
@@ -538,11 +558,7 @@ fn validate_point_process(spec: &NeuralPointProcessSpec) -> Result<(), CliError>
     let mut pattern_ids = HashSet::new();
     let mut patient_ids = HashSet::new();
     let valid_patterns = spec.patterns.iter().all(|pattern| {
-        !pattern.pattern_id.trim().is_empty()
-            && pattern.pattern_id.trim() == pattern.pattern_id
-            && pattern_ids.insert(pattern.pattern_id.as_str())
-            && !pattern.patient_id.trim().is_empty()
-            && pattern.patient_id.trim() == pattern.patient_id
+        pattern_ids.insert(pattern.pattern_id.as_str())
             && patient_ids.insert(pattern.patient_id.as_str())
             && matches!(pattern.split.as_str(), "train" | "test")
             && pattern.window.iter().all(|value| value.is_finite())

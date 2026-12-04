@@ -193,14 +193,10 @@ fn preflight(
     }
     let mut strata = BTreeMap::<&str, usize>::new();
     for node in nodes {
-        if node.permutation_stratum.is_empty()
-            || node.permutation_stratum.trim() != node.permutation_stratum
-        {
-            return Err(CliError::Input(
-                "smoothness nodes require unique exact IDs/strata and complete finite signal vectors"
-                    .into(),
-            ));
-        }
+        crate::cli_error::require_identifier(
+            "graph permutation stratum",
+            &node.permutation_stratum,
+        )?;
         *strata.entry(node.permutation_stratum.as_str()).or_default() += 1;
     }
     if strata.values().any(|count| *count < 2) {

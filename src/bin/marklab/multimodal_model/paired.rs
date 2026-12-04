@@ -7,7 +7,7 @@ use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
-use super::{require_identifiers, worker_assets};
+use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
 use crate::worker_process::{run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
@@ -204,7 +204,7 @@ fn validate_paired(
         || !(1..=32).contains(&dx)
         || !(1..=32).contains(&dy)
         || rows.len() < 9
-        || rows.len() > 10_000
+        || rows.len() > MAXIMUM_PATIENT_ROWS
         || train_count < 8
         || test_count == 0
         || !(1..=dx.min(dy)).contains(&latent_dimensions)
@@ -219,14 +219,19 @@ fn validate_paired(
     {
         return Err(CliError::Input(design_message.into()));
     }
-    for names in [
-        &design.modality_x.feature_names,
-        &design.modality_y.feature_names,
+    for (subject, names) in [
+        (
+            "paired design modality_x feature name",
+            &design.modality_x.feature_names,
+        ),
+        (
+            "paired design modality_y feature name",
+            &design.modality_y.feature_names,
+        ),
     ] {
+        require_identifiers(names.iter().map(|name| (subject, name.as_str())))?;
         let mut unique = HashSet::new();
-        if names.iter().any(|name| {
-            name.trim().is_empty() || name.trim() != name || !unique.insert(name.as_str())
-        }) {
+        if !names.iter().all(|name| unique.insert(name.as_str())) {
             return Err(CliError::Input(feature_message.into()));
         }
     }

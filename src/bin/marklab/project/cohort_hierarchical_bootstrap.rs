@@ -19,6 +19,7 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.hierarchical-scalar-specimens-csv;version=1";
@@ -181,15 +182,11 @@ fn preflight(
     let mut specimen_ids = HashSet::with_capacity(records.len());
     let mut patients = BTreeMap::<&str, usize>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.specimen_id.is_empty()
-            || record.specimen_id.trim() != record.specimen_id
-            || !record.endpoint.is_finite()
-        {
+        require_identifier("hierarchical-bootstrap patient_id", &record.patient_id)?;
+        require_identifier("hierarchical-bootstrap specimen_id", &record.specimen_id)?;
+        if !record.endpoint.is_finite() {
             return Err(CliError::Input(
-                "hierarchical-bootstrap records require exact patient/specimen IDs and finite endpoints"
-                    .into(),
+                "hierarchical-bootstrap records require finite endpoints".into(),
             ));
         }
         if !specimen_ids.insert(record.specimen_id.as_str()) {
