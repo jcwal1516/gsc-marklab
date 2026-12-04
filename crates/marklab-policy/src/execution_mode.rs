@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::{is_valid_identifier, IDENTIFIER_RULE};
 use crate::{ExecutionModeKind, PolicyError};
-use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

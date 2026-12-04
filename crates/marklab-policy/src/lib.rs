@@ -7,6 +7,18 @@ use thiserror::Error;
 mod execution_mode;
 mod validation_ladder;
 
+// The identifier rule of `marklab-core`, restated because this crate sits in the same layer and
+// may not depend on it. `tests/identifier_rule.rs` holds both to the shared fixture.
+pub(crate) const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes \
+     without surrounding whitespace or control characters";
+
+pub(crate) fn is_valid_identifier(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 255
+        && !value.chars().any(char::is_control)
+        && value.trim() == value
+}
+
 pub use validation_ladder::{
     evaluate_validation_ladder, RealDataValidationLadderResult, ValidationLadderSpec,
     ValidationStageRecord,

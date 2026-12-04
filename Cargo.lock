@@ -1959,7 +1959,6 @@ dependencies = [
 name = "marklab-policy"
 version = "0.1.0"
 dependencies = [
- "marklab-core",
  "serde",
  "thiserror",
 ]

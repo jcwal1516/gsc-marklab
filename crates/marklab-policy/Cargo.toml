@@ -11,6 +11,5 @@ description = "Execution and result-maturity policies for Marklab"
 bench = false
 
 [dependencies]
-marklab-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true

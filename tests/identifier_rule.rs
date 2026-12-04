@@ -34,6 +34,51 @@ fn shared_predicate_matches_the_identifier_rule_fixture() {
     }
 }
 
+#[test]
+fn policy_crate_applies_the_same_rule_to_backend_ids() {
+    // marklab-policy may not depend on marklab-core, so it restates the rule; this holds the
+    // restatement to the same fixture.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/identifier_rule_cases.json"
+    );
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).expect("fixture"))
+        .expect("fixture is a list of cases");
+    for case in cases {
+        let outcome =
+            marklab_policy::select_execution_mode(marklab_policy::ExecutionModeSelectionSpec {
+                available_backends: vec![case.value.clone()],
+                data_size: 1,
+                memory_budget_bytes: 10,
+                runtime_budget_units: 10,
+                requested_mode: None,
+                approximation_approved: false,
+                requested_max_error: None,
+                modes: vec![marklab_policy::ExecutionModeDescriptor {
+                    mode_id: "exact".into(),
+                    kind: marklab_policy::ExecutionModeKind::Exact,
+                    required_backend: "cpu".into(),
+                    memory_base_bytes: 1,
+                    memory_per_item_bytes: 1,
+                    runtime_base_units: 1,
+                    runtime_per_item_units: 1,
+                    validated_max_error: None,
+                }],
+            });
+        let rejected_by_rule = matches!(
+            &outcome,
+            Err(error) if error.to_string().contains(&format!("available backend ID {RULE}"))
+        );
+        assert_eq!(
+            !rejected_by_rule,
+            case.valid,
+            "{} ({} bytes)",
+            case.why,
+            case.value.len()
+        );
+    }
+}
+
 fn cooccurrence_request(cell_id: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "format": "marklab.categorical_cooccurrence",
