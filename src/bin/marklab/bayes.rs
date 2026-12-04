@@ -266,8 +266,8 @@ mod ordinal_group_site_hierarchy;
 mod ordinal_site_heldout;
 mod worker_process;
 
-pub(crate) use crate::cli_error::{into_marklab_error, CliError};
 use crate::bounded_file::{BoundedFileError, BoundedReader};
+pub(crate) use crate::cli_error::{into_marklab_error, CliError};
 
 /// Keep migrated scientific validators in their original CLI error categories.
 pub(crate) fn protocol_error(error: marklab_bayes::BayesError) -> CliError {
@@ -404,7 +404,10 @@ mod tests {
     #[test]
     fn csv_input_past_the_limit_reports_the_input_message_not_a_csv_error() {
         let csv = b"id\na\nb\n";
-        assert_eq!(parse_records(csv, 7, Some("fixture")).expect("at the limit"), 2);
+        assert_eq!(
+            parse_records(csv, 7, Some("fixture")).expect("at the limit"),
+            2
+        );
         assert!(matches!(
             parse_records(csv, 6, Some("fixture input exceeds 16 MiB")),
             Err(CliError::Input(message)) if message == "fixture input exceeds 16 MiB"
