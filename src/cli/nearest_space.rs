@@ -7,8 +7,8 @@ use crate::{
         NearestSpaceAnalysisNode, NearestSpaceConfig, NearestSpaceError, NearestSpaceLimits,
     },
     workflow::{
-        execute_algorithm, ArtifactRef, ArtifactSchema, DurableProject, DurableProjectLimits,
-        LocalScheduler, MarklabProject, NodeId, SchedulerLimits, WorkflowGraph,
+        ArtifactRef, DurableProject, DurableProjectLimits, LocalScheduler, MarklabProject, NodeId,
+        SchedulerLimits, WorkflowGraph,
     },
     MarklabError, ObservationWindow2D, Pattern, PatternLoader, Result,
 };
@@ -60,21 +60,16 @@ pub(super) fn run_project(project_path: PathBuf, request: NearestSpaceRequest) -
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = scheduler(prepared.memory_bytes)?;
-    let run = execute_algorithm(
+    project_runtime::run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.nearest_space", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.nearest_space", 1),
         runtime,
+        None,
+        |run| write_output(&request, "project nearest-space", run),
     )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(&request, "project nearest-space", run)
 }
 
 struct PreparedNearestSpace {

@@ -13,16 +13,13 @@ use crate::{
         TranslationCategoricalCrossPairCorrelationAnalysisNode,
         TranslationCategoricalCrossPairCorrelationConfig, TranslationSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MarklabError, Result,
 };
 
 use super::{
     categorical_mark_project::{prepare, write_output, CategoricalAnalysis, PrepareRequest},
-    project_runtime::native_runtime_provenance,
+    project_runtime::{native_runtime_provenance, run_cached},
 };
 
 #[derive(clap::Args, Debug)]
@@ -164,31 +161,24 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut prepared.durable,
         &mut prepared.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.categorical_cross_pair_correlation", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.categorical_cross_pair_correlation", 1),
         native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_result(&run.output, &input, &prepared.window, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "categorical-cross-pair-correlation",
+        Some(&prepared.store),
+        |run| {
+            let encoded = encode_result(&run.output, &input, &prepared.window, &config)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.out,
+                &encoded,
+                run.cache_status,
+                "categorical-cross-pair-correlation",
+            )
+        },
     )
 }
 
@@ -250,31 +240,24 @@ pub(super) fn run_translation_project(request: TranslationRequest) -> Result<()>
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut prepared.durable,
         &mut prepared.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.translation_categorical_cross_g", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.translation_categorical_cross_g", 1),
         native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_translation_result(&run.output, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.base.out,
-        &encoded,
-        run.cache_status,
-        "translation-categorical-cross-pair-correlation",
+        Some(&prepared.store),
+        |run| {
+            let encoded = encode_translation_result(&run.output, &config)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.base.out,
+                &encoded,
+                run.cache_status,
+                "translation-categorical-cross-pair-correlation",
+            )
+        },
     )
 }
 
@@ -336,30 +319,23 @@ pub(super) fn run_isotropic_project(request: IsotropicRequest) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut prepared.durable,
         &mut prepared.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.isotropic_categorical_cross_g", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.isotropic_categorical_cross_g", 1),
         native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_isotropic_result(&run.output, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.base.out,
-        &encoded,
-        run.cache_status,
-        "isotropic-categorical-cross-pair-correlation",
+        Some(&prepared.store),
+        |run| {
+            let encoded = encode_isotropic_result(&run.output, &config)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.base.out,
+                &encoded,
+                run.cache_status,
+                "isotropic-categorical-cross-pair-correlation",
+            )
+        },
     )
 }

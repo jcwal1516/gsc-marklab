@@ -6,16 +6,13 @@ use crate::{
         CategoricalPairAnalysisNode, CategoricalPairConfig, CategoricalPairLimits,
         DeclaredScalarPatternInput,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MarklabError, Result,
 };
 
 use super::{
     categorical_mark_project::{prepare, write_output, CategoricalAnalysis, PrepareRequest},
-    project_runtime::native_runtime_provenance,
+    project_runtime::{native_runtime_provenance, run_cached},
 };
 
 #[derive(clap::Args, Debug)]
@@ -108,25 +105,18 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut prepared.durable,
         &mut prepared.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.categorical_pair", 2)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.categorical_pair", 2),
         native_runtime_provenance()?,
-        &prepared.store,
+        Some(&prepared.store),
+        |run| {
+            let encoded = categorical_pair_workflow::encode_result(&run.output)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(&request.out, &encoded, run.cache_status, "categorical-pair")
+        },
     )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = categorical_pair_workflow::encode_result(&run.output)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(&request.out, &encoded, run.cache_status, "categorical-pair")
 }

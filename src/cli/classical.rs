@@ -8,15 +8,15 @@ use crate::{
         ClassicalSpatialLimits,
     },
     workflow::{
-        execute_algorithm, ArtifactRef, ArtifactSchema, DurableProject, DurableProjectLimits,
-        LocalScheduler, MarklabProject, NodeId, SchedulerLimits, WorkflowGraph,
+        ArtifactRef, DurableProject, DurableProjectLimits, LocalScheduler, MarklabProject, NodeId,
+        SchedulerLimits, WorkflowGraph,
     },
     MarklabError, ObservationWindow2D, Pattern, PatternLoader, Result,
 };
 
 use super::{
     project_runtime::{
-        native_runtime_provenance, read_bounded_utf8, report_recovery, source_artifact,
+        native_runtime_provenance, read_bounded_utf8, report_recovery, run_cached, source_artifact,
     },
     ClassicalRequest,
 };
@@ -69,21 +69,16 @@ pub(super) fn run_project(project_path: PathBuf, request: ClassicalRequest) -> R
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = scheduler(prepared.memory_bytes)?;
-    let run = execute_algorithm(
+    run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.classical_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.classical_spatial", 1),
         runtime,
+        None,
+        |run| write_output(&request, "project classical", run),
     )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(&request, "project classical", run)
 }
 
 fn prepare_project(request: &ClassicalRequest) -> Result<(PreparedClassical, Vec<ArtifactRef>)> {

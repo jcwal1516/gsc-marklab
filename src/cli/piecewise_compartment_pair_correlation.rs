@@ -6,10 +6,7 @@ use crate::{
         PiecewiseCompartmentPairCorrelationAnalysisNode, PiecewiseCompartmentPairCorrelationConfig,
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MarklabError, Result,
 };
 
@@ -17,7 +14,7 @@ use super::{
     piecewise_compartment_spatial::{
         prepare, write_output, PrepareRequest, PreparedPiecewiseCompartmentProject,
     },
-    project_runtime::native_runtime_provenance,
+    project_runtime::{native_runtime_provenance, run_cached},
 };
 
 #[derive(clap::Args, Debug)]
@@ -129,35 +126,28 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.piecewise_compartment_pair_correlation", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        memory_bytes,
+        ("marklab.piecewise_compartment_pair_correlation", 1),
         native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_piecewise_compartment_pair_correlation_result(
-        &run.output,
-        &pattern,
-        &partition,
-        &config,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "piecewise-compartment-pair-correlation",
+        Some(&store),
+        |run| {
+            let encoded = encode_piecewise_compartment_pair_correlation_result(
+                &run.output,
+                &pattern,
+                &partition,
+                &config,
+            )
+            .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.out,
+                &encoded,
+                run.cache_status,
+                "piecewise-compartment-pair-correlation",
+            )
+        },
     )
 }

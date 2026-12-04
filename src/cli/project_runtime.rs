@@ -8,12 +8,51 @@ use std::{
 use crate::{
     bounded_file::{self, BoundedFileError},
     workflow::{
-        ArtifactRef, ContentDigest, DurableProject, DurableRecoveryAction, NativeRuntimeProvenance,
+        execute_algorithm, execute_algorithm_with_store, ArtifactRef, ArtifactSchema,
+        ContentDigest, DurableProject, DurableRecoveryAction, LocalArtifactStore, LocalScheduler,
+        MarklabProject, NativeRuntimeProvenance, NodeRun, SchedulerLimits, WorkflowGraph,
+        WorkflowNode,
     },
     MarklabError, Result,
 };
 
 const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Run `node` as the single durable step of a project command, then pass the run to `publish`.
+///
+/// The durable project replays the completed run recorded under the node's identity, or
+/// executes the node and records its result; only then does `publish` write the command's own
+/// output. The scheduler keeps at most `memory_bytes` of inline output, the result is recorded
+/// under `schema` (identifier and version) and `runtime`, and with a `store` every semantic
+/// input is verified in it before a replay or an execution is accepted.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_cached<N: WorkflowNode>(
+    durable: &mut DurableProject,
+    project: &mut MarklabProject,
+    node: &N,
+    memory_bytes: usize,
+    (schema, schema_version): (&str, u32),
+    runtime: NativeRuntimeProvenance,
+    store: Option<&LocalArtifactStore>,
+    publish: impl FnOnce(NodeRun<N::Output>) -> Result<()>,
+) -> Result<()> {
+    let graph = WorkflowGraph::new([node.spec().clone()])
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let scheduler = LocalScheduler::new(SchedulerLimits {
+        max_inline_output_bytes: memory_bytes,
+    })
+    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let schema = ArtifactSchema::new(schema, schema_version)
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let run = match store {
+        Some(store) => execute_algorithm_with_store(
+            durable, project, &graph, node, &scheduler, schema, runtime, store,
+        ),
+        None => execute_algorithm(durable, project, &graph, node, &scheduler, schema, runtime),
+    }
+    .map_err(|error| MarklabError::Compute(error.to_string()))?;
+    publish(run)
+}
 
 pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<ArtifactRef> {
     // The whole source is hashed, so only its kind is checked; opening a FIFO would block.

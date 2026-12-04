@@ -1,5 +1,5 @@
 use super::{
-    project_runtime::{native_runtime_provenance, source_artifact},
+    project_runtime::{native_runtime_provenance, run_cached, source_artifact},
     spatial_project::{
         prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
     },
@@ -9,10 +9,7 @@ use crate::{
         IsotropicPairCorrelationAnalysisNode, IsotropicPairCorrelationConfig,
         IsotropicPairCorrelationResultDocument, IsotropicSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MarklabError, Result,
 };
 use std::path::PathBuf;
@@ -136,31 +133,24 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         sources,
     )
     .map_err(|e| MarklabError::Validation(e.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|e| MarklabError::Validation(e.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|e| MarklabError::Validation(e.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.isotropic_pair_correlation", 1)
-            .map_err(|e| MarklabError::Validation(e.to_string()))?,
+        memory_bytes,
+        ("marklab.isotropic_pair_correlation", 1),
         runtime,
-        &store,
-    )
-    .map_err(|e| MarklabError::Compute(e.to_string()))?;
-    let encoded = IsotropicPairCorrelationResultDocument::new(run.output)
-        .and_then(|document| document.to_json_pretty())?
-        .into_bytes();
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "isotropic-pair-correlation",
+        Some(&store),
+        |run| {
+            let encoded = IsotropicPairCorrelationResultDocument::new(run.output)
+                .and_then(|document| document.to_json_pretty())?
+                .into_bytes();
+            write_output(
+                &request.out,
+                &encoded,
+                run.cache_status,
+                "isotropic-pair-correlation",
+            )
+        },
     )
 }

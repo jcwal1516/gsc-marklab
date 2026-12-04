@@ -12,16 +12,16 @@ use crate::{
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
     workflow::{
-        execute_algorithm_with_store, ArtifactSchema, DurableProject, DurableProjectLimits,
-        LocalArtifactStore, LocalScheduler, MarklabProject, NodeId, SchedulerLimits, StoreId,
-        WorkflowGraph,
+        DurableProject, DurableProjectLimits, LocalArtifactStore, MarklabProject, NodeId, StoreId,
     },
     CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, Result,
     TumorMask,
 };
 
 pub(super) use super::project_output::write_output;
-use super::project_runtime::{native_runtime_provenance, read_bounded_utf8, source_artifact};
+use super::project_runtime::{
+    native_runtime_provenance, read_bounded_utf8, run_cached, source_artifact,
+};
 use super::spatial_project::load_cells_within_budget;
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.point-table;version=1";
@@ -158,31 +158,25 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.piecewise_compartment_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        memory_bytes,
+        ("marklab.piecewise_compartment_spatial", 1),
         native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_piecewise_compartment_result(&run.output, &pattern, &partition, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "piecewise-compartment-spatial",
+        Some(&store),
+        |run| {
+            let encoded =
+                encode_piecewise_compartment_result(&run.output, &pattern, &partition, &config)
+                    .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.out,
+                &encoded,
+                run.cache_status,
+                "piecewise-compartment-spatial",
+            )
+        },
     )
 }
 

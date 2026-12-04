@@ -6,10 +6,7 @@ use crate::{
         ScalarVariogramInferenceLimits,
     },
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph, WorkflowNode,
-    },
+    workflow::{NodeId, WorkflowNode},
     MarklabError, Result,
 };
 
@@ -17,7 +14,7 @@ use super::{
     categorical_mark_project::{
         prepare_nucleus_area, write_output, CategoricalAnalysis, PrepareRequest,
     },
-    project_runtime::native_runtime_provenance,
+    project_runtime::{native_runtime_provenance, run_cached},
 };
 
 #[derive(clap::Args, Debug)]
@@ -116,28 +113,21 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         prepared.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut prepared.durable,
         &mut prepared.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.scalar_variogram_inference", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        prepared.memory_bytes,
+        ("marklab.scalar_variogram_inference", 1),
         native_runtime_provenance()?,
-        &prepared.store,
+        Some(&prepared.store),
+        |run| {
+            let encoded = node
+                .encode_output(&run.output)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(&request.out, &encoded, run.cache_status, "scalar-variogram")
+        },
     )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = node
-        .encode_output(&run.output)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(&request.out, &encoded, run.cache_status, "scalar-variogram")
 }
 
 fn bins(edges: &[f64]) -> Result<Vec<ScalarVariogramBin>> {

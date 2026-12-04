@@ -6,15 +6,12 @@ use crate::{
         GaussianBandwidthSelectedSpatialAnalysisNode, GaussianBandwidthSelectionConfig,
         GaussianBandwidthSelectionLimits, InhomogeneousSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MarklabError, Result,
 };
 
 use super::{
-    project_runtime::native_runtime_provenance,
+    project_runtime::{native_runtime_provenance, run_cached},
     spatial_project::{
         prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
     },
@@ -146,30 +143,23 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         &config,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
+    run_cached(
         &mut durable,
         &mut project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.gaussian_bandwidth_selected_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+        memory_bytes,
+        ("marklab.gaussian_bandwidth_selected_spatial", 1),
         native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_selected_spatial_result(&run.output, &pattern, &window, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "gaussian-bandwidth-selected-spatial",
+        Some(&store),
+        |run| {
+            let encoded = encode_selected_spatial_result(&run.output, &pattern, &window, &config)
+                .map_err(|error| MarklabError::Compute(error.to_string()))?;
+            write_output(
+                &request.out,
+                &encoded,
+                run.cache_status,
+                "gaussian-bandwidth-selected-spatial",
+            )
+        },
     )
 }
