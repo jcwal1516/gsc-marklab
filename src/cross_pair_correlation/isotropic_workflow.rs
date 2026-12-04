@@ -5,14 +5,15 @@ use super::{
     IsotropicCategoricalCrossPairCorrelationResult,
 };
 use crate::result_vocabulary::EdgeCorrection;
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use crate::{
     marked_workflow::pattern_artifact,
     marks::DeclaredScalarPatternInput,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
     ObservationWindow2D,
 };
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 use std::io;
 
@@ -24,13 +25,13 @@ const POLICY: &[u8] = b"serial;retained-directed-pairs;exact-visible-arcs;epanec
 
 /// Cache-addressed exact isotropic directed categorical cross-g node.
 pub struct IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<IsotropicCategoricalCrossPairCorrelationAnalysis<'a>>,
+}
+
+struct IsotropicCategoricalCrossPairCorrelationAnalysis<'a> {
     input: &'a DeclaredScalarPatternInput<'a>,
     window: &'a ObservationWindow2D,
     config: &'a IsotropicCategoricalCrossPairCorrelationConfig,
-    inputs: Vec<ArtifactRef>,
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
 }
 
 impl<'a> IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
@@ -47,10 +48,7 @@ impl<'a> IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
             input,
             window,
             config,
-            format!(
-                "marklab/{};adapter=isotropic-categorical-cross-g-node-v3",
-                env!("CARGO_PKG_VERSION")
-            ),
+            adapter_identity("isotropic-categorical-cross-g-node-v3"),
             Vec::new(),
         )
     }
@@ -68,51 +66,42 @@ impl<'a> IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
             .revalidate_project(project)
             .map_err(NodeError::input)?;
         let config_ref = config_artifact(config)?;
+        let configuration_digest = config_ref.digest();
         let mut inputs = vec![
             pattern_artifact(input.pattern())?,
             input.declared_artifact_ref().map_err(NodeError::input)?,
             window_artifact(window)?,
-            config_ref.clone(),
+            config_ref,
         ];
         inputs.extend(source_artifacts);
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        Ok(Self {
-            spec: NodeSpec::new(
-                id,
-                "isotropic_categorical_cross_pair_correlation",
-                1,
-                Vec::new(),
-            )
-            .map_err(NodeError::input)?,
+        let analysis = IsotropicCategoricalCrossPairCorrelationAnalysis {
             input,
             window,
             config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed("isotropic_categorical_cross_pair_correlation", 1, POLICY),
+            analysis,
             inputs,
-            configuration_digest: config_ref.digest(),
+            configuration_digest,
             implementation_identity,
-        })
+        )?;
+        Ok(Self { node })
     }
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for IsotropicCategoricalCrossPairCorrelationAnalysisNode<'_> {
+impl NodeAnalysis for IsotropicCategoricalCrossPairCorrelationAnalysis<'_> {
     type Output = IsotropicCategoricalCrossPairCorrelationResult;
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
+    type Inputs = Vec<ArtifactRef>;
     fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
         self.input.semantic_artifact_ids()
     }
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.input.pattern())?,
             self.input
@@ -121,14 +110,7 @@ impl WorkflowNode for IsotropicCategoricalCrossPairCorrelationAnalysisNode<'_> {
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        crate::workflow_node::verify_inputs(&self.inputs[..4], current)
-    }
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: POLICY,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(&inputs[..4], current)
     }
     fn execute(&self) -> Result<Self::Output, NodeError> {
         isotropic_categorical_cross_pair_correlation(self.input, self.window, self.config)
@@ -146,6 +128,8 @@ impl WorkflowNode for IsotropicCategoricalCrossPairCorrelationAnalysisNode<'_> {
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(IsotropicCategoricalCrossPairCorrelationAnalysisNode<'_> => IsotropicCategoricalCrossPairCorrelationResult);
 
 pub(crate) fn encode_result(
     output: &IsotropicCategoricalCrossPairCorrelationResult,

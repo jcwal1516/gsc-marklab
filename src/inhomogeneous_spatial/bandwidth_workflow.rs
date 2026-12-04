@@ -2,10 +2,11 @@ use crate::result_vocabulary::{
     BandwidthSelectionMethod, BandwidthSelectionObjective, BandwidthTieBreak,
 };
 use crate::workflow_codec::invalid;
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{marked_workflow::pattern_artifact, ObservationWindow2D, Pattern};
@@ -31,13 +32,13 @@ const POLICY: &[u8] = b"serial;prespecified-increasing-bandwidth-candidates;mean
 
 /// Durable typed node for prespecified Gaussian bandwidth selection followed by K/L.
 pub struct GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<GaussianBandwidthSelectedSpatialAnalysis<'a>>,
+}
+
+struct GaussianBandwidthSelectedSpatialAnalysis<'a> {
     pattern: &'a Pattern,
     window: &'a ObservationWindow2D,
     config: &'a GaussianBandwidthSelectionConfig,
-    inputs: [ArtifactRef; 3],
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
 }
 
 impl<'a> GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
@@ -52,58 +53,41 @@ impl<'a> GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
         let pattern_ref = pattern_artifact(pattern)?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
-        let inputs = [pattern_ref, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        Ok(Self {
-            spec: NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?,
+        let configuration_digest = config_ref.digest();
+        let analysis = GaussianBandwidthSelectedSpatialAnalysis {
             pattern,
             window,
             config,
-            inputs,
-            configuration_digest: config_ref.digest(),
-            implementation_identity: format!(
-                "marklab/{};adapter=gaussian-bandwidth-selected-spatial-node-v4",
-                env!("CARGO_PKG_VERSION")
-            ),
-        })
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern_ref, window_ref, config_ref],
+            configuration_digest,
+            adapter_identity("gaussian-bandwidth-selected-spatial-node-v4"),
+        )?;
+        Ok(Self { node })
     }
 
     /// Bound workflow specification.
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for GaussianBandwidthSelectedSpatialAnalysisNode<'_> {
+impl NodeAnalysis for GaussianBandwidthSelectedSpatialAnalysis<'_> {
     type Output = SelectedInhomogeneousSpatialResult;
+    type Inputs = [ArtifactRef; 3];
 
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.pattern)?,
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        crate::workflow_node::verify_inputs(&self.inputs, current)
-    }
-
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: POLICY,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(inputs, current)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -130,6 +114,8 @@ impl WorkflowNode for GaussianBandwidthSelectedSpatialAnalysisNode<'_> {
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(GaussianBandwidthSelectedSpatialAnalysisNode<'_> => SelectedInhomogeneousSpatialResult);
 
 pub(crate) fn encode_selected_spatial_result(
     output: &SelectedInhomogeneousSpatialResult,
