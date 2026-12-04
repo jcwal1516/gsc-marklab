@@ -7,7 +7,7 @@ use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
 use super::super::cohort::{
-    cluster_covariate::{read_records_from_bytes, Output},
+    cluster_covariate::{read_records_from_bytes, Output, EXCHANGEABILITY_ASSUMPTION},
     CliAlternative,
 };
 use super::cli_schema::{
@@ -30,8 +30,6 @@ const FIXED_MAXIMUM_CLUSTERS: usize = 1_000_000;
 const FIXED_MAXIMUM_COVARIATES: usize = 32;
 const FIXED_MAXIMUM_PATIENT_COVARIATE_CELLS: u64 = 32_000_000;
 const FIXED_MAXIMUM_OLS_WORK: u64 = 100_000_000;
-const EXCHANGEABILITY_ASSUMPTION: &str =
-    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
 
 pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<(), CliError> {
     let CohortClusterCovariatePermutationProjectArgs {

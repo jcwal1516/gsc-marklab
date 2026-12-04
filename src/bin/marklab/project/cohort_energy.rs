@@ -8,12 +8,11 @@ use std::{
 };
 
 use marklab_cohort::{
-    patient_level_blocked_energy_distance, patient_level_energy_distance, EnergyDistanceResult,
-    EnergyDistanceSpec, EnergyMetric, Fingerprint, PatientExchangeabilityBlock,
+    patient_level_blocked_energy_distance, patient_level_energy_distance, EnergyDistanceSpec,
+    Fingerprint, PatientExchangeabilityBlock,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
-use serde::{Deserialize, Serialize};
 
 use super::cli_schema::{CohortEnergyLimits, CohortEnergyProjectArgs};
 use super::{
@@ -21,6 +20,7 @@ use super::{
     CliError, MAXIMUM_RESULT_BYTES,
 };
 use crate::cli_error::require_identifier;
+use crate::cohort::output::{energy_metric_name, EnergyOutput};
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-fingerprints-csv;version=1";
 const OUTPUT_KIND: &str = "application/vnd.marklab.cohort-energy+json;version=2";
@@ -318,7 +318,7 @@ impl EnergyAnalysis {
         maximum_energy_evaluations: u64,
         memory_budget_mib: usize,
     ) -> NodeContract {
-        let metric = metric_name(self.spec.metric);
+        let metric = energy_metric_name(self.spec.metric);
         let blocked = self.requirements.blocked.to_string();
         let configuration_digest = ContentDigest::from_framed([
             b"marklab-cohort-energy-configuration-v1".as_slice(),
@@ -351,29 +351,20 @@ impl EnergyAnalysis {
         }
     }
 
-    fn execute(&self) -> Result<Output, NodeError> {
-        let (result, block_count) = match &self.blocks {
+    fn execute(&self) -> Result<EnergyOutput, NodeError> {
+        let input_path = self.input_path.clone();
+        match &self.blocks {
             Some(blocks) => {
-                let blocked =
-                    patient_level_blocked_energy_distance(&self.fingerprints, blocks, &self.spec)
-                        .map_err(NodeError::execution)?;
-                let block_count = blocked.design().block_count();
-                (blocked.into_parts().0, Some(block_count))
+                patient_level_blocked_energy_distance(&self.fingerprints, blocks, &self.spec)
+                    .map(|blocked| EnergyOutput::from_blocked_result(input_path, blocked))
             }
-            None => (
-                patient_level_energy_distance(&self.fingerprints, &self.spec)
-                    .map_err(NodeError::execution)?,
-                None,
-            ),
-        };
-        Ok(Output::from_result(
-            self.input_path.clone(),
-            result,
-            block_count,
-        ))
+            None => patient_level_energy_distance(&self.fingerprints, &self.spec)
+                .map(|result| EnergyOutput::from_result(input_path, result)),
+        }
+        .map_err(NodeError::execution)
     }
 
-    fn validate(&self, output: &Output) -> io::Result<()> {
+    fn validate(&self, output: &EnergyOutput) -> io::Result<()> {
         let requirements = &self.requirements;
         let minimum_p = 1.0 / (self.spec.permutations + 1) as f64;
         let lattice = output.p_value * (self.spec.permutations + 1) as f64;
@@ -390,7 +381,7 @@ impl EnergyAnalysis {
             || output.groups.group_a_patients != requirements.group_a_count
             || output.groups.group_b_patients != requirements.group_b_count
             || output.feature_count != requirements.feature_count
-            || output.metric != metric_name(self.spec.metric)
+            || output.metric != energy_metric_name(self.spec.metric)
             || !output.energy_distance.is_finite()
             || !output.p_value.is_finite()
             || !(minimum_p..=1.0).contains(&output.p_value)
@@ -402,76 +393,6 @@ impl EnergyAnalysis {
             return Err(invalid("decoded cohort energy result differs"));
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Output {
-    format: String,
-    version: u32,
-    input: PathBuf,
-    design: PopulationDesignSummary,
-    groups: GroupSummary,
-    feature_count: usize,
-    metric: String,
-    energy_distance: f64,
-    p_value: f64,
-    permutations: usize,
-    seed: u64,
-}
-
-impl Output {
-    fn from_result(
-        input: PathBuf,
-        result: EnergyDistanceResult,
-        block_count: Option<usize>,
-    ) -> Self {
-        Self {
-            format: "marklab.cohort_energy".into(),
-            version: 1,
-            input,
-            design: PopulationDesignSummary {
-                randomization_unit: "patient".into(),
-                blocked: block_count.is_some(),
-                null_family: block_count.map(|_| "population_independence".into()),
-                block_count,
-            },
-            groups: GroupSummary {
-                group_a_patients: result.group_a_count,
-                group_b_patients: result.group_b_count,
-            },
-            feature_count: result.feature_count,
-            metric: metric_name(result.metric).into(),
-            energy_distance: result.energy_distance,
-            p_value: result.p_value,
-            permutations: result.permutations_requested,
-            seed: result.seed,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PopulationDesignSummary {
-    randomization_unit: String,
-    blocked: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    null_family: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    block_count: Option<usize>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GroupSummary {
-    group_a_patients: usize,
-    group_b_patients: usize,
-}
-
-fn metric_name(value: EnergyMetric) -> &'static str {
-    match value {
-        EnergyMetric::Euclidean => "euclidean",
     }
 }
 

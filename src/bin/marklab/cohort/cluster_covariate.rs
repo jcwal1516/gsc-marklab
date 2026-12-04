@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{input::read_input_file, publication::publish_json, CliAlternative, CohortError};
 
+/// The exchangeability assumption every cluster-covariate result declares.
+pub(crate) const EXCHANGEABILITY_ASSUMPTION: &str =
+    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CsvRow {
@@ -152,8 +156,7 @@ impl Output {
                 reduced_model_columns: result.reduced_model_columns,
                 full_model_columns: result.full_model_columns,
                 residual_degrees_of_freedom: result.residual_degrees_of_freedom,
-                exchangeability_assumption:
-                    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix".into(),
+                exchangeability_assumption: EXCHANGEABILITY_ASSUMPTION.into(),
             },
             patients: result.patient_count,
             clusters: ClusterCounts {

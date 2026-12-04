@@ -2,11 +2,12 @@ use std::path::PathBuf;
 
 use marklab_cohort::{hierarchical_gatekeeping_max_t, MaxTCorrection, MaxTPermutationSpec};
 
-use super::{input::open_input_file, publication::publish_json, CohortError};
-use crate::{
-    cli_error::CliError,
-    codecs::hierarchical_max_t::{read_input, Output},
+use super::{
+    input::{cohort_input_error, open_input_file},
+    publication::publish_json,
+    CohortError,
 };
+use crate::codecs::hierarchical_max_t::{read_input, Output};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct RunArgs {
@@ -38,11 +39,7 @@ pub(crate) struct RunArgs {
 
 pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
     let file = open_input_file(&args.input, Some("hierarchical Max-T input"))?;
-    let input = read_input(file).map_err(|error| match error {
-        CliError::Input(message) => CohortError::Input(message),
-        CliError::Csv(error) => CohortError::Input(error.to_string()),
-        error => CohortError::Input(error.to_string()),
-    })?;
+    let input = read_input(file).map_err(cohort_input_error)?;
     let correction = if args.step_down {
         MaxTCorrection::StepDown
     } else {

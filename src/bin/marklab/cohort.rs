@@ -9,9 +9,9 @@ use marklab_cohort::{
     paired_patient_permutation_test, patient_level_blocked_energy_distance,
     patient_level_blocked_mmd, patient_level_energy_distance, patient_level_mmd,
     patient_level_permutation_test, CohortInferenceError, EnergyDistanceSpec, EnergyMetric,
-    FunctionalPermutationSpec, FunctionalTestStatistic, MaxTPermutationSpec, MmdEstimator,
-    MmdKernel, MmdPermutationSpec, PairedMaxTPermutationSpec, PairedPatientPermutationSpec,
-    PatientPermutationSpec, PermutationAlternative,
+    FunctionalPermutationSpec, FunctionalTestStatistic, MaxTPermutationResult, MaxTPermutationSpec,
+    MmdEstimator, MmdKernel, MmdPermutationSpec, PairedMaxTPermutationSpec,
+    PairedPatientPermutationSpec, PatientPermutationSpec, PermutationAlternative,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -26,18 +26,18 @@ mod fingerprint;
 mod functional_equivalence;
 pub(crate) mod hierarchical_bootstrap;
 mod hierarchical_max_t;
-mod input;
+pub(crate) mod input;
 pub(crate) mod max_t_calibration;
 pub(crate) mod multisite;
 pub(crate) mod noninferiority;
-mod output;
+pub(crate) mod output;
 pub(crate) mod patient_nested_fields;
 mod publication;
 mod repeated;
 
 use input::{
     input_error, open_input_file, read_fingerprints, read_functional_curves, read_input_file,
-    read_max_t_patients, read_paired_max_t_records, read_paired_records, read_records,
+    read_max_t_patients, read_paired_max_t_records, read_paired_records, read_records, MaxTInput,
 };
 use output::{
     EnergyOutput, FunctionalPermutationOutput, MaxTOutput, MmdOutput, PairedMaxTOutput,
@@ -558,6 +558,19 @@ pub(crate) enum CliMmdKernel {
     Rbf,
 }
 
+impl CliMmdKernel {
+    /// The MMD kernel with its `--bandwidth`, which RBF requires and linear forbids; the error
+    /// is the input message of the direct and the project MMD command.
+    pub(crate) fn with_bandwidth(self, bandwidth: Option<f64>) -> Result<MmdKernel, &'static str> {
+        match (self, bandwidth) {
+            (Self::Linear, None) => Ok(MmdKernel::Linear),
+            (Self::Linear, Some(_)) => Err("linear MMD forbids --bandwidth"),
+            (Self::Rbf, Some(bandwidth)) => Ok(MmdKernel::Rbf { bandwidth }),
+            (Self::Rbf, None) => Err("RBF MMD requires --bandwidth"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CliMmdEstimator {
@@ -761,29 +774,28 @@ fn run_max_t(args: MaxTArgs) -> Result<(), CohortError> {
         seed,
         alpha,
     };
-    let (result, blocked) = match (max_t_input.blocks, step_down) {
-        (Some(blocks), true) => (
-            max_t_multiple_endpoint_blocked_step_down_permutation(
-                &max_t_input.patients,
-                &blocks,
-                &spec,
-            )?,
-            true,
-        ),
-        (Some(blocks), false) => (
-            max_t_multiple_endpoint_blocked_permutation(&max_t_input.patients, &blocks, &spec)?,
-            true,
-        ),
-        (None, true) => (
-            max_t_multiple_endpoint_step_down_permutation(&max_t_input.patients, &spec)?,
-            false,
-        ),
-        (None, false) => (
-            max_t_multiple_endpoint_permutation(&max_t_input.patients, &spec)?,
-            false,
-        ),
-    };
+    let result = max_t_permutation(&max_t_input, &spec, step_down)?;
+    let blocked = max_t_input.blocks.is_some();
     publish_json(&out, &MaxTOutput::from_result(input, result, blocked))
+}
+
+/// Run the Max-T test of the direct and the project command: within the input's
+/// exchangeability blocks when it declares them, with step-down or single-step adjustment.
+pub(crate) fn max_t_permutation(
+    input: &MaxTInput,
+    spec: &MaxTPermutationSpec,
+    step_down: bool,
+) -> Result<MaxTPermutationResult, CohortInferenceError> {
+    match (&input.blocks, step_down) {
+        (Some(blocks), true) => {
+            max_t_multiple_endpoint_blocked_step_down_permutation(&input.patients, blocks, spec)
+        }
+        (Some(blocks), false) => {
+            max_t_multiple_endpoint_blocked_permutation(&input.patients, blocks, spec)
+        }
+        (None, true) => max_t_multiple_endpoint_step_down_permutation(&input.patients, spec),
+        (None, false) => max_t_multiple_endpoint_permutation(&input.patients, spec),
+    }
 }
 
 fn run_mmd(args: MmdArgs) -> Result<(), CohortError> {
@@ -798,16 +810,9 @@ fn run_mmd(args: MmdArgs) -> Result<(), CohortError> {
         seed,
         out,
     } = args;
-    let kernel = match (kernel, bandwidth) {
-        (CliMmdKernel::Linear, None) => MmdKernel::Linear,
-        (CliMmdKernel::Linear, Some(_)) => {
-            return Err(CohortError::Input("linear MMD forbids --bandwidth".into()))
-        }
-        (CliMmdKernel::Rbf, Some(bandwidth)) => MmdKernel::Rbf { bandwidth },
-        (CliMmdKernel::Rbf, None) => {
-            return Err(CohortError::Input("RBF MMD requires --bandwidth".into()))
-        }
-    };
+    let kernel = kernel
+        .with_bandwidth(bandwidth)
+        .map_err(|message| CohortError::Input(message.into()))?;
     let fingerprint_input = read_fingerprints(&input)?;
     let spec = MmdPermutationSpec {
         group_a,
@@ -820,12 +825,10 @@ fn run_mmd(args: MmdArgs) -> Result<(), CohortError> {
     let output = match fingerprint_input.blocks {
         Some(blocks) => MmdOutput::from_blocked_result(
             input,
-            estimator,
             patient_level_blocked_mmd(&fingerprint_input.fingerprints, &blocks, &spec)?,
         ),
         None => MmdOutput::from_result(
             input,
-            estimator,
             patient_level_mmd(&fingerprint_input.fingerprints, &spec)?,
         ),
     };
@@ -853,12 +856,10 @@ fn run_energy(args: EnergyArgs) -> Result<(), CohortError> {
     let output = match fingerprint_input.blocks {
         Some(blocks) => EnergyOutput::from_blocked_result(
             input,
-            metric,
             patient_level_blocked_energy_distance(&fingerprint_input.fingerprints, &blocks, &spec)?,
         ),
         None => EnergyOutput::from_result(
             input,
-            metric,
             patient_level_energy_distance(&fingerprint_input.fingerprints, &spec)?,
         ),
     };

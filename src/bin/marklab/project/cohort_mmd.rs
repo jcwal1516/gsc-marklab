@@ -7,16 +7,12 @@ use std::{
     path::PathBuf,
 };
 
-use marklab_cohort::{
-    patient_level_blocked_mmd, patient_level_mmd, MmdEstimator, MmdKernel, MmdPermutationResult,
-    MmdPermutationSpec,
-};
+use marklab_cohort::{patient_level_blocked_mmd, patient_level_mmd, MmdKernel, MmdPermutationSpec};
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
-use serde::{Deserialize, Serialize};
 
 use crate::cli_error::require_identifier;
-use crate::cohort::CliMmdKernel;
+use crate::cohort::output::{mmd_estimator_name, mmd_kernel_bandwidth, mmd_kernel_name, MmdOutput};
 
 use super::cli_schema::{CohortMmdLimits, CohortMmdProjectArgs};
 use super::{
@@ -73,7 +69,9 @@ pub(super) fn run(args: CohortMmdProjectArgs) -> Result<(), CliError> {
             "cohort MMD declared work limits exceed the fixed production ceilings".into(),
         ));
     }
-    let kernel_value = parse_kernel(kernel, bandwidth)?;
+    let kernel_value = kernel
+        .with_bandwidth(bandwidth)
+        .map_err(|message| CliError::Input(message.into()))?;
     let estimator_value = estimator.into();
     let input_path_json = serde_json::to_vec(&input_path)
         .map_err(|error| CliError::Input(format!("input path is not serializable: {error}")))?;
@@ -344,8 +342,8 @@ impl CohortMmd {
             maximum_mmd_evaluations,
             memory_budget_mib,
         } = limits;
-        let kernel = kernel_name(analysis.kernel);
-        let estimator = estimator_name(analysis.estimator);
+        let kernel = mmd_kernel_name(analysis.kernel);
+        let estimator = mmd_estimator_name(analysis.estimator);
         let bandwidth_identity = match analysis.kernel {
             MmdKernel::Linear => "none".into(),
             MmdKernel::Rbf { bandwidth } => bandwidth.to_bits().to_string(),
@@ -392,7 +390,7 @@ impl CohortMmd {
         ))
     }
 
-    fn validate(&self, output: &Output) -> io::Result<()> {
+    fn validate(&self, output: &MmdOutput) -> io::Result<()> {
         if serde_json::to_vec(&output.input).ok().as_deref()
             != Some(self.input_path_json.as_slice())
             || output.format != "marklab.cohort_mmd"
@@ -408,12 +406,12 @@ impl CohortMmd {
             || output.groups.group_a_patients != self.requirements.group_a_count
             || output.groups.group_b_patients != self.requirements.group_b_count
             || output.feature_count != self.requirements.feature_count
-            || output.kernel.kind != kernel_name(self.analysis.kernel)
+            || output.kernel.kind != mmd_kernel_name(self.analysis.kernel)
             || !same_optional_float(
                 output.kernel.bandwidth,
-                kernel_bandwidth(self.analysis.kernel),
+                mmd_kernel_bandwidth(self.analysis.kernel),
             )
-            || output.estimator != estimator_name(self.analysis.estimator)
+            || output.estimator != mmd_estimator_name(self.analysis.estimator)
             || !output.mmd_squared.is_finite()
             || !output.p_value.is_finite()
             || output.p_value <= 0.0
@@ -433,133 +431,17 @@ impl CohortMmd {
         Ok(())
     }
 
-    fn execute(&self) -> Result<Output, NodeError> {
-        let (result, block_count) = if let Some(blocks) = &self.input.blocks {
-            let blocked =
+    fn execute(&self) -> Result<MmdOutput, NodeError> {
+        let input_path = self.input_path.clone();
+        match &self.input.blocks {
+            Some(blocks) => {
                 patient_level_blocked_mmd(&self.input.fingerprints, blocks, &self.analysis)
-                    .map_err(NodeError::execution)?;
-            let (result, design) = blocked.into_parts();
-            (result, Some(design.block_count()))
-        } else {
-            (
-                patient_level_mmd(&self.input.fingerprints, &self.analysis)
-                    .map_err(NodeError::execution)?,
-                None,
-            )
-        };
-        Ok(Output::from_result(
-            self.input_path.clone(),
-            result,
-            block_count,
-        ))
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Output {
-    format: String,
-    version: u32,
-    input: PathBuf,
-    design: DesignSummary,
-    groups: GroupSummary,
-    feature_count: usize,
-    kernel: KernelSummary,
-    estimator: String,
-    mmd_squared: f64,
-    p_value: f64,
-    permutations: usize,
-    seed: u64,
-}
-
-impl Output {
-    fn from_result(
-        input: PathBuf,
-        result: MmdPermutationResult,
-        block_count: Option<usize>,
-    ) -> Self {
-        Self {
-            format: "marklab.cohort_mmd".into(),
-            version: 1,
-            input,
-            design: DesignSummary {
-                randomization_unit: "patient".into(),
-                blocked: block_count.is_some(),
-                null_family: block_count.map(|_| "population_independence".into()),
-                block_count,
-            },
-            groups: GroupSummary {
-                group_a_patients: result.group_a_count,
-                group_b_patients: result.group_b_count,
-            },
-            feature_count: result.feature_count,
-            kernel: KernelSummary {
-                kind: kernel_name(result.kernel).into(),
-                bandwidth: kernel_bandwidth(result.kernel),
-            },
-            estimator: estimator_name(result.estimator).into(),
-            mmd_squared: result.mmd_squared,
-            p_value: result.p_value,
-            permutations: result.permutations_requested,
-            seed: result.seed,
+                    .map(|blocked| MmdOutput::from_blocked_result(input_path, blocked))
+            }
+            None => patient_level_mmd(&self.input.fingerprints, &self.analysis)
+                .map(|result| MmdOutput::from_result(input_path, result)),
         }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct DesignSummary {
-    randomization_unit: String,
-    blocked: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    null_family: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    block_count: Option<usize>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GroupSummary {
-    group_a_patients: usize,
-    group_b_patients: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct KernelSummary {
-    kind: String,
-    bandwidth: Option<f64>,
-}
-
-fn parse_kernel(value: CliMmdKernel, bandwidth: Option<f64>) -> Result<MmdKernel, CliError> {
-    match (value, bandwidth) {
-        (CliMmdKernel::Linear, None) => Ok(MmdKernel::Linear),
-        (CliMmdKernel::Linear, Some(_)) => {
-            Err(CliError::Input("linear MMD forbids --bandwidth".into()))
-        }
-        (CliMmdKernel::Rbf, Some(bandwidth)) => Ok(MmdKernel::Rbf { bandwidth }),
-        (CliMmdKernel::Rbf, None) => Err(CliError::Input("RBF MMD requires --bandwidth".into())),
-    }
-}
-
-fn kernel_name(value: MmdKernel) -> &'static str {
-    match value {
-        MmdKernel::Linear => "linear",
-        MmdKernel::Rbf { .. } => "rbf",
-    }
-}
-
-fn kernel_bandwidth(value: MmdKernel) -> Option<f64> {
-    match value {
-        MmdKernel::Linear => None,
-        MmdKernel::Rbf { bandwidth } => Some(bandwidth),
-    }
-}
-
-fn estimator_name(value: MmdEstimator) -> &'static str {
-    match value {
-        MmdEstimator::Unbiased => "unbiased",
-        MmdEstimator::Biased => "biased",
+        .map_err(NodeError::execution)
     }
 }
 
