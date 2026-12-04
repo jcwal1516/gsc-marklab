@@ -94,7 +94,7 @@ class JointEmbeddingTests(unittest.TestCase):
         # Unit-trace kernels of affine-related views have analytic n/(n+alpha) shrinkage.
         train, test = np.arange(-4.0, 5.0)[:, None], np.array([[-2.5], [6.0]])
         for weight in (0.0, 0.25, 1.0):
-            actual = joint._predict(
+            actual, _ = joint._predict(
                 "linear_kernel_fusion",
                 {"first": train, "second": 2 * train + 10},
                 {"first": test, "second": 2 * test + 10},
@@ -103,6 +103,24 @@ class JointEmbeddingTests(unittest.TestCase):
                 weight,
             )
             np.testing.assert_allclose(actual, 7 + 3 * test[:, 0] * 9 / 9.5, atol=1e-12)
+
+    def test_ridge_without_an_active_feature_is_the_training_mean(self):
+        # Columns constant on the training groups leave only the intercept-only null model,
+        # as before the inactive-feature rule, and every column is reported inactive.
+        train = np.column_stack([np.full(9, 2.5), np.full(9, -1.0)])
+        test = np.array([[0.0, 7.0], [3.0, -1.0]])
+        target = 7 + 3 * np.arange(9.0)
+        for name, weight in (("first", None), ("linear_kernel_fusion", 0.25)):
+            actual, inactive = joint._predict(
+                name,
+                {"first": train, "second": 3 * train},
+                {"first": test, "second": 3 * test},
+                target,
+                0.1,
+                weight,
+            )
+            np.testing.assert_array_equal(actual, [target.mean()] * 2)
+            self.assertTrue(all(mask.all() for mask in inactive.values()), name)
 
     def test_fit_transform_reusable_and_group_balanced(self):
         spec = fixture()
@@ -161,6 +179,74 @@ class JointEmbeddingTests(unittest.TestCase):
         data["first"][data["membership"] % 3 == 0] += 1000
         after, _ = joint.fit_model(data, indices, settings, 7)
         self.assertEqual(before, after)
+
+    def test_feature_constant_on_fold_training_rows_matches_its_removal(self):
+        spec = fixture()
+        extended = copy.deepcopy(spec)
+        extended["views"]["first"]["feature_names"] = ["a", "b", "c", "d"]
+        fold_of = {g["group_id"]: g["outer_fold"] for g in spec["evaluation"]["groups"]}
+        for index, row in enumerate(extended["rows"]):
+            # d is 0.25 on every row of outer-fold 1 and 2 groups and varies in fold 0.
+            row["first"] = [*row["first"], 0.25 if fold_of[row["group_id"]] else float(index)]
+        with_d, without = joint.run("evaluate", extended), joint.run("evaluate", spec)
+        fold, expected = with_d["folds"][0], without["folds"][0]
+        self.assertEqual(fold["diagnostics"].pop("inactive_features"), {"first": ["d"]})
+        # Weighted moments are BLAS products whose rounding can depend on the column count,
+        # so numbers agree to 1e-9 relative rather than bit for bit.
+        close = dict(rtol=1e-9, atol=0.0)
+        for key, value in fold["diagnostics"].items():
+            np.testing.assert_allclose(value, expected["diagnostics"][key], **close, err_msg=key)
+        uses_first = {"first", "concatenated", "augmented", "linear_kernel_fusion"}
+        for name, selection in fold["selections"].items():
+            report = selection.pop("inactive_features", None)
+            self.assertEqual(report, {"first": ["d"]} if name in uses_first else None, name)
+            other = expected["selections"][name]
+            self.assertEqual(
+                (selection["ridge_penalty"], selection["first_kernel_weight"]),
+                (other["ridge_penalty"], other["first_kernel_weight"]),
+                name,
+            )
+            np.testing.assert_allclose(selection["inner_rmse"], other["inner_rmse"], **close)
+        for model, other in zip(with_d["models"], without["models"], strict=True):
+            for row, other_row in zip(model["predictions"], other["predictions"], strict=True):
+                if row["outer_fold"] == 0:
+                    np.testing.assert_allclose(row["predicted"], other_row["predicted"], **close)
+        self.assertNotIn("inactive_features", with_d["folds"][1]["diagnostics"])
+
+        # A fit on rows where d is constant zeroes its weights; held-out d values are ignored.
+        training = copy.deepcopy(extended)
+        training.pop("evaluation")
+        for row in training["rows"]:
+            row["first"][3] = 0.25
+        reference = copy.deepcopy(spec)
+        reference.pop("evaluation")
+        fitted, fitted_reference = joint.run("fit", training), joint.run("fit", reference)
+        self.assertEqual(fitted["diagnostics"].pop("inactive_features"), {"first": ["d"]})
+        for key, value in fitted["diagnostics"].items():
+            np.testing.assert_allclose(
+                value, fitted_reference["diagnostics"][key], **close, err_msg=key
+            )
+        weights = fitted["model"]["projections"]["first"]["weights"]
+        self.assertEqual(weights[3], [0.0, 0.0])
+        np.testing.assert_allclose(
+            weights[:3], fitted_reference["model"]["projections"]["first"]["weights"], **close
+        )
+        # Held-out rows carry varying d values; they standardize to zero and change nothing.
+        transformed = joint.run(
+            "transform", {"views": extended["views"], "rows": extended["rows"]}, fitted
+        )
+        transformed_reference = joint.run(
+            "transform", {"views": spec["views"], "rows": spec["rows"]}, fitted_reference
+        )
+        for row, other in zip(transformed["rows"], transformed_reference["rows"], strict=True):
+            for side in ("first", "second", "joint"):
+                np.testing.assert_allclose(row[side], other[side], rtol=1e-9, atol=1e-12)
+
+        constant = copy.deepcopy(reference)
+        for row in constant["rows"]:
+            row["first"] = [1.0, 2.0, 3.0]
+        with self.assertRaisesRegex(ContractError, "fewer varying features"):
+            joint.run("fit", constant)
 
     def test_invalid_pairing_models_and_budgets_are_rejected(self):
         base = fixture()

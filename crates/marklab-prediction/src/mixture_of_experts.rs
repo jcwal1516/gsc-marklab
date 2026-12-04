@@ -182,6 +182,10 @@ pub struct MixtureGateModel {
     pub coefficient_columns: u32,
     pub l2_penalty: f64,
     pub entropy_regularization: f64,
+    /// Context features constant on `gate_train`, in declared order. They standardize to zero
+    /// for every patient and their gate coefficients are zero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_features: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -243,6 +247,7 @@ impl MixtureOfExpertsWorkerResult {
             )
             .collect::<Vec<_>>();
         let columns = 1 + gating_names.len();
+        let inactive = inactive_context(&self.model, &request.context_names)?;
         if self.format != "marklab.scipy_mixture_of_experts_worker_result"
             || self.version != 1
             || !self.backend.matches(&request.backend)
@@ -261,7 +266,20 @@ impl MixtureOfExpertsWorkerResult {
                 .model
                 .context_training_population_sd
                 .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
+                .zip(&inactive)
+                .any(|(value, inactive)| {
+                    !value.is_finite() || *value < 0.0 || (!inactive && *value <= 0.0)
+                })
+            || self
+                .model
+                .coefficients_row_major
+                .chunks_exact(columns)
+                .any(|row| {
+                    row[1..]
+                        .iter()
+                        .zip(&inactive)
+                        .any(|(value, inactive)| *inactive && *value != 0.0)
+                })
             || self
                 .model
                 .coefficients_row_major
@@ -286,7 +304,7 @@ impl MixtureOfExpertsWorkerResult {
             .collect::<Vec<_>>();
         let mut calibration_ood = calibration
             .iter()
-            .map(|row| ood_score(&self.model, &row.context))
+            .map(|row| ood_score(&self.model, &inactive, &row.context))
             .collect::<Vec<_>>();
         calibration_ood.sort_by(f64::total_cmp);
         let rank = (request.ood_validation_quantile * calibration_ood.len() as f64).ceil() as usize;
@@ -311,8 +329,12 @@ impl MixtureOfExpertsWorkerResult {
         }
         let mut squared = 0.0;
         for (index, (prediction, patient)) in self.predictions.iter().zip(test).enumerate() {
-            let weights =
-                gate_weights(&self.model, &patient.context, &patient.expert_probabilities);
+            let weights = gate_weights(
+                &self.model,
+                &inactive,
+                &patient.context,
+                &patient.expert_probabilities,
+            );
             let raw = weights
                 .iter()
                 .zip(&patient.expert_probabilities)
@@ -320,7 +342,7 @@ impl MixtureOfExpertsWorkerResult {
                 .sum::<f64>();
             let probability =
                 sigmoid(self.calibrator.intercept + self.calibrator.slope * clipped_logit(raw));
-            let ood = ood_score(&self.model, &patient.context);
+            let ood = ood_score(&self.model, &inactive, &patient.context);
             let expected_availability = patient
                 .expert_probabilities
                 .iter()
@@ -366,11 +388,16 @@ impl MixtureOfExpertsWorkerResult {
             .filter(|row| row.split == "gate_train");
         let mean_entropy = gate_train
             .map(|patient| {
-                gate_weights(&self.model, &patient.context, &patient.expert_probabilities)
-                    .into_iter()
-                    .filter(|weight| *weight > 0.0)
-                    .map(|weight| -weight * weight.ln())
-                    .sum::<f64>()
+                gate_weights(
+                    &self.model,
+                    &inactive,
+                    &patient.context,
+                    &patient.expert_probabilities,
+                )
+                .into_iter()
+                .filter(|weight| *weight > 0.0)
+                .map(|weight| -weight * weight.ln())
+                .sum::<f64>()
             })
             .sum::<f64>()
             / request
@@ -395,17 +422,61 @@ impl MixtureOfExpertsWorkerResult {
     }
 }
 
-fn gate_weights(
+/// Mark each context feature the worker reported inactive. The names must be distinct context
+/// names in declared order, and at least one context feature must stay active.
+fn inactive_context(
     model: &MixtureGateModel,
-    context: &[f64],
-    probabilities: &[Option<f64>],
-) -> Vec<f64> {
-    let mut features = context
+    context_names: &[String],
+) -> Result<Vec<bool>, WorkerError> {
+    let mut inactive = vec![false; context_names.len()];
+    let mut next = 0;
+    for name in &model.inactive_features {
+        let Some(offset) = context_names[next..]
+            .iter()
+            .position(|candidate| candidate == name)
+        else {
+            return Err(WorkerError::WorkerContract(
+                "mixture-of-experts inactive features are not context names in declared order"
+                    .into(),
+            ));
+        };
+        inactive[next + offset] = true;
+        next += offset + 1;
+    }
+    if inactive.iter().all(|value| *value) {
+        return Err(WorkerError::WorkerContract(
+            "mixture-of-experts reported every context feature inactive".into(),
+        ));
+    }
+    Ok(inactive)
+}
+
+/// Training-standardized context; an inactive feature is exactly zero.
+fn standardized_context(model: &MixtureGateModel, inactive: &[bool], context: &[f64]) -> Vec<f64> {
+    context
         .iter()
         .zip(&model.context_training_mean)
         .zip(&model.context_training_population_sd)
-        .map(|((value, mean), sd)| (value - mean) / sd)
-        .collect::<Vec<_>>();
+        .zip(inactive)
+        .map(
+            |(((value, mean), sd), inactive)| {
+                if *inactive {
+                    0.0
+                } else {
+                    (value - mean) / sd
+                }
+            },
+        )
+        .collect()
+}
+
+fn gate_weights(
+    model: &MixtureGateModel,
+    inactive: &[bool],
+    context: &[f64],
+    probabilities: &[Option<f64>],
+) -> Vec<f64> {
+    let mut features = standardized_context(model, inactive, context);
     features.extend(probabilities.iter().map(|value| f64::from(value.is_some())));
     let columns = model.coefficient_columns as usize;
     let mut logits = model
@@ -436,12 +507,10 @@ fn gate_weights(
     logits
 }
 
-fn ood_score(model: &MixtureGateModel, context: &[f64]) -> f64 {
-    context
-        .iter()
-        .zip(&model.context_training_mean)
-        .zip(&model.context_training_population_sd)
-        .map(|((value, mean), sd)| ((value - mean) / sd).powi(2))
+fn ood_score(model: &MixtureGateModel, inactive: &[bool], context: &[f64]) -> f64 {
+    standardized_context(model, inactive, context)
+        .into_iter()
+        .map(|value| value.powi(2))
         .sum::<f64>()
         .sqrt()
 }

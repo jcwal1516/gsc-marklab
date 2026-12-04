@@ -29,6 +29,7 @@ from pytensor.tensor.slinalg import solve_triangular
 
 from marklab_worker_support import fem
 from marklab_worker_support.factor_models import observed_feature_standardization
+from marklab_worker_support.standardization import inactive_names, scatter_rows
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
@@ -165,21 +166,30 @@ def masked_predictions(
     scales: np.ndarray,
     factors: np.ndarray,
     loadings: np.ndarray,
+    inactive: np.ndarray,
 ) -> tuple[list[dict[str, Any]], list[float]]:
-    """Predict every masked entry on the original scale; return the rows and squared errors."""
+    """Predict every masked entry on the original scale; return the rows and squared errors.
+
+    ``loadings`` hold the active features only. A masked entry of an inactive feature has
+    standardized value zero: the observed mean with zero standard deviation.
+    """
     predictions = []
     errors = []
     noise_sd = request["noise_standard_deviation"]
+    fit_column = np.cumsum(~inactive) - 1
     for row in range(values.shape[0]):
         for feature in range(values.shape[1]):
             if observed[row, feature]:
                 continue
-            standardized_draws = factors[:, row] * loadings[:, feature]
-            prediction_draws = standardized_draws * scales[feature] + means[feature]
-            prediction_mean = float(prediction_draws.mean())
-            prediction_sd = math.sqrt(
-                float(prediction_draws.var(ddof=1)) + (noise_sd * scales[feature]) ** 2
-            )
+            if inactive[feature]:
+                prediction_mean, prediction_sd = float(means[feature]), 0.0
+            else:
+                standardized_draws = factors[:, row] * loadings[:, int(fit_column[feature])]
+                prediction_draws = standardized_draws * scales[feature] + means[feature]
+                prediction_mean = float(prediction_draws.mean())
+                prediction_sd = math.sqrt(
+                    float(prediction_draws.var(ddof=1)) + (noise_sd * scales[feature]) ** 2
+                )
             target = values[row, feature]
             errors.append((prediction_mean - target) ** 2)
             predictions.append(
@@ -217,19 +227,32 @@ def main() -> None:
     values = np.asarray([row["values"] for row in rows], dtype=float)
     observed = np.asarray([row["observed"] for row in rows], dtype=bool)
     coordinates = np.asarray([row["coordinates_um"] for row in rows], dtype=float)
-    means, scales = observed_feature_standardization(values, observed, "spatial latent")
-    standardized = (values - means) / scales
-    prior, posterior, log_lines, mesh = sample_model(request, coordinates, standardized, observed)
+    means, scales, inactive = observed_feature_standardization(values, observed, "spatial latent")
+    # Inactive features are left out of the fit and report zero loadings.
+    active = ~inactive
+    fit_values, fit_observed, fit_means, fit_scales = values, observed, means, scales
+    if inactive.any():
+        fit_values, fit_observed = values[:, active], observed[:, active]
+        fit_means, fit_scales = means[active], scales[active]
+    standardized = (fit_values - fit_means) / fit_scales
+    prior, posterior, log_lines, mesh = sample_model(
+        request, coordinates, standardized, fit_observed
+    )
     scale_name = "length_scale_um" if mesh is None else "range_um"
     factors = np.asarray(posterior.posterior["spatial_factor"], dtype=float).reshape(-1, len(rows))
     loading_draws = np.asarray(posterior.posterior["loadings"], dtype=float).reshape(
-        -1, values.shape[1]
+        -1, fit_values.shape[1]
     )
     length_draws = np.asarray(posterior.posterior[scale_name], dtype=float).reshape(-1)
     sign_flips = align_signs(factors, loading_draws)
     predictions, errors = masked_predictions(
-        request, values, observed, means, scales, factors, loading_draws
+        request, values, observed, means, scales, factors, loading_draws, inactive
     )
+    loading_mean = loading_draws.mean(axis=0)
+    loading_sd = loading_draws.std(axis=0, ddof=1)
+    if inactive.any():
+        loading_mean = scatter_rows(loading_mean, active)
+        loading_sd = scatter_rows(loading_sd, active)
     maximum_rhat, minimum_bulk_ess = convergence(posterior, scale_name)
     divergences = int(np.asarray(posterior.sample_stats["diverging"], dtype=bool).sum())
     fit_state = "complete" if divergences == 0 and maximum_rhat <= 1.1 else "nonconverged"
@@ -262,14 +285,19 @@ def main() -> None:
             "fit_entries": "observed_only",
             "means": means.tolist(),
             "scales": scales.tolist(),
+            **(
+                {"inactive_features": inactive_names(request["feature_names"], inactive)}
+                if inactive.any()
+                else {}
+            ),
         },
         "posterior_spatial_factor": {
             "mean": factors.mean(axis=0).tolist(),
             "standard_deviation": factors.std(axis=0, ddof=1).tolist(),
         },
         "posterior_loadings": {
-            "mean": loading_draws.mean(axis=0).tolist(),
-            "standard_deviation": loading_draws.std(axis=0, ddof=1).tolist(),
+            "mean": loading_mean.tolist(),
+            "standard_deviation": loading_sd.tolist(),
         },
         f"posterior_{scale_name}": {
             "mean": float(length_draws.mean()),

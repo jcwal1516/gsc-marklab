@@ -5,6 +5,10 @@
 //! `sᵢ` is the row's class weight and the intercept `b` is not penalised. This is scikit-learn's
 //! `StandardScaler` followed by `LogisticRegression(C = C)` with its default L2 penalty.
 //!
+//! A feature that is inactive on the training rows under the crate's shared rule (every value
+//! within `1e-12 × max |x|` of the training mean) standardises to zero for every row and
+//! its coefficient is exactly zero, so held-out values of that feature never change a margin.
+//!
 //! With fewer rows than features the minimiser lies in the row space of `x̃`, so the problem is
 //! solved there: the Householder factorisation `x̃ᵀ = Q R` gives margins `Rᵀγ + b` with `β = Qγ`
 //! and `‖β‖ = ‖γ‖`. Newton's method with a dense Cholesky solve then works in at most
@@ -17,6 +21,8 @@ use marklab_numerics::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::standardization::is_inactive;
 
 /// Largest `min(rows, features)`: the dimension of each Newton system.
 pub const MAXIMUM_LOGISTIC_DIMENSION: usize = 4096;
@@ -51,6 +57,7 @@ pub struct LogisticProblem {
     columns: usize,
     mean: Vec<f64>,
     scale: Vec<f64>,
+    inactive: Vec<bool>,
     labels: Vec<bool>,
     weights: Vec<f64>,
     /// Row-major `rows × dimension` design whose products with the parameters are the margins.
@@ -83,8 +90,9 @@ impl LogisticProblem {
     /// Standardise `features` (row-major, `labels.len()` rows of `columns` values) and reduce
     /// them to their row space when there are fewer rows than columns.
     ///
-    /// A column whose training values are all equal is centred on that value and left unscaled,
-    /// as in scikit-learn, so it receives a zero coefficient.
+    /// An inactive column is centred on its first training value, left unscaled, standardised to
+    /// zero and given a zero coefficient. When every column is inactive the fit is the
+    /// intercept-only model.
     pub fn new(
         features: &[f64],
         columns: usize,
@@ -129,11 +137,21 @@ impl LogisticProblem {
                 }
             })
             .collect();
-        let (mean, scale) = standardisation(features, rows, columns)?;
+        let Standardisation {
+            mean,
+            scale,
+            inactive,
+        } = standardisation(features, rows, columns)?;
         let mut standardised = features.to_vec();
         for row in standardised.chunks_exact_mut(columns) {
-            for ((value, mean), scale) in row.iter_mut().zip(&mean).zip(&scale) {
-                *value = (*value - mean) / scale;
+            for (((value, mean), scale), inactive) in
+                row.iter_mut().zip(&mean).zip(&scale).zip(&inactive)
+            {
+                *value = if *inactive {
+                    0.0
+                } else {
+                    (*value - mean) / scale
+                };
             }
         }
         let (design, dimension, reduction) = if rows < columns {
@@ -146,6 +164,7 @@ impl LogisticProblem {
             columns,
             mean,
             scale,
+            inactive,
             labels: labels.to_vec(),
             weights,
             design,
@@ -186,6 +205,12 @@ impl LogisticProblem {
         coefficients.truncate(self.dimension);
         if let Some(reduction) = &self.reduction {
             coefficients = reduction.expand(&coefficients, self.columns);
+        }
+        // The row-space expansion can leave rounding error on a zero design column.
+        for (coefficient, inactive) in coefficients.iter_mut().zip(&self.inactive) {
+            if *inactive {
+                *coefficient = 0.0;
+            }
         }
         LogisticModel {
             mean: self.mean.clone(),
@@ -441,22 +466,32 @@ fn softplus(value: f64) -> f64 {
     value.max(0.0) + (-value.abs()).exp().ln_1p()
 }
 
+/// Training mean and population standard deviation of each column, and whether the column is
+/// inactive. An inactive column keeps its first value as the mean and a unit scale.
+struct Standardisation {
+    mean: Vec<f64>,
+    scale: Vec<f64>,
+    inactive: Vec<bool>,
+}
+
 fn standardisation(
     features: &[f64],
     rows: usize,
     columns: usize,
-) -> Result<(Vec<f64>, Vec<f64>), LogisticError> {
+) -> Result<Standardisation, LogisticError> {
     let mut mean = Vec::with_capacity(columns);
     let mut scale = Vec::with_capacity(columns);
+    let mut inactive = Vec::with_capacity(columns);
     for column in 0..columns {
         let values = || (0..rows).map(|row| features[row * columns + column]);
         let first = features[column];
-        if values().all(|value| value == first) {
+        let centre = neumaier_sum(values()) / rows as f64;
+        if is_inactive(values(), centre) {
             mean.push(first);
             scale.push(1.0);
+            inactive.push(true);
             continue;
         }
-        let centre = neumaier_sum(values()) / rows as f64;
         let variance = neumaier_sum(values().map(|value| (value - centre).powi(2))) / rows as f64;
         let deviation = variance.sqrt();
         if !(deviation.is_finite() && deviation > 0.0) {
@@ -466,8 +501,13 @@ fn standardisation(
         }
         mean.push(centre);
         scale.push(deviation);
+        inactive.push(false);
     }
-    Ok((mean, scale))
+    Ok(Standardisation {
+        mean,
+        scale,
+        inactive,
+    })
 }
 
 /// Householder QR of `x̃ᵀ` (`columns × rows`, stored as the row-major `x̃`). Returns the

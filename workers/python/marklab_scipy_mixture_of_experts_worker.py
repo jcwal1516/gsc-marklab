@@ -17,6 +17,7 @@ from scipy.optimize import minimize
 
 from marklab_worker_support import versions
 from marklab_worker_support.logistic_calibration import apply_platt, fit_platt_to_probabilities
+from marklab_worker_support.standardization import inactive_mask, inactive_names
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
@@ -94,9 +95,17 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     return request
 
 
-def gate_features(row: dict[str, Any], mean: np.ndarray, sd: np.ndarray) -> np.ndarray:
-    """Standardized context followed by one availability flag per expert."""
-    context = (np.asarray(row["context"], dtype=np.float64) - mean) / sd
+def gate_features(
+    row: dict[str, Any], mean: np.ndarray, sd: np.ndarray, columns: np.ndarray | None = None
+) -> np.ndarray:
+    """Standardized context followed by one availability flag per expert.
+
+    ``columns`` selects the active context features; ``mean`` and ``sd`` are theirs.
+    """
+    context = np.asarray(row["context"], dtype=np.float64)
+    if columns is not None:
+        context = context[columns]
+    context = (context - mean) / sd
     available = np.asarray(
         [value is not None for value in row["expert_probabilities"]], dtype=np.float64
     )
@@ -131,6 +140,7 @@ def fit_gate(
     experts: int,
     l2: float,
     entropy_regularization: float,
+    context_columns: np.ndarray | None = None,
 ) -> np.ndarray:
     """Fit the softmax gating network of the mixture of experts by L-BFGS-B from zero.
 
@@ -148,7 +158,9 @@ def fit_gate(
         entropy = 0.0
         for row in rows:
             weights = gate_weights(
-                coefficients, gate_features(row, mean, sd), row["expert_probabilities"]
+                coefficients,
+                gate_features(row, mean, sd, context_columns),
+                row["expert_probabilities"],
             )
             mixture = float(np.clip(np.dot(weights, expert_probabilities(row)), 1e-12, 1.0 - 1e-12))
             label = row["label"]
@@ -175,25 +187,37 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     train_context = np.asarray([row["context"] for row in train], dtype=np.float64)
     mean = np.mean(train_context, axis=0)
     sd = np.std(train_context, axis=0, ddof=0)
-    if np.any(sd <= 1e-14):
+    # Context features inactive on gate_train (shared rule) standardize to zero for every
+    # patient and are left out of the gate fit; their coefficients are reported as zero.
+    inactive = inactive_mask(train_context, mean)
+    if inactive.all() or np.any(sd[~inactive] <= 0.0):
         raise ContractError("every gating context feature must vary on gate_train")
-    coefficients = fit_gate(
+    columns = np.flatnonzero(~inactive) if inactive.any() else None
+    active_mean = mean if columns is None else mean[columns]
+    active_sd = sd if columns is None else sd[columns]
+    active_coefficients = fit_gate(
         train,
-        mean,
-        sd,
+        active_mean,
+        active_sd,
         len(request["expert_names"]),
         float(request["l2_penalty"]),
         float(request["entropy_regularization"]),
+        columns,
     )
 
     def raw_probability(row: dict[str, Any]) -> tuple[float, np.ndarray]:
         weights = gate_weights(
-            coefficients, gate_features(row, mean, sd), row["expert_probabilities"]
+            active_coefficients,
+            gate_features(row, active_mean, active_sd, columns),
+            row["expert_probabilities"],
         )
         return float(np.dot(weights, expert_probabilities(row))), weights
 
     def ood_score(row: dict[str, Any]) -> float:
-        return float(np.linalg.norm((np.asarray(row["context"]) - mean) / sd))
+        context = np.asarray(row["context"])
+        if columns is not None:
+            context = context[columns]
+        return float(np.linalg.norm((context - active_mean) / active_sd))
 
     calibration_raw = np.asarray([raw_probability(row)[0] for row in calibration])
     calibrator = fit_platt_to_probabilities(
@@ -221,16 +245,25 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     train_entropies = [gate_entropy(raw_probability(row)[1]) for row in train]
     names = [*request["context_names"], *[f"{name}_available" for name in request["expert_names"]]]
     brier = float(np.mean([(row["probability"] - row["label"]) ** 2 for row in predictions]))
+    coefficients = active_coefficients
+    if columns is not None:
+        coefficients = np.zeros((active_coefficients.shape[0], 1 + len(names)))
+        coefficients[:, 0] = active_coefficients[:, 0]
+        coefficients[:, 1 + columns] = active_coefficients[:, 1 : 1 + len(columns)]
+        coefficients[:, 1 + len(mean) :] = active_coefficients[:, 1 + len(columns) :]
+    model = {
+        "context_training_mean": mean.tolist(),
+        "context_training_population_sd": sd.tolist(),
+        "gating_feature_names": names,
+        "coefficients_row_major": coefficients.ravel().tolist(),
+        "coefficient_columns": coefficients.shape[1],
+        "l2_penalty": request["l2_penalty"],
+        "entropy_regularization": request["entropy_regularization"],
+    }
+    if columns is not None:
+        model["inactive_features"] = inactive_names(request["context_names"], inactive)
     return {
-        "model": {
-            "context_training_mean": mean.tolist(),
-            "context_training_population_sd": sd.tolist(),
-            "gating_feature_names": names,
-            "coefficients_row_major": coefficients.ravel().tolist(),
-            "coefficient_columns": coefficients.shape[1],
-            "l2_penalty": request["l2_penalty"],
-            "entropy_regularization": request["entropy_regularization"],
-        },
+        "model": model,
         "calibrator": {"intercept": float(calibrator[0]), "slope": float(calibrator[1])},
         "ood_threshold": threshold,
         "predictions": predictions,

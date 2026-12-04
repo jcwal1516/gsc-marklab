@@ -215,6 +215,10 @@ pub struct ComplementarityFoldSelection {
     pub ridge_alpha: f64,
     /// Inner-validation root mean squared prediction error.
     pub inner_rmse: f64,
+    /// Model features constant on this fold's outer-training patients, in declared order. They
+    /// standardize to zero for every patient and are left out of the ridge fit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_features: Vec<String>,
 }
 
 /// Held-out predictions and prediction-error summaries for one feature-block model.
@@ -294,6 +298,7 @@ impl CellPatchComplementarityWorkerResult {
                     || !request.ridge_alphas.contains(&selection.ridge_alpha)
                     || !selection.inner_rmse.is_finite()
                     || selection.inner_rmse < 0.0
+                    || !ordered_subset(&selection.inactive_features, &model.feature_names)
                 {
                     return Err(WorkerError::WorkerContract(
                         "complementarity fold selection is invalid".into(),
@@ -430,6 +435,15 @@ fn validate_patients(spec: &CellPatchComplementaritySpec) -> Result<(), WorkerEr
         }
     }
     Ok(())
+}
+
+/// Whether `names` are distinct entries of `declared`, in declared order. Every feature may be
+/// listed: a fold without an active feature fits the intercept-only model.
+fn ordered_subset(names: &[String], declared: &[String]) -> bool {
+    let mut remaining = declared.iter();
+    names
+        .iter()
+        .all(|name| remaining.by_ref().any(|candidate| candidate == name))
 }
 
 fn flatten_patient_features(patient: &ComplementarityPatientRow) -> Vec<f64> {

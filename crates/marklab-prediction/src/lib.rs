@@ -8,6 +8,7 @@ mod logistic;
 mod logistic_cv;
 mod mixture_of_experts;
 mod retrieval;
+mod standardization;
 
 /// Rejection message for one identifier field that breaks `marklab_core::is_valid_identifier`.
 fn identifier_error(subject: &str) -> String {

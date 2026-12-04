@@ -13,6 +13,7 @@ import scipy
 from scipy import linalg
 
 from marklab_worker_support.factor_models import standardize_paired_rows
+from marklab_worker_support.standardization import scatter_rows
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
@@ -138,14 +139,15 @@ def main() -> None:
     ):
         raise ContractError("pCCA design is not paired measured patient-level Gaussian data")
     rows = request["rows"]
-    paired = standardize_paired_rows(rows)
+    latent = request["latent_dimensions"]
+    paired = standardize_paired_rows(rows, latent)
     train = paired.train
     test = paired.test
-    standardized_x = paired.standardized_x
-    standardized_y = paired.standardized_y
+    # Inactive features are left out of the fit; they report zero loadings and noise.
+    standardized_x, standardized_y = paired.active_views()
+    active_x, active_y = ~paired.inactive_x, ~paired.inactive_y
     observations = np.concatenate([standardized_x[train], standardized_y[train]], axis=1)
-    dx = paired.x.shape[1]
-    latent = request["latent_dimensions"]
+    dx = standardized_x.shape[1]
 
     # Initialize the loadings from the leading singular vectors of the training
     # cross-covariance and every noise variance at 0.75.
@@ -172,7 +174,16 @@ def main() -> None:
         np.concatenate([standardized_x, standardized_y], axis=1), loadings, noise
     )
     prediction_y_standardized = scores_x @ loadings_y.T
-    prediction_y = prediction_y_standardized * paired.scales_y + paired.means_y
+    if paired.inactive_y.any():
+        prediction_y = np.tile(paired.means_y, (len(rows), 1))
+        prediction_y[:, active_y] = (
+            prediction_y_standardized * paired.scales_y[active_y] + paired.means_y[active_y]
+        )
+    else:
+        prediction_y = prediction_y_standardized * paired.scales_y + paired.means_y
+    if paired.inactive_x.any() or paired.inactive_y.any():
+        loadings_x, noise_x = scatter_rows(loadings_x, active_x), scatter_rows(noise_x, active_x)
+        loadings_y, noise_y = scatter_rows(loadings_y, active_y), scatter_rows(noise_y, active_y)
     heldout_rmse = float(np.sqrt(np.mean((prediction_y[test] - paired.y[test]) ** 2)))
     result = {
         "format": "marklab.probabilistic_cca",
@@ -180,7 +191,7 @@ def main() -> None:
         "backend": request["backend"],
         "request_sha256": sha256_hex(request_bytes),
         "design": {**design, "validation_status": "passed", "paired_row_count": len(rows)},
-        "standardization": paired.standardization_record(),
+        "standardization": paired.standardization_record(design),
         "parameters": {
             "loadings_x": loadings_x.tolist(),
             "loadings_y": loadings_y.tolist(),

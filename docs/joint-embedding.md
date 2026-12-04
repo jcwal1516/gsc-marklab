@@ -100,8 +100,17 @@ the fitted numerical model. The request identity still records the actual submit
 Every fit requires at least `max(4, dimensions + 1)` independent groups. Evaluation applies
 this requirement to its smallest inner training split. Choose a small dimension when the
 group count is small; having many observations from one group does not create independent
-replication. Constant or numerically negligible training features contribute zero and remain
-inactive during transformation.
+replication. A training feature is inactive when every value lies within `1e-12 × max |x|`
+of its weighted training mean, a rule relative to the feature's own magnitude and so
+independent of its unit. It is left out of the representation
+fit, receives zero weights, stays `false` in the model's `active` mask and contributes zero
+during transformation. Fit diagnostics list such features by view in `inactive_features`.
+In evaluation, each outer fold's ridge selections likewise list features that are constant
+across its training groups (joint coordinates as `joint_<k>`) and leave them out of the ridge
+fit. The key is absent when nothing is inactive. A ridge fit with no active feature is not an
+error: it predicts the training mean, the intercept-only null model. A representation fit has
+no null model, so a view with fewer active features than `dimensions` on a training split
+remains an error.
 
 ## Learning and pooling
 

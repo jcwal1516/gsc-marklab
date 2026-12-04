@@ -2,8 +2,8 @@ use std::{borrow::Cow, collections::HashSet};
 
 use super::is_sha256;
 use marklab_prediction::{
-    build_region_retrieval_index, retrieve_analogous_regions, QueryRegion, RegionRetrievalResult,
-    RetrievalLeakagePolicy, TrainingRegion,
+    build_region_retrieval_index, retrieve_analogous_regions, QueryRegion, RegionRetrievalError,
+    RegionRetrievalResult, RetrievalLeakagePolicy, TrainingRegion,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
@@ -135,27 +135,41 @@ impl RegionRetrieval {
         ))
     }
 
-    fn execute(&self) -> Result<RegionRetrievalDocument, NodeError> {
+    /// The document the crate computes for these inputs. Standardization, the inactive-feature
+    /// rule and ranking are those of `bayes retrieve-analogous-regions`; this node has no copy.
+    fn compute(&self) -> Result<RegionRetrievalDocument, RegionRetrievalError> {
         let index = build_region_retrieval_index(
             self.training.clone(),
             self.feature_names.clone(),
             self.maximum_component_candidate_visits,
-        )
-        .map_err(NodeError::execution)?;
+        )?;
         let result =
-            retrieve_analogous_regions(index, self.query.clone(), self.k, self.leakage_policy)
-                .map_err(NodeError::execution)?;
-        let document = RegionRetrievalDocument::from_result(
+            retrieve_analogous_regions(index, self.query.clone(), self.k, self.leakage_policy)?;
+        Ok(RegionRetrievalDocument::from_result(
             self.training_sha256.clone(),
             self.query_sha256.clone(),
             result,
-        );
-        self.validate_document(&document)
+        ))
+    }
+
+    fn execute(&self) -> Result<RegionRetrievalDocument, NodeError> {
+        let document = self.compute().map_err(NodeError::execution)?;
+        self.validate_identity(&document)
             .map_err(|error| NodeError::execution(std::io::Error::other(error)))?;
         Ok(document)
     }
 
+    /// Check a decoded document against the identity of this node and against the result the
+    /// crate recomputes from the same inputs.
     fn validate_document(&self, document: &RegionRetrievalDocument) -> Result<(), String> {
+        self.validate_identity(document)?;
+        let expected = self
+            .compute()
+            .map_err(|error| format!("decoded region retrieval cannot be recomputed: {error}"))?;
+        compare_derived(document, &expected)
+    }
+
+    fn validate_identity(&self, document: &RegionRetrievalDocument) -> Result<(), String> {
         if document.training_sha256 != self.training_sha256
             || document.query_sha256 != self.query_sha256
             || document.format != "marklab.region_retrieval"
@@ -182,91 +196,70 @@ impl RegionRetrieval {
         {
             return Err("decoded region retrieval identity or dimensions differ".into());
         }
-        let (mean, standard_deviation) = standardization(&self.training)?;
-        if let Some(error) =
-            value_difference("mean", &document.index.training_mean, &mean).or_else(|| {
-                value_difference(
-                    "population_sd",
-                    &document.index.training_population_sd,
-                    &standard_deviation,
-                )
-            })
-        {
-            return Err(error);
-        }
-        let standardized = apply_standardization(
-            &self.training,
-            &document.index.training_mean,
-            &document.index.training_population_sd,
-        );
-        let query = self
-            .query
-            .embedding
-            .iter()
-            .zip(&document.index.training_mean)
-            .zip(&document.index.training_population_sd)
-            .map(|((value, center), scale)| (value - center) / scale)
-            .collect::<Vec<_>>();
-        let mut candidates = self
-            .training
-            .iter()
-            .zip(&standardized)
-            .filter(|(region, _)| eligible(region, &self.query, self.leakage_policy))
-            .map(|(region, values)| {
-                let contributions = query
-                    .iter()
-                    .zip(values)
-                    .map(|(left, right)| (left - right).powi(2))
-                    .collect::<Vec<_>>();
-                let distance = contributions.iter().sum::<f64>().sqrt();
-                (region, distance, contributions)
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| {
-            left.1
-                .total_cmp(&right.1)
-                .then_with(|| left.0.region_id.cmp(&right.0.region_id))
-        });
-        if document.eligible_candidate_count != candidates.len() as u32 {
-            return Err("decoded region retrieval eligible count differs".into());
-        }
-        for (index, (observed, expected)) in
-            document.matches.iter().zip(candidates.iter()).enumerate()
-        {
-            if observed.rank != index as u32 + 1
-                || observed.region_id != expected.0.region_id
-                || observed.patient_id != expected.0.patient_id
-                || observed.site_id != expected.0.site_id
-            {
-                return Err(format!(
-                    "decoded region retrieval match identity differs at rank {}",
-                    index + 1
-                ));
-            }
-            if !derived_equal(observed.distance, expected.1) {
-                return Err(format!(
-                    "decoded region retrieval match distance differs at rank {}: observed={:.17e} expected={:.17e} ulps={}",
-                    index + 1,
-                    observed.distance,
-                    expected.1,
-                    observed.distance.to_bits().abs_diff(expected.1.to_bits())
-                ));
-            }
-            if let Some(error) = derived_value_difference(
-                &format!("match_rank_{}_contribution", index + 1),
-                &observed.component_squared_contributions,
-                &expected.2,
-            ) {
-                return Err(error);
-            }
-        }
-        let median_nearest = median_nearest(&standardized)?;
-        let expected_ood = candidates[0].1 / median_nearest;
-        if !derived_equal(document.ood_score, expected_ood) {
-            return Err("decoded region retrieval OOD score differs".into());
-        }
         Ok(())
     }
+}
+
+/// Compare the derived values of a decoded document with the recomputed one: the training
+/// moments within one ulp, inactive features and match identities exactly, and distances and
+/// the OOD score within the derived-value tolerance.
+fn compare_derived(
+    document: &RegionRetrievalDocument,
+    expected: &RegionRetrievalDocument,
+) -> Result<(), String> {
+    if let Some(error) = value_difference(
+        "mean",
+        &document.index.training_mean,
+        &expected.index.training_mean,
+    )
+    .or_else(|| {
+        value_difference(
+            "population_sd",
+            &document.index.training_population_sd,
+            &expected.index.training_population_sd,
+        )
+    }) {
+        return Err(error);
+    }
+    if document.index.inactive_features != expected.index.inactive_features {
+        return Err("decoded region retrieval inactive features differ".into());
+    }
+    if document.eligible_candidate_count != expected.eligible_candidate_count {
+        return Err("decoded region retrieval eligible count differs".into());
+    }
+    for (index, (observed, expected)) in document.matches.iter().zip(&expected.matches).enumerate()
+    {
+        if observed.rank != expected.rank
+            || observed.region_id != expected.region_id
+            || observed.patient_id != expected.patient_id
+            || observed.site_id != expected.site_id
+        {
+            return Err(format!(
+                "decoded region retrieval match identity differs at rank {}",
+                index + 1
+            ));
+        }
+        if !derived_equal(observed.distance, expected.distance) {
+            return Err(format!(
+                "decoded region retrieval match distance differs at rank {}: observed={:.17e} expected={:.17e} ulps={}",
+                index + 1,
+                observed.distance,
+                expected.distance,
+                observed.distance.to_bits().abs_diff(expected.distance.to_bits())
+            ));
+        }
+        if let Some(error) = derived_value_difference(
+            &format!("match_rank_{}_contribution", index + 1),
+            &observed.component_squared_contributions,
+            &expected.component_squared_contributions,
+        ) {
+            return Err(error);
+        }
+    }
+    if !derived_equal(document.ood_score, expected.ood_score) {
+        return Err("decoded region retrieval OOD score differs".into());
+    }
+    Ok(())
 }
 
 fn validate_prepared(
@@ -331,86 +324,6 @@ fn eligible(
     region.patient_id != query.patient_id
         && (leakage_policy != RetrievalLeakagePolicy::ExcludeSamePatientAndSite
             || region.site_id != query.site_id)
-}
-
-fn standardization(training: &[TrainingRegion]) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let dimensions = training[0].embedding.len();
-    let mut mean = vec![0.0; dimensions];
-    for region in training {
-        for (sum, value) in mean.iter_mut().zip(&region.embedding) {
-            *sum += value;
-        }
-    }
-    for value in &mut mean {
-        *value /= training.len() as f64;
-    }
-    let mut standard_deviation = vec![0.0; dimensions];
-    for region in training {
-        for ((sum, value), center) in standard_deviation
-            .iter_mut()
-            .zip(&region.embedding)
-            .zip(&mean)
-        {
-            *sum += (value - center).powi(2);
-        }
-    }
-    for value in &mut standard_deviation {
-        *value = (*value / training.len() as f64).sqrt();
-        if !value.is_finite() || *value <= 1e-14 {
-            return Err("decoded region retrieval training scale is invalid".into());
-        }
-    }
-    Ok((mean, standard_deviation))
-}
-
-fn apply_standardization(
-    training: &[TrainingRegion],
-    mean: &[f64],
-    standard_deviation: &[f64],
-) -> Vec<Vec<f64>> {
-    training
-        .iter()
-        .map(|region| {
-            region
-                .embedding
-                .iter()
-                .zip(mean)
-                .zip(standard_deviation)
-                .map(|((value, center), scale)| (value - center) / scale)
-                .collect()
-        })
-        .collect()
-}
-
-fn median_nearest(standardized: &[Vec<f64>]) -> Result<f64, String> {
-    let mut nearest = Vec::with_capacity(standardized.len());
-    for left in 0..standardized.len() {
-        nearest.push(
-            (0..standardized.len())
-                .filter(|right| *right != left)
-                .map(|right| euclidean(&standardized[left], &standardized[right]))
-                .fold(f64::INFINITY, f64::min),
-        );
-    }
-    nearest.sort_by(f64::total_cmp);
-    let middle = nearest.len() / 2;
-    let median = if nearest.len().is_multiple_of(2) {
-        nearest[middle - 1] + (nearest[middle] - nearest[middle - 1]) / 2.0
-    } else {
-        nearest[middle]
-    };
-    if !median.is_finite() || median <= 1e-14 {
-        return Err("decoded region retrieval nearest-distance reference is invalid".into());
-    }
-    Ok(median)
-}
-
-fn euclidean(left: &[f64], right: &[f64]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| (left - right).powi(2))
-        .sum::<f64>()
-        .sqrt()
 }
 
 fn value_difference(name: &str, observed: &[f64], expected: &[f64]) -> Option<String> {
@@ -517,6 +430,7 @@ impl RegionRetrievalDocument {
                 training_population_sd: index.training_population_sd,
                 domain: index.domain,
                 provenance_sha256: index.provenance_sha256,
+                inactive_features: index.inactive_features,
             },
             query_region_id: result.query_region_id,
             leakage_policy: policy_name(result.leakage_policy).into(),
@@ -554,6 +468,9 @@ struct RegionRetrievalIndexDocument {
     training_population_sd: Vec<f64>,
     domain: String,
     provenance_sha256: String,
+    /// Features constant on the training regions, as the crate reports them; absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inactive_features: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

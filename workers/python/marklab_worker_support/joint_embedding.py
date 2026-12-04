@@ -16,6 +16,7 @@ from scipy import linalg
 
 from .factor_models import minimize_lbfgs
 from .protocol import ContractError, fields, identifier, integer, number, obj
+from .standardization import inactive_mask, inactive_names
 
 jax.config.update("jax_enable_x64", True)
 
@@ -210,12 +211,13 @@ def _weights(membership):
 
 def _standardize(values, weights):
     # Rescaling first keeps weighted moments finite for very small or large physical units.
+    # A feature is active unless the shared rule finds it constant about its weighted mean.
     magnitude = np.maximum(np.max(np.abs(values), axis=0), np.finfo(float).tiny)
     scaled = values / magnitude
     mean_scaled = weights @ scaled
     sd_scaled = np.sqrt(weights @ (scaled - mean_scaled) ** 2)
-    active = sd_scaled > 1e-12
     mean = mean_scaled * magnitude
+    active = ~inactive_mask(values, mean)
     scale = np.where(active, sd_scaled * magnitude, 1.0)
     standardized = (values - mean) / scale
     standardized[:, ~active] = 0
@@ -243,7 +245,7 @@ _VALUE_GRADIENT = jax.jit(jax.value_and_grad(loss), static_argnums=(4,))
 def fit_model(data, row_indices, settings, seed):
     membership = data["membership"][row_indices]
     weights = _weights(membership)
-    projections, arrays = {}, []
+    projections, arrays, inactive = {}, [], {}
     d = settings["dimensions"]
     for side in SIDES:
         array, projection = _standardize(data[side][row_indices], weights)
@@ -251,6 +253,11 @@ def fit_model(data, row_indices, settings, seed):
             raise ContractError(
                 f"{side}: fewer varying features than requested dimensions in training split"
             )
+        # Inactive features are left out of the fit; their weights are reported as zero.
+        active = np.array(projection["active"])
+        if not active.all():
+            array = array[:, active]
+            inactive[side] = inactive_names(data["views"][side]["feature_names"], ~active)
         arrays.append(array)
         projections[side] = projection
     parameter_count = sum(array.shape[1] for array in arrays) * d
@@ -284,8 +291,10 @@ def fit_model(data, row_indices, settings, seed):
     for side, array in zip(SIDES, arrays, strict=True):
         size = array.shape[1] * d
         matrix = fitted.x[offset : offset + size].reshape(array.shape[1], d).copy()
-        matrix[~np.array(projections[side]["active"])] = 0
-        projections[side]["weights"] = matrix.tolist()
+        active = np.array(projections[side]["active"])
+        weights_full = np.zeros((len(active), d))
+        weights_full[active] = matrix
+        projections[side]["weights"] = weights_full.tolist()
         offset += size
         embedded = array @ matrix
         centered = embedded - weights @ embedded
@@ -315,6 +324,8 @@ def fit_model(data, row_indices, settings, seed):
         "minimum_standard_deviation": minimum_sd,
         "minimum_covariance_eigenvalue": minimum_eigenvalue,
     }
+    if inactive:
+        diagnostics["inactive_features"] = inactive
     return model, diagnostics
 
 
@@ -378,10 +389,17 @@ def _embed(data, model, indices):
     outputs = []
     for side in SIDES:
         projection = model["projections"][side]
+        active = np.array(projection["active"])
         with np.errstate(over="raise", invalid="raise", divide="raise"):
-            values = (data[side][indices] - projection["mean"]) / projection["scale"]
-            values[:, ~np.array(projection["active"])] = 0
-            embedded = values @ np.array(projection["weights"])
+            if active.all():
+                values = (data[side][indices] - projection["mean"]) / projection["scale"]
+                embedded = values @ np.array(projection["weights"])
+            else:
+                # Inactive features standardize to zero: leave them out of the product.
+                values = (
+                    data[side][indices][:, active] - np.array(projection["mean"])[active]
+                ) / np.array(projection["scale"])[active]
+                embedded = values @ np.array(projection["weights"])[active]
         if not np.isfinite(embedded).all():
             raise ContractError("transformed representation is non-finite")
         outputs.append(embedded)
@@ -417,13 +435,25 @@ def _ridge_scaled(train, test, target, alpha):
 
 
 def _predict(name, training, testing, target, alpha, weight=None):
+    """Ridge prediction from training-standardized blocks; inactive columns are left out.
+
+    With no active column the prediction is the intercept-only null model, the training mean.
+    Returns the predictions and each block's inactive-column mask.
+    """
     names = SIDES if name == "linear_kernel_fusion" else (name,)
-    train_blocks, test_blocks = [], []
+    train_blocks, test_blocks, inactive = [], [], {}
     for side in names:
         train, test = training[side], testing[side]
         normalized, scaling = _standardize(train, np.full(len(train), 1 / len(train)))
-        transformed = (test - scaling["mean"]) / scaling["scale"]
-        transformed[:, ~np.array(scaling["active"])] = 0
+        active = np.array(scaling["active"], dtype=bool)
+        inactive[side] = ~active
+        if active.all():
+            transformed = (test - scaling["mean"]) / scaling["scale"]
+        else:
+            normalized = normalized[:, active]
+            transformed = (test[:, active] - np.array(scaling["mean"])[active]) / np.array(
+                scaling["scale"]
+            )[active]
         if weight is not None:
             fraction = weight if side == "first" else 1 - weight
             trace = np.mean(np.sum(normalized**2, axis=1))
@@ -431,12 +461,37 @@ def _predict(name, training, testing, target, alpha, weight=None):
             normalized, transformed = factor * normalized, factor * transformed
         train_blocks.append(normalized)
         test_blocks.append(transformed)
+    if all(mask.all() for mask in inactive.values()):
+        return np.full(len(test_blocks[0]), target.mean()), inactive
     prediction = _ridge_scaled(
         np.column_stack(train_blocks), np.column_stack(test_blocks), target, alpha
     )
     if not np.isfinite(prediction).all():
         raise ContractError("ridge predictions are non-finite")
-    return prediction
+    return prediction, inactive
+
+
+def _inactive_report(inactive, views, dimensions):
+    """Name the inactive columns of each block: view features, then ``joint_<k>``."""
+    names = {side: views[side]["feature_names"] for side in SIDES}
+    names["joint"] = [f"joint_{k}" for k in range(dimensions)]
+    layout = {
+        "first": ("first",),
+        "second": ("second",),
+        "concatenated": SIDES,
+        "joint": ("joint",),
+        "augmented": (*SIDES, "joint"),
+    }
+    report = {}
+    for block, mask in inactive.items():
+        offset = 0
+        for part in layout[block]:
+            width = len(names[part])
+            flags = mask[offset : offset + width]
+            offset += width
+            if flags.any():
+                report[part] = inactive_names(names[part], flags)
+    return report
 
 
 def _evaluate(data, settings, design, targets, outer, splits):
@@ -457,7 +512,7 @@ def _evaluate(data, settings, design, targets, outer, splits):
                     for weight in (
                         (0.0, 0.25, 0.5, 0.75, 1.0) if name == "linear_kernel_fusion" else (None,)
                     ):
-                        predicted = _predict(
+                        predicted, _ = _predict(
                             name, train_features, test_features, targets[fit], alpha, weight
                         )
                         error = float(np.sum((predicted - targets[validation]) ** 2))
@@ -472,7 +527,7 @@ def _evaluate(data, settings, design, targets, outer, splits):
         for name, errors in scores.items():
             # Candidate insertion order gives deterministic lower-alpha, then lower-weight ties.
             alpha, weight = min(errors, key=errors.get)
-            predictions[name][testing] = _predict(
+            predictions[name][testing], inactive = _predict(
                 name, train_features, test_features, targets[training], alpha, weight
             )
             selections[name] = {
@@ -480,6 +535,9 @@ def _evaluate(data, settings, design, targets, outer, splits):
                 "first_kernel_weight": weight,
                 "inner_rmse": float(np.sqrt(errors[alpha, weight] / len(training))),
             }
+            report = _inactive_report(inactive, data["views"], settings["dimensions"])
+            if report:
+                selections[name]["inactive_features"] = report
         predictions["mean"][testing] = targets[training].mean()
         folds.append(
             {

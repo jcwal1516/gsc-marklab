@@ -4,6 +4,23 @@
 
 ### Scientific and serialized contracts
 
+- Every standardizing fit uses one rule for a feature that does not vary: a feature is inactive
+  in a fit when `max|x − c| ≤ 1e-12 × max|x|` over the fitting rows, a rule relative to the
+  feature's own magnitude and so independent of its unit. An inactive feature standardizes to
+  exactly zero for training and held-out rows, is left out of estimation, and reports zero
+  loadings or weights. Results list such features under `inactive_features`, a key that is
+  present only when the list is non-empty, so results without inactive features keep their
+  bytes. This replaces four different behaviours (zeroing, leaving the scale at 1, scaling
+  rounding noise to unit variance, and rejecting the input) across kernel fusion, the logistic
+  classifier, region retrieval, cell-patch complementarity, mixture-of-experts fusion, joint
+  embedding, regional assay and the multimodal factor-model workers. When no feature is active,
+  supervised predictors evaluated over folds fit their intercept-only model, as kernel fusion
+  already did; region retrieval, mixture-of-experts and the factor models still reject the fit.
+  Numbers change only for inputs that contain an inactive feature: kernel-fusion RBF
+  predictions no longer depend on constant columns, and near-constant columns no longer enter
+  kernels, coefficients or distances at full weight. The logistic classifier follows the rule
+  but does not list inactive features, because its saved model format is unchanged.
+
 - Worker requests and results bind a worker source digest that covers the worker script, its
   sibling worker scripts and the `marklab_worker_support` package, where they used to bind the
   worker script alone. Editing shared worker code now invalidates saved project results instead

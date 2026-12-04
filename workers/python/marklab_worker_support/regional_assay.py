@@ -17,6 +17,7 @@ from .assay_footprints import (
     summarize,
 )
 from .protocol import integer, number, obj
+from .standardization import inactive_names, negligible
 
 
 def _measurement(value, measure):
@@ -136,18 +137,44 @@ def _sections(section_rows, width, shift=None, measure=None):
     return rows, cohorts
 
 
-def _ridge(x, y, weights, penalty, between):
-    """Training-only centering and scaling. Local inputs have already been demeaned by group."""
+def _ridge(x, y, weights, penalty, between, magnitude):
+    """Training-only centering and scaling. Local inputs have already been demeaned by group.
+
+    A feature is inactive when its weighted spread about the fit's centre is within the shared
+    relative tolerance of ``magnitude``, its largest absolute value on the fitting rows before
+    any demeaning. It standardizes to exactly zero and gets a zero coefficient. A fit, or a
+    block, without an active feature is allowed: a within-unit baseline is often constant.
+    Returns the coefficients, the intercept and the inactive flags.
+    """
     weights = weights / weights.sum()
     mean = np.average(x, weights=weights, axis=0) if between else np.zeros(x.shape[1])
     intercept = np.average(y, weights=weights) if between else 0.0
     x = x - mean
     scale = np.sqrt(np.average(x * x, weights=weights, axis=0))
-    x /= np.where(scale > 1e-10, scale, 1.0)
+    inactive = negligible(scale, magnitude)
+    scale = np.where(inactive, 1.0, scale)
+    x /= scale
+    x[:, inactive] = 0.0
     gram = (x.T * weights) @ x
     coef = np.linalg.solve(gram + penalty * np.eye(len(scale)), x.T @ (weights * (y - intercept)))
-    coef /= np.where(scale > 1e-10, scale, 1.0)
-    return coef, float(intercept - mean @ coef)
+    coef /= scale
+    return coef, float(intercept - mean @ coef), inactive
+
+
+def _inactive_blocks(fits, names, nbase):
+    """Inactive features of each named fit, split into the baseline and added blocks.
+
+    Fits and blocks without an inactive feature are omitted.
+    """
+    report = {}
+    for fit, inactive in fits.items():
+        blocks = {
+            "baseline": inactive_names(names[:nbase], inactive[:nbase]),
+            "added": inactive_names(names[nbase : len(inactive)], inactive[nbase:]),
+        }
+        if blocks := {block: listed for block, listed in blocks.items() if listed}:
+            report[fit] = blocks
+    return report
 
 
 def _rho(a, b):
@@ -250,6 +277,7 @@ def _local_scores(groups, evaluated, scores, y, rows, spec):
 
 def evaluate(spec):
     rows, cohorts, nbase = _read(spec)
+    names = [*spec["baseline"], *spec["added"]]
     people = sorted(cohorts)
     by_id = {p: i for i, p in enumerate(people)}
     pid = np.array([by_id[r[0][0]] for r in rows])
@@ -292,6 +320,7 @@ def evaluate(spec):
         raise ValueError("Ridge fold computation limit exceeded")
     local = np.full((2, len(rows)), np.nan)
     between = np.full((2, len(people)), np.nan)
+    fold_inactive = []
     if fit_only:
         folds = [np.flatnonzero(test) if cohort is not None else np.array([], dtype=int)]
     for held in folds:
@@ -302,18 +331,28 @@ def evaluate(spec):
             raise ValueError(
                 "Training data have no repeated regions for the requested within-unit comparison"
             )
-        weights = {}
+        weights, inactive = {}, {}
         for j, (label, width) in enumerate([("baseline", nbase), ("full", x.shape[1])]):
-            coef, intercept = _ridge(dx[tr, :width], dy[tr], weight[tr], spec["ridge"], False)
+            magnitude = np.max(np.abs(x[tr, :width]), axis=0)
+            coef, intercept, inactive["local_" + label] = _ridge(
+                dx[tr, :width], dy[tr], weight[tr], spec["ridge"], False, magnitude
+            )
             local[j, te] = x[te, :width] @ coef + intercept
             weights["local_" + label] = [intercept, *coef.tolist()]
-            coef, intercept = _ridge(
-                px[trained, :width], py[trained], np.ones(trained.sum()), spec["ridge"], True
+            magnitude = np.max(np.abs(px[trained, :width]), axis=0)
+            coef, intercept, inactive["between_" + label] = _ridge(
+                px[trained, :width],
+                py[trained],
+                np.ones(trained.sum()),
+                spec["ridge"],
+                True,
+                magnitude,
             )
             between[j, held] = px[held, :width] @ coef + intercept
             weights["between_" + label] = [intercept, *coef.tolist()]
+        inactive = _inactive_blocks(inactive, names, nbase)
         if fit_only:
-            return dict(
+            result = dict(
                 operation="fit",
                 n_training_patients=int(trained.sum()),
                 model=dict(
@@ -328,6 +367,11 @@ def evaluate(spec):
                     weights=weights,
                 ),
             )
+            if inactive:
+                result["inactive_features"] = inactive
+            return result
+        if inactive:
+            fold_inactive.append(dict(held_out_patients=[people[i] for i in held], fits=inactive))
     if not np.isfinite(local[:, test[pid]]).all() or not np.isfinite(between[:, test]).all():
         raise ValueError("Non-finite fitted predictions")
     within, control = _local_scores(groups, test[pid], local, y, rows, spec)
@@ -351,7 +395,7 @@ def evaluate(spec):
         for i, r in enumerate(rows)
         if test[pid[i]]
     ]
-    return dict(
+    result = dict(
         operation="evaluate",
         assay=spec["assay"],
         support=spec["support"],
@@ -385,6 +429,9 @@ def evaluate(spec):
         ),
         predictions=predictions,
     )
+    if fold_inactive:
+        result["inactive_features"] = fold_inactive
+    return result
 
 
 def apply_model(spec):

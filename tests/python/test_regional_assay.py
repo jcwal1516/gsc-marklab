@@ -92,6 +92,36 @@ class TestRegionalAssay(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(request)
 
+    def test_inactive_features_are_reported_and_feature_units_do_not_matter(self):
+        request = evaluate()
+        result = analyze(request)
+        # The all-zero baseline is inactive in every fit; that is not an error here.
+        fits = {
+            f"{level}_{model}": {"baseline": ["constant"]}
+            for level in ("local", "between")
+            for model in ("baseline", "full")
+        }
+        self.assertEqual(
+            result["inactive_features"],
+            [dict(held_out_patients=["P5", "P6", "P7"], fits=fits)],
+        )
+        # The added feature expressed in a unit 1e12 times larger stays active and gives the
+        # same predictions.
+        rescaled = copy.deepcopy(request)
+        for section in rescaled["sections"]:
+            for region in section["regions"]:
+                region["features"][1] *= 1e-12
+        scaled = analyze(rescaled)
+        self.assertEqual(scaled["inactive_features"], result["inactive_features"])
+        for a, b in zip(result["predictions"], scaled["predictions"], strict=True):
+            self.assertAlmostEqual(a["full"], b["full"], places=12)
+        for a, b in zip(
+            result["between"]["patients"], scaled["between"]["patients"], strict=True
+        ):
+            self.assertAlmostEqual(a["full"], b["full"], places=12)
+        request["operation"] = "fit"
+        self.assertEqual(analyze(request)["inactive_features"], fits)
+
     def test_frozen_model_scores_unlabelled_regions(self):
         spec = evaluate()
         expected = analyze(spec)

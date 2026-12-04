@@ -108,7 +108,12 @@ Each member is an L2-penalised logistic regression on standardised features. It 
 `½‖β‖² + C Σᵢ sᵢ [log(1 + exp(mᵢ)) − yᵢ mᵢ]`, with margins `mᵢ = x̃ᵢ·β + b`,
 
 where `x̃` are the features standardised with the training mean and population standard deviation
-(a constant column is centred and receives a zero coefficient), `sᵢ` is the class weight, and the
+(a column whose training values all lie within `1e-12 × max |x|` of its mean is inactive, a rule
+relative to the column's own magnitude and so independent of its unit:
+it standardises to zero for every row and its coefficient is exactly zero, so its value in a new
+row never changes a prediction; a training set whose columns are all inactive is not an error
+but the intercept-only model, with every coefficient exactly zero), `sᵢ` is the
+class weight, and the
 intercept `b` is not penalised: scikit-learn's `StandardScaler` followed by
 `LogisticRegression(C)`. With fewer training rows than features, Newton's method works in the span
 of the training rows (a Householder QR factorisation); otherwise in the features. At most
