@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use clap::Subcommand;
 
@@ -220,24 +220,87 @@ pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
 /// Most patient rows a patient-level factor model accepts.
 const MAXIMUM_PATIENT_ROWS: usize = 10_000;
 
-/// Reject the first `(entity_id, values, observed)` matrix row whose `values` or `observed`
-/// length is not `feature_count`, before anything indexes a row by feature.
-fn require_row_widths<'a>(
+/// One row of a feature matrix: its entity, one value per feature and which values are observed.
+trait MatrixRow {
+    fn entity_id(&self) -> &str;
+    fn values(&self) -> &[f64];
+    fn observed(&self) -> &[bool];
+}
+
+impl MatrixRow for schema::MatrixFactorRow {
+    fn entity_id(&self) -> &str {
+        &self.entity_id
+    }
+    fn values(&self) -> &[f64] {
+        &self.values
+    }
+    fn observed(&self) -> &[bool] {
+        &self.observed
+    }
+}
+
+impl MatrixRow for schema::SpatialLatentRow {
+    fn entity_id(&self) -> &str {
+        &self.entity_id
+    }
+    fn values(&self) -> &[f64] {
+        &self.values
+    }
+    fn observed(&self) -> &[bool] {
+        &self.observed
+    }
+}
+
+/// Check the feature names and rows of a matrix command, in this order: the identifier rule for
+/// the command's `leading` fields, the feature names, the row entity IDs and its `trailing`
+/// fields; then one `values` and one `observed` entry per feature name in every row, before
+/// anything indexes a row by feature. Returns whether the matrix can also be fitted and scored:
+/// unique feature names, rows with unique entities, finite values and an observed entry, every
+/// feature observed in at least eight rows, and at least one masked entry. The command reports
+/// `false` with its own message.
+fn check_feature_matrix<'a>(
     command: &str,
-    feature_count: usize,
-    rows: impl IntoIterator<Item = (&'a str, usize, usize)>,
-) -> Result<(), CliError> {
-    for (entity_id, values, observed) in rows {
-        for (field, length) in [("values", values), ("observed", observed)] {
+    leading: impl IntoIterator<Item = (&'a str, &'a str)>,
+    feature_names: &[String],
+    rows: &[impl MatrixRow],
+    trailing: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<bool, CliError> {
+    require_identifiers(leading)?;
+    let subject = format!("{command} feature name");
+    require_identifiers(
+        feature_names
+            .iter()
+            .map(|name| (subject.as_str(), name.as_str())),
+    )?;
+    let subject = format!("{command} row entity_id");
+    require_identifiers(rows.iter().map(|row| (subject.as_str(), row.entity_id())))?;
+    require_identifiers(trailing)?;
+    let feature_count = feature_names.len();
+    for row in rows {
+        for (field, length) in [
+            ("values", row.values().len()),
+            ("observed", row.observed().len()),
+        ] {
             if length != feature_count {
                 return Err(CliError::Input(format!(
-                    "{command} row `{entity_id}` has {length} `{field}` entries; expected \
-                     {feature_count}, one per feature name"
+                    "{command} row `{}` has {length} `{field}` entries; expected \
+                     {feature_count}, one per feature name",
+                    row.entity_id()
                 )));
             }
         }
     }
-    Ok(())
+    let mut names = HashSet::new();
+    let mut entities = HashSet::new();
+    Ok(feature_names.iter().all(|name| names.insert(name.as_str()))
+        && rows.iter().all(|row| {
+            entities.insert(row.entity_id())
+                && row.values().iter().all(|value| value.is_finite())
+                && row.observed().contains(&true)
+        })
+        && (0..feature_count)
+            .all(|feature| rows.iter().filter(|row| row.observed()[feature]).count() >= 8)
+        && rows.iter().any(|row| row.observed().contains(&false)))
 }
 
 /// Exact identity of one planar position; either signed zero is the same coordinate.

@@ -1,15 +1,13 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
 use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
 use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, WorkerBackend};
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -67,29 +65,22 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "target_accept": spec.target_accept,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("CCA-Zoo/NumPyro worker"),
+        "Bayesian pCCA result identity mismatch",
+        |result| {
+            result["format"] == "marklab.bayesian_pcca"
+                && result["design"]["validation_status"] == "passed"
+                && matches!(
+                    result["claim_status"].as_str(),
+                    Some("experimental_synthetic_bayesian_pcca")
+                        | Some("unsupported_for_claim_nonconverged")
+                )
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.bayesian_pcca"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["design"]["validation_status"] != "passed"
-        || !matches!(
-            result["claim_status"].as_str(),
-            Some("experimental_synthetic_bayesian_pcca")
-                | Some("unsupported_for_claim_nonconverged")
-        )
-    {
-        return Err(CliError::Backend(
-            "Bayesian pCCA result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -119,25 +110,18 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "maximum_iterations": spec.maximum_iterations,
         "convergence_tolerance": spec.convergence_tolerance
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+        "probabilistic CCA result identity mismatch",
+        |result| {
+            result["format"] == "marklab.probabilistic_cca"
+                && result["design"]["validation_status"] == "passed"
+                && result["claim_status"] == "experimental_synthetic_paired_gaussian_pcca"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.probabilistic_cca"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["design"]["validation_status"] != "passed"
-        || result["claim_status"] != "experimental_synthetic_paired_gaussian_pcca"
-    {
-        return Err(CliError::Backend(
-            "probabilistic CCA result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 

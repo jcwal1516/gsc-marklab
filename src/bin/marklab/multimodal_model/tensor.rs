@@ -1,13 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
 use super::super::topology::{publish_json, read_input};
 use super::schema::TensorFactorSpec;
 use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, WorkerBackend};
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -44,15 +42,6 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
-        spec.timeout_seconds,
-        WorkerBackend::jax_cpu("JAX/SciPy worker"),
-    )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
     let expected_format = match spec.decomposition.as_str() {
         "cp" => "marklab.bayesian_cp_factorization",
         "tucker" => "marklab.bayesian_tucker_factorization",
@@ -62,16 +51,18 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "experimental_synthetic_bayesian_{}_factorization",
         spec.decomposition
     );
-    if result["format"] != expected_format
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != expected_claim
-    {
-        return Err(CliError::Backend(
-            "tensor factor result identity mismatch".into(),
-        ));
-    }
+    let result = round_trip(
+        &assets,
+        &request,
+        spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "tensor factor result identity mismatch",
+        |result| {
+            result["format"] == expected_format
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == expected_claim
+        },
+    )?;
     publish_json(&out, &result)
 }
 

@@ -1,13 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
 use super::super::topology::{publish_json, read_input};
 use super::schema::MultiresolutionFactorSpec;
-use super::{require_identifiers, require_row_widths, worker_assets};
+use super::{check_feature_matrix, worker_assets};
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, WorkerBackend};
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -44,74 +42,37 @@ pub(super) fn run_multiresolution_factor(input: PathBuf, out: PathBuf) -> Result
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "multiresolution factor result identity mismatch",
+        |result| {
+            result["format"] == "marklab.multiresolution_spatial_factor_model"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"]
+                    == "experimental_synthetic_multiresolution_spatial_factors"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.multiresolution_spatial_factor_model"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_multiresolution_spatial_factors"
-    {
-        return Err(CliError::Backend(
-            "multiresolution factor result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(), CliError> {
-    let feature_count = spec.feature_names.len();
-    require_identifiers(
-        std::iter::once(("multiresolution factor matrix_id", spec.matrix_id.as_str()))
-            .chain(
-                spec.feature_names
-                    .iter()
-                    .map(|name| ("multiresolution factor feature name", name.as_str())),
-            )
-            .chain(spec.rows.iter().map(|row| {
-                (
-                    "multiresolution factor row entity_id",
-                    row.entity_id.as_str(),
-                )
-            }))
-            .chain(
-                spec.scales
-                    .iter()
-                    .map(|scale| ("multiresolution factor scale_id", scale.scale_id.as_str())),
-            ),
-    )?;
-    require_row_widths(
+    let usable_matrix = check_feature_matrix(
         "multiresolution factor",
-        feature_count,
-        spec.rows
+        [("multiresolution factor matrix_id", spec.matrix_id.as_str())],
+        &spec.feature_names,
+        &spec.rows,
+        spec.scales
             .iter()
-            .map(|row| (row.entity_id.as_str(), row.values.len(), row.observed.len())),
+            .map(|scale| ("multiresolution factor scale_id", scale.scale_id.as_str())),
     )?;
-    let mut features = HashSet::new();
-    let valid_features = spec
-        .feature_names
-        .iter()
-        .all(|name| features.insert(name.as_str()));
-    let mut entities = HashSet::new();
-    let mut previous_entity: Option<&str> = None;
-    let valid_rows = spec.rows.iter().all(|row| {
-        let canonical_order =
-            previous_entity.is_none_or(|previous| previous < row.entity_id.as_str());
-        previous_entity = Some(row.entity_id.as_str());
-        canonical_order
-            && entities.insert(row.entity_id.as_str())
-            && row.values.iter().all(|value| value.is_finite())
-            && row.observed.iter().any(|value| *value)
-    });
-    let enough_observed = (0..feature_count)
-        .all(|feature| spec.rows.iter().filter(|row| row.observed[feature]).count() >= 8);
+    let feature_count = spec.feature_names.len();
+    let canonical_order = spec
+        .rows
+        .windows(2)
+        .all(|pair| pair[0].entity_id < pair[1].entity_id);
     let mut scale_ids = HashSet::new();
     let mut physical_scales = HashSet::new();
     let valid_scales = spec.scales.iter().all(|scale| {
@@ -135,14 +96,9 @@ fn validate_multiresolution_factor(spec: &MultiresolutionFactorSpec) -> Result<(
     if spec.entity_level != "region"
         || spec.likelihood != "gaussian"
         || !(2..=32).contains(&feature_count)
-        || !valid_features
         || !(8..=256).contains(&spec.rows.len())
-        || !valid_rows
-        || !enough_observed
-        || !spec
-            .rows
-            .iter()
-            .any(|row| row.observed.iter().any(|value| !*value))
+        || !usable_matrix
+        || !canonical_order
         || !(2..=8).contains(&spec.scales.len())
         || !valid_scales
         || parameter_count > 512

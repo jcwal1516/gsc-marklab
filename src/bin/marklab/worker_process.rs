@@ -245,6 +245,35 @@ pub(crate) fn run_python_worker(
     })
 }
 
+/// Send the JSON `request` to the worker in `assets` and return its JSON result. The result
+/// must echo the request's `backend`, bind the SHA-256 of the exact request bytes and satisfy
+/// `accept`; any other result is the backend failure `mismatch`.
+pub(crate) fn round_trip(
+    assets: &WorkerAssets,
+    request: &serde_json::Value,
+    timeout_seconds: u64,
+    backend: WorkerBackend,
+    mismatch: &str,
+    accept: impl FnOnce(&serde_json::Value) -> bool,
+) -> Result<serde_json::Value, CliError> {
+    let request_bytes = serde_json::to_vec(request)?;
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
+        &request_bytes,
+        timeout_seconds,
+        backend,
+    )?;
+    let result: serde_json::Value = serde_json::from_slice(&response)?;
+    if result["backend"] != request["backend"]
+        || result["request_sha256"] != marklab_bayes::sha256_hex(&request_bytes)
+        || !accept(&result)
+    {
+        return Err(CliError::Backend(mismatch.into()));
+    }
+    Ok(result)
+}
+
 fn worker_environment(
     repository: &Path,
     worker: &Path,

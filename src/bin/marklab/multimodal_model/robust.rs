@@ -1,13 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
 use super::super::topology::{publish_json, read_input};
 use super::schema::{DropoutRobustSpec, JointPathologySpec};
 use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, WorkerBackend};
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -51,26 +49,19 @@ pub(super) fn run_joint_pathology(input: PathBuf, out: PathBuf) -> Result<(), Cl
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "joint pathology result identity mismatch",
+        |result| {
+            result["format"] == "marklab.joint_pathology_model_fit"
+                && result["model_ir"]["format"] == "marklab.joint_pathology_model_ir"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_joint_pathology_model"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.joint_pathology_model_fit"
-        || result["model_ir"]["format"] != "marklab.joint_pathology_model_ir"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_joint_pathology_model"
-    {
-        return Err(CliError::Backend(
-            "joint pathology result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -222,25 +213,18 @@ pub(super) fn run_dropout_robust(input: PathBuf, out: PathBuf) -> Result<(), Cli
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "modality dropout result identity mismatch",
+        |result| {
+            result["format"] == "marklab.modality_robust_inference_model"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_modality_dropout_robustness"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.modality_robust_inference_model"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_modality_dropout_robustness"
-    {
-        return Err(CliError::Backend(
-            "modality dropout result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
