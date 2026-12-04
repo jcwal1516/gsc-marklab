@@ -4,8 +4,7 @@ use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{compare_parameter, ParameterAgreement};
 pub use crate::backend_versions::JAX_VERSION;
 pub use crate::backend_versions::NUMPYRO_VERSION;
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
+use crate::model::numpyro_refit;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
@@ -15,8 +14,7 @@ use crate::{
         GaussianHierarchyWorkerRequest, HierarchicalPosteriorPredictive, HierarchicalWorkerResult,
         PartialPoolingSummary,
     },
-    json_sha256, BackendContract, BayesError, FitState, PosteriorDiagnostics, SamplingSummary,
-    WorkerBackend,
+    BackendContract, BayesError, FitState, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_hierarchical_worker_request";
@@ -38,22 +36,16 @@ impl NumpyroHierarchyWorkerRequest {
         environment_lock_sha256: String,
         worker_sha256: String,
     ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro environment and worker identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
+        let (backend, source_request_sha256) = numpyro_refit(
+            "NumPyro environment and worker identities must be SHA-256 digests",
+            environment_lock_sha256,
+            worker_sha256,
+            &source_request,
+        )?;
         Ok(Self {
             format: REQUEST_FORMAT,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend,
             jax_version: JAX_VERSION,
             source_request_sha256,
             source_request,

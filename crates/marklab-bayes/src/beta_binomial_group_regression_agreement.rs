@@ -4,17 +4,16 @@ use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{
     compare_elements, compare_parameter, ParameterAgreement, PatientAgreement,
 };
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
+use crate::model::numpyro_refit;
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    json_sha256, BackendContract, BayesError, BetaBinomialGroupPatientPosterior,
-    BetaBinomialGroupPosteriorPredictive, BetaBinomialGroupRegressionInputIdentity,
-    BetaBinomialGroupRegressionModelIr, BetaBinomialGroupRegressionPosterior,
-    BetaBinomialGroupRegressionWorkerRequest, BetaBinomialGroupRegressionWorkerResult, FitState,
-    McseScalarSummary, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
+    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError,
+    BetaBinomialGroupPatientPosterior, BetaBinomialGroupPosteriorPredictive,
+    BetaBinomialGroupRegressionInputIdentity, BetaBinomialGroupRegressionModelIr,
+    BetaBinomialGroupRegressionPosterior, BetaBinomialGroupRegressionWorkerRequest,
+    BetaBinomialGroupRegressionWorkerResult, FitState, McseScalarSummary, PosteriorDiagnostics,
+    SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_beta_binomial_group_regression_worker_request";
@@ -36,22 +35,16 @@ impl NumpyroBetaBinomialGroupRegressionWorkerRequest {
         environment_lock_sha256: String,
         worker_sha256: String,
     ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro beta-binomial group identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
+        let (backend, source_request_sha256) = numpyro_refit(
+            "NumPyro beta-binomial group identities must be SHA-256 digests",
+            environment_lock_sha256,
+            worker_sha256,
+            &source_request,
+        )?;
         Ok(Self {
             format: REQUEST_FORMAT,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend,
             jax_version: JAX_VERSION,
             source_request_sha256,
             source_request,

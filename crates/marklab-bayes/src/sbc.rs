@@ -1,16 +1,21 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::is_sha256;
 use marklab_numerics::relative_eq;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend_versions::JAX_VERSION;
 use crate::backend_versions::NUMPY_SCIPY_BACKEND;
 use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
-    model::{BackendContract, DiagnosticPolicy, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
+    model::{
+        numpyro_contract, BackendContract, DiagnosticPolicy, NutsSamplingSpec,
+        WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+    },
     BayesError, FitState, HierarchicalSbcFailure, WorkerBackend,
 };
 use marklab_core::backend::BackendCapability;
@@ -596,6 +601,187 @@ pub(crate) fn validate_sbc_replicates<R: SbcReplicateRow>(
         return Err(SbcViolation::Disposition);
     }
     Ok(())
+}
+
+/// Ceiling on the NUTS iterations of one NumPyro SBC run, across replicates and chains.
+const MAXIMUM_SBC_ITERATIONS: u64 = 1_000_000;
+
+/// What one model supplies to the shared construction and validation of a NumPyro SBC
+/// request: its name, formats and simulation ceiling.
+pub(crate) struct NumpyroSbc {
+    /// Names the model in errors, as in "{label} SBC replicate is invalid".
+    pub(crate) label: &'static str,
+    pub(crate) request_format: &'static str,
+    pub(crate) result_format: &'static str,
+    /// Ceiling on the trials, cells or observations simulated across all replicates.
+    pub(crate) maximum_simulated: u64,
+    /// Rejection when the simulated units of all replicates overflow.
+    pub(crate) work_overflow: &'static str,
+    /// Rejection when the NUTS iteration count overflows.
+    pub(crate) iterations_overflow: &'static str,
+    /// Rejection when the simulated units or the NUTS iterations exceed their ceilings.
+    pub(crate) over_limit: &'static str,
+}
+
+/// The fields a NumPyro SBC request derives from its controls and worker identities.
+pub(crate) struct NumpyroSbcRequest {
+    pub(crate) backend: BackendContract,
+    pub(crate) source_request_sha256: String,
+    pub(crate) calibration: SbcCalibrationPolicy,
+    pub(crate) maximum_total_iterations: u64,
+}
+
+/// The identity, fit state and rows every NumPyro SBC reply carries; see [`numpyro_sbc_reply`].
+pub(crate) struct NumpyroSbcReply<'a, Row, Failure> {
+    pub(crate) format: &'a str,
+    pub(crate) version: u32,
+    pub(crate) backend: &'a WorkerBackend,
+    pub(crate) jax_version: &'a str,
+    pub(crate) request_sha256: &'a str,
+    pub(crate) fit_state: FitState,
+    pub(crate) replicates: &'a [Row],
+    pub(crate) failures: &'a [Failure],
+}
+
+/// Borrow the [`NumpyroSbcReply`] fields of a NumPyro SBC worker result.
+macro_rules! numpyro_sbc_reply {
+    ($result:expr) => {
+        $crate::sbc::NumpyroSbcReply {
+            format: &$result.format,
+            version: $result.version,
+            backend: &$result.backend,
+            jax_version: &$result.jax_version,
+            request_sha256: &$result.request_sha256,
+            fit_state: $result.fit_state,
+            replicates: &$result.replicates,
+            failures: &$result.failures,
+        }
+    };
+}
+pub(crate) use numpyro_sbc_reply;
+
+/// [`SbcReplicateRow::sampler`] for a row with NumPyro's NUTS fields `r_hat`, `ess_bulk`,
+/// `ess_tail`, `minimum_ebfmi`, `divergences` and `max_tree_depth_hits`.
+macro_rules! nuts_sampler_row {
+    () => {
+        fn sampler(&self) -> $crate::sbc::SbcSamplerRow {
+            $crate::sbc::SbcSamplerRow {
+                r_hat: self.r_hat,
+                ess_bulk: self.ess_bulk,
+                ess_tail: self.ess_tail,
+                minimum_ebfmi: Some(self.minimum_ebfmi),
+                divergences: self.divergences,
+                max_tree_depth_hits: self.max_tree_depth_hits,
+            }
+        }
+    };
+}
+pub(crate) use nuts_sampler_row;
+
+/// The claim an SBC result supports: calibration only when every replicate passed.
+pub(crate) fn sbc_claim_status(fit_state: FitState) -> ClaimStatus {
+    if fit_state == FitState::Complete {
+        ClaimStatus::ExperimentalSimulationCalibration
+    } else {
+        ClaimStatus::DiagnosticOnlyFailedCalibration
+    }
+}
+
+impl NumpyroSbc {
+    /// Validate `controls` and the worker identities, bound the simulated units and NUTS
+    /// iterations of `sampling`, and derive the backend contract and source-request digest.
+    ///
+    /// `units` counts the trials, cells or observations one replicate simulates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request(
+        &self,
+        source_request: &impl Serialize,
+        sampling: &NutsSamplingSpec,
+        controls: SbcControls,
+        environment_lock_sha256: String,
+        worker_sha256: String,
+        timeout_seconds: u64,
+        units: impl FnOnce() -> Result<u64, BayesError>,
+    ) -> Result<NumpyroSbcRequest, BayesError> {
+        let calibration = SbcCalibrationPolicy::new(controls)
+            .filter(|_| {
+                is_sha256(&environment_lock_sha256)
+                    && is_sha256(&worker_sha256)
+                    && is_worker_timeout(timeout_seconds)
+            })
+            .ok_or_else(|| {
+                BayesError::InvalidSpec(format!(
+                    "{} SBC controls or identities are invalid",
+                    self.label
+                ))
+            })?;
+        let simulated = u64::from(calibration.replicates)
+            .checked_mul(units()?)
+            .ok_or_else(|| BayesError::InvalidSpec(self.work_overflow.into()))?;
+        let total_iterations = u64::from(calibration.replicates)
+            .checked_mul(u64::from(sampling.chains))
+            .and_then(|value| {
+                value.checked_mul(
+                    u64::from(sampling.tune_per_chain) + u64::from(sampling.draws_per_chain),
+                )
+            })
+            .ok_or_else(|| BayesError::InvalidSpec(self.iterations_overflow.into()))?;
+        if simulated > self.maximum_simulated || total_iterations > MAXIMUM_SBC_ITERATIONS {
+            return Err(BayesError::InvalidSpec(self.over_limit.into()));
+        }
+        Ok(NumpyroSbcRequest {
+            source_request_sha256: crate::json_sha256(source_request)?,
+            backend: numpyro_contract(environment_lock_sha256, worker_sha256),
+            calibration,
+            maximum_total_iterations: MAXIMUM_SBC_ITERATIONS,
+        })
+    }
+
+    /// Reject a reply whose format, version, backend, JAX release or request digest is not
+    /// the request's, or whose replicates and failures do not number `replicates`.
+    pub(crate) fn check_identity<Row, Failure>(
+        &self,
+        reply: &NumpyroSbcReply<'_, Row, Failure>,
+        backend: &BackendContract,
+        request_sha256: &str,
+        replicates: u32,
+    ) -> Result<(), BayesError> {
+        if reply.format != self.result_format
+            || reply.version != 1
+            || !reply.backend.matches(backend)
+            || reply.jax_version != JAX_VERSION
+            || reply.request_sha256 != request_sha256
+            || reply.replicates.len() + reply.failures.len() != replicates as usize
+        {
+            return Err(BayesError::WorkerContract(format!(
+                "{} SBC result identity or dimensions mismatch",
+                self.label
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the reply's rows, failures, per-quantity `diagnostics` and fit state against
+    /// the calibration and the sampler policy; see [`validate_sbc_replicates`].
+    pub(crate) fn check_rows<Row: SbcReplicateRow>(
+        &self,
+        reply: &NumpyroSbcReply<'_, Row, impl SbcFailureRow>,
+        diagnostics: &[&SbcParameterDiagnostics],
+        calibration: &impl SbcCalibration,
+        sampling: &NutsSamplingSpec,
+        policy: &DiagnosticPolicy,
+    ) -> Result<(), BayesError> {
+        validate_sbc_replicates(
+            reply.replicates,
+            reply.failures,
+            diagnostics,
+            calibration,
+            sampling.chains * sampling.draws_per_chain,
+            policy,
+            reply.fit_state,
+        )
+        .map_err(|violation| violation.error(self.label))
+    }
 }
 
 #[derive(Debug, Deserialize)]

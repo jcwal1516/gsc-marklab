@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{check_prior_scale_runs, SensitivityKind, SensitivityVerdict};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -74,34 +74,24 @@ impl BetaBinomialGroupGenderSlideSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<BetaBinomialGroupGenderSlideSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 11
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "slide hierarchy sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.intercept_prior_sd,
-                    run.scenario.group_effect_prior_sd,
-                    run.scenario.gender_effect_prior_sd,
-                    run.scenario.patient_log_odds_sd_prior_sd,
-                    run.scenario.slide_concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "slide hierarchy sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "slide hierarchy",
+            material_standardized_shift,
+            11,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.intercept_prior_sd,
+                        scenario.group_effect_prior_sd,
+                        scenario.gender_effect_prior_sd,
+                        scenario.patient_log_odds_sd_prior_sd,
+                        scenario.slide_concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
         let baseline_parameters = parameter_summaries(&baseline.posterior);
         if baseline_parameters

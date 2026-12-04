@@ -1,22 +1,24 @@
-use crate::is_worker_timeout;
-use crate::validation::is_sha256;
-
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::sbc::{
-    validate_sbc_replicates, SbcCalibrationPolicy, SbcControls, SbcReplicateRow, SbcSamplerRow,
+    numpyro_sbc_reply, nuts_sampler_row, sbc_claim_status, NumpyroSbc, SbcCalibrationPolicy,
+    SbcControls, SbcReplicateRow,
 };
-use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    BackendContract, BayesError, DirichletMultinomialGroupModelIr,
-    DirichletMultinomialGroupWorkerRequest, FitState, HierarchicalSbcFailure, NutsSamplingSpec,
-    SbcParameterDiagnostics, WorkerBackend,
+    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError, ClaimStatus,
+    DirichletMultinomialGroupModelIr, DirichletMultinomialGroupWorkerRequest, FitState,
+    HierarchicalSbcFailure, NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
 };
 
-const REQUEST_FORMAT: &str = "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_request";
-const RESULT_FORMAT: &str = "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_result";
+const SBC: NumpyroSbc = NumpyroSbc {
+    label: "Dirichlet-multinomial",
+    request_format: "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_request",
+    result_format: "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_result",
+    maximum_simulated: 200_000_000,
+    work_overflow: "SBC work overflow",
+    iterations_overflow: "SBC iterations overflow",
+    over_limit: "Dirichlet-multinomial SBC exceeds cell or iteration limits",
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DirichletMultinomialGroupSbcResourceLimits {
@@ -47,63 +49,34 @@ impl NumpyroDirichletMultinomialGroupSbcWorkerRequest {
         worker_sha256: String,
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
-        let calibration = SbcCalibrationPolicy::new(controls)
-            .filter(|_| {
-                is_sha256(&environment_lock_sha256)
-                    && is_sha256(&worker_sha256)
-                    && is_worker_timeout(timeout_seconds)
-            })
-            .ok_or_else(|| {
-                BayesError::InvalidSpec(
-                    "Dirichlet-multinomial SBC controls or identities are invalid".into(),
-                )
-            })?;
-        let replicates = calibration.replicates;
-        let cells = source_request
-            .patients
-            .iter()
-            .flat_map(|patient| &patient.counts)
-            .try_fold(0_u64, |total, count| total.checked_add(*count))
-            .ok_or_else(|| BayesError::InvalidSpec("SBC cell count overflow".into()))?;
-        let simulated_cells = u64::from(replicates)
-            .checked_mul(cells)
-            .ok_or_else(|| BayesError::InvalidSpec("SBC work overflow".into()))?;
-        let total_iterations = u64::from(replicates)
-            .checked_mul(u64::from(source_request.sampling.chains))
-            .and_then(|value| {
-                value.checked_mul(
-                    u64::from(source_request.sampling.tune_per_chain)
-                        + u64::from(source_request.sampling.draws_per_chain),
-                )
-            })
-            .ok_or_else(|| BayesError::InvalidSpec("SBC iterations overflow".into()))?;
-        let maximum_simulated_cells = 200_000_000;
-        let maximum_total_iterations = 1_000_000;
-        if simulated_cells > maximum_simulated_cells || total_iterations > maximum_total_iterations
-        {
-            return Err(BayesError::InvalidSpec(
-                "Dirichlet-multinomial SBC exceeds cell or iteration limits".into(),
-            ));
-        }
-        let source_request_sha256 = crate::json_sha256(&source_request)?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
+        let parts = SBC.request(
+            &source_request,
+            &source_request.sampling,
+            controls,
+            environment_lock_sha256,
+            worker_sha256,
+            timeout_seconds,
+            || {
+                source_request
+                    .patients
+                    .iter()
+                    .flat_map(|patient| &patient.counts)
+                    .try_fold(0_u64, |total, count| total.checked_add(*count))
+                    .ok_or_else(|| BayesError::InvalidSpec("SBC cell count overflow".into()))
             },
+        )?;
+        Ok(Self {
+            format: SBC.request_format,
+            version: 1,
+            backend: parts.backend,
             jax_version: JAX_VERSION,
-            source_request_sha256,
+            source_request_sha256: parts.source_request_sha256,
             source_request,
-            calibration,
+            calibration: parts.calibration,
             resources: DirichletMultinomialGroupSbcResourceLimits {
                 maximum_replicates: 100,
-                maximum_simulated_cells,
-                maximum_total_iterations,
+                maximum_simulated_cells: SBC.maximum_simulated,
+                maximum_total_iterations: parts.maximum_total_iterations,
                 maximum_output_bytes: 2 * 1_048_576,
                 timeout_seconds,
             },
@@ -173,16 +146,7 @@ impl SbcReplicateRow for DirichletMultinomialGroupSbcReplicate {
                 .all(|value| (-1.0..1.0).contains(value))
     }
 
-    fn sampler(&self) -> SbcSamplerRow {
-        SbcSamplerRow {
-            r_hat: self.r_hat,
-            ess_bulk: self.ess_bulk,
-            ess_tail: self.ess_tail,
-            minimum_ebfmi: Some(self.minimum_ebfmi),
-            divergences: self.divergences,
-            max_tree_depth_hits: self.max_tree_depth_hits,
-        }
-    }
+    nuts_sampler_row!();
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -216,14 +180,14 @@ impl NumpyroDirichletMultinomialGroupSbcWorkerResult {
     ) -> Result<(), BayesError> {
         let classes = request.source_request.model.class_ids.len();
         let free = classes - 1;
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || !self.backend.matches(&request.backend)
-            || self.jax_version != JAX_VERSION
-            || self.request_sha256 != request_sha256
-            || self.replicates.len() + self.failures.len()
-                != request.calibration.replicates as usize
-            || self.diagnostics.baseline_logits.len() != free
+        let reply = numpyro_sbc_reply!(self);
+        SBC.check_identity(
+            &reply,
+            &request.backend,
+            request_sha256,
+            request.calibration.replicates,
+        )?;
+        if self.diagnostics.baseline_logits.len() != free
             || self.diagnostics.group_log_ratio_effects.len() != free
             || self.diagnostics.class_probability_differences.len() != classes
         {
@@ -255,17 +219,13 @@ impl NumpyroDirichletMultinomialGroupSbcWorkerResult {
             .chain(std::iter::once(&self.diagnostics.concentration))
             .chain(&self.diagnostics.class_probability_differences)
             .collect();
-        validate_sbc_replicates(
-            &self.replicates,
-            &self.failures,
+        SBC.check_rows(
+            &reply,
             &diagnostics,
             &request.calibration,
-            request.source_request.sampling.chains
-                * request.source_request.sampling.draws_per_chain,
+            &request.source_request.sampling,
             &request.source_request.diagnostic_policy,
-            self.fit_state,
         )
-        .map_err(|violation| violation.error("Dirichlet-multinomial"))
     }
 
     pub fn into_result(
@@ -285,11 +245,7 @@ impl NumpyroDirichletMultinomialGroupSbcWorkerResult {
             replicates: self.replicates,
             failures: self.failures,
             diagnostics: self.diagnostics,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalSimulationCalibration
-            } else {
-                ClaimStatus::DiagnosticOnlyFailedCalibration
-            },
+            claim_status: sbc_claim_status(self.fit_state),
             request_sha256: self.request_sha256,
         }
     }

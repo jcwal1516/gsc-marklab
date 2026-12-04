@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::backend_versions::PYMC_VERSION;
 use crate::backend_versions::PYTHON_VERSION;
+use crate::validation::is_sha256;
 use crate::BayesError;
 use marklab_core::backend::BackendCapability;
 use marklab_core::backend::ModelMaturity;
@@ -13,6 +14,38 @@ pub const WORKER_REQUEST_FORMAT: &str = "marklab.pymc_worker_request";
 pub const WORKER_REQUEST_VERSION: u32 = 1;
 pub const MODEL_FORMAT: &str = "marklab.bayesian_model_ir";
 pub const MODEL_VERSION: u32 = 1;
+
+/// The pinned NumPyro backend contract for a worker with these environment and source digests.
+pub(crate) fn numpyro_contract(
+    environment_lock_sha256: String,
+    worker_sha256: String,
+) -> BackendContract {
+    BackendContract {
+        name: "numpyro",
+        version: crate::backend_versions::NUMPYRO_VERSION,
+        python_version: PYTHON_VERSION,
+        environment_lock_sha256,
+        worker_sha256,
+    }
+}
+
+/// The NumPyro backend contract and source-request digest of a NumPyro refit of a PyMC
+/// `source_request`; `invalid` is the error when an identity is not a SHA-256 digest.
+pub(crate) fn numpyro_refit(
+    invalid: &str,
+    environment_lock_sha256: String,
+    worker_sha256: String,
+    source_request: &impl Serialize,
+) -> Result<(BackendContract, String), BayesError> {
+    if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
+        return Err(BayesError::InvalidSpec(invalid.into()));
+    }
+    let source_request_sha256 = json_sha256(source_request)?;
+    Ok((
+        numpyro_contract(environment_lock_sha256, worker_sha256),
+        source_request_sha256,
+    ))
+}
 
 /// Gaussian observations with one unknown mean and a known observation SD.
 ///

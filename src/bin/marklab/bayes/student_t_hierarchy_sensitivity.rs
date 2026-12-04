@@ -20,75 +20,25 @@ pub(super) fn run(args: StudentTHierarchySensitivityArgs) -> Result<(), CliError
         material_standardized_shift,
         "Student-t sensitivity multipliers or material-shift threshold are invalid",
     )?;
-    let scenarios = [
-        (
-            "baseline",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "global_sd_lower",
-            model.global_prior_sd * lower_scale_multiplier,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "global_sd_upper",
-            model.global_prior_sd * upper_scale_multiplier,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "between_sd_lower",
-            model.global_prior_sd,
-            model.between_patient_sd_prior * lower_scale_multiplier,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "between_sd_upper",
-            model.global_prior_sd,
-            model.between_patient_sd_prior * upper_scale_multiplier,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "observation_sd_lower",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior * lower_scale_multiplier,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "observation_sd_upper",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior * upper_scale_multiplier,
-            model.degrees_of_freedom_excess_rate,
-        ),
-        (
-            "degrees_of_freedom_rate_lower",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate * lower_scale_multiplier,
-        ),
-        (
-            "degrees_of_freedom_rate_upper",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-            model.observation_sd_prior,
-            model.degrees_of_freedom_excess_rate * upper_scale_multiplier,
-        ),
-    ];
     let (input_identity, runs) = cross_backend::sensitivity(
-        scenarios,
+        cross_backend::scale_scenarios(
+            [
+                "global_sd",
+                "between_sd",
+                "observation_sd",
+                "degrees_of_freedom_rate",
+            ],
+            [
+                model.global_prior_sd,
+                model.between_patient_sd_prior,
+                model.observation_sd_prior,
+                model.degrees_of_freedom_excess_rate,
+            ],
+            lower_scale_multiplier,
+            upper_scale_multiplier,
+        ),
         "Student-t input changed across sensitivity scenarios",
-        |(_scenario_id, global_sd, between_sd, observation_sd, df_rate)| {
+        |[global_sd, between_sd, observation_sd, df_rate]| {
             student_t_hierarchy::prepare(StudentTHierarchyModelArgs {
                 global_prior_sd: global_sd,
                 between_patient_sd_prior: between_sd,
@@ -97,10 +47,10 @@ pub(super) fn run(args: StudentTHierarchySensitivityArgs) -> Result<(), CliError
                 ..model.clone()
             })
         },
-        |(scenario_id, global_sd, between_sd, observation_sd, df_rate), _prepared, result| {
+        |scenario_id, [global_sd, between_sd, observation_sd, df_rate], _prepared, result| {
             StudentTSensitivityScenarioRun {
                 scenario: StudentTSensitivityScenario {
-                    scenario_id: scenario_id.into(),
+                    scenario_id,
                     global_prior_sd: global_sd,
                     between_patient_sd_prior: between_sd,
                     observation_sd_prior: observation_sd,

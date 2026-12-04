@@ -1,24 +1,25 @@
-use crate::is_worker_timeout;
-use crate::validation::is_sha256;
-
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::sbc::{
-    validate_sbc_replicates, SbcCalibrationPolicy, SbcControls, SbcReplicateRow, SbcSamplerRow,
+    numpyro_sbc_reply, nuts_sampler_row, sbc_claim_status, NumpyroSbc, SbcCalibrationPolicy,
+    SbcControls, SbcReplicateRow,
 };
-use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    BackendContract, BayesError, BetaBinomialGroupGenderSlideHierarchyModelIr,
-    BetaBinomialGroupGenderSlideHierarchyWorkerRequest, FitState, HierarchicalSbcFailure,
-    NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
+    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError,
+    BetaBinomialGroupGenderSlideHierarchyModelIr,
+    BetaBinomialGroupGenderSlideHierarchyWorkerRequest, ClaimStatus, FitState,
+    HierarchicalSbcFailure, NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
 };
 
-const REQUEST_FORMAT: &str =
-    "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_request";
-const RESULT_FORMAT: &str =
-    "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_result";
+const SBC: NumpyroSbc = NumpyroSbc {
+    label: "beta-binomial group/gender slide",
+    request_format: "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_request",
+    result_format: "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_result",
+    maximum_simulated: 200_000_000,
+    work_overflow: "beta-binomial group/gender slide SBC work overflow",
+    iterations_overflow: "beta-binomial group/gender slide SBC iterations overflow",
+    over_limit: "beta-binomial group/gender slide SBC exceeds trial or iteration limits",
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BetaBinomialGroupGenderSlideSbcResourceLimits {
@@ -49,70 +50,27 @@ impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest {
         worker_sha256: String,
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
-        let calibration = SbcCalibrationPolicy::new(controls)
-            .filter(|_| {
-                is_sha256(&environment_lock_sha256)
-                    && is_sha256(&worker_sha256)
-                    && is_worker_timeout(timeout_seconds)
-            })
-            .ok_or_else(|| {
-                BayesError::InvalidSpec(
-                    "beta-binomial group/gender slide SBC controls or identities are invalid"
-                        .into(),
-                )
-            })?;
-        let replicates = calibration.replicates;
-        let trial_count = source_request
-            .slides
-            .iter()
-            .map(|slide| slide.trials)
-            .sum::<u64>();
-        let simulated_trials = u64::from(replicates)
-            .checked_mul(trial_count)
-            .ok_or_else(|| {
-                BayesError::InvalidSpec("beta-binomial group/gender slide SBC work overflow".into())
-            })?;
-        let maximum_simulated_trials = 200_000_000;
-        let maximum_total_iterations = 1_000_000;
-        let total_iterations = u64::from(replicates)
-            .checked_mul(u64::from(source_request.sampling.chains))
-            .and_then(|value| {
-                value.checked_mul(u64::from(
-                    source_request.sampling.tune_per_chain
-                        + source_request.sampling.draws_per_chain,
-                ))
-            })
-            .ok_or_else(|| {
-                BayesError::InvalidSpec(
-                    "beta-binomial group/gender slide SBC iterations overflow".into(),
-                )
-            })?;
-        if simulated_trials > maximum_simulated_trials
-            || total_iterations > maximum_total_iterations
-        {
-            return Err(BayesError::InvalidSpec(
-                "beta-binomial group/gender slide SBC exceeds trial or iteration limits".into(),
-            ));
-        }
-        let source_request_sha256 = crate::json_sha256(&source_request)?;
+        let parts = SBC.request(
+            &source_request,
+            &source_request.sampling,
+            controls,
+            environment_lock_sha256,
+            worker_sha256,
+            timeout_seconds,
+            || Ok(source_request.slides.iter().map(|row| row.trials).sum()),
+        )?;
         Ok(Self {
-            format: REQUEST_FORMAT,
+            format: SBC.request_format,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: parts.backend,
             jax_version: JAX_VERSION,
-            source_request_sha256,
+            source_request_sha256: parts.source_request_sha256,
             source_request,
-            calibration,
+            calibration: parts.calibration,
             resources: BetaBinomialGroupGenderSlideSbcResourceLimits {
                 maximum_replicates: 100,
-                maximum_simulated_trials,
-                maximum_total_iterations,
+                maximum_simulated_trials: SBC.maximum_simulated,
+                maximum_total_iterations: parts.maximum_total_iterations,
                 maximum_output_bytes: 2 * 1_048_576,
                 timeout_seconds,
             },
@@ -217,16 +175,7 @@ impl SbcReplicateRow for BetaBinomialGroupGenderSlideSbcReplicate {
             && (0.0..1.0).contains(&self.true_patient_probability_0)
     }
 
-    fn sampler(&self) -> SbcSamplerRow {
-        SbcSamplerRow {
-            r_hat: self.r_hat,
-            ess_bulk: self.ess_bulk,
-            ess_tail: self.ess_tail,
-            minimum_ebfmi: Some(self.minimum_ebfmi),
-            divergences: self.divergences,
-            max_tree_depth_hits: self.max_tree_depth_hits,
-        }
-    }
+    nuts_sampler_row!();
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -262,24 +211,15 @@ impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult {
         request: &NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
         request_sha256: &str,
     ) -> Result<(), BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || !self.backend.matches(&request.backend)
-            || self.jax_version != JAX_VERSION
-            || self.request_sha256 != request_sha256
-            || self.replicates.len() + self.failures.len()
-                != request.calibration.replicates as usize
-        {
-            return Err(BayesError::WorkerContract(
-                "beta-binomial group/gender slide SBC result identity or dimensions mismatch"
-                    .into(),
-            ));
-        }
-        let posterior_draws = request.source_request.sampling.chains
-            * request.source_request.sampling.draws_per_chain;
-        validate_sbc_replicates(
-            &self.replicates,
-            &self.failures,
+        let reply = numpyro_sbc_reply!(self);
+        SBC.check_identity(
+            &reply,
+            &request.backend,
+            request_sha256,
+            request.calibration.replicates,
+        )?;
+        SBC.check_rows(
+            &reply,
             &[
                 &self.diagnostics.intercept_log_odds,
                 &self.diagnostics.group_log_odds_effect,
@@ -291,11 +231,9 @@ impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult {
                 &self.diagnostics.patient_random_effect_0,
             ],
             &request.calibration,
-            posterior_draws,
+            &request.source_request.sampling,
             &request.source_request.diagnostic_policy,
-            self.fit_state,
         )
-        .map_err(|violation| violation.error("beta-binomial group/gender slide"))
     }
 
     pub fn into_result(
@@ -315,11 +253,7 @@ impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult {
             replicates: self.replicates,
             failures: self.failures,
             diagnostics: self.diagnostics,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalSimulationCalibration
-            } else {
-                ClaimStatus::DiagnosticOnlyFailedCalibration
-            },
+            claim_status: sbc_claim_status(self.fit_state),
             request_sha256: self.request_sha256,
         }
     }

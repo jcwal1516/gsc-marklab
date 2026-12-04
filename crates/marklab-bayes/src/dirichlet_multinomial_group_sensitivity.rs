@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{check_prior_scale_runs, SensitivityKind, SensitivityVerdict};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -66,32 +64,22 @@ impl DirichletMultinomialGroupSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<DirichletMultinomialGroupSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 7
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "Dirichlet-multinomial sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.logit_prior_sd,
-                    run.scenario.group_effect_prior_sd,
-                    run.scenario.concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "Dirichlet-multinomial sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "Dirichlet-multinomial",
+            material_standardized_shift,
+            7,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.logit_prior_sd,
+                        scenario.group_effect_prior_sd,
+                        scenario.concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
         let baseline_classes = baseline
             .posterior

@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{check_prior_scale_runs, SensitivityKind, SensitivityVerdict};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -69,32 +67,22 @@ impl BetaBinomialSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<BetaBinomialSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 7
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "beta-binomial sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.population_alpha,
-                    run.scenario.population_beta,
-                    run.scenario.concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "beta-binomial sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "beta-binomial",
+            material_standardized_shift,
+            7,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.population_alpha,
+                        scenario.population_beta,
+                        scenario.concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
         let population_scale = baseline.posterior.population_probability.sd;
         let concentration_scale = baseline.posterior.concentration.sd;

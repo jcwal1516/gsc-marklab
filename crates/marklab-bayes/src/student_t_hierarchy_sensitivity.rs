@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{check_prior_scale_runs, SensitivityKind, SensitivityVerdict};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{BayesError, FitState};
@@ -72,33 +70,23 @@ impl StudentTHierarchySensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<StudentTSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 9
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "Student-t sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.global_prior_sd,
-                    run.scenario.between_patient_sd_prior,
-                    run.scenario.observation_sd_prior,
-                    run.scenario.degrees_of_freedom_excess_rate,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "Student-t sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "Student-t",
+            material_standardized_shift,
+            9,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.global_prior_sd,
+                        scenario.between_patient_sd_prior,
+                        scenario.observation_sd_prior,
+                        scenario.degrees_of_freedom_excess_rate,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result.posterior;
         let scales = [
             (baseline.global_mean.mean, baseline.global_mean.sd),

@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::{AgreementStatus, SensitivityStatus};
-use crate::{ClaimStatus, FitState, McseScalarSummary};
+use crate::{BayesError, ClaimStatus, FitState, McseScalarSummary};
 
 /// Agreement of one posterior mean between the PyMC and NumPyro backends.
 #[derive(Debug, Serialize)]
@@ -147,6 +149,43 @@ impl AgreementVerdict {
             },
         }
     }
+}
+
+/// Reject a one-at-a-time prior-scale grid unless the material-shift threshold is positive
+/// and finite, there are `expected` runs, the first is `baseline`, and every scenario id is
+/// nonempty and distinct with positive, finite prior scales.
+///
+/// The errors are "{label} sensitivity controls are invalid" and "{label} sensitivity
+/// scenarios are invalid".
+pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
+    label: &str,
+    material_standardized_shift: f64,
+    expected: usize,
+    scenarios: impl ExactSizeIterator<Item = (&'a str, [f64; P])> + Clone,
+) -> Result<(), BayesError> {
+    if !material_standardized_shift.is_finite()
+        || material_standardized_shift <= 0.0
+        || scenarios.len() != expected
+        || scenarios.clone().next().map(|(id, _)| id) != Some("baseline")
+    {
+        return Err(BayesError::InvalidSpec(format!(
+            "{label} sensitivity controls are invalid"
+        )));
+    }
+    let mut names = BTreeSet::new();
+    for (id, scales) in scenarios {
+        if id.is_empty()
+            || !names.insert(id)
+            || scales
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(BayesError::InvalidSpec(format!(
+                "{label} sensitivity scenarios are invalid"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The existing result vocabulary differs for hierarchy, kernel, and tail sensitivity.

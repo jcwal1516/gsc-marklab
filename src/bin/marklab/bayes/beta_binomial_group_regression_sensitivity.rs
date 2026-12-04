@@ -23,54 +23,19 @@ pub(super) fn run(args: BetaBinomialGroupRegressionSensitivityArgs) -> Result<()
         material_standardized_shift,
         "beta-binomial group sensitivity multipliers or material-shift threshold are invalid",
     )?;
-    let scenarios = [
-        (
-            "baseline",
-            model.intercept_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "intercept_sd_lower",
-            model.intercept_prior_sd * lower_scale_multiplier,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "intercept_sd_upper",
-            model.intercept_prior_sd * upper_scale_multiplier,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "group_effect_sd_lower",
-            model.intercept_prior_sd,
-            model.group_effect_prior_sd * lower_scale_multiplier,
-            model.concentration_prior_sd,
-        ),
-        (
-            "group_effect_sd_upper",
-            model.intercept_prior_sd,
-            model.group_effect_prior_sd * upper_scale_multiplier,
-            model.concentration_prior_sd,
-        ),
-        (
-            "concentration_sd_lower",
-            model.intercept_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd * lower_scale_multiplier,
-        ),
-        (
-            "concentration_sd_upper",
-            model.intercept_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd * upper_scale_multiplier,
-        ),
-    ];
     let (input_identity, runs) = cross_backend::sensitivity(
-        scenarios,
+        cross_backend::scale_scenarios(
+            ["intercept_sd", "group_effect_sd", "concentration_sd"],
+            [
+                model.intercept_prior_sd,
+                model.group_effect_prior_sd,
+                model.concentration_prior_sd,
+            ],
+            lower_scale_multiplier,
+            upper_scale_multiplier,
+        ),
         "beta-binomial group input changed across sensitivity scenarios",
-        |(_scenario_id, intercept_sd, group_sd, concentration_sd)| {
+        |[intercept_sd, group_sd, concentration_sd]| {
             beta_binomial_group_regression::prepare(BetaBinomialGroupRegressionModelArgs {
                 intercept_prior_sd: intercept_sd,
                 group_effect_prior_sd: group_sd,
@@ -78,10 +43,10 @@ pub(super) fn run(args: BetaBinomialGroupRegressionSensitivityArgs) -> Result<()
                 ..model.clone()
             })
         },
-        |(scenario_id, intercept_sd, group_sd, concentration_sd), _prepared, result| {
+        |scenario_id, [intercept_sd, group_sd, concentration_sd], _prepared, result| {
             BetaBinomialGroupSensitivityScenarioRun {
                 scenario: BetaBinomialGroupSensitivityScenario {
-                    scenario_id: scenario_id.into(),
+                    scenario_id,
                     intercept_prior_sd: intercept_sd,
                     group_effect_prior_sd: group_sd,
                     concentration_prior_sd: concentration_sd,

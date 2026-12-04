@@ -114,23 +114,45 @@ pub(super) fn ensure_same_input<M: CrossBackendModel>(
     Ok(())
 }
 
-pub(super) fn sensitivity<M: CrossBackendModel, Scenario: Copy, Run, const N: usize>(
-    scenarios: [Scenario; N],
+/// One-at-a-time prior-scale scenarios: the baseline scales, then each scale in turn
+/// multiplied by `lower` and then by `upper` with the others at baseline, named
+/// `{name}_lower` and `{name}_upper`.
+pub(super) fn scale_scenarios<const P: usize>(
+    names: [&str; P],
+    baseline: [f64; P],
+    lower: f64,
+    upper: f64,
+) -> Vec<(String, [f64; P])> {
+    let mut scenarios = vec![("baseline".to_owned(), baseline)];
+    for (index, name) in names.into_iter().enumerate() {
+        for (side, multiplier) in [("lower", lower), ("upper", upper)] {
+            let mut scales = baseline;
+            scales[index] *= multiplier;
+            scenarios.push((format!("{name}_{side}"), scales));
+        }
+    }
+    scenarios
+}
+
+/// Prepare and fit every scenario in order, requiring each to read the baseline's input,
+/// and pair each scenario's id and scales with its fit through `finish`.
+pub(super) fn sensitivity<M: CrossBackendModel, Run, const P: usize>(
+    scenarios: Vec<(String, [f64; P])>,
     input_changed_message: &str,
-    mut prepare: impl FnMut(Scenario) -> Result<M, CliError>,
-    mut finish: impl FnMut(Scenario, &M, M::Fit) -> Run,
+    mut prepare: impl FnMut([f64; P]) -> Result<M, CliError>,
+    mut finish: impl FnMut(String, [f64; P], &M, M::Fit) -> Run,
 ) -> Result<(M::InputIdentity, Vec<Run>), CliError> {
     let mut input_identity = None;
-    let mut runs = Vec::with_capacity(N);
-    for scenario in scenarios {
-        let prepared = prepare(scenario)?;
+    let mut runs = Vec::with_capacity(scenarios.len());
+    for (scenario_id, scales) in scenarios {
+        let prepared = prepare(scales)?;
         if let Some(expected) = &input_identity {
             ensure_same_input::<M>(expected, prepared.input_identity(), input_changed_message)?;
         } else {
             input_identity = Some(prepared.input_identity().clone());
         }
         let result = prepared.execute()?;
-        runs.push(finish(scenario, &prepared, result));
+        runs.push(finish(scenario_id, scales, &prepared, result));
     }
     Ok((input_identity.expect("baseline scenario exists"), runs))
 }
