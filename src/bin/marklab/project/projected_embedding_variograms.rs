@@ -22,37 +22,19 @@ const WORKER_KIND: &str = "application/vnd.marklab.python-worker;version=1";
 const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
 pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), CliError> {
-    let ProjectedEmbeddingVariogramsProjectArgs {
-        project: project_path,
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-        out: output_path,
-    } = args;
+    let ProjectedEmbeddingVariogramsProjectArgs { project, command } = args;
     const LABEL: &str = "projected variogram sources";
     let repository = marklab::backend::python_backend_assets_root()?;
     let sources = Source::identify_all(
         [
-            input.clone(),
-            bins.clone(),
+            command.input.clone(),
+            command.bins.clone(),
             repository.join("workers/python/uv.lock"),
             repository.join("workers/python").join(WORKER),
         ],
         &[INPUT_KIND, BINS_KIND, LOCK_KIND, WORKER_KIND],
     )?;
-    let prepared = prepare_projected_variograms(
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-    )?;
+    let prepared = prepare_projected_variograms(&command)?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let artifacts: Vec<&ArtifactRef> = sources.iter().map(Source::artifact).collect();
     let worker = crate::worker_process::worker_assets(&repository, WORKER)?;
@@ -100,14 +82,14 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
         |prepared, document| validate(prepared, document).map_err(NodeError::decode),
     )?;
     let run = durable::execute_python_node(
-        &project_path,
+        &project,
         &node,
         ("marklab.projected_embedding_variograms", 1),
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "projected-embedding-variograms",
-        &output_path,
+        &command.out,
         &run.output,
         run.cache_status,
     )

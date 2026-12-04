@@ -208,7 +208,7 @@ mod sbc;
 mod sbi_sbc;
 mod simulation_ood;
 mod smc;
-mod smc_abc;
+pub(crate) mod smc_abc;
 pub(crate) mod sparse_car;
 pub(crate) mod spatial_varying_coefficient;
 mod strauss;
@@ -416,7 +416,8 @@ pub(crate) use cli_schema::{
     HierarchicalNormalModelArgs, HurdleBetaBinomialGroupModelArgs,
     NonproportionalOrdinalGroupSiteModelArgs, OrdinalGroupModelArgs,
     OrdinalGroupSiteHierarchyModelArgs, OrdinalSiteHeldoutComparisonModelArgs,
-    StudentTHierarchyModelArgs, TestCellPatchComplementarityArgs,
+    ProjectedEmbeddingVariogramsArgs, SmcAbcGrowthFrontArgs, StudentTHierarchyModelArgs,
+    TestCellPatchComplementarityArgs,
 };
 
 #[cfg(test)]

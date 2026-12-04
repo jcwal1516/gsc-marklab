@@ -25,16 +25,7 @@ impl From<CliDirection> for NoninferiorityDirection {
 }
 
 pub(super) fn run(args: NoninferiorityArgs) -> Result<(), CohortError> {
-    let NoninferiorityArgs {
-        input,
-        direction,
-        margin,
-        alpha,
-        margin_rationale,
-        out,
-    } = args;
-    let prepared = prepare(input, direction.into(), margin, alpha, margin_rationale)?;
-    publish_json(&out, &execute(&prepared)?)
+    publish_json(&args.out, &execute(&prepare(&args)?)?)
 }
 
 pub(crate) struct PreparedNoninferiority {
@@ -43,21 +34,17 @@ pub(crate) struct PreparedNoninferiority {
     pub(crate) spec: NoninferioritySpec,
 }
 
-pub(crate) fn prepare(
-    input: PathBuf,
-    direction: NoninferiorityDirection,
-    margin: f64,
-    alpha: f64,
-    margin_rationale: String,
-) -> Result<PreparedNoninferiority, CohortError> {
+/// Read the patient effects and build the request of `cohort noninferiority` and
+/// `project cohort-noninferiority`.
+pub(crate) fn prepare(args: &NoninferiorityArgs) -> Result<PreparedNoninferiority, CohortError> {
     Ok(PreparedNoninferiority {
-        effects: read_effects(&input)?,
-        input,
+        effects: read_effects(&args.input)?,
+        input: args.input.clone(),
         spec: NoninferioritySpec {
-            direction,
-            margin,
-            alpha,
-            margin_rationale,
+            direction: args.direction.into(),
+            margin: args.margin,
+            alpha: args.alpha,
+            margin_rationale: args.margin_rationale.clone(),
         },
     })
 }

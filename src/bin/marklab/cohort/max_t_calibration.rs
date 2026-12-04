@@ -33,7 +33,7 @@ pub(crate) struct PreparedMaxTCalibration {
 pub(crate) struct RunArgs {
     /// CSV of fixed patient endpoint vectors: patient_id, then one numeric column per endpoint.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Number of simulated patients assigned to the first group.
     #[arg(long)]
     pub(super) group_a_count: usize,
@@ -51,47 +51,34 @@ pub(crate) struct RunArgs {
     pub(super) maximum_assignment_endpoint_evaluations: u64,
     /// Maximum working memory in mebibytes.
     #[arg(long)]
-    pub(super) memory_budget_mib: usize,
+    pub(crate) memory_budget_mib: usize,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 pub(crate) fn run(args: RunArgs) -> Result<(), CohortError> {
-    let prepared = prepare(
-        args.input,
-        args.group_a_count,
-        args.family_sizes,
-        args.alpha,
-        args.maximum_assignments,
-        args.maximum_assignment_endpoint_evaluations,
-        args.memory_budget_mib,
-    )?;
-    let output = execute(&prepared)?;
+    let output = execute(&prepare(&args)?)?;
     publish_json(&args.out, &output)
 }
 
-pub(crate) fn prepare(
-    input: PathBuf,
-    group_a_count: usize,
-    family_sizes: Vec<usize>,
-    alpha: f64,
-    maximum_assignments: usize,
-    maximum_assignment_endpoint_evaluations: u64,
-    memory_budget_mib: usize,
-) -> Result<PreparedMaxTCalibration, CohortError> {
+/// Read the patient endpoint vectors and build the request of `cohort max-t-calibration` and
+/// `project max-t-calibration`.
+pub(crate) fn prepare(args: &RunArgs) -> Result<PreparedMaxTCalibration, CohortError> {
+    let input = args.input.clone();
     let input_bytes = bounded_file::read(&input, MAXIMUM_INPUT_BYTES)
         .map_err(|error| input_error(&input, None, error))?;
     let records = parse_records(&input_bytes)?;
-    let memory_budget_bytes = memory_budget_mib
+    let memory_budget_bytes = args
+        .memory_budget_mib
         .checked_mul(1024 * 1024)
         .ok_or_else(|| CohortError::Input("memory budget overflowed".into()))?;
     let configuration = MaxTCalibrationConfiguration {
-        group_a_count,
-        family_sizes,
-        alpha,
-        maximum_assignments,
-        maximum_assignment_endpoint_evaluations,
+        group_a_count: args.group_a_count,
+        family_sizes: args.family_sizes.clone(),
+        alpha: args.alpha,
+        maximum_assignments: args.maximum_assignments,
+        maximum_assignment_endpoint_evaluations: args.maximum_assignment_endpoint_evaluations,
         memory_budget_bytes,
     };
     Ok(PreparedMaxTCalibration {

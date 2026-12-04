@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use marklab_bayes::{sha256_hex, WorkerBackend};
 use marklab_cohort::{
@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use super::cli_schema::TestCellPatchComplementarityArgs;
 use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
+
+pub(crate) const WORKER: &str = "marklab_scipy_cell_patch_complementarity_worker.py";
+pub(crate) const SPLIT_POLICY: &str = "nested_patient_held_out_preprocessing_and_tuning";
 
 pub(super) fn run(args: TestCellPatchComplementarityArgs) -> Result<(), CliError> {
     run_with_output(
@@ -51,11 +54,45 @@ fn run_with_output(
     } = args;
 
     let input_bytes = embedding_spatial::read(&input)?;
-    let (patients, feature_names) = read_patients(&input_bytes)?;
+    let patients = read_patients(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_name = "marklab_scipy_cell_patch_complementarity_worker.py";
-    let identity = worker_identity(repository, worker_name)?;
-    let request = CellPatchComplementarityWorkerRequest::new(
+    let request = request(
+        patients,
+        repository,
+        outer_folds,
+        inner_folds,
+        ridge_alphas,
+        timeout_seconds,
+    )?;
+    let request_bytes = serde_json::to_vec(&request)?;
+    let request_sha256 = sha256_hex(&request_bytes);
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
+    publish_json(
+        &out,
+        &output(
+            &result_bytes,
+            &request,
+            &request_sha256,
+            sha256_hex(&input_bytes),
+            (permutations, seed),
+            (output_format, claim_status),
+        )?,
+    )
+}
+
+/// The worker request of `bayes test-cell-patch-complementarity`, the multimodal comparison
+/// and `project test-cell-patch-complementarity`: the decoded patients and feature names with
+/// the parsed fold, ridge-penalty and timeout settings.
+pub(crate) fn request(
+    (patients, feature_names): (Vec<ComplementarityPatientRow>, ComplementarityFeatureNames),
+    repository: &Path,
+    outer_folds: u32,
+    inner_folds: u32,
+    ridge_alphas: Vec<f64>,
+    timeout_seconds: u64,
+) -> Result<CellPatchComplementarityWorkerRequest, CliError> {
+    let identity = worker_identity(repository, WORKER)?;
+    Ok(CellPatchComplementarityWorkerRequest::new(
         CellPatchComplementaritySpec {
             patients,
             feature_names,
@@ -66,30 +103,36 @@ fn run_with_output(
         },
         identity.environment_lock_sha256,
         identity.worker_sha256,
-    )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, worker_name, &request_bytes, timeout_seconds)?;
-    let worker: CellPatchComplementarityWorkerResult = serde_json::from_slice(&result_bytes)?;
-    worker.validate(&request, &request_sha256)?;
+    )?)
+}
+
+/// Check the worker's answer to `request`, run the paired permutation comparison of each
+/// nested-model increment and assemble the published document.
+pub(crate) fn output(
+    result_bytes: &[u8],
+    request: &CellPatchComplementarityWorkerRequest,
+    request_sha256: &str,
+    input_sha256: String,
+    (permutations, seed): (usize, u64),
+    (format, claim_status): (&str, &str),
+) -> Result<Output, CliError> {
+    let worker: CellPatchComplementarityWorkerResult = serde_json::from_slice(result_bytes)?;
+    worker.validate(request, request_sha256)?;
     let comparisons = comparisons(&worker.models, permutations, seed).map_err(CliError::Backend)?;
-    publish_json(
-        &out,
-        &Output {
-            format: output_format,
-            version: 1,
-            backend: worker.backend,
-            input_sha256: sha256_hex(&input_bytes),
-            patient_count: request.patients.len() as u32,
-            outer_folds: request.outer_folds,
-            inner_folds: request.inner_folds,
-            split_policy: "nested_patient_held_out_preprocessing_and_tuning",
-            claim_status,
-            models: worker.models,
-            comparisons,
-            request_sha256: worker.request_sha256,
-        },
-    )
+    Ok(Output {
+        format: format.into(),
+        version: 1,
+        backend: worker.backend,
+        input_sha256,
+        patient_count: request.patients.len() as u32,
+        outer_folds: request.outer_folds,
+        inner_folds: request.inner_folds,
+        split_policy: SPLIT_POLICY.into(),
+        claim_status: claim_status.into(),
+        models: worker.models,
+        comparisons,
+        request_sha256: worker.request_sha256,
+    })
 }
 
 pub(crate) fn read_patients(
@@ -353,20 +396,22 @@ fn null_mean_absolute_error(predictions: &[ComplementarityPrediction]) -> f64 {
         / predictions.len() as f64
 }
 
-#[derive(Serialize)]
-struct Output {
-    format: &'static str,
-    version: u32,
-    backend: WorkerBackend,
-    input_sha256: String,
-    patient_count: u32,
-    outer_folds: u32,
-    inner_folds: u32,
-    split_policy: &'static str,
-    claim_status: &'static str,
-    models: Vec<ComplementarityModelResult>,
-    comparisons: Vec<IncrementComparison>,
-    request_sha256: String,
+/// The published document of the direct and the project command.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Output {
+    pub(crate) format: String,
+    pub(crate) version: u32,
+    pub(crate) backend: WorkerBackend,
+    pub(crate) input_sha256: String,
+    pub(crate) patient_count: u32,
+    pub(crate) outer_folds: u32,
+    pub(crate) inner_folds: u32,
+    pub(crate) split_policy: String,
+    pub(crate) claim_status: String,
+    pub(crate) models: Vec<ComplementarityModelResult>,
+    pub(crate) comparisons: Vec<IncrementComparison>,
+    pub(crate) request_sha256: String,
 }
 
 #[cfg(test)]

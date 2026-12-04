@@ -2,31 +2,19 @@ use std::borrow::Cow;
 
 use marklab_project::ContentDigest;
 use marklab_sbi::{smc_abc_growth_front, SmcAbcGrowthFrontResult, SmcAbcGrowthFrontSpec};
-use marklab_simulation::GrowthFrontInitialPoint;
 use marklab_workflow::NodeError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{
+    bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, SmcAbcGrowthFrontProjectArgs, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, SmcAbcGrowthFrontProjectArgs, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.smc-abc-growth-front+json;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-smc-abc-growth-front-node-v1";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    initial: Vec<InitialPoint>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitialPoint {
-    position_um: f64,
-    density: f64,
-}
-
+/// The request without its initial growth front, which the source identity covers.
 #[derive(Serialize)]
 struct Configuration<'a> {
     diffusion_um2_per_time: f64,
@@ -47,53 +35,25 @@ struct Configuration<'a> {
 
 pub(super) fn run(arguments: SmcAbcGrowthFrontProjectArgs) -> Result<(), CliError> {
     const LABEL: &str = "SMC-ABC input";
-    let input_bytes = crate::input_file::read_regular_file(
-        &arguments.input,
-        MAXIMUM_INPUT_BYTES,
-        "SMC-ABC input must be a regular file within 16 MiB",
-    )?;
-    let source = Source::from_bytes(arguments.input.clone(), INPUT_KIND, &input_bytes)?;
-    let input: Input = serde_json::from_slice(&input_bytes)?;
+    let SmcAbcGrowthFrontProjectArgs { project, command } = arguments;
+    let (input_bytes, spec) = bayes::smc_abc::read_spec(&command)?;
+    let source = Source::from_bytes(command.input, INPUT_KIND, &input_bytes)?;
     let configuration_bytes = serde_json::to_vec(&Configuration {
-        diffusion_um2_per_time: arguments.diffusion_um2_per_time,
-        carrying_capacity: arguments.carrying_capacity,
-        final_time: arguments.final_time,
-        time_step: arguments.time_step,
-        front_threshold_fraction: arguments.front_threshold_fraction,
-        observed_final_mass: arguments.observed_final_mass,
-        mass_scale: arguments.mass_scale,
-        growth_rate_prior_min: arguments.growth_rate_prior_min,
-        growth_rate_prior_max: arguments.growth_rate_prior_max,
-        epsilon_schedule: &arguments.epsilon_schedule,
-        particles: arguments.particles,
-        maximum_proposals_per_stage: arguments.maximum_proposals_per_stage,
-        maximum_cell_steps_per_proposal: arguments.maximum_cell_steps_per_proposal,
-        seed: arguments.seed,
+        diffusion_um2_per_time: spec.diffusion_um2_per_time,
+        carrying_capacity: spec.carrying_capacity,
+        final_time: spec.final_time,
+        time_step: spec.time_step,
+        front_threshold_fraction: spec.front_threshold_fraction,
+        observed_final_mass: spec.observed_final_mass,
+        mass_scale: spec.mass_scale,
+        growth_rate_prior_min: spec.growth_rate_prior_min,
+        growth_rate_prior_max: spec.growth_rate_prior_max,
+        epsilon_schedule: &spec.epsilon_schedule,
+        particles: spec.particles,
+        maximum_proposals_per_stage: spec.maximum_proposals_per_stage,
+        maximum_cell_steps_per_proposal: spec.maximum_cell_steps_per_proposal,
+        seed: spec.seed,
     })?;
-    let spec = SmcAbcGrowthFrontSpec {
-        initial: input
-            .initial
-            .into_iter()
-            .map(|row| GrowthFrontInitialPoint {
-                position_um: row.position_um,
-                density: row.density,
-            })
-            .collect(),
-        diffusion_um2_per_time: arguments.diffusion_um2_per_time,
-        carrying_capacity: arguments.carrying_capacity,
-        final_time: arguments.final_time,
-        time_step: arguments.time_step,
-        front_threshold_fraction: arguments.front_threshold_fraction,
-        observed_final_mass: arguments.observed_final_mass,
-        mass_scale: arguments.mass_scale,
-        growth_rate_prior_min: arguments.growth_rate_prior_min,
-        growth_rate_prior_max: arguments.growth_rate_prior_max,
-        epsilon_schedule: arguments.epsilon_schedule,
-        particles: arguments.particles,
-        maximum_proposals_per_stage: arguments.maximum_proposals_per_stage,
-        maximum_cell_steps_per_proposal: arguments.maximum_cell_steps_per_proposal,
-        seed: arguments.seed,
-    };
     source.ensure_unchanged(LABEL)?;
     let contract = NodeContract {
         id: "smc-abc-growth-front",
@@ -120,14 +80,14 @@ pub(super) fn run(arguments: SmcAbcGrowthFrontProjectArgs) -> Result<(), CliErro
         },
     )?;
     let run = durable::execute_node(
-        &arguments.project,
+        &project,
         &node,
         ("marklab.smc_abc_growth_front", 1),
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "smc-abc-growth-front",
-        &arguments.out,
+        &command.out,
         &run.output,
         run.cache_status,
     )

@@ -4,6 +4,13 @@
 
 ### Scientific and serialized contracts
 
+- `project test-cell-patch-complementarity` reports request rejections with the same text
+  as the direct command: the `invalid Bayesian specification: ` prefix is gone from the
+  dimension, fold, alpha-grid, timeout, ridge-alpha and `patient_id` messages. The exit status is
+  unchanged. Seven project commands (SMC-ABC growth front, patient nested fields, cell-patch
+  complementarity, cohort equivalence and noninferiority, Max-T calibration, projected embedding
+  variograms) now read, validate and build their request through the same function as their
+  direct command; their outputs, help text and cache keys are unchanged.
 - Every standardizing fit uses one rule for a feature that does not vary: a feature is inactive
   in a fit when `max|x − c| ≤ 1e-12 × max|x|` over the fitting rows, a rule relative to the
   feature's own magnitude and so independent of its unit. An inactive feature standardizes to

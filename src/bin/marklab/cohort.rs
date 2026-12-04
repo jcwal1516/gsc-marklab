@@ -278,7 +278,7 @@ pub(crate) struct RegionCompatibilityArgs {
 pub(crate) struct EquivalenceArgs {
     /// CSV with patient_id and effect columns, one effect per patient.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Lower prespecified equivalence margin.
     #[arg(long, allow_hyphen_values = true)]
     pub(super) lower_margin: f64,
@@ -293,14 +293,14 @@ pub(crate) struct EquivalenceArgs {
     pub(super) margin_rationale: String,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct NoninferiorityArgs {
     /// CSV with patient_id and effect columns, one effect per patient.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Direction in which the noninferiority margin is interpreted.
     #[arg(long, value_enum)]
     pub(super) direction: noninferiority::CliDirection,
@@ -315,7 +315,7 @@ pub(crate) struct NoninferiorityArgs {
     pub(super) margin_rationale: String,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]

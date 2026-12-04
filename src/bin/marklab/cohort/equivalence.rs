@@ -6,17 +6,8 @@ use serde::{Deserialize, Serialize};
 use super::{effects::read_effects, publication::publish_json, CohortError, EquivalenceArgs};
 
 pub(super) fn run(args: EquivalenceArgs) -> Result<(), CohortError> {
-    let EquivalenceArgs {
-        input,
-        lower_margin,
-        upper_margin,
-        alpha,
-        margin_rationale,
-        out,
-    } = args;
-    let prepared = prepare(input, lower_margin, upper_margin, alpha, margin_rationale)?;
-    let result = execute(&prepared)?;
-    publish_json(&out, &result)
+    let result = execute(&prepare(&args)?)?;
+    publish_json(&args.out, &result)
 }
 
 pub(crate) struct PreparedEquivalence {
@@ -25,21 +16,17 @@ pub(crate) struct PreparedEquivalence {
     pub(crate) spec: TostEquivalenceSpec,
 }
 
-pub(crate) fn prepare(
-    input: PathBuf,
-    lower_margin: f64,
-    upper_margin: f64,
-    alpha: f64,
-    margin_rationale: String,
-) -> Result<PreparedEquivalence, CohortError> {
+/// Read the patient effects and build the request of `cohort equivalence` and
+/// `project cohort-equivalence`.
+pub(crate) fn prepare(args: &EquivalenceArgs) -> Result<PreparedEquivalence, CohortError> {
     Ok(PreparedEquivalence {
-        effects: read_effects(&input)?,
-        input,
+        effects: read_effects(&args.input)?,
+        input: args.input.clone(),
         spec: TostEquivalenceSpec {
-            lower_margin,
-            upper_margin,
-            alpha,
-            margin_rationale,
+            lower_margin: args.lower_margin,
+            upper_margin: args.upper_margin,
+            alpha: args.alpha,
+            margin_rationale: args.margin_rationale.clone(),
         },
     })
 }

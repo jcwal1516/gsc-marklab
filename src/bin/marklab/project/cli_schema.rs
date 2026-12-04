@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 
 use crate::cohort::{CliEnergyMetric, CliMmdEstimator, CliMmdKernel};
 
@@ -223,60 +223,8 @@ pub(crate) struct SmcAbcGrowthFrontProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// JSON with an initial array of {position_um, density} growth-front points.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Diffusion coefficient in square micrometers per unit time.
-    #[arg(long)]
-    pub(super) diffusion_um2_per_time: f64,
-    /// Maximum density in the logistic growth model.
-    #[arg(long)]
-    pub(super) carrying_capacity: f64,
-    /// Simulation end time in the model's time units.
-    #[arg(long)]
-    pub(super) final_time: f64,
-    /// Simulation time step in the model's time units.
-    #[arg(long)]
-    pub(super) time_step: f64,
-    /// Fraction of carrying capacity defining the reported front.
-    #[arg(long)]
-    pub(super) front_threshold_fraction: f64,
-    /// Observed total density mass at the final time.
-    #[arg(long)]
-    pub(super) observed_final_mass: f64,
-    /// Scale used to standardize the simulated-versus-observed mass discrepancy.
-    #[arg(long)]
-    pub(super) mass_scale: f64,
-    /// Lower bound of the uniform growth-rate prior.
-    #[arg(long)]
-    pub(super) growth_rate_prior_min: f64,
-    /// Upper bound of the uniform growth-rate prior.
-    #[arg(long)]
-    pub(super) growth_rate_prior_max: f64,
-    /// Decreasing ABC acceptance tolerances for successive SMC stages.
-    #[arg(long, value_delimiter = ',')]
-    pub(super) epsilon_schedule: Vec<f64>,
-    /// Number of particles retained by the inference algorithm.
-    #[arg(long)]
-    pub(super) particles: u32,
-    /// Upper bound on proposals per stage.
-    #[arg(long)]
-    pub(super) maximum_proposals_per_stage: u32,
-    /// Upper bound on cell steps per proposal.
-    #[arg(long)]
-    pub(super) maximum_cell_steps_per_proposal: u64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub(super) enum ProjectNoninferiorityDirection {
-    HigherIsBetter,
-    LowerIsBetter,
+    #[command(flatten)]
+    pub(super) command: crate::bayes::SmcAbcGrowthFrontArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -475,30 +423,8 @@ pub(crate) struct MaxTCalibrationProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV of fixed patient endpoint vectors: patient_id, then one numeric column per endpoint.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Number of simulated patients assigned to the first group.
-    #[arg(long)]
-    pub(super) group_a_count: usize,
-    /// Endpoint counts for the declared calibration families.
-    #[arg(long, value_delimiter = ',')]
-    pub(super) family_sizes: Vec<usize>,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Upper bound on assignments.
-    #[arg(long)]
-    pub(super) maximum_assignments: usize,
-    /// Upper bound on assignment endpoint evaluations.
-    #[arg(long)]
-    pub(super) maximum_assignment_endpoint_evaluations: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::max_t_calibration::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -766,24 +692,8 @@ pub(crate) struct CohortEquivalenceProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id and effect columns, one effect per patient.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Lower prespecified equivalence margin.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) lower_margin: f64,
-    /// Upper prespecified equivalence margin.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) upper_margin: f64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Scientific rationale for the declared equivalence or noninferiority margin.
-    #[arg(long)]
-    pub(super) margin_rationale: String,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::EquivalenceArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -791,24 +701,8 @@ pub(crate) struct CohortNoninferiorityProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id and effect columns, one effect per patient.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Direction in which the noninferiority margin is interpreted.
-    #[arg(long, value_enum)]
-    pub(super) direction: ProjectNoninferiorityDirection,
-    /// Prespecified noninferiority margin.
-    #[arg(long)]
-    pub(super) margin: f64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Scientific rationale for the declared equivalence or noninferiority margin.
-    #[arg(long)]
-    pub(super) margin_rationale: String,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::NoninferiorityArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -816,42 +710,8 @@ pub(crate) struct PatientNestedFieldsProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id, specimen_id, group, endpoint and value columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on specimens.
-    #[arg(long)]
-    pub(super) maximum_specimens: usize,
-    /// Upper bound on endpoints.
-    #[arg(long)]
-    pub(super) maximum_endpoints: usize,
-    /// Upper bound on permutation endpoint evaluations.
-    #[arg(long)]
-    pub(super) maximum_permutation_endpoint_evaluations: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::patient_nested_fields::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1018,30 +878,8 @@ pub(crate) struct ProjectedEmbeddingVariogramsProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV: object_id, biological_unit, split, permutation_stratum, x_um, y_um, embedding columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Distance-bin edges used to group spatial observation pairs.
-    #[arg(long)]
-    pub(super) bins: PathBuf,
-    /// Projection components used for the embedding variograms.
-    #[arg(long)]
-    pub(super) components: u32,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: u32,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Upper bound on pair visits.
-    #[arg(long)]
-    pub(super) maximum_pair_visits: u64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::bayes::ProjectedEmbeddingVariogramsArgs,
 }
 
 #[derive(Debug, clap::Args)]

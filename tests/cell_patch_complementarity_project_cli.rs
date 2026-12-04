@@ -88,6 +88,31 @@ fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
     );
     assert!(!invalid_output.exists(), "admission precedes publication");
 
+    // The worker request is built by the direct command's code, so it is rejected in its words.
+    let short = directory.path().join("short.csv");
+    let rows = fs::read_to_string(&input).expect("fixture rows");
+    fs::write(
+        &short,
+        rows.lines().take(24).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .expect("23-patient fixture");
+    let rejected = project_command(&binary, &invalid_project, &short, &invalid_output, "99")
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let rejected = String::from_utf8_lossy(&rejected);
+    assert!(
+        rejected.contains("complementarity dimensions, folds, alpha grid, or timeout are invalid")
+            && !rejected.contains("invalid Bayesian specification"),
+        "{rejected}"
+    );
+    assert!(
+        !invalid_project.exists(),
+        "request validation precedes project creation"
+    );
+
     let direct = directory.path().join("direct.json");
     Command::new(&binary)
         .env("MARKLAB_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))

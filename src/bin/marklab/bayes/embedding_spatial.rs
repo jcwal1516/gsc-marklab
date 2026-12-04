@@ -109,27 +109,8 @@ pub(super) fn run_cross_covariance(
 pub(super) fn run_projected_variograms(
     args: ProjectedEmbeddingVariogramsArgs,
 ) -> Result<(), CliError> {
-    let ProjectedEmbeddingVariogramsArgs {
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-        out,
-    } = args;
-    let prepared = prepare_projected_variograms(
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-    )?;
-    let result = execute_projected_variograms(&prepared)?;
-    publish_json(&out, &result)
+    let result = execute_projected_variograms(&prepare_projected_variograms(&args)?)?;
+    publish_json(&args.out, &result)
 }
 
 pub(crate) struct PreparedProjectedVariograms {
@@ -142,17 +123,13 @@ pub(crate) struct PreparedProjectedVariograms {
     pub timeout_seconds: u64,
 }
 
+/// Read the inputs and build the worker request of `bayes projected-embedding-variograms` and
+/// `project projected-embedding-variograms`.
 pub(crate) fn prepare_projected_variograms(
-    input: PathBuf,
-    bins: PathBuf,
-    components: u32,
-    permutations: u32,
-    seed: u64,
-    maximum_pair_visits: u64,
-    timeout_seconds: u64,
+    args: &ProjectedEmbeddingVariogramsArgs,
 ) -> Result<PreparedProjectedVariograms, CliError> {
-    let input_bytes = read(&input)?;
-    let bin_bytes = read(&bins)?;
+    let input_bytes = read(&args.input)?;
+    let bin_bytes = read(&args.bins)?;
     let (points, feature_names) = read_projected_points(&input_bytes)?;
     let bins_value = read_bins(&bin_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
@@ -162,11 +139,11 @@ pub(crate) fn prepare_projected_variograms(
             points,
             feature_names,
             bins: bins_value,
-            components,
-            permutations,
-            seed,
-            maximum_pair_visits,
-            timeout_seconds,
+            components: args.components,
+            permutations: args.permutations,
+            seed: args.seed,
+            maximum_pair_visits: args.maximum_pair_visits,
+            timeout_seconds: args.timeout_seconds,
         },
         identity.environment_lock_sha256,
         identity.worker_sha256,
@@ -174,12 +151,12 @@ pub(crate) fn prepare_projected_variograms(
     let request_sha256 = json_sha256(&request)?;
     Ok(PreparedProjectedVariograms {
         request,
-        input_path: input,
+        input_path: args.input.clone(),
         input_sha256: sha256_hex(&input_bytes),
-        bins_path: bins,
+        bins_path: args.bins.clone(),
         bins_sha256: sha256_hex(&bin_bytes),
         request_sha256,
-        timeout_seconds,
+        timeout_seconds: args.timeout_seconds,
     })
 }
 
