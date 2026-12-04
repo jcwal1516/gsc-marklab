@@ -17,7 +17,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import marklab_numpyro_gridded_lgcp_sbc_worker as source_sbc
 from marklab_worker_support import arbitrary_window_lgcp as adapter_contract
 from marklab_worker_support import gridded_lgcp as source_contract
-from marklab_worker_support import versions
+from marklab_worker_support import numpyro_sbc, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
@@ -32,6 +32,7 @@ from marklab_worker_support.protocol import (
     worker_digests,
     write_result,
 )
+from marklab_worker_support.sbc import calibration_passes
 
 REQUEST_FORMAT = "marklab.numpyro_arbitrary_window_lgcp_sbc_request"
 RESULT_FORMAT = "marklab.numpyro_arbitrary_window_lgcp_sbc_result"
@@ -96,7 +97,14 @@ def main() -> None:
             raise ContractError(f"SBC {name} differs from physical source")
     config["cholesky"] = physical_config["cholesky"]
     completed, failures = source_sbc.run_sbc(config)
-    diagnostics, passes = source_sbc.calibration_summary(config, completed, failures)
+    diagnostics = numpyro_sbc.summarize(source_sbc.SBC_PARAMETERS, completed, config)
+    passes = calibration_passes(
+        diagnostics.values(),
+        failures,
+        config["minimum_rank_p"],
+        config["minimum_coverage"],
+        config["maximum_coverage"],
+    )
     source_result = {
         "format": SOURCE_RESULT_FORMAT,
         "version": 1,

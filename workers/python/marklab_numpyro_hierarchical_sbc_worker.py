@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,19 +22,17 @@ from numpyro.infer import MCMC, NUTS
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import marklab_numpyro_hierarchical_worker as hierarchy
-from marklab_worker_support import versions
+from marklab_worker_support import numpyro_sbc, versions
 from marklab_worker_support.diagnostics import (
     divergence_count,
     minimum_ebfmi,
     rank_convergence,
     tree_depth_hits,
 )
-from marklab_worker_support.numpyro_sbc import diagnostics_failure
 from marklab_worker_support.nuts_contract import nuts_sampling
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    backend_identity,
     envelope,
     exact,
     integer,
@@ -43,11 +42,10 @@ from marklab_worker_support.protocol import (
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
     worker_digests,
     write_result,
 )
-from marklab_worker_support.sbc import calibration_passes, rank_and_coverage, rank_summary
+from marklab_worker_support.sbc import rank_and_coverage
 
 REQUEST_FORMAT = "marklab.numpyro_hierarchical_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_hierarchical_sbc_worker_result"
@@ -223,7 +221,7 @@ seed_for = seeder("marklab-hierarchical-sbc-v1")
 
 def fit_replicate(
     config: dict[str, Any], kernel: NUTS, patient_index: np.ndarray, replicate: int
-) -> dict[str, Any]:
+) -> dict[str, Any] | str:
     """Simulate one data set from the prior, refit it, and return its ranks or failure reason.
 
     The truth is drawn from the same hierarchy that ``hierarchy.model`` defines: a normal
@@ -265,7 +263,7 @@ def fit_replicate(
     divergences = divergence_count(extra["diverging"])
     depth_hits = tree_depth_hits(extra["num_steps"], config["maximum_tree_depth"])
     ebfmi = minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64))
-    failure = diagnostics_failure(
+    failure = numpyro_sbc.diagnostics_failure(
         {
             "r_hat": r_hat,
             "ess_bulk": ess_bulk,
@@ -277,7 +275,7 @@ def fit_replicate(
         config,
     )
     if failure is not None:
-        return {"replicate": replicate, "reason": failure}
+        return failure
     global_rank, global_covered = rank_and_coverage(samples["global_mean"].reshape(-1), true_global)
     between_rank, between_covered = rank_and_coverage(
         samples["between_patient_sd"].reshape(-1), true_between
@@ -307,21 +305,9 @@ def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str
         target_accept_prob=config["target_accept"],
         max_tree_depth=config["maximum_tree_depth"],
     )
-    completed = []
-    failures = []
-    for replicate in range(config["replicates"]):
-        try:
-            row = fit_replicate(config, kernel, patient_index, replicate)
-        except Exception as error:
-            failures.append(
-                {"replicate": replicate, "reason": f"{type(error).__name__}:{str(error)[:400]}"}
-            )
-            continue
-        if "reason" in row:
-            failures.append(row)
-        else:
-            completed.append(row)
-    return completed, failures
+    return numpyro_sbc.run_replicates(
+        config["replicates"], partial(fit_replicate, config, kernel, patient_index)
+    )
 
 
 def main() -> None:
@@ -330,34 +316,18 @@ def main() -> None:
     raw = read_request(2 * MIB)
     config = validate(json.loads(raw), lock_digest, worker_digest)
     completed, failures = run_sbc(config)
-    draws = config["chains"] * config["draws"]
-    diagnostics = {
-        name: rank_summary(
-            [row[f"{name}_rank"] for row in completed],
-            [row[f"{name}_covered"] for row in completed],
-            draws,
-            config["rank_bins"],
-        )
-        for name in PARAMETERS
-    }
-    passes = calibration_passes(
-        diagnostics.values(),
+    diagnostics = numpyro_sbc.summarize(PARAMETERS, completed, config)
+    result = numpyro_sbc.result(
+        RESULT_FORMAT,
+        raw,
+        lock_digest,
+        worker_digest,
+        config,
+        completed,
         failures,
-        config["minimum_rank_p"],
-        config["minimum_coverage"],
-        config["maximum_coverage"],
+        diagnostics,
+        diagnostics.values(),
     )
-    result = {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_digest, worker_digest),
-        "jax_version": jax.__version__,
-        "request_sha256": sha256_hex(raw),
-        "fit_state": "complete" if passes else "nonconverged",
-        "replicates": completed,
-        "failures": failures,
-        "diagnostics": diagnostics,
-    }
     write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
 
 

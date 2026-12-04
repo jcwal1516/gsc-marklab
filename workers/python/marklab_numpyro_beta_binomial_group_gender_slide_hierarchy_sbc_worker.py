@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from functools import partial
 from pathlib import Path
@@ -15,8 +14,6 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import numpy as np
-import numpyro
-from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
@@ -25,15 +22,7 @@ from marklab_worker_support import beta_binomial_slide_hierarchy as source_contr
 from marklab_worker_support import numpyro_sbc
 from marklab_worker_support.count_summaries import group_gender_probabilities
 from marklab_worker_support.posterior import sigmoid
-from marklab_worker_support.protocol import (
-    MIB,
-    read_request,
-    require_versions,
-    run_worker,
-    seeder,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_sbc_worker_result"
@@ -52,20 +41,19 @@ CALIBRATED = [
 seed_for = seeder("marklab-beta-binomial-group-gender-slide-hierarchy-sbc-v1")
 
 
-def replicate(config: dict[str, Any], kernel: NUTS, index: int) -> dict[str, Any] | str:
-    """Simulate one data set from the prior, refit it, and rank the true values."""
+def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
+    """Draw the regression, patient effects, and slide probabilities from the prior and simulate
+    the successes; return the truth and the model arguments."""
     trials = np.asarray(config["trials"], dtype=np.int64)
     patient_index = np.asarray(config["patient_index"], dtype=np.int64)
     group_indicator = np.asarray(config["patient_group_indicator"], dtype=np.float64)
     gender_indicator = np.asarray(config["patient_gender_indicator"], dtype=np.float64)
-    patient_count = len(config["patient_ids"])
     gender_weight = float(gender_indicator.mean())
-    rng = np.random.default_rng(seed_for(config["seed"], "simulate", index))
     true_intercept = float(rng.normal(config["intercept_mean"], config["intercept_sd"]))
     true_group = float(rng.normal(0.0, config["group_sd"]))
     true_gender = float(rng.normal(0.0, config["gender_sd"]))
     true_patient_sd = float(abs(rng.normal(0.0, config["patient_sd_prior"])))
-    true_effects = rng.normal(0.0, true_patient_sd, patient_count)
+    true_effects = rng.normal(0.0, true_patient_sd, len(config["patient_ids"]))
     true_concentration = float(abs(rng.normal(0.0, config["concentration_sd"])))
     true_patient_probabilities = sigmoid(
         true_intercept
@@ -79,51 +67,41 @@ def replicate(config: dict[str, Any], kernel: NUTS, index: int) -> dict[str, Any
         (1.0 - slide_means) * true_concentration,
     )
     observations = rng.binomial(trials, slide_probabilities)
-    true_difference = marginal_difference(true_intercept, true_group, true_gender, gender_weight)
-    samples, diagnostics = numpyro_sbc.sample_replicate(
-        kernel,
-        config,
-        jax.random.PRNGKey(seed_for(config["seed"], "fit", index)),
-        agreement.MONITORED,
-        {"observed_successes": jnp.asarray(observations), **agreement.model_arguments(config)},
-    )
-    failure = numpyro_sbc.diagnostics_failure(diagnostics, config)
-    if failure is not None:
-        return failure
-    intercept = samples["intercept_log_odds"].reshape(-1)
-    group = samples["group_log_odds_effect"].reshape(-1)
-    gender = samples["gender_log_odds_effect"].reshape(-1)
-    patient_sd = samples["patient_log_odds_sd"].reshape(-1)
-    concentration = samples["slide_concentration"].reshape(-1)
-    effects = samples["patient_log_odds_effect"].reshape(-1, patient_count)
-    probabilities = samples["patient_probability"].reshape(-1, patient_count)
-    difference = marginal_difference(intercept, group, gender, gender_weight)
-    row: dict[str, Any] = {
-        "replicate": index,
-        "true_intercept_log_odds": true_intercept,
-        "true_group_log_odds_effect": true_group,
-        "true_gender_log_odds_effect": true_gender,
-        "true_patient_log_odds_sd": true_patient_sd,
-        "true_slide_concentration": true_concentration,
-        "true_marginal_probability_difference": true_difference,
-        "true_patient_probability_0": float(true_patient_probabilities[0]),
-        "true_patient_random_effect_0": float(true_effects[0]),
-        **diagnostics,
+    truth = {
+        "intercept_log_odds": true_intercept,
+        "group_log_odds_effect": true_group,
+        "gender_log_odds_effect": true_gender,
+        "patient_log_odds_sd": true_patient_sd,
+        "slide_concentration": true_concentration,
+        "marginal_probability_difference": marginal_difference(
+            true_intercept, true_group, true_gender, gender_weight
+        ),
+        "patient_probability_0": float(true_patient_probabilities[0]),
+        "patient_random_effect_0": float(true_effects[0]),
     }
-    numpyro_sbc.record_ranks(
-        row,
-        [
-            ("intercept_log_odds", intercept, true_intercept),
-            ("group_log_odds_effect", group, true_group),
-            ("gender_log_odds_effect", gender, true_gender),
-            ("patient_log_odds_sd", patient_sd, true_patient_sd),
-            ("slide_concentration", concentration, true_concentration),
-            ("marginal_probability_difference", difference, true_difference),
-            ("patient_probability_0", probabilities[:, 0], float(true_patient_probabilities[0])),
-            ("patient_random_effect_0", effects[:, 0], float(true_effects[0])),
-        ],
+    return truth, {
+        "observed_successes": jnp.asarray(observations),
+        **agreement.model_arguments(config),
+    }
+
+
+def ranks(
+    config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
+) -> dict[str, Any]:
+    """Rank the true values among the posterior draws."""
+    patient_count = len(config["patient_ids"])
+    gender_weight = float(np.asarray(config["patient_gender_indicator"], dtype=np.float64).mean())
+    draws = {name: samples[name].reshape(-1) for name in CALIBRATED[:5]}
+    draws["marginal_probability_difference"] = marginal_difference(
+        draws["intercept_log_odds"],
+        draws["group_log_odds_effect"],
+        draws["gender_log_odds_effect"],
+        gender_weight,
     )
-    return row
+    draws["patient_probability_0"] = samples["patient_probability"].reshape(-1, patient_count)[:, 0]
+    effects = samples["patient_log_odds_effect"].reshape(-1, patient_count)
+    draws["patient_random_effect_0"] = effects[:, 0]
+    return numpyro_sbc.scalar_ranks(truth, draws)
 
 
 def marginal_difference(intercept: Any, group: Any, gender: Any, gender_weight: float) -> Any:
@@ -142,29 +120,18 @@ def marginal_difference(intercept: Any, group: Any, gender: Any, gender_weight: 
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = numpyro_sbc.validate_request(
-        json.loads(raw), REQUEST_FORMAT, lock_sha, worker_sha, source_contract
-    )
-    kernel = numpyro_sbc.nuts_kernel(agreement.model, config)
-    completed, failures = numpyro_sbc.run_replicates(
-        config["replicates"], partial(replicate, config, kernel)
-    )
-    diagnostics = numpyro_sbc.summarize(completed, CALIBRATED, config)
-    result = numpyro_sbc.result(
+    numpyro_sbc.serve(
+        __file__,
+        REQUEST_FORMAT,
         RESULT_FORMAT,
-        raw,
-        lock_sha,
-        worker_sha,
-        config,
-        completed,
-        failures,
-        diagnostics,
-        diagnostics.values(),
+        source_contract,
+        agreement.model,
+        agreement.MONITORED,
+        seed_for,
+        simulate,
+        ranks,
+        partial(numpyro_sbc.summarize, CALIBRATED),
     )
-    write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
 
 
 if __name__ == "__main__":

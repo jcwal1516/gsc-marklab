@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -31,19 +30,10 @@ from marklab_worker_support.numpyro_nuts import (
     posterior_is_finite,
     prior_is_finite,
     result_header,
-    validate_source_request,
+    serve_source_request,
 )
 from marklab_worker_support.nuts_contract import fit_summary
-from marklab_worker_support.protocol import (
-    MIB,
-    read_request,
-    require_versions,
-    run_worker,
-    seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_worker_request"
 RESULT_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_worker_result"
@@ -139,14 +129,7 @@ def fit(
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    _, config, source_sha = validate_source_request(
-        json.loads(raw), REQUEST_FORMAT, lock_sha, worker_sha, source_contract
-    )
-    result = fit(config, sha256_hex(raw), source_sha, lock_sha, worker_sha)
-    write_result(result, max_bytes=2 * MIB)
+    serve_source_request(__file__, REQUEST_FORMAT, source_contract, fit)
 
 
 if __name__ == "__main__":

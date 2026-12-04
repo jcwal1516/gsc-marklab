@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import json
 import sys
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +13,6 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import numpy as np
-import numpyro
-from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
@@ -25,15 +21,7 @@ from marklab_worker_support import dirichlet_multinomial_group as source_contrac
 from marklab_worker_support import numpyro_sbc
 from marklab_worker_support.count_summaries import class_probabilities
 from marklab_worker_support.posterior import softmax
-from marklab_worker_support.protocol import (
-    MIB,
-    read_request,
-    require_versions,
-    run_worker,
-    seeder,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support.protocol import run_worker, seeder
 from marklab_worker_support.sbc import rank_and_coverage, rank_summary
 
 REQUEST_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_request"
@@ -54,18 +42,17 @@ def column_ranks(draws: np.ndarray, truth: np.ndarray) -> tuple[list[int], list[
     return [rank for rank, _ in pairs], [covered for _, covered in pairs]
 
 
-def replicate(config: dict[str, Any], kernel: NUTS, index: int) -> dict[str, Any] | str:
-    """Simulate one data set from the prior, refit it, and rank the true values."""
+def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
+    """Draw the logits, effects, concentration, and patient class probabilities from the prior
+    and simulate the counts; return the truth and the model arguments."""
     totals = np.asarray(config["totals"], dtype=np.int64)
     indicator = np.asarray(config["indicator"], dtype=np.int64)
     classes = len(config["class_ids"])
-    rng = np.random.default_rng(seed_for(config["seed"], "simulate", index))
     true_baseline = rng.normal(0.0, config["logit_sd"], classes - 1)
     true_effect = rng.normal(0.0, config["group_sd"], classes - 1)
     true_concentration = float(abs(rng.normal(0.0, config["concentration_sd"])))
     true_reference = softmax(np.concatenate((true_baseline, [0.0]))[None, :])[0]
     true_comparison = softmax(np.concatenate((true_baseline + true_effect, [0.0]))[None, :])[0]
-    true_difference = true_comparison - true_reference
     group_probabilities = np.stack((true_reference, true_comparison))[indicator]
     patient_probabilities = np.asarray(
         [rng.dirichlet(probability * true_concentration) for probability in group_probabilities]
@@ -77,52 +64,51 @@ def replicate(config: dict[str, Any], kernel: NUTS, index: int) -> dict[str, Any
         ],
         dtype=np.int64,
     )
-    samples, diagnostics = numpyro_sbc.sample_replicate(
-        kernel,
-        config,
-        jax.random.PRNGKey(seed_for(config["seed"], "fit", index)),
-        agreement.MONITORED,
-        {
-            "observed_counts": jnp.asarray(observations),
-            "totals": jnp.asarray(totals),
-            "total_count_max": int(totals.max()),
-            "indicator": jnp.asarray(indicator),
-            "classes": classes,
-            "logit_sd": config["logit_sd"],
-            "group_sd": config["group_sd"],
-            "concentration_sd": config["concentration_sd"],
-        },
-    )
-    failure = numpyro_sbc.diagnostics_failure(diagnostics, config)
-    if failure is not None:
-        return failure
+    truth = {
+        "baseline_logits": true_baseline,
+        "group_log_ratio_effects": true_effect,
+        "concentration": true_concentration,
+        "class_probability_differences": true_comparison - true_reference,
+    }
+    return truth, {
+        "observed_counts": jnp.asarray(observations),
+        "totals": jnp.asarray(totals),
+        "total_count_max": int(totals.max()),
+        "indicator": jnp.asarray(indicator),
+        "classes": classes,
+        "logit_sd": config["logit_sd"],
+        "group_sd": config["group_sd"],
+        "concentration_sd": config["concentration_sd"],
+    }
+
+
+VECTORS = {
+    "baseline_logits": "baseline_logit",
+    "group_log_ratio_effects": "group_log_ratio_effect",
+    "class_probability_differences": "class_probability_difference",
+}
+"""The vector quantities, each with the prefix of its per-component row fields."""
+
+
+def ranks(
+    config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
+) -> dict[str, Any]:
+    """Rank the true values among the posterior draws, component by component for a vector."""
+    classes = len(config["class_ids"])
     baseline_draws = samples["baseline_logits"].reshape(-1, classes - 1)
     effect_draws = samples["group_log_ratio_effects"].reshape(-1, classes - 1)
-    concentration_draws = samples["concentration"].reshape(-1)
     reference_draws, comparison_draws = class_probabilities(baseline_draws, effect_draws)
-    difference_draws = comparison_draws - reference_draws
-    baseline_ranks, baseline_covered = column_ranks(baseline_draws, true_baseline)
-    effect_ranks, effect_covered = column_ranks(effect_draws, true_effect)
-    difference_ranks, difference_covered = column_ranks(difference_draws, true_difference)
-    concentration_rank, concentration_covered = rank_and_coverage(
-        concentration_draws, true_concentration
-    )
-    return {
-        "replicate": index,
-        "true_baseline_logits": true_baseline.tolist(),
-        "true_group_log_ratio_effects": true_effect.tolist(),
-        "true_concentration": true_concentration,
-        "true_class_probability_differences": true_difference.tolist(),
-        "baseline_logit_ranks": baseline_ranks,
-        "group_log_ratio_effect_ranks": effect_ranks,
-        "concentration_rank": concentration_rank,
-        "class_probability_difference_ranks": difference_ranks,
-        "baseline_logit_covered": baseline_covered,
-        "group_log_ratio_effect_covered": effect_covered,
-        "concentration_covered": concentration_covered,
-        "class_probability_difference_covered": difference_covered,
-        **diagnostics,
+    draws = {
+        "baseline_logits": baseline_draws,
+        "group_log_ratio_effects": effect_draws,
+        "class_probability_differences": comparison_draws - reference_draws,
     }
+    concentration = {"concentration": samples["concentration"].reshape(-1)}
+    row = numpyro_sbc.scalar_ranks(truth, concentration)
+    for name, prefix in VECTORS.items():
+        row[f"true_{name}"] = truth[name].tolist()
+        row[f"{prefix}_ranks"], row[f"{prefix}_covered"] = column_ranks(draws[name], truth[name])
+    return row
 
 
 def vector_summaries(
@@ -140,57 +126,36 @@ def vector_summaries(
     ]
 
 
-def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = numpyro_sbc.validate_request(
-        json.loads(raw),
-        REQUEST_FORMAT,
-        lock_sha,
-        worker_sha,
-        source_contract,
-        simulated_resource="maximum_simulated_cells",
-        simulated_per_replicate=total_cells,
-    )
-    kernel = numpyro_sbc.nuts_kernel(agreement.model, config)
-    completed, failures = numpyro_sbc.run_replicates(
-        config["replicates"], partial(replicate, config, kernel)
-    )
+def summarize(completed: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
+    """Rank summaries of the concentration and of each vector component."""
     classes = len(config["class_ids"])
-    diagnostics = {
+    return {
         "baseline_logits": vector_summaries(completed, "baseline_logit", classes - 1, config),
         "group_log_ratio_effects": vector_summaries(
             completed, "group_log_ratio_effect", classes - 1, config
         ),
-        "concentration": rank_summary(
-            [row["concentration_rank"] for row in completed],
-            [row["concentration_covered"] for row in completed],
-            config["chains"] * config["draws"],
-            config["rank_bins"],
-        ),
+        **numpyro_sbc.summarize(["concentration"], completed, config),
         "class_probability_differences": vector_summaries(
             completed, "class_probability_difference", classes, config
         ),
     }
-    calibrated = [
-        *diagnostics["baseline_logits"],
-        *diagnostics["group_log_ratio_effects"],
-        diagnostics["concentration"],
-        *diagnostics["class_probability_differences"],
-    ]
-    result = numpyro_sbc.result(
+
+
+def main() -> None:
+    numpyro_sbc.serve(
+        __file__,
+        REQUEST_FORMAT,
         RESULT_FORMAT,
-        raw,
-        lock_sha,
-        worker_sha,
-        config,
-        completed,
-        failures,
-        diagnostics,
-        calibrated,
+        source_contract,
+        agreement.model,
+        agreement.MONITORED,
+        seed_for,
+        simulate,
+        ranks,
+        summarize,
+        simulated_resource="maximum_simulated_cells",
+        simulated_per_replicate=total_cells,
     )
-    write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ from .protocol import (
     sha256_digest,
     validate_backend,
 )
-from .sbc import rank_summary
+from .sbc import rank_and_coverage, rank_summary
 from .versions import PYMC
 
 SINGLE_REQUEST_FORMAT = "marklab.pymc_conditional_multitype_mark_request"
@@ -119,6 +119,18 @@ def policy_met(config: dict[str, Any], diagnostics: dict[str, Any]) -> bool:
         and diagnostics["divergences"] <= config["maximum_divergences"]
         and diagnostics["max_tree_depth_hits"] <= config["maximum_tree_depth_hits"]
     )
+
+
+def sbc_parameter_ranks(
+    names: list[str], draws: dict[str, np.ndarray], truth: dict[str, float]
+) -> list[dict[str, Any]]:
+    """The ``parameters`` rows of one SBC replicate: each parameter's truth, the rank of the
+    truth among its posterior draws, and whether the central 90% interval covers it."""
+    rows = []
+    for name in names:
+        rank, covered = rank_and_coverage(draws[name], truth[name])
+        rows.append({"parameter": name, "truth": truth[name], "rank": rank, "covered": covered})
+    return rows
 
 
 def sbc_parameter_summaries(
