@@ -1,19 +1,14 @@
 use crate::columnar::arrow::multiscale::writer::enforce_footer_bound;
-use std::{io::Write, sync::Arc};
+use std::io::Write;
 
 use crate::PatchRegionLink;
-use arrow::{
-    array::{ArrayRef, StringBuilder, UInt64Builder},
-    datatypes::Schema,
-    record_batch::RecordBatch,
-};
 
 use super::super::super::physical::{enforce_writer_budgets, write_record_batches};
 use super::profile::schema;
-use crate::columnar::arrow::profile::{ALIGNMENT, MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS};
 use crate::columnar::{
-    multiscale::{patch_region_decoded_bytes, validate_patch_region_domain},
-    ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
+    arrow::columns::writer_estimates, logical::build_record_batch,
+    multiscale::validate_patch_region_domain, ColumnarError, EmbeddingColumnarBudgets,
+    SpatialColumnarWriteSummary,
 };
 
 /// Write the exact deterministic Arrow IPC patch-region-link profile.
@@ -23,100 +18,24 @@ pub fn write_patch_region_link_arrow(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_patch_region_domain(link)?;
-    let row_count = link.nonzero_relation_count();
-    enforce_footer_bound(row_count)?;
-    let estimates = estimates(link)?;
-    enforce_writer_budgets(
-        row_count,
-        estimates.decoded,
-        estimates.maximum_batch,
-        budgets,
-    )?;
+    let rows = link.nonzero_relations();
+    enforce_footer_bound(rows.len())?;
+    let (decoded, maximum_batch) = writer_estimates(rows)?;
+    enforce_writer_budgets(rows.len(), decoded, maximum_batch, budgets)?;
     let schema = schema(link)?;
-    let encoded =
-        write_record_batches(output, &schema, row_count, budgets, |schema, start, end| {
-            build_batch(schema, link, start, end)
-        })?;
+    let encoded = write_record_batches(
+        output,
+        &schema,
+        rows.len(),
+        budgets,
+        |schema, start, end| {
+            let batch = rows.get(start..end).ok_or(ColumnarError::SizeOverflow)?;
+            build_record_batch(schema, batch, ColumnarError::ArrowWriter)
+        },
+    )?;
     Ok(SpatialColumnarWriteSummary::new(
         encoded.content_digest,
         encoded.encoded_byte_len,
         encoded.row_count,
     ))
-}
-
-fn build_batch(
-    schema: &Schema,
-    link: &PatchRegionLink,
-    start: usize,
-    end: usize,
-) -> Result<RecordBatch, ColumnarError> {
-    let rows = link
-        .nonzero_relations()
-        .get(start..end)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let (patch_bytes, region_bytes, relation_bytes) =
-        rows.iter()
-            .try_fold((0_usize, 0_usize, 0_usize), |totals, row| {
-                Ok::<_, ColumnarError>((
-                    totals
-                        .0
-                        .checked_add(row.patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)?,
-                    totals
-                        .1
-                        .checked_add(row.region_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)?,
-                    totals
-                        .2
-                        .checked_add(row.relation().wire_name().len())
-                        .ok_or(ColumnarError::SizeOverflow)?,
-                ))
-            })?;
-    let mut patches = StringBuilder::with_capacity(rows.len(), patch_bytes);
-    let mut regions = StringBuilder::with_capacity(rows.len(), region_bytes);
-    let mut relations = StringBuilder::with_capacity(rows.len(), relation_bytes);
-    let mut numerators = UInt64Builder::with_capacity(rows.len());
-    let mut denominators = UInt64Builder::with_capacity(rows.len());
-    for row in rows {
-        patches.append_value(row.patch_id().as_str());
-        regions.append_value(row.region_id().as_str());
-        relations.append_value(row.relation().wire_name());
-        numerators.append_value(row.numerator());
-        denominators.append_value(row.denominator());
-    }
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(patches.finish()),
-        Arc::new(regions.finish()),
-        Arc::new(relations.finish()),
-        Arc::new(numerators.finish()),
-        Arc::new(denominators.finish()),
-    ];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| ColumnarError::ArrowWriter)
-}
-
-#[derive(Clone, Copy)]
-struct Estimates {
-    decoded: u64,
-    maximum_batch: usize,
-}
-
-fn estimates(link: &PatchRegionLink) -> Result<Estimates, ColumnarError> {
-    let mut decoded = 0_u64;
-    let mut maximum_batch = 0_usize;
-    for rows in link.nonzero_relations().chunks(RECORD_BATCH_ROWS) {
-        let bytes = patch_region_decoded_bytes(rows)?;
-        decoded = decoded
-            .checked_add(u64::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        maximum_batch = maximum_batch.max(
-            bytes
-                .checked_add(13 * (ALIGNMENT - 1))
-                .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-    }
-    Ok(Estimates {
-        decoded,
-        maximum_batch,
-    })
 }

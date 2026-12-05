@@ -1,5 +1,3 @@
-use std::mem::size_of;
-
 use marklab_project::ArtifactId;
 
 use crate::{
@@ -11,6 +9,24 @@ use crate::{
 };
 
 use super::ColumnarError;
+use crate::columnar::logical::{ColumnRole, LogicalColumn, LogicalRow};
+
+/// The canonical patch-region columns, shared by the Arrow IPC and Parquet profiles.
+impl LogicalRow for PatchRegionDeclaration {
+    const COLUMNS: &'static [LogicalColumn<Self>] = &[
+        LogicalColumn::utf8("patch_id", ColumnRole::Key, |row| row.patch_id().as_str()),
+        LogicalColumn::utf8("region_id", ColumnRole::Key, |row| row.region_id().as_str()),
+        LogicalColumn::utf8("relation", ColumnRole::Value, |row| {
+            row.relation().wire_name()
+        }),
+        LogicalColumn::uint64("overlap_numerator", ColumnRole::Value, |row| {
+            row.numerator()
+        }),
+        LogicalColumn::uint64("overlap_denominator", ColumnRole::Value, |row| {
+            row.denominator()
+        }),
+    ];
+}
 
 pub(crate) const PATCH_REGION_METADATA_KEYS: [&str; 13] = [
     "marklab.assessed_pair_count",
@@ -94,48 +110,4 @@ pub(crate) fn validate_patch_region_domain(link: &PatchRegionLink) -> Result<(),
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
-}
-
-pub(crate) fn patch_region_decoded_bytes(
-    rows: &[PatchRegionDeclaration],
-) -> Result<usize, ColumnarError> {
-    let text = rows.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.patch_id().as_str().len())
-            .and_then(|value| value.checked_add(row.region_id().as_str().len()))
-            .and_then(|value| value.checked_add(row.relation().wire_name().len()))
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let validity = rows
-        .len()
-        .checked_add(7)
-        .map(|value| value / 8)
-        .and_then(|value| value.checked_mul(5))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let offsets = rows
-        .len()
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .and_then(|value| value.checked_mul(3))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .len()
-        .checked_mul(2 * size_of::<u64>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_add(offsets)
-        .and_then(|value| value.checked_add(text))
-        .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-pub(crate) fn patch_region_fields() -> Vec<arrow::datatypes::Field> {
-    use arrow::datatypes::{DataType, Field};
-    vec![
-        Field::new("patch_id", DataType::Utf8, false),
-        Field::new("region_id", DataType::Utf8, false),
-        Field::new("relation", DataType::Utf8, false),
-        Field::new("overlap_numerator", DataType::UInt64, false),
-        Field::new("overlap_denominator", DataType::UInt64, false),
-    ]
 }

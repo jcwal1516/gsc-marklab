@@ -1,0 +1,364 @@
+//! Arrow IPC layout of a logical column profile: field declarations, body buffers, the canonical
+//! values of one record batch, writer estimates and the stock-decoder comparison.
+
+use std::{
+    io::{Read, Seek},
+    mem::size_of,
+    ops::Range,
+};
+
+use arrow::datatypes::Schema;
+use arrow_ipc::{reader::FileReaderBuilder, Endianness};
+
+use super::physical::{
+    align, checked_range, decode_record_batch_message, nonnegative_i64,
+    validate_record_batch_features, validate_required_utf8_field, validate_u64_field,
+    validity_bytes, BufferLength,
+};
+use super::profile::{
+    arrow_failure, ALIGNMENT, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_MESSAGE_BYTES,
+    RECORD_BATCH_ROWS,
+};
+use crate::columnar::{
+    enforce_retained_budget,
+    logical::{
+        decoded_bytes, text_bytes, validate_metadata_entries, visit_stock_batch, ColumnValues,
+        LogicalColumn, LogicalRow,
+    },
+    ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
+};
+
+/// Body buffers of one column: validity, then offsets and text, or the fixed-width values.
+fn column_buffers<R>(column: &LogicalColumn<R>) -> usize {
+    match column.values {
+        ColumnValues::Utf8(_) => 3,
+        ColumnValues::UInt64(_) => 2,
+    }
+}
+
+/// Body buffers of one record batch of the profile.
+pub(crate) fn buffer_count<R: LogicalRow>() -> usize {
+    R::COLUMNS.iter().map(column_buffers).sum()
+}
+
+/// Require a little-endian, feature-free schema whose fields are exactly the profile's columns
+/// and whose application metadata is exactly `metadata`.
+pub(crate) fn validate_schema<R: LogicalRow>(
+    schema: arrow_ipc::Schema<'_>,
+    metadata: &[(String, String)],
+) -> Result<(), ColumnarError> {
+    if schema.endianness() != Endianness::Little
+        || schema
+            .features()
+            .is_some_and(|features| !features.is_empty())
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
+    }
+    let fields = schema
+        .fields()
+        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
+    if fields.len() != R::COLUMNS.len() {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
+    }
+    for (index, column) in R::COLUMNS.iter().enumerate() {
+        match column.values {
+            ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
+            ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
+        }
+    }
+    let failure = arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata);
+    let entries = schema.custom_metadata().ok_or(failure)?;
+    validate_metadata_entries(
+        entries.iter().map(|entry| (entry.key(), entry.value())),
+        metadata,
+        MAXIMUM_APPLICATION_METADATA_BYTES,
+        failure,
+    )
+}
+
+/// Decoded bytes of all record batches and the retained bytes of the largest one.
+pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize), ColumnarError> {
+    let padding = buffer_count::<R>() * (ALIGNMENT - 1);
+    let mut decoded = 0_u64;
+    let mut maximum_batch = 0_usize;
+    for block in rows.chunks(RECORD_BATCH_ROWS) {
+        let bytes = decoded_bytes(block)?;
+        decoded = decoded
+            .checked_add(u64::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?)
+            .ok_or(ColumnarError::SizeOverflow)?;
+        maximum_batch = maximum_batch.max(
+            bytes
+                .checked_add(padding)
+                .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
+                .ok_or(ColumnarError::SizeOverflow)?,
+        );
+    }
+    Ok((decoded, maximum_batch))
+}
+
+/// Validate one record-batch message of the profile against `canonical[start..start + rows]`
+/// and return the decoded bytes it charges.
+pub(crate) fn validate_record_message<R: LogicalRow>(
+    message_bytes: &[u8],
+    body: &[u8],
+    declared_body_len: i64,
+    canonical: &[R],
+    start: usize,
+    rows: usize,
+) -> Result<u64, ColumnarError> {
+    let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
+    validate_record_batch_features(batch)?;
+    if nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
+        || rows == 0
+        || rows > RECORD_BATCH_ROWS
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
+    }
+    let nodes = batch
+        .nodes()
+        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidFieldNodes))?;
+    if nodes.len() != R::COLUMNS.len()
+        || nodes
+            .iter()
+            .any(|node| usize::try_from(node.length()).ok() != Some(rows) || node.null_count() != 0)
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
+    }
+    let buffers = batch
+        .buffers()
+        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
+    if buffers.len() != buffer_count::<R>() {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+    }
+    let selected = canonical
+        .get(checked_range(start, rows)?)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let lengths = expected_lengths(selected)?;
+    let ranges = validate_ranges(buffers, body, &lengths)?;
+    validate_rows(body, &ranges, selected)?;
+    lengths.iter().try_fold(0_u64, |total, length| {
+        total
+            .checked_add(
+                u64::try_from(length.decoded_bytes()).map_err(|_| ColumnarError::SizeOverflow)?,
+            )
+            .ok_or(ColumnarError::SizeOverflow)
+    })
+}
+
+fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, ColumnarError> {
+    let rows = selected.len();
+    let validity = BufferLength::Validity(validity_bytes(rows)?);
+    let offsets = rows
+        .checked_add(1)
+        .and_then(|value| value.checked_mul(size_of::<i32>()))
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let values = rows
+        .checked_mul(size_of::<u64>())
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let mut lengths = Vec::with_capacity(buffer_count::<R>());
+    for column in R::COLUMNS {
+        lengths.push(validity);
+        match column.values {
+            ColumnValues::Utf8(get) => {
+                lengths.push(BufferLength::Exact(offsets));
+                lengths.push(BufferLength::Exact(text_bytes(selected, get)?));
+            }
+            ColumnValues::UInt64(_) => lengths.push(BufferLength::Exact(values)),
+        }
+    }
+    Ok(lengths)
+}
+
+fn validate_ranges(
+    buffers: flatbuffers::Vector<'_, arrow_ipc::Buffer>,
+    body: &[u8],
+    lengths: &[BufferLength],
+) -> Result<Vec<Range<usize>>, ColumnarError> {
+    let mut ranges = Vec::new();
+    ranges
+        .try_reserve_exact(buffers.len())
+        .map_err(|_| ColumnarError::AllocationFailed {
+            requested: buffers.len().saturating_mul(size_of::<Range<usize>>()),
+        })?;
+    let mut next = 0_usize;
+    for (buffer, expected) in buffers.iter().zip(lengths) {
+        let offset = nonnegative_i64(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
+        let length = nonnegative_i64(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
+        let aligned = align(next)?;
+        if offset != aligned || offset % ALIGNMENT != 0 || !expected.accepts(length) {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        }
+        if offset > body.len() || body[next..offset].iter().any(|byte| *byte != 0) {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        }
+        let end = offset
+            .checked_add(length)
+            .ok_or(ColumnarError::SizeOverflow)?;
+        if end > body.len() {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        }
+        ranges.push(offset..end);
+        next = end;
+    }
+    let aligned = align(next)?;
+    if aligned != body.len() || body[next..aligned].iter().any(|byte| *byte != 0) {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+    }
+    Ok(ranges)
+}
+
+/// Check every validity bitmap first, then each column's values, in column order.
+fn validate_rows<R: LogicalRow>(
+    body: &[u8],
+    ranges: &[Range<usize>],
+    selected: &[R],
+) -> Result<(), ColumnarError> {
+    let mut buffer = 0_usize;
+    for column in R::COLUMNS {
+        if body[ranges[buffer].clone()]
+            .iter()
+            .any(|byte| *byte != u8::MAX)
+        {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        }
+        buffer += column_buffers(column);
+    }
+    let mut buffer = 0_usize;
+    for column in R::COLUMNS {
+        match column.values {
+            ColumnValues::Utf8(get) => validate_utf8(
+                &body[ranges[buffer + 1].clone()],
+                &body[ranges[buffer + 2].clone()],
+                selected.iter().map(get),
+            )?,
+            ColumnValues::UInt64(get) => {
+                validate_u64(&body[ranges[buffer + 1].clone()], selected.iter().map(get))?
+            }
+        }
+        buffer += column_buffers(column);
+    }
+    Ok(())
+}
+
+fn validate_utf8<'a>(
+    offsets: &[u8],
+    values: &[u8],
+    expected: impl Iterator<Item = &'a str>,
+) -> Result<(), ColumnarError> {
+    let mut offset = 0_usize;
+    let mut count = 0_usize;
+    for (index, value) in expected.enumerate() {
+        let at = index
+            .checked_mul(size_of::<i32>())
+            .ok_or(ColumnarError::SizeOverflow)?;
+        let observed = read_i32(offsets, at)?;
+        if usize::try_from(observed).ok() != Some(offset) {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+        }
+        let end = offset
+            .checked_add(value.len())
+            .ok_or(ColumnarError::SizeOverflow)?;
+        if values.get(offset..end) != Some(value.as_bytes()) {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+        }
+        offset = end;
+        count = index.checked_add(1).ok_or(ColumnarError::SizeOverflow)?;
+    }
+    let terminal = count
+        .checked_mul(size_of::<i32>())
+        .ok_or(ColumnarError::SizeOverflow)?;
+    if usize::try_from(read_i32(offsets, terminal)?).ok() != Some(offset)
+        || terminal.checked_add(size_of::<i32>()) != Some(offsets.len())
+        || offset != values.len()
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+    }
+    Ok(())
+}
+
+fn validate_u64(bytes: &[u8], expected: impl Iterator<Item = u64>) -> Result<(), ColumnarError> {
+    let mut count = 0_usize;
+    for (index, expected) in expected.enumerate() {
+        let at = index
+            .checked_mul(size_of::<u64>())
+            .ok_or(ColumnarError::SizeOverflow)?;
+        let end = at
+            .checked_add(size_of::<u64>())
+            .ok_or(ColumnarError::SizeOverflow)?;
+        let observed = u64::from_le_bytes(
+            bytes
+                .get(at..end)
+                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
+                .try_into()
+                .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
+        );
+        if observed != expected {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+        }
+        count = index + 1;
+    }
+    if bytes.len()
+        != count
+            .checked_mul(size_of::<u64>())
+            .ok_or(ColumnarError::SizeOverflow)?
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+    }
+    Ok(())
+}
+
+fn read_i32(bytes: &[u8], at: usize) -> Result<i32, ColumnarError> {
+    let end = at
+        .checked_add(size_of::<i32>())
+        .ok_or(ColumnarError::SizeOverflow)?;
+    Ok(i32::from_le_bytes(
+        bytes
+            .get(at..end)
+            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
+            .try_into()
+            .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
+    ))
+}
+
+/// Re-read a preflighted file with the stock Arrow decoder and require exactly the canonical rows.
+pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
+    source: S,
+    canonical: &[R],
+    expected_schema: impl FnOnce() -> Result<Schema, ColumnarError>,
+    retained_preflight: usize,
+    maximum_batch_decoded: usize,
+    budgets: EmbeddingColumnarBudgets,
+) -> Result<(), ColumnarError> {
+    let retained = retained_preflight
+        .checked_add(maximum_batch_decoded)
+        .and_then(|value| value.checked_add(64 * 1024))
+        .ok_or(ColumnarError::SizeOverflow)?;
+    enforce_retained_budget(retained, budgets)?;
+    let expected_schema = expected_schema()?;
+    let stock_decode = arrow_failure(ArrowIpcFailure::StockDecode);
+    let mut reader = FileReaderBuilder::new()
+        .with_max_footer_fb_depth(8)
+        .with_max_footer_fb_tables(32)
+        .build(source)
+        .map_err(|_| stock_decode)?;
+    if reader.schema().as_ref() != &expected_schema || !reader.custom_metadata().is_empty() {
+        return Err(stock_decode);
+    }
+    let mut global_row = 0_usize;
+    for decoded in &mut reader {
+        let batch = decoded.map_err(|_| stock_decode)?;
+        visit_stock_batch::<R>(&batch, stock_decode, &mut global_row, |index, row| {
+            let expected = canonical
+                .get(index)
+                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
+            if !row.matches(expected) {
+                return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+            }
+            Ok(())
+        })?;
+    }
+    if global_row != canonical.len() {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
+    }
+    Ok(())
+}

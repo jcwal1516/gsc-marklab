@@ -19,6 +19,7 @@ use crate::columnar::parquet::format::{FileMetaData, SchemaElement, TSerializabl
 
 use crate::columnar::{
     enforce_decoded_budget, enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
+    logical::LogicalRow,
     multiscale::{
         MatrixPhysicalProfile, CELL_PATCH_METADATA_KEYS, MATRIX_METADATA_KEYS,
         PATCH_REGION_METADATA_KEYS,
@@ -26,9 +27,10 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
-use crate::{CellPatchAssignmentMode, EmbeddingStatus};
+use crate::{CellPatchAssignmentMode, EmbeddingStatus, PatchRegionDeclaration};
 
 use super::{
+    columns,
     compact::{is_canonical_compact, BoundedCompactProtocol, CompactLimits},
     multiscale::{self, cell_patch, matrix, patch_region, profile::SpatialParquetProfile},
     physical::{validate_footer_length, validate_row_group_tree, validated_stock_group_range},
@@ -72,7 +74,7 @@ impl ReadProfile<'_> {
             Self::Overlap => 2,
             Self::Assignment(_) => 6,
             Self::Edge(_) => 4,
-            Self::PatchRegion => 5,
+            Self::PatchRegion => PatchRegionDeclaration::COLUMNS.len(),
             _ => 3,
         }
     }
@@ -87,7 +89,11 @@ impl ReadProfile<'_> {
                 groups,
                 cell_patch::profile::CellPatchParquetProfile::Edge,
             ),
-            Self::PatchRegion => patch_region::preflight::footer_compact_limits(groups),
+            Self::PatchRegion => columns::footer_compact_limits(
+                groups,
+                PatchRegionDeclaration::COLUMNS.len(),
+                PATCH_REGION_METADATA_KEYS.len(),
+            ),
             Self::Matrix(_, _) => matrix::preflight::footer_compact_limits(groups),
             _ => footer_compact_limits_with_metadata(groups, self.keys().len()),
         }
@@ -110,7 +116,10 @@ impl ReadProfile<'_> {
                 schema,
                 cell_patch::profile::CellPatchParquetProfile::Edge,
             ),
-            Self::PatchRegion => patch_region::preflight::validate_schema(schema),
+            Self::PatchRegion => columns::validate_schema::<PatchRegionDeclaration>(
+                schema,
+                patch_region::profile::ROOT,
+            ),
             Self::Matrix(profile, _) => matrix::preflight::validate_schema_profile(schema, profile),
         }
     }
@@ -155,7 +164,7 @@ impl ReadProfile<'_> {
                 cell_patch::profile::CellPatchParquetProfile::Edge,
                 index,
             )?,
-            Self::PatchRegion => patch_region::preflight::column_profile(index)?,
+            Self::PatchRegion => columns::column_profile::<PatchRegionDeclaration>(index)?,
             Self::Matrix(profile, _) => {
                 let (kind, path) = matrix::preflight::column_profile_for(profile, index)?;
                 return Ok((kind, path.to_vec()));
@@ -242,7 +251,7 @@ impl ReadProfile<'_> {
                 mode,
                 None,
             ),
-            Self::PatchRegion => patch_region::preflight::validate_pages_profile(
+            Self::PatchRegion => columns::validate_pages::<PatchRegionDeclaration>(
                 bytes,
                 start,
                 start,

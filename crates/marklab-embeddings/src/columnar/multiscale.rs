@@ -1,9 +1,14 @@
-use marklab_project::{ArtifactId, ContentDigest};
+use marklab_project::{ArtifactId, ArtifactRecord, ContentDigest};
+
+use crate::multiscale::physical::{
+    record_matches_encoding, SpatialArtifactRole, SpatialPhysicalEncoding,
+};
 
 mod cell_patch;
 pub(crate) mod matrix;
 mod patch_region;
 
+pub(crate) use super::logical::decoded_spatial_chunk_bytes;
 pub(crate) use crate::multiscale::physical::MatrixPhysicalProfile;
 pub(crate) use cell_patch::{
     assignment_decoded_bytes, cell_patch_assignment_fields, cell_patch_dependencies,
@@ -15,35 +20,28 @@ pub(crate) use matrix::{
     validate_matrix_domain, MatrixPhysicalAccumulator, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
 };
 pub(crate) use patch_region::{
-    patch_region_decoded_bytes, patch_region_dependencies, patch_region_fields,
-    patch_region_metadata, validate_patch_region_domain, PATCH_REGION_METADATA_KEYS,
+    patch_region_dependencies, patch_region_metadata, validate_patch_region_domain,
+    PATCH_REGION_METADATA_KEYS,
 };
 
-pub(crate) fn decoded_spatial_chunk_bytes(
-    rows: usize,
-    utf8_columns: usize,
-    text_bytes: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .and_then(|value| value.checked_mul(utf8_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .checked_mul(size_of::<i64>())
-        .and_then(|value| value.checked_mul(i64_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| value.checked_add(offsets))
-        .and_then(|value| value.checked_add(text_bytes))
-        .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
+/// Require a spatial artifact record to declare exactly this encoding, row count, encoded
+/// length and dependency set.
+pub(crate) fn validate_spatial_record(
+    record: &ArtifactRecord,
+    encoded_len: u64,
+    role: SpatialArtifactRole,
+    encoding: SpatialPhysicalEncoding,
+    row_count: usize,
+    dependencies: &[ArtifactId],
+) -> Result<(), ColumnarError> {
+    let row_count = u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?;
+    if !record_matches_encoding(record, role, encoding, row_count)
+        || record.content().byte_len() != encoded_len
+        || record.dependencies() != dependencies
+    {
+        return Err(ColumnarError::ArtifactBindingMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) fn footprint_dependencies(footprints: &crate::PatchFootprintSet) -> Vec<ArtifactId> {

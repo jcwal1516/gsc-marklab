@@ -365,16 +365,9 @@ pub(crate) fn table_manifest(
             vec!["assignment_row".to_owned(), "patch_id".to_owned()],
         ),
         #[cfg(feature = "parquet")]
-        SpatialArtifactRole::PatchRegion => (
-            vec![
-                scalar_column("patch_id", TableScalarType::Utf8)?,
-                scalar_column("region_id", TableScalarType::Utf8)?,
-                scalar_column("relation", TableScalarType::Utf8)?,
-                scalar_column("overlap_numerator", TableScalarType::U64)?,
-                scalar_column("overlap_denominator", TableScalarType::U64)?,
-            ],
-            vec!["patch_id".to_owned(), "region_id".to_owned()],
-        ),
+        SpatialArtifactRole::PatchRegion => {
+            crate::columnar::logical::manifest_columns::<crate::PatchRegionDeclaration>()?
+        }
     };
     TableManifest::new(
         table_format(encoding),

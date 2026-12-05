@@ -24,7 +24,7 @@ pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const ROW_GROUP_ROWS: usize = 8_192;
 pub(super) const PUBLIC_BATCH_ROWS: usize = 8_192;
 const PARQUET_WRITE_BATCH_SIZE: usize = 1_024;
-const PAGE_ROWS: usize = 1_024;
+pub(super) const PAGE_ROWS: usize = 1_024;
 const PAGE_BYTES: usize = 1024 * 1024;
 
 pub(super) const SCHEMA_ID: &str = "marklab.cell_embedding_table";
