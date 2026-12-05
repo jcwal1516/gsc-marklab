@@ -28,8 +28,8 @@ use crate::columnar::{
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
 use crate::{
-    CellPatchAssignment, CellPatchAssignmentMode, EmbeddingStatus, PatchFootprint,
-    PatchOverlapEdge, PatchRegionDeclaration,
+    CellEmbeddingRowLinkEntry, CellPatchAssignment, CellPatchAssignmentMode, CellPatchEdge,
+    EmbeddingStatus, PatchFootprint, PatchOverlapEdge, PatchRegionDeclaration,
 };
 
 use super::{
@@ -63,7 +63,7 @@ pub(super) enum ReadProfile<'a> {
 impl ReadProfile<'_> {
     fn keys(self) -> &'static [&'static str] {
         match self {
-            Self::RowLink(_) => &row_link::profile::METADATA_KEYS,
+            Self::RowLink(_) => &crate::columnar::driver::ROW_LINK_METADATA_KEYS,
             Self::Footprint => &crate::columnar::multiscale::FOOTPRINT_METADATA_KEYS,
             Self::Overlap => &crate::columnar::multiscale::OVERLAP_METADATA_KEYS,
             Self::Assignment | Self::Edge(_) => &CELL_PATCH_METADATA_KEYS,
@@ -76,7 +76,7 @@ impl ReadProfile<'_> {
         match self {
             Self::Overlap => 2,
             Self::Assignment => CellPatchAssignment::COLUMNS.len(),
-            Self::Edge(_) => cell_patch::profile::EDGE_COLUMNS,
+            Self::Edge(_) => CellPatchEdge::COLUMNS.len(),
             Self::PatchRegion => PatchRegionDeclaration::COLUMNS.len(),
             _ => 3,
         }
@@ -94,7 +94,10 @@ impl ReadProfile<'_> {
 
     fn validate_schema(self, schema: &[SchemaElement]) -> Result<(), ColumnarError> {
         match self {
-            Self::RowLink(_) => row_link::preflight::schema::validate_schema(schema),
+            Self::RowLink(_) => columns::validate_schema::<CellEmbeddingRowLinkEntry>(
+                schema,
+                row_link::profile::ROOT_NAME,
+            ),
             Self::Footprint => {
                 multiscale::preflight::validate_schema(schema, SpatialParquetProfile::Footprint)
             }
@@ -105,7 +108,9 @@ impl ReadProfile<'_> {
                 schema,
                 cell_patch::profile::ASSIGNMENT_ROOT,
             ),
-            Self::Edge(_) => cell_patch::preflight::validate_edge_schema(schema),
+            Self::Edge(_) => {
+                columns::validate_schema::<CellPatchEdge>(schema, cell_patch::profile::EDGE_ROOT)
+            }
             Self::PatchRegion => columns::validate_schema::<PatchRegionDeclaration>(
                 schema,
                 patch_region::profile::ROOT,
@@ -134,12 +139,7 @@ impl ReadProfile<'_> {
 
     fn column(self, index: usize) -> Result<(Type, Vec<&'static str>), ColumnarError> {
         let (kind, path) = match self {
-            Self::RowLink(_) => match index {
-                0 => (Type::BYTE_ARRAY, "cell_id"),
-                1 => (Type::INT64, "source_cell_row"),
-                2 => (Type::INT64, "source_embedding_row"),
-                _ => return Err(failure(ParquetFailure::InvalidSchema)),
-            },
+            Self::RowLink(_) => columns::column_profile::<CellEmbeddingRowLinkEntry>(index)?,
             Self::Footprint => {
                 multiscale::preflight::column_profile(SpatialParquetProfile::Footprint, index)?
             }
@@ -147,7 +147,7 @@ impl ReadProfile<'_> {
                 multiscale::preflight::column_profile(SpatialParquetProfile::Overlap, index)?
             }
             Self::Assignment => columns::column_profile::<CellPatchAssignment>(index)?,
-            Self::Edge(_) => cell_patch::preflight::edge_column_profile(index)?,
+            Self::Edge(_) => columns::column_profile::<CellPatchEdge>(index)?,
             Self::PatchRegion => columns::column_profile::<PatchRegionDeclaration>(index)?,
             Self::Matrix(profile, _) => {
                 let (kind, path) = matrix::preflight::column_profile_for(profile, index)?;
@@ -196,6 +196,7 @@ impl ReadProfile<'_> {
                 group_start,
                 rows,
                 None,
+                columns::no_presence,
             ),
             Self::Overlap => columns::validate_pages::<PatchOverlapEdge>(
                 bytes,
@@ -206,6 +207,7 @@ impl ReadProfile<'_> {
                 group_start,
                 rows,
                 None,
+                columns::no_presence,
             ),
             Self::Assignment => columns::validate_pages::<CellPatchAssignment>(
                 bytes,
@@ -216,8 +218,9 @@ impl ReadProfile<'_> {
                 group_start,
                 rows,
                 None,
+                columns::no_presence,
             ),
-            Self::Edge(mode) => cell_patch::preflight::validate_edge_pages(
+            Self::Edge(mode) => columns::validate_pages::<CellPatchEdge>(
                 bytes,
                 start,
                 start,
@@ -225,8 +228,8 @@ impl ReadProfile<'_> {
                 column,
                 group_start,
                 rows,
-                mode,
                 None,
+                |_| Some(mode == CellPatchAssignmentMode::DeclaredWeightedInterpolation),
             ),
             Self::PatchRegion => columns::validate_pages::<PatchRegionDeclaration>(
                 bytes,
@@ -237,6 +240,7 @@ impl ReadProfile<'_> {
                 group_start,
                 rows,
                 None,
+                columns::no_presence,
             ),
             Self::Matrix(_, dimension) => matrix::preflight::validate_pages_profile(
                 bytes,

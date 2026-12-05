@@ -36,6 +36,8 @@ pub(crate) enum ColumnValues<R> {
     UInt64(fn(&R) -> u64),
     /// Required signed 64-bit integer.
     Int64(fn(&R) -> i64),
+    /// Unsigned 64-bit integer that each row may leave null.
+    OptionalUInt64(fn(&R) -> Option<u64>),
 }
 
 impl<R> Clone for ColumnValues<R> {
@@ -77,9 +79,26 @@ impl<R> LogicalColumn<R> {
             values: ColumnValues::Int64(get),
         }
     }
+
+    pub(crate) const fn optional_uint64(
+        name: &'static str,
+        role: ColumnRole,
+        get: fn(&R) -> Option<u64>,
+    ) -> Self {
+        Self {
+            name,
+            role,
+            values: ColumnValues::OptionalUInt64(get),
+        }
+    }
+
+    /// Whether a row may leave this column null.
+    pub(crate) const fn nullable(&self) -> bool {
+        matches!(self.values, ColumnValues::OptionalUInt64(_))
+    }
 }
 
-/// A canonical row whose table has one fixed, flat, required column profile.
+/// A canonical row whose table has one fixed, flat column profile.
 pub(crate) trait LogicalRow: Sized + 'static {
     /// Columns in physical order.
     const COLUMNS: &'static [LogicalColumn<Self>];
@@ -92,10 +111,10 @@ pub(crate) fn arrow_fields<R: LogicalRow>() -> Vec<Field> {
         .map(|column| {
             let data_type = match column.values {
                 ColumnValues::Utf8(_) => DataType::Utf8,
-                ColumnValues::UInt64(_) => DataType::UInt64,
+                ColumnValues::UInt64(_) | ColumnValues::OptionalUInt64(_) => DataType::UInt64,
                 ColumnValues::Int64(_) => DataType::Int64,
             };
-            Field::new(column.name, data_type, false)
+            Field::new(column.name, data_type, column.nullable())
         })
         .collect()
 }
@@ -108,10 +127,14 @@ pub(crate) fn manifest_columns<R: LogicalRow>(
         .map(|column| {
             let scalar = match column.values {
                 ColumnValues::Utf8(_) => TableScalarType::Utf8,
-                ColumnValues::UInt64(_) => TableScalarType::U64,
+                ColumnValues::UInt64(_) | ColumnValues::OptionalUInt64(_) => TableScalarType::U64,
                 ColumnValues::Int64(_) => TableScalarType::I64,
             };
-            TableColumn::new(column.name, TableColumnType::Scalar(scalar), false)
+            TableColumn::new(
+                column.name,
+                TableColumnType::Scalar(scalar),
+                column.nullable(),
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     let key = R::COLUMNS
@@ -145,7 +168,9 @@ pub(crate) fn decoded_bytes<R: LogicalRow>(rows: &[R]) -> Result<usize, Columnar
                     .checked_add(text_bytes(rows, get)?)
                     .ok_or(ColumnarError::SizeOverflow)?;
             }
-            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => integer_columns += 1,
+            ColumnValues::UInt64(_) | ColumnValues::Int64(_) | ColumnValues::OptionalUInt64(_) => {
+                integer_columns += 1
+            }
         }
     }
     decoded_spatial_chunk_bytes(rows.len(), utf8_columns, text, integer_columns)
@@ -231,6 +256,14 @@ pub(crate) fn build_record_batch<R: LogicalRow>(
                     }
                     Arc::new(values.finish())
                 }
+                // A null row stores zero; Arrow IPC writes no bitmap for a batch without nulls.
+                ColumnValues::OptionalUInt64(get) => {
+                    let mut values = UInt64Builder::with_capacity(rows.len());
+                    for row in rows {
+                        values.append_option(get(row));
+                    }
+                    Arc::new(values.finish())
+                }
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -268,6 +301,13 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
         )
     }
 
+    /// Value of a nullable unsigned 64-bit column, or `None` for another column.
+    pub(crate) fn optional(&self, column: usize) -> Option<Option<u64>> {
+        let values = self.batch.columns().get(column)?;
+        let values = values.as_any().downcast_ref::<UInt64Array>()?;
+        Some((!values.is_null(self.local)).then(|| values.value(self.local)))
+    }
+
     /// Value of a signed 64-bit column, or `None` for another column.
     pub(crate) fn signed(&self, column: usize) -> Option<i64> {
         let values = self.batch.columns().get(column)?;
@@ -288,6 +328,7 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
                 ColumnValues::Utf8(get) => self.text(index) == Some(get(expected)),
                 ColumnValues::UInt64(get) => self.unsigned(index) == Some(get(expected)),
                 ColumnValues::Int64(get) => self.signed(index) == Some(get(expected)),
+                ColumnValues::OptionalUInt64(get) => self.optional(index) == Some(get(expected)),
             })
     }
 }
@@ -304,17 +345,19 @@ pub(crate) fn visit_stock_batch<R: LogicalRow>(
     for (column, values) in R::COLUMNS.iter().zip(batch.columns()) {
         let typed = match column.values {
             ColumnValues::Utf8(_) => values.as_any().is::<StringArray>(),
-            ColumnValues::UInt64(_) => values.as_any().is::<UInt64Array>(),
+            ColumnValues::UInt64(_) | ColumnValues::OptionalUInt64(_) => {
+                values.as_any().is::<UInt64Array>()
+            }
             ColumnValues::Int64(_) => values.as_any().is::<Int64Array>(),
         };
         if !typed {
             return Err(stock_decode);
         }
     }
-    if batch
-        .columns()
+    if R::COLUMNS
         .iter()
-        .any(|column| column.null_count() != 0)
+        .zip(batch.columns())
+        .any(|(column, values)| !column.nullable() && values.null_count() != 0)
     {
         return Err(stock_decode);
     }

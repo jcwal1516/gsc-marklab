@@ -26,10 +26,12 @@ use super::{
         ColumnMetaData, Encoding, FieldRepetitionType, FileMetaData, PageHeader, PageType,
         SchemaElement, Type,
     },
+    levels::check_level_stream,
     physical::{
-        decode_stock_metadata, parquet_failure, read_data_page, read_exact_at, read_footer,
-        validate_fixed_width, validate_plain_strings, validate_plain_u64, validate_row_group_tree,
-        validate_strings, validated_stock_group_range, PhysicalDataPage, RawFooter,
+        decode_stock_metadata, level_error, parquet_failure, read_data_page, read_exact_at,
+        read_footer, validate_fixed_width, validate_plain_strings, validate_plain_u64,
+        validate_row_group_tree, validate_strings, validated_stock_group_range, PhysicalDataPage,
+        RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{
@@ -44,6 +46,7 @@ use super::{
     },
 };
 use crate::columnar::{
+    arrow::physical::validity_bytes,
     enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
     logical::{
         build_record_batch, decoded_bytes, text_bytes, validate_metadata_entries,
@@ -58,11 +61,13 @@ pub(in crate::columnar::parquet) const MAXIMUM_PROFILE_COLUMNS: usize = 6;
 fn physical_type<R>(column: &LogicalColumn<R>) -> Type {
     match column.values {
         ColumnValues::Utf8(_) => Type::BYTE_ARRAY,
-        ColumnValues::UInt64(_) | ColumnValues::Int64(_) => Type::INT64,
+        ColumnValues::UInt64(_) | ColumnValues::Int64(_) | ColumnValues::OptionalUInt64(_) => {
+            Type::INT64
+        }
     }
 }
 
-/// Require the raw schema to be the profile's flat group of required columns under `root`.
+/// Require the raw schema to be the profile's flat group of columns under `root`.
 pub(in crate::columnar::parquet) fn validate_schema<R: LogicalRow>(
     schema: &[SchemaElement],
     root: &str,
@@ -79,6 +84,9 @@ pub(in crate::columnar::parquet) fn validate_schema<R: LogicalRow>(
                     !is_unsigned_u64(element, column.name, FieldRepetitionType::REQUIRED)
                 }
                 ColumnValues::Int64(_) => !is_required_i64(element, column.name),
+                ColumnValues::OptionalUInt64(_) => {
+                    !is_unsigned_u64(element, column.name, FieldRepetitionType::OPTIONAL)
+                }
             })
     {
         return Err(parquet_failure(ParquetFailure::InvalidSchema));
@@ -284,6 +292,7 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
                 group_start,
                 rows,
                 Some(canonical),
+                no_presence,
             )
         },
     )?;
@@ -328,8 +337,9 @@ pub(in crate::columnar::parquet) fn read_column_chunk<S: Read + Seek + ?Sized>(
     Ok(chunk)
 }
 
-/// Validate the Data Page V2 sequence of one required column chunk. With `canonical`, every
-/// PLAIN value must equal the canonical rows; without it, only the PLAIN encoding is checked.
+/// Validate the Data Page V2 sequence of one column chunk. With `canonical`, every PLAIN value
+/// must equal the canonical rows; without it, only the PLAIN encoding is checked, and `presence`
+/// says which rows of an optional column hold a value.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
     bytes: &[u8],
@@ -340,47 +350,133 @@ pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
     group_start_row: usize,
     group_rows: usize,
     canonical: Option<&[R]>,
+    presence: impl Fn(usize) -> Option<bool>,
 ) -> Result<usize, ColumnarError> {
+    let optional = match R::COLUMNS.get(column_index).map(|column| column.values) {
+        Some(ColumnValues::OptionalUInt64(get)) => Some(get),
+        _ => None,
+    };
     validate_page_sequence(
         bytes,
         base_offset,
         start,
         end,
         group_rows,
+        ParquetFailure::InvalidPage,
         |page, page_start_row| {
-            let rows = validate_page_declarations(
-                &page.header,
-                page.body.len(),
-                page.body.len(),
-                page.end,
-                end,
-                page_start_row,
-                group_rows,
-            )?;
             let absolute_start = group_start_row
                 .checked_add(page_start_row)
                 .ok_or(ColumnarError::SizeOverflow)?;
-            validate_plain_values(page.body, column_index, absolute_start, rows, canonical)?;
+            let Some(get) = optional else {
+                let rows = validate_page_declarations(
+                    &page.header,
+                    page.body.len(),
+                    page.body.len(),
+                    page.end,
+                    end,
+                    page_start_row,
+                    group_rows,
+                )?;
+                validate_plain_values(page.body, column_index, absolute_start, rows, canonical)?;
+                return Ok(rows);
+            };
+            let invalid = || parquet_failure(ParquetFailure::InvalidPage);
+            let (rows, nulls, definitions) =
+                validate_optional_declarations(&page.header, page_start_row, group_rows)?;
+            let levels = page.body.get(..definitions).ok_or_else(invalid)?;
+            validate_presence(levels, rows, nulls, |row| {
+                let row = absolute_start.checked_add(row)?;
+                match canonical {
+                    Some(canonical) => canonical.get(row).map(|row| get(row).is_some()),
+                    None => presence(row),
+                }
+            })?;
+            let data = page.body.get(definitions..).ok_or_else(invalid)?;
+            match canonical {
+                Some(canonical) => {
+                    let end = absolute_start
+                        .checked_add(rows)
+                        .ok_or(ColumnarError::SizeOverflow)?;
+                    let selected = canonical.get(absolute_start..end).ok_or_else(invalid)?;
+                    validate_plain_u64(data, selected.iter().filter_map(get))?;
+                }
+                None => validate_fixed_width(data, rows - nulls, 8)?,
+            }
             Ok(rows)
         },
     )
 }
 
+/// Presence for kinds without optional columns.
+pub(in crate::columnar::parquet) fn no_presence(_row: usize) -> Option<bool> {
+    None
+}
+
+/// Require one statistics-free PLAIN Data Page V2 of exactly the next rows of an optional column,
+/// with definition levels; returns its row count, null count and definition-level bytes.
+fn validate_optional_declarations(
+    header: &PageHeader,
+    page_start_row: usize,
+    group_rows: usize,
+) -> Result<(usize, usize, usize), ColumnarError> {
+    let invalid = || parquet_failure(ParquetFailure::InvalidPage);
+    let page = header.data_page_header_v2.as_ref().ok_or_else(invalid)?;
+    let rows = usize::try_from(page.num_rows).map_err(|_| invalid())?;
+    let values = usize::try_from(page.num_values).map_err(|_| invalid())?;
+    let nulls = usize::try_from(page.num_nulls).map_err(|_| invalid())?;
+    let definitions = usize::try_from(page.definition_levels_byte_length).map_err(|_| invalid())?;
+    let repetitions = usize::try_from(page.repetition_levels_byte_length).map_err(|_| invalid())?;
+    if rows == 0
+        || rows != group_rows.saturating_sub(page_start_row).min(PAGE_ROWS)
+        || values != rows
+        || repetitions != 0
+        || definitions == 0
+        || page_start_row
+            .checked_add(rows)
+            .is_none_or(|value| value > group_rows)
+    {
+        return Err(invalid());
+    }
+    Ok((rows, nulls, definitions))
+}
+
+/// Require the null count and definition levels of one page of an optional column to follow
+/// `present` for each page row.
+pub(in crate::columnar::parquet) fn validate_presence(
+    levels: &[u8],
+    rows: usize,
+    nulls: usize,
+    present: impl Fn(usize) -> Option<bool>,
+) -> Result<(), ColumnarError> {
+    let absent = (0..rows).try_fold(0_usize, |count, row| {
+        present(row)
+            .map(|present| count + usize::from(!present))
+            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))
+    })?;
+    if nulls != absent {
+        return Err(parquet_failure(ParquetFailure::InvalidPage));
+    }
+    check_level_stream(levels, rows, |row| present(row).map(u8::from)).map_err(level_error)
+}
+
 /// Walk the Data Page V2 sequence of one column chunk; `validate_page` checks one page starting at
 /// a row of the group and returns its row count. The pages must cover exactly `group_rows` rows.
+/// `header_failure` is the failure a kind reports for an unreadable page header.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_page_sequence(
     bytes: &[u8],
     base_offset: usize,
     start: usize,
     end: usize,
     group_rows: usize,
+    header_failure: ParquetFailure,
     mut validate_page: impl FnMut(&PhysicalDataPage<'_>, usize) -> Result<usize, ColumnarError>,
 ) -> Result<usize, ColumnarError> {
     let mut cursor = start;
     let mut page_count = 0_usize;
     let mut page_start_row = 0_usize;
     while cursor < end {
-        let page = read_data_page(bytes, base_offset, cursor, end, ParquetFailure::InvalidPage)?;
+        let page = read_data_page(bytes, base_offset, cursor, end, header_failure)?;
         let rows = validate_page(&page, page_start_row)?;
         page_start_row = page_start_row
             .checked_add(rows)
@@ -465,7 +561,10 @@ fn validate_plain_values<R: LogicalRow>(
         Some(ColumnValues::Int64(get)) => {
             validate_plain_u64(bytes, selected.iter().map(|row| get(row) as u64))
         }
-        None => Err(parquet_failure(ParquetFailure::InvalidPage)),
+        // `validate_pages` checks optional columns itself.
+        Some(ColumnValues::OptionalUInt64(_)) | None => {
+            Err(parquet_failure(ParquetFailure::InvalidPage))
+        }
     }
 }
 
@@ -677,12 +776,15 @@ pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(
 }
 
 fn chunk_estimate<R: LogicalRow>(chunk: &[R]) -> Result<ChunkEstimate, ColumnarError> {
-    // PLAIN encodes a four-byte length before each string and eight bytes per integer.
+    // PLAIN encodes a four-byte length before each string and eight bytes per integer; an
+    // optional column encodes only its present values, and charges two bytes of definition
+    // levels per validity byte.
     let fixed_row_bytes = R::COLUMNS
         .iter()
         .map(|column| match column.values {
             ColumnValues::Utf8(_) => size_of::<u32>(),
             ColumnValues::UInt64(_) | ColumnValues::Int64(_) => size_of::<u64>(),
+            ColumnValues::OptionalUInt64(_) => 0,
         })
         .sum::<usize>();
     let mut plain = chunk
@@ -690,17 +792,31 @@ fn chunk_estimate<R: LogicalRow>(chunk: &[R]) -> Result<ChunkEstimate, ColumnarE
         .checked_mul(fixed_row_bytes)
         .ok_or(ColumnarError::SizeOverflow)?;
     for column in R::COLUMNS {
-        if let ColumnValues::Utf8(get) = column.values {
-            plain = plain
-                .checked_add(text_bytes(chunk, get)?)
-                .ok_or(ColumnarError::SizeOverflow)?;
-        }
+        let bytes = match column.values {
+            ColumnValues::Utf8(get) => text_bytes(chunk, get)?,
+            ColumnValues::OptionalUInt64(get) => chunk
+                .iter()
+                .filter(|row| get(row).is_some())
+                .count()
+                .checked_mul(size_of::<u64>())
+                .ok_or(ColumnarError::SizeOverflow)?,
+            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => 0,
+        };
+        plain = plain
+            .checked_add(bytes)
+            .ok_or(ColumnarError::SizeOverflow)?;
     }
+    let optional_columns = R::COLUMNS.iter().filter(|column| column.nullable()).count();
+    let levels = validity_bytes(chunk.len())?
+        .checked_mul(2 * optional_columns)
+        .ok_or(ColumnarError::SizeOverflow)?;
     let decoded = decoded_bytes(chunk)?;
     Ok(ChunkEstimate {
         decoded_bytes: decoded,
         input_batch_bytes: decoded,
-        uncompressed_value_bytes: plain,
+        uncompressed_value_bytes: plain
+            .checked_add(levels)
+            .ok_or(ColumnarError::SizeOverflow)?,
     })
 }
 

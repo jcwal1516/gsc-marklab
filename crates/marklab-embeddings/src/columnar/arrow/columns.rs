@@ -32,7 +32,7 @@ use crate::columnar::{
 fn column_buffers<R>(column: &LogicalColumn<R>) -> usize {
     match column.values {
         ColumnValues::Utf8(_) => 3,
-        ColumnValues::UInt64(_) | ColumnValues::Int64(_) => 2,
+        ColumnValues::UInt64(_) | ColumnValues::Int64(_) | ColumnValues::OptionalUInt64(_) => 2,
     }
 }
 
@@ -61,6 +61,9 @@ pub(crate) fn validate_fields<R: LogicalRow>(
             ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
             ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
             ColumnValues::Int64(_) => validate_i64_field(fields.get(index), column.name)?,
+            ColumnValues::OptionalUInt64(_) => {
+                validate_u64_field(fields.get(index), column.name, true)?
+            }
         }
     }
     Ok(())
@@ -74,13 +77,7 @@ pub(crate) fn schema_fields(
     flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<arrow_ipc::Field<'_>>>,
     ColumnarError,
 > {
-    if schema.endianness() != Endianness::Little
-        || schema
-            .features()
-            .is_some_and(|features| !features.is_empty())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
+    validate_schema_features(schema)?;
     let fields = schema
         .fields()
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
@@ -88,6 +85,18 @@ pub(crate) fn schema_fields(
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
     Ok(fields)
+}
+
+/// Require a little-endian schema without optional features.
+pub(crate) fn validate_schema_features(schema: arrow_ipc::Schema<'_>) -> Result<(), ColumnarError> {
+    if schema.endianness() != Endianness::Little
+        || schema
+            .features()
+            .is_some_and(|features| !features.is_empty())
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
+    }
+    Ok(())
 }
 
 /// Require the schema's application metadata to be exactly `metadata`.
@@ -111,25 +120,13 @@ pub(crate) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
     padded_buffers: usize,
 ) -> Result<(u64, usize), ColumnarError> {
-    estimate_batches(
-        rows.chunks(RECORD_BATCH_ROWS).map(decoded_bytes),
-        padded_buffers,
-    )
-}
-
-/// Decoded bytes of all record batches and the retained bytes of the largest one, from the decoded
-/// bytes of each batch, padding `padded_buffers` body buffers to the alignment.
-pub(crate) fn estimate_batches(
-    batches: impl Iterator<Item = Result<usize, ColumnarError>>,
-    padded_buffers: usize,
-) -> Result<(u64, usize), ColumnarError> {
     let padding = padded_buffers
         .checked_mul(ALIGNMENT - 1)
         .ok_or(ColumnarError::SizeOverflow)?;
     let mut decoded = 0_u64;
     let mut maximum_batch = 0_usize;
-    for bytes in batches {
-        let bytes = bytes?;
+    for block in rows.chunks(RECORD_BATCH_ROWS) {
+        let bytes = decoded_bytes(block)?;
         decoded = decoded
             .checked_add(u64::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?)
             .ok_or(ColumnarError::SizeOverflow)?;
@@ -152,6 +149,17 @@ pub(crate) struct BodyChecks {
     pub(crate) bitmaps_first: bool,
     /// Failure for a negative UTF-8 offset.
     pub(crate) negative_offset: ArrowIpcFailure,
+    /// Padding of an optional column's validity bitmap.
+    pub(crate) padding: BitmapPadding,
+}
+
+/// How the validity bitmap of an optional column pads past its last row.
+#[derive(Clone, Copy)]
+pub(crate) enum BitmapPadding {
+    /// Padding bits are clear.
+    Clear,
+    /// A column without nulls fills whole bytes, padding included.
+    SetWithoutNulls,
 }
 
 /// Validate one record-batch message of the profile against `canonical[start..start + rows]`
@@ -166,13 +174,23 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     checks: BodyChecks,
 ) -> Result<u64, ColumnarError> {
     let batch = decode_record_rows(message_bytes, body, declared_body_len, rows)?;
+    let selected = canonical
+        .get(checked_range(start, rows)?)
+        .ok_or(ColumnarError::SizeOverflow)?;
     let nodes = batch
         .nodes()
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidFieldNodes))?;
     if nodes.len() != R::COLUMNS.len()
-        || nodes
-            .iter()
-            .any(|node| usize::try_from(node.length()).ok() != Some(rows) || node.null_count() != 0)
+        || nodes.iter().zip(R::COLUMNS).any(|(node, column)| {
+            let nulls = match column.values {
+                ColumnValues::OptionalUInt64(get) => {
+                    selected.iter().filter(|row| get(row).is_none()).count()
+                }
+                _ => 0,
+            };
+            usize::try_from(node.length()).ok() != Some(rows)
+                || usize::try_from(node.null_count()).ok() != Some(nulls)
+        })
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
     }
@@ -182,9 +200,6 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     if buffers.len() != buffer_count::<R>() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
     }
-    let selected = canonical
-        .get(checked_range(start, rows)?)
-        .ok_or(ColumnarError::SizeOverflow)?;
     let lengths = expected_lengths(selected)?;
     let ranges = validate_ranges(buffers, body, &lengths)?;
     validate_rows(body, &ranges, selected, checks)?;
@@ -238,7 +253,7 @@ fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, 
                 lengths.push(BufferLength::Exact(offsets));
                 lengths.push(BufferLength::Exact(text_bytes(selected, get)?));
             }
-            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => {
+            ColumnValues::UInt64(_) | ColumnValues::Int64(_) | ColumnValues::OptionalUInt64(_) => {
                 lengths.push(BufferLength::Exact(values))
             }
         }
@@ -286,42 +301,100 @@ pub(crate) fn validate_ranges(
     Ok(ranges)
 }
 
-/// Check each column's all-valid bitmap and values in column order, with the bitmaps first when
-/// `checks` says so.
+/// Check each required column's all-valid bitmap and values in column order, with the bitmaps
+/// first when `checks` says so; then every optional column's bitmap, then their values, with a
+/// null row holding zero.
 fn validate_rows<R: LogicalRow>(
     body: &[u8],
     ranges: &[Range<usize>],
     selected: &[R],
     checks: BodyChecks,
 ) -> Result<(), ColumnarError> {
-    let all_valid = |buffer: usize| validate_all_valid(&body[ranges[buffer].clone()]);
+    let buffer = |at: usize| &body[ranges[at].clone()];
+    let wrong = ArrowIpcFailure::InvalidCanonicalRows;
+    // Each column with the index of its first body buffer.
+    let columns = || {
+        R::COLUMNS.iter().scan(0_usize, |next, column| {
+            let first = *next;
+            *next += column_buffers(column);
+            Some((first, column))
+        })
+    };
+    let required = || columns().filter(|(_, column)| !column.nullable());
     if checks.bitmaps_first {
-        let mut buffer = 0_usize;
-        for column in R::COLUMNS {
-            all_valid(buffer)?;
-            buffer += column_buffers(column);
+        for (first, _) in required() {
+            validate_all_valid(buffer(first))?;
         }
     }
-    let mut buffer = 0_usize;
-    for column in R::COLUMNS {
+    for (first, column) in required() {
         if !checks.bitmaps_first {
-            all_valid(buffer)?;
+            validate_all_valid(buffer(first))?;
         }
-        let values = &body[ranges[buffer + 1].clone()];
+        let values = buffer(first + 1);
         match column.values {
             ColumnValues::Utf8(get) => validate_utf8(
                 values,
-                &body[ranges[buffer + 2].clone()],
+                buffer(first + 2),
                 selected.iter().map(get),
                 checks.negative_offset,
             )?,
-            ColumnValues::UInt64(get) => validate_u64(values, selected.iter().map(get))?,
+            ColumnValues::UInt64(get) => validate_u64(values, selected.iter().map(get), wrong)?,
             // Little-endian two's complement: equal bit patterns are equal values.
             ColumnValues::Int64(get) => {
-                validate_u64(values, selected.iter().map(|row| get(row) as u64))?
+                validate_u64(values, selected.iter().map(|row| get(row) as u64), wrong)?
             }
+            ColumnValues::OptionalUInt64(_) => {}
         }
-        buffer += column_buffers(column);
+    }
+    let optional = || {
+        columns().filter_map(|(first, column)| match column.values {
+            ColumnValues::OptionalUInt64(get) => Some((first, get)),
+            _ => None,
+        })
+    };
+    for (first, get) in optional() {
+        validate_optional_bitmap(
+            buffer(first),
+            selected.len(),
+            |row| get(&selected[row]).is_some(),
+            checks.padding,
+        )?;
+    }
+    for (first, get) in optional() {
+        validate_u64(
+            buffer(first + 1),
+            selected.iter().map(|row| get(row).unwrap_or(0)),
+            wrong,
+        )?;
+    }
+    Ok(())
+}
+
+/// Require the validity bitmap of an optional column: one bit per row, set for each `present`
+/// row, with `padding` past the last row. Arrow omits the bitmap of a batch without nulls.
+pub(crate) fn validate_optional_bitmap(
+    bitmap: &[u8],
+    rows: usize,
+    present: impl Fn(usize) -> bool,
+    padding: BitmapPadding,
+) -> Result<(), ColumnarError> {
+    let without_nulls = (0..rows).all(&present);
+    if bitmap.is_empty() && without_nulls {
+        return Ok(());
+    }
+    let padded = without_nulls && matches!(padding, BitmapPadding::SetWithoutNulls);
+    if bitmap.len() != validity_bytes(rows)? {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+    }
+    for (index, observed) in bitmap.iter().enumerate() {
+        let expected = (0..8).fold(0_u8, |byte, bit| {
+            let row = index * 8 + bit;
+            let set = if row < rows { present(row) } else { padded };
+            byte | (u8::from(set) << bit)
+        });
+        if *observed != expected {
+            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        }
     }
     Ok(())
 }
@@ -378,6 +451,7 @@ pub(crate) fn validate_utf8<'a>(
 pub(crate) fn validate_u64(
     bytes: &[u8],
     expected: impl Iterator<Item = u64>,
+    wrong_value: ArrowIpcFailure,
 ) -> Result<(), ColumnarError> {
     let mut count = 0_usize;
     for (index, expected) in expected.enumerate() {
@@ -395,7 +469,7 @@ pub(crate) fn validate_u64(
                 .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
         );
         if observed != expected {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+            return Err(arrow_failure(wrong_value));
         }
         count = index + 1;
     }
@@ -422,6 +496,10 @@ fn read_i32(bytes: &[u8], at: usize) -> Result<i32, ColumnarError> {
     ))
 }
 
+/// Bytes a stock re-read reserves beyond the preflight and the largest batch, for the reader's own
+/// state.
+pub(crate) const STOCK_RESERVE_BYTES: usize = 64 * 1024;
+
 /// Re-read a preflighted file with the stock Arrow decoder and require exactly the canonical rows.
 pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
     source: S,
@@ -437,6 +515,7 @@ pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
         expected_schema,
         retained_preflight,
         maximum_batch_decoded,
+        STOCK_RESERVE_BYTES,
         canonical.len(),
         budgets,
         |batch, global_row| {
@@ -454,19 +533,22 @@ pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
 }
 
 /// Re-read a preflighted file with the stock Arrow decoder, visit every batch with the running
-/// row index, and require `expected_rows` rows in all.
+/// row index, and require `expected_rows` rows in all. The retained budget covers the preflight,
+/// the largest batch and `reserve` bytes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_stock_batches<S: Read + Seek>(
     source: S,
     expected_schema: impl FnOnce() -> Result<Schema, ColumnarError>,
     retained_preflight: usize,
     maximum_batch_decoded: usize,
+    reserve: usize,
     expected_rows: usize,
     budgets: EmbeddingColumnarBudgets,
     mut visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     let retained = retained_preflight
         .checked_add(maximum_batch_decoded)
-        .and_then(|value| value.checked_add(64 * 1024))
+        .and_then(|value| value.checked_add(reserve))
         .ok_or(ColumnarError::SizeOverflow)?;
     enforce_retained_budget(retained, budgets)?;
     let expected_schema = expected_schema()?;

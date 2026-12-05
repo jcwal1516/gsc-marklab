@@ -11,7 +11,7 @@ use super::super::super::physical::{
 use super::profile::{arrow_failure, schema, validate_flatbuffer_schema};
 use crate::columnar::{
     arrow::{
-        columns::{validate_record_message, BodyChecks},
+        columns::{validate_record_message, BitmapPadding, BodyChecks},
         profile::{EOS_BYTES, RECORD_BATCH_ROWS},
     },
     logical::aggregate_decoded_bytes,
@@ -24,6 +24,7 @@ use crate::columnar::{
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: true,
     negative_offset: ArrowIpcFailure::InvalidCanonicalRows,
+    padding: BitmapPadding::Clear,
 };
 
 /// Validated structural declaration for one canonical patch-region Arrow table.

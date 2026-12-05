@@ -59,13 +59,15 @@ pub(crate) fn read_cell_embedding_row_link_parquet_reader<R: Read + Seek + ?Size
     let link = with_retained_bytes(prepared.metadata.memory_size(), budgets, |remaining| {
         context.rebuild(rows, remaining)
     })?;
-    row_link::reader::validate_record(record, record.content().byte_len(), &link)?;
+    crate::columnar::driver::validate_row_link_record(
+        record,
+        record.content().byte_len(),
+        &link,
+        SpatialPhysicalEncoding::Parquet,
+    )?;
     match_metadata(
         &prepared.metadata,
-        row_link::profile::METADATA_KEYS
-            .into_iter()
-            .zip(row_link::profile::metadata_values(&link))
-            .map(|(key, value)| (key.to_owned(), value)),
+        crate::columnar::driver::row_link_metadata(&link, SpatialPhysicalEncoding::Parquet),
     )?;
     Ok(link)
 }

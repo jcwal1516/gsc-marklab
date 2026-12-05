@@ -19,8 +19,9 @@ use super::{
             MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS,
         },
     },
-    profile::{row_link_schema, validate_flatbuffer_schema, validate_nullable_bitmap},
+    profile::{row_link_schema, validate_flatbuffer_schema},
 };
+use crate::columnar::arrow::columns::{validate_optional_bitmap, validate_u64, BitmapPadding};
 
 /// Validated structural and logical declaration for one canonical Arrow row-link table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -316,7 +317,12 @@ fn validate_record_batch(
     let nullable_bitmap = body_bytes
         .get(ranges[5].0..ranges[5].1)
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-    validate_nullable_bitmap(nullable_bitmap, row_link, start, rows)?;
+    validate_optional_bitmap(
+        nullable_bitmap,
+        rows,
+        |row| entries[row].source_embedding_row().is_some(),
+        BitmapPadding::Clear,
+    )?;
     validate_values(body_bytes, ranges, row_link, start, rows)?;
     *aggregate_decoded_bytes = aggregate_decoded_bytes
         .checked_add(decoded_bytes)
@@ -390,32 +396,17 @@ fn validate_values(
     let source_embeddings = body
         .get(ranges[6].0..ranges[6].1)
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-    for (local_row, entry) in entries.iter().enumerate() {
-        let offset = local_row
-            .checked_mul(size_of::<u64>())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let value_end = offset
-            .checked_add(size_of::<u64>())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let source_cell = u64::from_le_bytes(
-            source_cells
-                .get(offset..value_end)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
-                .try_into()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
-        );
-        let source_embedding = u64::from_le_bytes(
-            source_embeddings
-                .get(offset..value_end)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
-                .try_into()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
-        );
-        if source_cell != entry.source_cell_row()
-            || source_embedding != entry.source_embedding_row().unwrap_or(0)
-        {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidComponent));
-        }
-    }
-    Ok(())
+    // Both buffers have their exact lengths, so only a wrong value fails here.
+    validate_u64(
+        source_cells,
+        entries.iter().map(|entry| entry.source_cell_row()),
+        ArrowIpcFailure::InvalidComponent,
+    )?;
+    validate_u64(
+        source_embeddings,
+        entries
+            .iter()
+            .map(|entry| entry.source_embedding_row().unwrap_or(0)),
+        ArrowIpcFailure::InvalidComponent,
+    )
 }

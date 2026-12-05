@@ -6,13 +6,13 @@ use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 use crate::{
     columnar::{
         admission::validate_identity,
-        arrow::columns::{decode_stock_batches, decode_stock_rows},
-        logical::validate_stock_columns,
+        arrow::columns::{decode_stock_batches, decode_stock_rows, STOCK_RESERVE_BYTES},
+        logical::{validate_stock_columns, LogicalRow},
         multiscale::{cell_patch_dependencies, enforce_file_budget},
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
     multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
-    CellPatchAssignmentMode, CellPatchLink, VerifiedCellPatchAssignmentArtifact,
+    CellPatchAssignmentMode, CellPatchEdge, CellPatchLink, VerifiedCellPatchAssignmentArtifact,
     VerifiedCellPatchEdgeArtifact, VerifiedCellPatchInputArtifactGraph,
 };
 
@@ -23,7 +23,7 @@ use super::{
         preflight_cell_patch_edge_table_arrow_bytes, preflight_reader,
         CellPatchAssignmentArrowPreflight, CellPatchEdgeArrowPreflight, CommonArrowPreflight,
     },
-    profile::{arrow_failure, expected_schema, CellPatchArrowProfile, EDGE_FIELDS},
+    profile::{arrow_failure, expected_schema, CellPatchArrowProfile},
 };
 
 /// Fully decode and validate borrowed canonical cell-patch assignment Arrow bytes.
@@ -222,12 +222,13 @@ fn decode_arrow<R: Read + Seek>(
             schema,
             retained_preflight_bytes,
             maximum_batch_decoded_bytes,
+            STOCK_RESERVE_BYTES,
             link.edge_count(),
             budgets,
             |batch, global_row| {
                 validate_stock_columns(
                     batch,
-                    EDGE_FIELDS,
+                    CellPatchEdge::COLUMNS.len(),
                     arrow_failure(ArrowIpcFailure::StockDecode),
                 )?;
                 decode_edge_batch(batch, link, global_row)

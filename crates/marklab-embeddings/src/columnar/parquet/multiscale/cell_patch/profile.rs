@@ -9,7 +9,7 @@ use crate::{
         ColumnarError,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
-    CellPatchAssignment, CellPatchLink,
+    CellPatchAssignment, CellPatchEdge, CellPatchLink,
 };
 
 pub(in crate::columnar::parquet) const ASSIGNMENT_ROOT: &str =
@@ -38,15 +38,12 @@ impl CellPatchParquetProfile {
     }
 }
 
-/// Leaf columns of the edge table; its two weight columns are optional.
-pub(in crate::columnar::parquet) const EDGE_COLUMNS: usize = 4;
-
 pub(in crate::columnar::parquet) fn assignment_schema() -> Schema {
     Schema::new(arrow_fields::<CellPatchAssignment>())
 }
 
 pub(in crate::columnar::parquet) fn edge_schema() -> Schema {
-    Schema::new(crate::columnar::multiscale::cell_patch_edge_fields())
+    Schema::new(arrow_fields::<CellPatchEdge>())
 }
 
 pub(in crate::columnar::parquet) fn expected_schema(profile: CellPatchParquetProfile) -> Schema {

@@ -5,13 +5,12 @@ use crate::{
         encoding_version, schema_id, SpatialArtifactRole, SpatialPhysicalEncoding,
     },
     rational::greatest_common_divisor,
-    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchLink,
+    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchEdge,
+    CellPatchLink,
 };
 
 use super::ColumnarError;
-use crate::columnar::logical::{
-    decoded_spatial_chunk_bytes, text_bytes, ColumnRole, LogicalColumn, LogicalRow,
-};
+use crate::columnar::logical::{ColumnRole, LogicalColumn, LogicalRow};
 
 /// The canonical cell-patch assignment columns, shared by the Arrow IPC and Parquet profiles.
 impl LogicalRow for CellPatchAssignment {
@@ -28,6 +27,22 @@ impl LogicalRow for CellPatchAssignment {
         }),
         LogicalColumn::uint64("edge_start", ColumnRole::Value, |row| row.edge_start()),
         LogicalColumn::uint64("edge_count", ColumnRole::Value, |row| row.edge_count()),
+    ];
+}
+
+/// The canonical cell-patch edge columns; both weights are null for contained links.
+impl LogicalRow for CellPatchEdge {
+    const COLUMNS: &'static [LogicalColumn<Self>] = &[
+        LogicalColumn::uint64("assignment_row", ColumnRole::Key, |row| {
+            row.assignment_row()
+        }),
+        LogicalColumn::utf8("patch_id", ColumnRole::Key, |row| row.patch_id().as_str()),
+        LogicalColumn::optional_uint64("weight_numerator", ColumnRole::Value, |row| {
+            row.weight().map(|weight| weight.numerator())
+        }),
+        LogicalColumn::optional_uint64("weight_denominator", ColumnRole::Value, |row| {
+            row.weight().map(|weight| weight.denominator())
+        }),
     ];
 }
 
@@ -192,23 +207,6 @@ fn validate_interpolation_group(edges: &[crate::CellPatchEdge]) -> Result<(), Co
     Ok(())
 }
 
-/// Decoded Arrow bytes of one block of edges: validity for all four columns, the patch-ID offsets
-/// and text, and eight bytes per row for the row index and both weight columns.
-pub(crate) fn edge_decoded_bytes(rows: &[crate::CellPatchEdge]) -> Result<usize, ColumnarError> {
-    let patch_text = text_bytes(rows, |row| row.patch_id().as_str())?;
-    decoded_spatial_chunk_bytes(rows.len(), 1, patch_text, 3)
-}
-
 fn binding_mismatch<T>() -> Result<T, ColumnarError> {
     Err(ColumnarError::ArtifactBindingMismatch)
-}
-
-pub(crate) fn cell_patch_edge_fields() -> Vec<arrow::datatypes::Field> {
-    use arrow::datatypes::{DataType, Field};
-    vec![
-        Field::new("assignment_row", DataType::UInt64, false),
-        Field::new("patch_id", DataType::Utf8, false),
-        Field::new("weight_numerator", DataType::UInt64, true),
-        Field::new("weight_denominator", DataType::UInt64, true),
-    ]
 }

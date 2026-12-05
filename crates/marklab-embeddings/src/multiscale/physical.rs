@@ -347,15 +347,9 @@ pub(crate) fn table_manifest(
             crate::columnar::logical::manifest_columns::<crate::CellPatchAssignment>()?
         }
         #[cfg(feature = "parquet")]
-        SpatialArtifactRole::CellPatchEdge => (
-            vec![
-                scalar_column("assignment_row", TableScalarType::U64)?,
-                scalar_column("patch_id", TableScalarType::Utf8)?,
-                nullable_scalar_column("weight_numerator", TableScalarType::U64)?,
-                nullable_scalar_column("weight_denominator", TableScalarType::U64)?,
-            ],
-            vec!["assignment_row".to_owned(), "patch_id".to_owned()],
-        ),
+        SpatialArtifactRole::CellPatchEdge => {
+            crate::columnar::logical::manifest_columns::<crate::CellPatchEdge>()?
+        }
         #[cfg(feature = "parquet")]
         SpatialArtifactRole::PatchRegion => {
             crate::columnar::logical::manifest_columns::<crate::PatchRegionDeclaration>()?
@@ -418,12 +412,4 @@ fn table_format(encoding: SpatialPhysicalEncoding) -> TableFormat {
 
 fn scalar_column(name: &str, scalar: TableScalarType) -> Result<TableColumn, TableManifestError> {
     TableColumn::new(name, TableColumnType::Scalar(scalar), false)
-}
-
-#[cfg(feature = "parquet")]
-fn nullable_scalar_column(
-    name: &str,
-    scalar: TableScalarType,
-) -> Result<TableColumn, TableManifestError> {
-    TableColumn::new(name, TableColumnType::Scalar(scalar), true)
 }

@@ -4,8 +4,8 @@ use arrow::array::Array;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
-    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchLink,
-    VerifiedCellPatchAssignmentArtifact, VerifiedCellPatchEdgeArtifact,
+    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchEdge,
+    CellPatchLink, VerifiedCellPatchAssignmentArtifact, VerifiedCellPatchEdgeArtifact,
     VerifiedCellPatchInputArtifactGraph,
 };
 
@@ -15,13 +15,13 @@ use super::{
         parquet_failure, prepare_reader, CellPatchAssignmentParquetPreflight,
         CellPatchEdgeParquetPreflight, CommonParquetPreflight,
     },
-    profile::{expected_schema, CellPatchParquetProfile, EDGE_COLUMNS},
+    profile::{expected_schema, CellPatchParquetProfile},
 };
 use crate::{
     columnar::{
         admission::validate_identity,
-        logical::{validate_stock_columns, visit_stock_batch, StockRow},
-        multiscale::{cell_patch_dependencies, edge_decoded_bytes, enforce_file_budget},
+        logical::{decoded_bytes, validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
+        multiscale::{cell_patch_dependencies, enforce_file_budget},
         parquet::columns::{
             canonical_group, decode_row_groups, decode_stock_groups, row_group_peak, GroupPeak,
         },
@@ -255,8 +255,8 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
             prepared.retained_preflight_bytes,
             link.edge_count(),
             |group, group_start| {
-                row_group_peak(group, EDGE_COLUMNS, |rows, _| {
-                    edge_decoded_bytes(canonical_group(link.edges(), group_start, rows)?)
+                row_group_peak(group, CellPatchEdge::COLUMNS.len(), |rows, _| {
+                    decoded_bytes(canonical_group(link.edges(), group_start, rows)?)
                 })
             },
             budgets,
@@ -351,7 +351,7 @@ pub(in crate::columnar::parquet) fn visit_edge_batch(
 ) -> Result<(), ColumnarError> {
     validate_stock_columns(
         batch,
-        EDGE_COLUMNS,
+        CellPatchEdge::COLUMNS.len(),
         parquet_failure(ParquetFailure::StockDecode),
     )?;
     let assignment_rows = u64_column(batch, 0)?;

@@ -4,36 +4,40 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use arrow_ipc::convert::try_fb_to_schema;
 use marklab_project::ContentDigest;
 
-use crate::{CellPatchAssignment, CellPatchAssignmentMode, CellPatchLink};
+use crate::{CellPatchAssignment, CellPatchEdge, CellPatchLink};
 
 #[cfg(test)]
 use super::super::super::physical::validate_record_batch_features;
 use super::super::super::physical::{
-    checked_range, decode_footer, nonnegative_i64, read_footer, traverse_record_batches,
-    validate_footer_features, validity_bytes, BufferLength,
+    decode_footer, read_footer, traverse_record_batches, validate_footer_features,
 };
 use super::profile::{
     arrow_failure, expected_schema, validate_flatbuffer_schema, CellPatchArrowProfile,
-    EDGE_BUFFERS, EDGE_FIELDS,
 };
 use crate::columnar::{
     arrow::{
-        columns::{
-            charged_bytes, decode_record_rows, validate_all_valid, validate_ranges,
-            validate_record_message, validate_u64, validate_utf8, BodyChecks,
-        },
+        columns::{validate_record_message, BitmapPadding, BodyChecks},
         profile::{EOS_BYTES, RECORD_BATCH_ROWS},
     },
-    logical::{aggregate_decoded_bytes, sum_blocks},
-    multiscale::{edge_decoded_bytes, enforce_decoded_budget, enforce_file_budget},
+    logical::aggregate_decoded_bytes,
+    multiscale::{enforce_decoded_budget, enforce_file_budget},
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
-/// Cell-patch bodies check every required bitmap before any values and report a negative text
-/// offset as an invalid buffer.
+/// Assignment bodies check every bitmap before any values and report a negative text offset as
+/// an invalid buffer.
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: true,
     negative_offset: ArrowIpcFailure::InvalidBuffers,
+    padding: BitmapPadding::Clear,
+};
+
+/// Edge bodies check each required bitmap before its values, then both weight bitmaps, which
+/// fill whole bytes when no weight is null.
+const EDGE_BODY_CHECKS: BodyChecks = BodyChecks {
+    bitmaps_first: false,
+    negative_offset: ArrowIpcFailure::InvalidBuffers,
+    padding: BitmapPadding::SetWithoutNulls,
 };
 
 preflight_summary!(
@@ -153,9 +157,15 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
                 rows,
                 BODY_CHECKS,
             ),
-            CellPatchArrowProfile::Edge => {
-                validate_edge_message(message, body, declared_body_len, start, rows, link)
-            }
+            CellPatchArrowProfile::Edge => validate_record_message(
+                message,
+                body,
+                declared_body_len,
+                link.edges(),
+                start,
+                rows,
+                EDGE_BODY_CHECKS,
+            ),
         },
     )?;
     if traversal.end_offset != footer_start.saturating_sub(EOS_BYTES)
@@ -177,147 +187,6 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
     })
 }
 
-/// Validate one edge record-batch message; the weight columns are all null or all present by
-/// mode.
-fn validate_edge_message(
-    message_bytes: &[u8],
-    body: &[u8],
-    declared_body_len: i64,
-    start: usize,
-    rows: usize,
-    link: &CellPatchLink,
-) -> Result<u64, ColumnarError> {
-    let batch = decode_record_rows(message_bytes, body, declared_body_len, rows)?;
-    let nodes = batch
-        .nodes()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidFieldNodes))?;
-    validate_edge_nodes(nodes, rows, link.mode())?;
-    let buffers = batch
-        .buffers()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-    if buffers.len() != EDGE_BUFFERS {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    let lengths = edge_buffer_lengths(link, start, rows)?;
-    let ranges = validate_ranges(buffers, body, &lengths)?;
-    validate_edge_rows(body, &ranges, link, start, rows)?;
-    charged_bytes(&lengths)
-}
-
-fn validate_edge_nodes(
-    nodes: flatbuffers::Vector<'_, arrow_ipc::FieldNode>,
-    rows: usize,
-    mode: CellPatchAssignmentMode,
-) -> Result<(), ColumnarError> {
-    if nodes.len() != EDGE_FIELDS {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
-    }
-    for (index, node) in nodes.iter().enumerate() {
-        let expected_nulls = match (index, mode) {
-            (2 | 3, CellPatchAssignmentMode::ContainedShared) => rows,
-            _ => 0,
-        };
-        if nonnegative_i64(node.length(), ArrowIpcFailure::InvalidFieldNodes)? != rows
-            || nonnegative_i64(node.null_count(), ArrowIpcFailure::InvalidFieldNodes)?
-                != expected_nulls
-        {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
-        }
-    }
-    Ok(())
-}
-
-fn edge_buffer_lengths(
-    link: &CellPatchLink,
-    start: usize,
-    rows: usize,
-) -> Result<Vec<BufferLength>, ColumnarError> {
-    let validity = BufferLength::Validity(validity_bytes(rows)?);
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .checked_mul(size_of::<u64>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let (offsets, values) = (BufferLength::Exact(offsets), BufferLength::Exact(values));
-    let selected = &link.edges()[checked_range(start, rows)?];
-    let patches = selected.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.patch_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    Ok(vec![
-        validity,
-        values,
-        validity,
-        offsets,
-        BufferLength::Exact(patches),
-        validity,
-        values,
-        validity,
-        values,
-    ])
-}
-
-fn validate_edge_rows(
-    body: &[u8],
-    ranges: &[std::ops::Range<usize>],
-    link: &CellPatchLink,
-    start: usize,
-    rows: usize,
-) -> Result<(), ColumnarError> {
-    let selected = &link.edges()[checked_range(start, rows)?];
-    validate_all_valid(&body[ranges[0].clone()])?;
-    validate_u64(
-        &body[ranges[1].clone()],
-        selected.iter().map(|row| row.assignment_row()),
-    )?;
-    validate_all_valid(&body[ranges[2].clone()])?;
-    validate_utf8(
-        &body[ranges[3].clone()],
-        &body[ranges[4].clone()],
-        selected.iter().map(|row| row.patch_id().as_str()),
-        BODY_CHECKS.negative_offset,
-    )?;
-    validate_weight_bitmap(&body[ranges[5].clone()], rows, link.mode())?;
-    validate_weight_bitmap(&body[ranges[7].clone()], rows, link.mode())?;
-    validate_u64(
-        &body[ranges[6].clone()],
-        selected
-            .iter()
-            .map(|row| row.weight().map_or(0, |weight| weight.numerator())),
-    )?;
-    validate_u64(
-        &body[ranges[8].clone()],
-        selected
-            .iter()
-            .map(|row| row.weight().map_or(0, |weight| weight.denominator())),
-    )
-}
-
-fn validate_weight_bitmap(
-    bytes: &[u8],
-    rows: usize,
-    mode: CellPatchAssignmentMode,
-) -> Result<(), ColumnarError> {
-    // Arrow 60 writes an empty bitmap for a column without nulls.
-    if bytes.is_empty() && mode == CellPatchAssignmentMode::DeclaredWeightedInterpolation {
-        return Ok(());
-    }
-    let expected = vec![
-        match mode {
-            CellPatchAssignmentMode::ContainedShared => 0,
-            CellPatchAssignmentMode::DeclaredWeightedInterpolation => u8::MAX,
-        };
-        validity_bytes(rows)?
-    ];
-    if bytes != expected {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    Ok(())
-}
-
 fn decoded_bytes(
     profile: CellPatchArrowProfile,
     link: &CellPatchLink,
@@ -327,7 +196,7 @@ fn decoded_bytes(
             aggregate_decoded_bytes::<CellPatchAssignment>(link.assignments(), RECORD_BATCH_ROWS)
         }
         CellPatchArrowProfile::Edge => {
-            sum_blocks(link.edges(), RECORD_BATCH_ROWS, edge_decoded_bytes)
+            aggregate_decoded_bytes::<CellPatchEdge>(link.edges(), RECORD_BATCH_ROWS)
         }
     }
 }
@@ -340,22 +209,16 @@ mod tests {
     };
     use flatbuffers::{FlatBufferBuilder, WIPOffset};
 
-    use super::{
-        validate_record_batch_features, validate_weight_bitmap, ArrowIpcFailure, ColumnarError,
-    };
-    use crate::CellPatchAssignmentMode;
+    use super::{validate_record_batch_features, ArrowIpcFailure, BitmapPadding, ColumnarError};
+    use crate::columnar::arrow::columns::validate_optional_bitmap;
 
     #[test]
     fn weight_bitmap_may_be_empty_only_without_null_weights() {
         // Arrow 60 writes no bitmap for a column without nulls.
-        validate_weight_bitmap(
-            &[],
-            3,
-            CellPatchAssignmentMode::DeclaredWeightedInterpolation,
-        )
-        .expect("all weights present");
+        validate_optional_bitmap(&[], 3, |_| true, BitmapPadding::SetWithoutNulls)
+            .expect("all weights present");
         assert!(matches!(
-            validate_weight_bitmap(&[], 3, CellPatchAssignmentMode::ContainedShared),
+            validate_optional_bitmap(&[], 3, |_| false, BitmapPadding::SetWithoutNulls),
             Err(ColumnarError::Arrow {
                 reason: ArrowIpcFailure::InvalidBuffers,
             })

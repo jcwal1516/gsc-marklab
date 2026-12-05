@@ -387,9 +387,7 @@ pub(in crate::columnar::parquet) fn estimate_raw_preflight_bytes(
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-pub(in crate::columnar::parquet) fn estimate_stock_metadata_bytes(
-    expected_row_groups: usize,
-) -> Result<usize, ColumnarError> {
+fn estimate_stock_metadata_bytes(expected_row_groups: usize) -> Result<usize, ColumnarError> {
     let raw_equivalent = estimate_raw_preflight_bytes(
         MAXIMUM_FOOTER_BYTES,
         footer_compact_limits(expected_row_groups)?,

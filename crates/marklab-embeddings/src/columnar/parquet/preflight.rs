@@ -16,11 +16,11 @@ mod levels;
 mod pages;
 mod schema;
 
-pub(super) use super::physical::{level_error, read_exact_at};
+pub(super) use super::physical::read_exact_at;
 pub(super) use footer::{
     declared_table_logical_digest_parquet_reader, estimate_raw_preflight_bytes,
-    estimate_stock_metadata_bytes, footer_compact_limits_with_metadata,
-    preflight_cell_embedding_table_parquet_reader, prepare_cell_embedding_table_parquet_reader,
+    footer_compact_limits_with_metadata, preflight_cell_embedding_table_parquet_reader,
+    prepare_cell_embedding_table_parquet_reader,
 };
 
 /// Validated structural declaration for one canonical embedding Parquet file.

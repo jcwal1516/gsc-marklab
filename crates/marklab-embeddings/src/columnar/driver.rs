@@ -6,7 +6,10 @@ use marklab_project::{
     LocalArtifactStore, VerifiedReaderError,
 };
 
-use super::{ColumnarError, ColumnarPublicationError, EmbeddingColumnarBudgets};
+use super::{
+    logical::{manifest_columns, ColumnRole, LogicalColumn, LogicalRow},
+    ColumnarError, ColumnarPublicationError, EmbeddingColumnarBudgets,
+};
 use crate::multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding};
 use crate::*;
 
@@ -511,57 +514,124 @@ fn cell_draft(
     )
 }
 
+/// Schema ID of the canonical row-link table in both encodings.
+pub(crate) const ROW_LINK_SCHEMA_ID: &str = "marklab.cell_embedding_row_link";
+
+/// Application metadata keys of the row-link table, in canonical order.
+pub(crate) const ROW_LINK_METADATA_KEYS: [&str; 9] = [
+    "marklab.converter_artifact_id",
+    "marklab.encoding_version",
+    "marklab.expected_cells_artifact_id",
+    "marklab.identity_map_artifact_id",
+    "marklab.row_link_digest",
+    "marklab.schema_id",
+    "marklab.schema_version",
+    "marklab.source_cells_artifact_id",
+    "marklab.source_vectors_artifact_id",
+];
+
+/// Content kind, encoding version and table format of the row-link table in one encoding.
+pub(crate) fn row_link_profile(
+    encoding: SpatialPhysicalEncoding,
+) -> (&'static str, &'static str, marklab_project::TableFormat) {
+    match encoding {
+        SpatialPhysicalEncoding::Arrow => (
+            "application/vnd.marklab.embedding-row-link.v1+arrow",
+            "marklab.arrow-ipc.embedding-row-link.v1",
+            marklab_project::TableFormat::ArrowIpcFile,
+        ),
+        SpatialPhysicalEncoding::Parquet => (
+            "application/vnd.marklab.embedding-row-link.v1+parquet",
+            "marklab.parquet.embedding-row-link.v1",
+            marklab_project::TableFormat::ParquetFile,
+        ),
+    }
+}
+
+/// Application metadata of the row-link table in one encoding.
+pub(crate) fn row_link_metadata(
+    link: &CellEmbeddingRowLink,
+    encoding: SpatialPhysicalEncoding,
+) -> Vec<(String, String)> {
+    let values = [
+        link.converter_artifact_id().to_string(),
+        row_link_profile(encoding).1.to_owned(),
+        link.expected_cells_artifact_id().to_string(),
+        link.identity_map_artifact_id().to_string(),
+        link.logical_digest().to_string(),
+        ROW_LINK_SCHEMA_ID.to_owned(),
+        "1".to_owned(),
+        link.source_cells_artifact_id().to_string(),
+        link.source_vectors_artifact_id().to_string(),
+    ];
+    ROW_LINK_METADATA_KEYS
+        .iter()
+        .zip(values)
+        .map(|(key, value)| ((*key).to_owned(), value))
+        .collect()
+}
+
+/// The canonical row-link columns in both encodings; a cell without an embedding has a null
+/// embedding row.
+impl LogicalRow for CellEmbeddingRowLinkEntry {
+    const COLUMNS: &'static [LogicalColumn<Self>] = &[
+        LogicalColumn::utf8("cell_id", ColumnRole::Key, |row| row.cell_id().as_str()),
+        LogicalColumn::uint64("source_cell_row", ColumnRole::Value, |row| {
+            row.source_cell_row()
+        }),
+        LogicalColumn::optional_uint64("source_embedding_row", ColumnRole::Value, |row| {
+            row.source_embedding_row()
+        }),
+    ];
+}
+
+/// Require a row-link record of `encoding` bound to `link`, with its exact length and manifest.
+pub(crate) fn validate_row_link_record(
+    record: &ArtifactRecord,
+    observed_byte_len: u64,
+    link: &CellEmbeddingRowLink,
+    encoding: SpatialPhysicalEncoding,
+) -> Result<(), ColumnarError> {
+    let (kind, version, format) = row_link_profile(encoding);
+    if record.content().kind() != kind
+        || record.content().byte_len() != observed_byte_len
+        || record.schema().id() != ROW_LINK_SCHEMA_ID
+        || record.schema().version() != 1
+        || !record.semantic_metadata().is_empty()
+        || record.dependencies() != link.direct_dependencies()
+    {
+        return Err(ColumnarError::ArtifactBindingMismatch);
+    }
+    let manifest = record
+        .table()
+        .ok_or(ColumnarError::ArtifactBindingMismatch)?;
+    let (columns, key) = manifest_columns::<CellEmbeddingRowLinkEntry>()
+        .map_err(|_| ColumnarError::ArtifactBindingMismatch)?;
+    if manifest.format() != format
+        || manifest.encoding_version() != version
+        || manifest.row_count() != link.row_count()
+        || manifest.columns() != columns.as_slice()
+        || manifest.primary_key() != key.as_slice()
+    {
+        return Err(ColumnarError::ArtifactBindingMismatch);
+    }
+    Ok(())
+}
+
 fn row_link_draft(
     encoding: SpatialPhysicalEncoding,
     link: &CellEmbeddingRowLink,
     summary: RowLinkColumnarWriteSummary,
 ) -> Result<ArtifactDraft, ColumnarPublicationError> {
-    use marklab_project::{
-        TableColumn, TableColumnType, TableFormat, TableManifest, TableScalarType,
-    };
-    let (kind, version, format) = match encoding {
-        SpatialPhysicalEncoding::Arrow => (
-            "application/vnd.marklab.embedding-row-link.v1+arrow",
-            "marklab.arrow-ipc.embedding-row-link.v1",
-            TableFormat::ArrowIpcFile,
-        ),
-        SpatialPhysicalEncoding::Parquet => (
-            "application/vnd.marklab.embedding-row-link.v1+parquet",
-            "marklab.parquet.embedding-row-link.v1",
-            TableFormat::ParquetFile,
-        ),
-    };
-    let columns = vec![
-        TableColumn::new(
-            "cell_id",
-            TableColumnType::Scalar(TableScalarType::Utf8),
-            false,
-        ),
-        TableColumn::new(
-            "source_cell_row",
-            TableColumnType::Scalar(TableScalarType::U64),
-            false,
-        ),
-        TableColumn::new(
-            "source_embedding_row",
-            TableColumnType::Scalar(TableScalarType::U64),
-            true,
-        ),
-    ]
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(ColumnarPublicationError::declaration)?;
-    let manifest = TableManifest::new(
-        format,
-        version,
-        summary.row_count(),
-        columns,
-        vec!["cell_id".to_owned()],
-    )
-    .map_err(ColumnarPublicationError::declaration)?;
+    let (kind, version, format) = row_link_profile(encoding);
+    let (columns, key) = manifest_columns::<CellEmbeddingRowLinkEntry>()
+        .map_err(ColumnarPublicationError::declaration)?;
+    let manifest =
+        marklab_project::TableManifest::new(format, version, summary.row_count(), columns, key)
+            .map_err(ColumnarPublicationError::declaration)?;
     artifact_draft(
         kind,
-        "marklab.cell_embedding_row_link",
+        ROW_LINK_SCHEMA_ID,
         summary.content_digest(),
         summary.encoded_byte_len(),
         manifest,

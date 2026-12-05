@@ -12,7 +12,7 @@ use super::super::physical::{
 };
 use super::{
     super::{
-        columns::{validate_record_message, BodyChecks},
+        columns::{validate_record_message, BitmapPadding, BodyChecks},
         profile::{EOS_BYTES, RECORD_BATCH_ROWS},
     },
     profile::{arrow_failure, expected_schema, validate_flatbuffer_schema, SpatialArrowProfile},
@@ -28,6 +28,7 @@ use crate::columnar::{
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: false,
     negative_offset: ArrowIpcFailure::InvalidBuffers,
+    padding: BitmapPadding::Clear,
 };
 
 macro_rules! preflight_summary {
