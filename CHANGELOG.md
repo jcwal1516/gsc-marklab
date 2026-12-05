@@ -55,6 +55,11 @@
   stored since that format was introduced; the label still said 0.4. The marked-analysis adapter
   revisions move to `marked-analysis-v7` and `declared-marked-analysis-v7`, so a project saved
   earlier recomputes those nodes once under new cache keys and keeps its old ledger entries.
+- `marklab::cli` exports `native_runtime_provenance`, which identifies the running build for
+  durable project provenance, and `report_recovery`, which prints the one-line project recovery
+  notice. The `marklab` binary calls these instead of carrying its own copies. Its error for an
+  executable larger than 4 GiB now reads `Marklab executable exceeds the four-GiB provenance
+  hashing limit` instead of `input exceeds its provenance hashing limit`.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without
