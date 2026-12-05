@@ -9,6 +9,7 @@ use marklab_bayes::FitState;
 use super::conditional_multitype_mark;
 use super::conditional_multitype_mark::Args as FitArgs;
 use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
+use super::cross_backend;
 use super::publish_json;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -76,35 +77,17 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             args.maximum_total_draw_parameter_work
         )));
     }
-    let specifications = [
-        (
-            "baseline",
+    let specifications = cross_backend::scale_scenarios(
+        ["intercept_sd", "interaction_sd"],
+        [
             args.model.intercept_prior_sd,
             args.model.interaction_prior_sd,
-        ),
-        (
-            "intercept_sd_lower",
-            args.model.intercept_prior_sd * 0.5,
-            args.model.interaction_prior_sd,
-        ),
-        (
-            "intercept_sd_upper",
-            args.model.intercept_prior_sd * 2.0,
-            args.model.interaction_prior_sd,
-        ),
-        (
-            "interaction_sd_lower",
-            args.model.intercept_prior_sd,
-            args.model.interaction_prior_sd * 0.5,
-        ),
-        (
-            "interaction_sd_upper",
-            args.model.intercept_prior_sd,
-            args.model.interaction_prior_sd * 2.0,
-        ),
-    ];
+        ],
+        0.5,
+        2.0,
+    );
     let mut fitted = Vec::with_capacity(specifications.len());
-    for (name, intercept_sd, interaction_sd) in specifications {
+    for (name, [intercept_sd, interaction_sd]) in specifications {
         let result = conditional_multitype_mark::execute(FitArgs {
             input: args.input.clone(),
             model: ConditionalMarkModelArgs {

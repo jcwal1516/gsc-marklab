@@ -30,7 +30,7 @@ pub struct View {
 
 #[derive(Debug, Serialize)]
 pub struct Scenario {
-    pub scenario: &'static str,
+    pub scenario: String,
     pub intercept_prior_sd: f64,
     pub interaction_prior_sd: f64,
     pub maximum_affinity_shift_sd: f64,

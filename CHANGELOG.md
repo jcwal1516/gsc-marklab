@@ -64,6 +64,10 @@
   builds a backend contract from a name, a version and the two asset digests, and pins this
   release's Python version. Every worker request in the workspace now builds its contract through
   it; the fields stay public and the serialized contract is unchanged.
+- `marklab_bayes::protocol::conditional_multitype_mark_sensitivity::Scenario::scenario` is a
+  `String` instead of a `&'static str`, so `bayes conditional-multitype-mark-sensitivity` builds
+  its five scenarios with the shared prior-scale builder. Scenario names, order and scales in the
+  result are unchanged.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without
