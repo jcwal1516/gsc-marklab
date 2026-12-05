@@ -1,5 +1,6 @@
 use std::{mem::size_of, str::FromStr};
 
+use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::de::{Error as _, MapAccess};
 use serde::Serializer;
@@ -250,11 +251,7 @@ pub(in crate::multiscale) fn expect_header<'de, A: MapAccess<'de>>(
 }
 
 pub(in crate::multiscale) fn require_hex<E: serde::de::Error>(value: &str) -> Result<(), E> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !is_sha256(value) {
         return Err(E::custom("invalid digest"));
     }
     Ok(())

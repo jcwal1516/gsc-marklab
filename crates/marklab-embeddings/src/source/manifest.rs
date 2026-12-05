@@ -1,5 +1,6 @@
 use std::io::SeekFrom;
 
+use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 use serde::Deserialize;
 
@@ -138,13 +139,6 @@ fn validate(wire: ManifestWire, expected_rows: u64) -> Result<(), SourceBundleEr
         }
     }
     Ok(())
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn read_exact(
