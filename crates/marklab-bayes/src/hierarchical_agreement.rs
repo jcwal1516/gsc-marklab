@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{compare_parameter, ParameterAgreement};
 pub use crate::backend_versions::JAX_VERSION;
-pub use crate::backend_versions::NUMPYRO_VERSION;
 use crate::model::numpyro_refit;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 use crate::AgreementStatus;

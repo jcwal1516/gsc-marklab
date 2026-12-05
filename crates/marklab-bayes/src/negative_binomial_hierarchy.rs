@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use marklab_numerics::summation::neumaier_sum;
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
+use crate::model::numpyro_contract;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
+    hierarchical_agreement::JAX_VERSION,
     validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
@@ -140,13 +140,7 @@ impl NegativeBinomialHierarchyWorkerRequest {
         Ok(Self {
             format: REQUEST_FORMAT,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: numpyro_contract(environment_lock_sha256, worker_sha256),
             jax_version: JAX_VERSION,
             spec,
             design,
@@ -824,6 +818,7 @@ fn counts_by_slide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_versions::NUMPYRO_VERSION;
 
     fn spec() -> NegativeBinomialHierarchySpec {
         let mut observations = Vec::new();

@@ -88,16 +88,13 @@ fn read<T: for<'a> serde::Deserialize<'a>, const N: usize>(
     b: &[u8],
     h: [&str; N],
 ) -> Result<Vec<T>, CliError> {
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(b);
-    if r.headers()?.iter().collect::<Vec<_>>() != h {
-        return Err(CliError::Input(
-            "joint mark CSV headers differ from exact contract".into(),
-        ));
-    }
-    Ok(r.deserialize().collect::<Result<Vec<_>, _>>()?)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(b),
+        &h,
+        "joint mark CSV headers differ from exact contract",
+        None,
+        std::convert::identity,
+    )
 }
 #[derive(Serialize)]
 struct Output {

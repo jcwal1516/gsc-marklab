@@ -92,56 +92,32 @@ pub(super) fn run(args: VariationalGpArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<GpObservation>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["observation_id", "x_um", "value"])
-        {
-            return Err(CliError::Input(
-                "variational GP headers must be exactly: observation_id,x_um,value".into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<ObservationRow>() {
-            let row = row?;
-            rows.push(GpObservation {
-                observation_id: row.observation_id,
-                x_um: row.x_um,
-                value: row.value,
-            });
-            if rows.len() > 2_000 {
-                return Err(CliError::Input(
-                    "variational GP observation count exceeds 2000".into(),
-                ));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["observation_id", "x_um", "value"],
+        "variational GP headers must be exactly: observation_id,x_um,value",
+        Some((2_000, "variational GP observation count exceeds 2000")),
+        |row: ObservationRow| GpObservation {
+            observation_id: row.observation_id,
+            x_um: row.x_um,
+            value: row.value,
+        },
+    )
 }
 
 fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader.headers()?.iter().eq(["prediction_id", "x_um"]) {
-            return Err(CliError::Input(
-                "variational GP prediction headers must be exactly: prediction_id,x_um".into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<PredictionRow>() {
-            let row = row?;
-            rows.push(GpPredictionCoordinate {
-                prediction_id: row.prediction_id,
-                x_um: row.x_um,
-            });
-            if rows.len() > 2_048 {
-                return Err(CliError::Input(
-                    "variational GP prediction count exceeds 2048".into(),
-                ));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["prediction_id", "x_um"],
+        "variational GP prediction headers must be exactly: prediction_id,x_um",
+        Some((2_048, "variational GP prediction count exceeds 2048")),
+        |row: PredictionRow| GpPredictionCoordinate {
+            prediction_id: row.prediction_id,
+            x_um: row.x_um,
+        },
+    )
 }
 
 const INPUT_FILE_MESSAGE: &str =

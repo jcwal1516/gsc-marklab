@@ -103,66 +103,41 @@ const INPUT_FILE_MESSAGE: &str =
 pub(super) fn read_events(
     path: &std::path::Path,
 ) -> Result<Vec<InhomogeneousPoissonEvent>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["event_id", "x_um", "y_um", "covariate", "offset"])
-        {
-            return Err(CliError::Input(
-                "event headers must be exactly: event_id,x_um,y_um,covariate,offset".into(),
-            ));
-        }
-        let mut events = Vec::new();
-        for row in reader.deserialize::<EventRow>() {
-            let row = row?;
-            events.push(InhomogeneousPoissonEvent {
-                event_id: row.event_id,
-                x_um: row.x_um,
-                y_um: row.y_um,
-                covariate: row.covariate,
-                offset: row.offset,
-            });
-            if events.len() > 100_000 {
-                return Err(CliError::Input(
-                    "inhomogeneous Poisson event count exceeds 100000".into(),
-                ));
-            }
-        }
-        Ok(events)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["event_id", "x_um", "y_um", "covariate", "offset"],
+        "event headers must be exactly: event_id,x_um,y_um,covariate,offset",
+        Some((100_000, "inhomogeneous Poisson event count exceeds 100000")),
+        |row: EventRow| InhomogeneousPoissonEvent {
+            event_id: row.event_id,
+            x_um: row.x_um,
+            y_um: row.y_um,
+            covariate: row.covariate,
+            offset: row.offset,
+        },
+    )
 }
 
 pub(super) fn read_quadrature(
     path: &std::path::Path,
 ) -> Result<Vec<MidpointQuadratureValue>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["ix", "iy", "covariate", "offset"])
-        {
-            return Err(CliError::Input(
-                "quadrature headers must be exactly: ix,iy,covariate,offset".into(),
-            ));
-        }
-        let mut quadrature = Vec::new();
-        for row in reader.deserialize::<QuadratureRow>() {
-            let row = row?;
-            quadrature.push(MidpointQuadratureValue {
-                ix: row.ix,
-                iy: row.iy,
-                covariate: row.covariate,
-                offset: row.offset,
-            });
-            if quadrature.len() > 1_000_000 {
-                return Err(CliError::Input(
-                    "inhomogeneous Poisson quadrature exceeds 1000000 nodes".into(),
-                ));
-            }
-        }
-        Ok(quadrature)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["ix", "iy", "covariate", "offset"],
+        "quadrature headers must be exactly: ix,iy,covariate,offset",
+        Some((
+            1_000_000,
+            "inhomogeneous Poisson quadrature exceeds 1000000 nodes",
+        )),
+        |row: QuadratureRow| MidpointQuadratureValue {
+            ix: row.ix,
+            iy: row.iy,
+            covariate: row.covariate,
+            offset: row.offset,
+        },
+    )
 }
 
 fn map_error(error: InhomogeneousPoissonError) -> CliError {

@@ -67,34 +67,17 @@ pub(super) fn run(args: MetaAnalysisArgs) -> Result<(), CliError> {
 }
 
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEstimate>, CliError> {
-    super::read_csv_input(
+    super::read_exact_csv(
         path,
         Some("meta-analysis input must be a regular file within the 16 MiB limit"),
-        |reader| {
-            if !reader
-                .headers()?
-                .iter()
-                .eq(["site_id", "effect", "standard_error", "covariate"])
-            {
-                return Err(CliError::Input(
-            "meta-analysis CSV headers must be exactly: site_id,effect,standard_error,covariate"
-                .into(),
-        ));
-            }
-            let mut sites = Vec::new();
-            for row in reader.deserialize::<SiteRow>() {
-                let row = row?;
-                sites.push(SiteEstimate {
-                    site_id: row.site_id,
-                    effect: row.effect,
-                    standard_error: row.standard_error,
-                    covariate: row.covariate,
-                });
-                if sites.len() > 10_000 {
-                    return Err(CliError::Input("site count exceeds 10000".into()));
-                }
-            }
-            Ok(sites)
+        &["site_id", "effect", "standard_error", "covariate"],
+        "meta-analysis CSV headers must be exactly: site_id,effect,standard_error,covariate",
+        Some((10_000, "site count exceeds 10000")),
+        |row: SiteRow| SiteEstimate {
+            site_id: row.site_id,
+            effect: row.effect,
+            standard_error: row.standard_error,
+            covariate: row.covariate,
         },
     )
 }

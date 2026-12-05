@@ -63,34 +63,16 @@ pub(super) fn run(args: PoissonLogRateLaplaceArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<PoissonExposureObservation>, CliError> {
-    super::read_csv_input(
+    super::read_exact_csv(
         path,
         Some("Poisson Laplace input must be a regular file within the 16 MiB limit"),
-        |reader| {
-            if !reader
-                .headers()?
-                .iter()
-                .eq(["observation_id", "count", "exposure"])
-            {
-                return Err(CliError::Input(
-                    "Poisson Laplace headers must be exactly: observation_id,count,exposure".into(),
-                ));
-            }
-            let mut observations = Vec::new();
-            for row in reader.deserialize::<ObservationRow>() {
-                let row = row?;
-                observations.push(PoissonExposureObservation {
-                    observation_id: row.observation_id,
-                    count: row.count,
-                    exposure: row.exposure,
-                });
-                if observations.len() > 100_000 {
-                    return Err(CliError::Input(
-                        "Poisson Laplace observation count exceeds 100000".into(),
-                    ));
-                }
-            }
-            Ok(observations)
+        &["observation_id", "count", "exposure"],
+        "Poisson Laplace headers must be exactly: observation_id,count,exposure",
+        Some((100_000, "Poisson Laplace observation count exceeds 100000")),
+        |row: ObservationRow| PoissonExposureObservation {
+            observation_id: row.observation_id,
+            count: row.count,
+            exposure: row.exposure,
         },
     )
 }

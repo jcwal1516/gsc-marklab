@@ -67,27 +67,18 @@ pub(crate) fn prepare(
         &input_path,
         "beta-binomial group/gender slide input exceeds 16 MiB",
     )?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let slides = reader
-        .deserialize::<SlideRow>()
-        .map(|row| {
-            row.map(|row| BetaBinomialGroupGenderSlideData {
-                slide_id: row.slide_id,
-                patient_id: row.patient_id,
-                group: row.group,
-                gender: row.gender,
-                successes: row.successes,
-                trials: row.trials,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            CliError::Input(format!(
-                "invalid beta-binomial group/gender slide CSV: {error}"
-            ))
-        })?;
+    let slides = super::labelled_csv_rows(
+        &input_bytes,
+        "invalid beta-binomial group/gender slide CSV",
+        |row: SlideRow| BetaBinomialGroupGenderSlideData {
+            slide_id: row.slide_id,
+            patient_id: row.patient_id,
+            group: row.group,
+            gender: row.gender,
+            successes: row.successes,
+            trials: row.trials,
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = BetaBinomialGroupGenderSlideHierarchyWorkerRequest::new(

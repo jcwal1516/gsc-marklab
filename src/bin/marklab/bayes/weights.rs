@@ -101,48 +101,29 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader.headers()?.iter().eq(["region_id"]) {
-            return Err(CliError::Input(
-                "region headers must be exactly: region_id".into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<RegionRow>() {
-            rows.push(row?.region_id);
-            if rows.len() > 100_000 {
-                return Err(CliError::Input("region count exceeds 100000".into()));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["region_id"],
+        "region headers must be exactly: region_id",
+        Some((100_000, "region count exceeds 100000")),
+        |row: RegionRow| row.region_id,
+    )
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["source_region", "target_region", "weight"])
-        {
-            return Err(CliError::Input(
-                "edge headers must be exactly: source_region,target_region,weight".into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<EdgeRow>() {
-            let row = row?;
-            rows.push(SpatialEdge {
-                source_region: row.source_region,
-                target_region: row.target_region,
-                weight: row.weight,
-            });
-            if rows.len() > 2_000_000 {
-                return Err(CliError::Input("edge count exceeds 2000000".into()));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["source_region", "target_region", "weight"],
+        "edge headers must be exactly: source_region,target_region,weight",
+        Some((2_000_000, "edge count exceeds 2000000")),
+        |row: EdgeRow| SpatialEdge {
+            source_region: row.source_region,
+            target_region: row.target_region,
+            weight: row.weight,
+        },
+    )
 }
 
 const INPUT_FILE_MESSAGE: &str =

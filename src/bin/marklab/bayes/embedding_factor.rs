@@ -128,16 +128,13 @@ fn read_points(b: &[u8]) -> Result<(Vec<EmbeddingFactorPoint>, Vec<String>), Cli
     Ok((points, names))
 }
 fn read_grid(b: &[u8]) -> Result<Vec<JointLocationGridRow>, CliError> {
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(b);
-    if r.headers()?.iter().collect::<Vec<_>>()
-        != ["ix", "iy", "location_covariate", "location_offset"]
-    {
-        return Err(CliError::Input("embedding grid headers differ".into()));
-    }
-    Ok(r.deserialize().collect::<Result<Vec<_>, _>>()?)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(b),
+        &["ix", "iy", "location_covariate", "location_offset"],
+        "embedding grid headers differ",
+        None,
+        std::convert::identity,
+    )
 }
 #[derive(Serialize)]
 struct Output {

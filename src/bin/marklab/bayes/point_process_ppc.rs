@@ -83,14 +83,13 @@ fn read<T: for<'a> serde::Deserialize<'a>, const N: usize>(
     b: &[u8],
     h: [&str; N],
 ) -> Result<Vec<T>, CliError> {
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(b);
-    if r.headers()?.iter().collect::<Vec<_>>() != h {
-        return Err(CliError::Input("point-process PPC headers differ".into()));
-    }
-    Ok(r.deserialize().collect::<Result<Vec<_>, _>>()?)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(b),
+        &h,
+        "point-process PPC headers differ",
+        None,
+        std::convert::identity,
+    )
 }
 fn read_radii(b: &[u8]) -> Result<Vec<f64>, CliError> {
     let mut r = csv::ReaderBuilder::new().has_headers(true).from_reader(b);

@@ -47,19 +47,13 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
     let visits = maximum_neighbor_visits;
     let timeout = timeout_seconds;
     let bytes = super::read_input(&input, "Strauss pseudolikelihood input exceeds 16 MiB")?;
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["point_id", "x_um", "y_um"] {
-        return Err(CliError::Input(
-            "Strauss point headers must be exactly: point_id,x_um,y_um".into(),
-        ));
-    }
-    let mut points = Vec::<StraussPoint>::new();
-    for row in reader.deserialize() {
-        points.push(row?);
-    }
+    let points: Vec<StraussPoint> = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes.as_slice()),
+        &["point_id", "x_um", "y_um"],
+        "Strauss point headers must be exactly: point_id,x_um,y_um",
+        None,
+        std::convert::identity,
+    )?;
     let point_count = points.len() as u32;
     let repo = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repo, WORKER)?;

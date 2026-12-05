@@ -155,8 +155,10 @@ pub(crate) fn execute(
 fn read_observations(
     path: &std::path::Path,
 ) -> Result<Vec<GaussianCrossedNestedObservation>, CliError> {
-    super::read_csv_input(path, None, |reader| {
-        if !reader.headers()?.iter().eq([
+    super::read_exact_csv(
+        path,
+        None,
+        &[
             "patient_id",
             "slide_id",
             "roi_id",
@@ -164,29 +166,17 @@ fn read_observations(
             "cohort_id",
             "exposure",
             "outcome",
-        ]) {
-            return Err(CliError::Input(
-            "crossed/nested hierarchy CSV headers must be exactly: patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome".into(),
-        ));
-        }
-        let mut observations = Vec::new();
-        for row in reader.deserialize::<ObservationRow>() {
-            let row = row?;
-            observations.push(GaussianCrossedNestedObservation {
-                patient_id: row.patient_id,
-                slide_id: row.slide_id,
-                roi_id: row.roi_id,
-                batch_id: row.batch_id,
-                cohort_id: row.cohort_id,
-                exposure: row.exposure,
-                outcome: row.outcome,
-            });
-            if observations.len() > 4_096 {
-                return Err(CliError::Input(
-                    "crossed/nested hierarchy input exceeds 4096 observations".into(),
-                ));
-            }
-        }
-        Ok(observations)
-    })
+        ],
+        "crossed/nested hierarchy CSV headers must be exactly: patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome",
+        Some((4_096, "crossed/nested hierarchy input exceeds 4096 observations")),
+        |row: ObservationRow| GaussianCrossedNestedObservation {
+            patient_id: row.patient_id,
+            slide_id: row.slide_id,
+            roi_id: row.roi_id,
+            batch_id: row.batch_id,
+            cohort_id: row.cohort_id,
+            exposure: row.exposure,
+            outcome: row.outcome,
+        },
+    )
 }

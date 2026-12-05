@@ -91,58 +91,33 @@ pub(super) fn run(args: MultiOutputGpArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<MultiOutputGpObservation>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["coordinate_id", "x_um", "output_a", "output_b"])
-        {
-            return Err(CliError::Input(
-                "multi-output GP headers must be exactly: coordinate_id,x_um,output_a,output_b"
-                    .into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<ObservationRow>() {
-            let row = row?;
-            rows.push(MultiOutputGpObservation {
-                coordinate_id: row.coordinate_id,
-                x_um: row.x_um,
-                output_a: row.output_a,
-                output_b: row.output_b,
-            });
-            if rows.len() > 64 {
-                return Err(CliError::Input(
-                    "multi-output GP observation count exceeds 64".into(),
-                ));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["coordinate_id", "x_um", "output_a", "output_b"],
+        "multi-output GP headers must be exactly: coordinate_id,x_um,output_a,output_b",
+        Some((64, "multi-output GP observation count exceeds 64")),
+        |row: ObservationRow| MultiOutputGpObservation {
+            coordinate_id: row.coordinate_id,
+            x_um: row.x_um,
+            output_a: row.output_a,
+            output_b: row.output_b,
+        },
+    )
 }
 
 fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader.headers()?.iter().eq(["prediction_id", "x_um"]) {
-            return Err(CliError::Input(
-                "multi-output GP prediction headers must be exactly: prediction_id,x_um".into(),
-            ));
-        }
-        let mut rows = Vec::new();
-        for row in reader.deserialize::<PredictionRow>() {
-            let row = row?;
-            rows.push(GpPredictionCoordinate {
-                prediction_id: row.prediction_id,
-                x_um: row.x_um,
-            });
-            if rows.len() > 1_024 {
-                return Err(CliError::Input(
-                    "multi-output GP prediction count exceeds 1024".into(),
-                ));
-            }
-        }
-        Ok(rows)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["prediction_id", "x_um"],
+        "multi-output GP prediction headers must be exactly: prediction_id,x_um",
+        Some((1_024, "multi-output GP prediction count exceeds 1024")),
+        |row: PredictionRow| GpPredictionCoordinate {
+            prediction_id: row.prediction_id,
+            x_um: row.x_um,
+        },
+    )
 }
 
 const INPUT_FILE_MESSAGE: &str =

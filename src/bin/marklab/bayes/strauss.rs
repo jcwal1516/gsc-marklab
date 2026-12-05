@@ -62,25 +62,13 @@ pub(super) fn run(args: StraussStatisticsArgs) -> Result<(), CliError> {
 }
 
 fn read_points(bytes: &[u8]) -> Result<Vec<StraussPoint>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["point_id", "x_um", "y_um"] {
-        return Err(CliError::Input(
-            "Strauss point headers must be exactly: point_id,x_um,y_um".into(),
-        ));
-    }
-    let mut points = Vec::new();
-    for row in reader.deserialize() {
-        points.push(row?);
-        if points.len() > 100_000 {
-            return Err(CliError::Input(
-                "Strauss point input exceeds 100000 rows".into(),
-            ));
-        }
-    }
-    Ok(points)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["point_id", "x_um", "y_um"],
+        "Strauss point headers must be exactly: point_id,x_um,y_um",
+        Some((100_000, "Strauss point input exceeds 100000 rows")),
+        std::convert::identity,
+    )
 }
 
 fn map_error(error: StraussError) -> CliError {

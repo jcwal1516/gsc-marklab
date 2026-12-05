@@ -62,13 +62,11 @@ pub(crate) fn prepare(model: OrdinalGroupModelArgs) -> Result<PreparedOrdinalGro
         .enumerate()
         .map(|(index, level)| (level.as_str(), index as u32))
         .collect::<BTreeMap<_, _>>();
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let rows = reader
-        .deserialize::<PatientRow>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| CliError::Input(format!("invalid ordinal-group CSV: {error}")))?;
+    let rows = super::labelled_csv_rows(
+        &input_bytes,
+        "invalid ordinal-group CSV",
+        |row: PatientRow| row,
+    )?;
     let patients = rows
         .into_iter()
         .map(|row| -> Result<OrdinalGroupPatientData, CliError> {

@@ -78,32 +78,16 @@ pub(super) fn run(args: NngpDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_field(path: &std::path::Path) -> Result<Vec<NngpObservation>, CliError> {
-    super::read_csv_input(
+    super::read_exact_csv(
         path,
         Some("NNGP input must be a regular file within the 16 MiB limit"),
-        |reader| {
-            if !reader
-                .headers()?
-                .iter()
-                .eq(["coordinate_id", "x_um", "field_value"])
-            {
-                return Err(CliError::Input(
-                    "NNGP headers must be exactly: coordinate_id,x_um,field_value".into(),
-                ));
-            }
-            let mut rows = Vec::new();
-            for row in reader.deserialize::<FieldRow>() {
-                let row = row?;
-                rows.push(NngpObservation {
-                    coordinate_id: row.coordinate_id,
-                    x_um: row.x_um,
-                    field_value: row.field_value,
-                });
-                if rows.len() > 10_000 {
-                    return Err(CliError::Input("NNGP row count exceeds 10000".into()));
-                }
-            }
-            Ok(rows)
+        &["coordinate_id", "x_um", "field_value"],
+        "NNGP headers must be exactly: coordinate_id,x_um,field_value",
+        Some((10_000, "NNGP row count exceeds 10000")),
+        |row: FieldRow| NngpObservation {
+            coordinate_id: row.coordinate_id,
+            x_um: row.x_um,
+            field_value: row.field_value,
         },
     )
 }

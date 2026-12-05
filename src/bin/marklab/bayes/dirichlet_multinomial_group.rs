@@ -54,15 +54,11 @@ pub(crate) fn prepare(
     } = model;
     let sampling = nuts.spec();
     let input_bytes = super::read_input(&input_path, "Dirichlet-multinomial input exceeds 16 MiB")?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let rows = reader
-        .deserialize::<CountRow>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            CliError::Input(format!("invalid Dirichlet-multinomial count CSV: {error}"))
-        })?;
+    let rows = super::labelled_csv_rows(
+        &input_bytes,
+        "invalid Dirichlet-multinomial count CSV",
+        |row: CountRow| row,
+    )?;
     let mut class_ids = Vec::new();
     let mut patients = BTreeMap::<String, (String, BTreeMap<String, u64>)>::new();
     for row in rows {

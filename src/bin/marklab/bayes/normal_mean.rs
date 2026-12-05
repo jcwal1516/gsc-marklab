@@ -80,21 +80,14 @@ struct ObservationRow {
 }
 
 pub(super) fn read_observations(path: &Path) -> Result<Vec<f64>, CliError> {
-    super::read_csv_input(path, None, |reader| {
-        if !reader.headers()?.iter().eq(["observation"]) {
-            return Err(CliError::Input(
-                "normal-mean CSV headers must be exactly: observation".into(),
-            ));
-        }
-        let mut observations = Vec::new();
-        for row in reader.deserialize::<ObservationRow>() {
-            observations.push(row?.observation);
-            if observations.len() > 100_000 {
-                return Err(CliError::Input("observation count exceeds 100000".into()));
-            }
-        }
-        Ok(observations)
-    })
+    super::read_exact_csv(
+        path,
+        None,
+        &["observation"],
+        "normal-mean CSV headers must be exactly: observation",
+        Some((100_000, "observation count exceeds 100000")),
+        |row: ObservationRow| row.observation,
+    )
 }
 
 pub(super) fn observations_digest(observations: &[f64]) -> String {

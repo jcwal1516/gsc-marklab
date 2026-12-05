@@ -25,28 +25,18 @@ pub(super) fn run(args: CalibratePredictionsArgs) -> Result<(), CliError> {
         out,
     } = args;
     let input_bytes = embedding_spatial::read(&input)?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["patient_id", "split", "score", "label"])
-    {
-        return Err(CliError::Input("calibration CSV header differs".into()));
-    }
-    let rows = reader
-        .deserialize::<InputRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(PredictionCalibrationRow {
-                patient_id: row.patient_id,
-                split: row.split,
-                score: row.score,
-                label: row.label,
-            })
-        })
-        .collect::<Result<Vec<_>, csv::Error>>()?;
+    let rows = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(input_bytes.as_slice()),
+        &["patient_id", "split", "score", "label"],
+        "calibration CSV header differs",
+        None,
+        |row: InputRow| PredictionCalibrationRow {
+            patient_id: row.patient_id,
+            split: row.split,
+            score: row.score,
+            label: row.label,
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_name = "marklab_scipy_prediction_calibration_worker.py";
     let identity = worker_identity(repository, worker_name)?;

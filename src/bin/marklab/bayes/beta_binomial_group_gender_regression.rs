@@ -64,26 +64,17 @@ pub(crate) fn prepare(
         &input_path,
         "beta-binomial group/gender input exceeds 16 MiB",
     )?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let patients = reader
-        .deserialize::<PatientRow>()
-        .map(|row| {
-            row.map(|row| BetaBinomialGroupGenderPatientData {
-                patient_id: row.patient_id,
-                group: row.group,
-                gender: row.gender,
-                successes: row.successes,
-                trials: row.trials,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            CliError::Input(format!(
-                "invalid beta-binomial group/gender patient CSV: {error}"
-            ))
-        })?;
+    let patients = super::labelled_csv_rows(
+        &input_bytes,
+        "invalid beta-binomial group/gender patient CSV",
+        |row: PatientRow| BetaBinomialGroupGenderPatientData {
+            patient_id: row.patient_id,
+            group: row.group,
+            gender: row.gender,
+            successes: row.successes,
+            trials: row.trials,
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = BetaBinomialGroupGenderRegressionWorkerRequest::new(

@@ -20,6 +20,7 @@ use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
+use marklab_core::backend::is_sha256 as is_digest;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -526,13 +527,6 @@ fn cholesky_block(
     }
     dense::cholesky(&covariance, n)
         .ok_or_else(|| CliError::Input("replicated LGCP covariance is invalid".into()))
-}
-
-fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl PreparedReplicatedArbitraryWindowLgcpFit {

@@ -391,27 +391,18 @@ struct BinRow {
 }
 
 pub(crate) fn read_bins(bytes: &[u8]) -> Result<Vec<EmbeddingDistanceBin>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["bin_id", "lower_um", "upper_um"] {
-        return Err(CliError::Input(
-            "distance bin headers must be bin_id,lower_um,upper_um".into(),
-        ));
-    }
-    reader
-        .deserialize::<BinRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(EmbeddingDistanceBin {
-                bin_id: row.bin_id,
-                lower_um: row.lower_um,
-                upper_um: row.upper_um,
-                upper_inclusive: false,
-            })
-        })
-        .collect()
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["bin_id", "lower_um", "upper_um"],
+        "distance bin headers must be bin_id,lower_um,upper_um",
+        None,
+        |row: BinRow| EmbeddingDistanceBin {
+            bin_id: row.bin_id,
+            lower_um: row.lower_um,
+            upper_um: row.upper_um,
+            upper_inclusive: false,
+        },
+    )
 }
 
 #[derive(Deserialize)]
@@ -423,28 +414,17 @@ struct WeightRow {
 }
 
 pub(crate) fn read_weights(bytes: &[u8]) -> Result<Vec<EmbeddingPairWeight>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>()
-        != ["left_object_id", "right_object_id", "weight"]
-    {
-        return Err(CliError::Input(
-            "pair weight headers must be left_object_id,right_object_id,weight".into(),
-        ));
-    }
-    reader
-        .deserialize::<WeightRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(EmbeddingPairWeight {
-                left_object_id: row.left_object_id,
-                right_object_id: row.right_object_id,
-                weight: row.weight,
-            })
-        })
-        .collect()
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["left_object_id", "right_object_id", "weight"],
+        "pair weight headers must be left_object_id,right_object_id,weight",
+        None,
+        |row: WeightRow| EmbeddingPairWeight {
+            left_object_id: row.left_object_id,
+            right_object_id: row.right_object_id,
+            weight: row.weight,
+        },
+    )
 }
 
 fn map_embedding_error(error: EmbeddingSpatialError) -> CliError {

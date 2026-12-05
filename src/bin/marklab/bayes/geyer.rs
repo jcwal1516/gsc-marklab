@@ -19,19 +19,13 @@ pub(super) fn run(args: GeyerSaturationStatisticArgs) -> Result<(), CliError> {
         &input,
         "Geyer point input must be a regular file within 16 MiB",
     )?;
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["point_id", "x_um", "y_um"] {
-        return Err(CliError::Input(
-            "Geyer headers must be exactly: point_id,x_um,y_um".into(),
-        ));
-    }
-    let mut points = Vec::<StraussPoint>::new();
-    for row in reader.deserialize() {
-        points.push(row?);
-    }
+    let points: Vec<StraussPoint> = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes.as_slice()),
+        &["point_id", "x_um", "y_um"],
+        "Geyer headers must be exactly: point_id,x_um,y_um",
+        None,
+        std::convert::identity,
+    )?;
     let r = geyer_saturation_statistic(&points, radius, saturation, cap).map_err(map_error)?;
     publish_json(
         &out,

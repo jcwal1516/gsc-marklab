@@ -10,6 +10,7 @@ use super::arbitrary_window_ipp::{
     ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
 };
 use super::arbitrary_window_ipp_fit;
+use super::cross_backend;
 use super::publish_json;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -54,33 +55,15 @@ pub(super) fn run(arguments: SensitivityArguments) -> Result<(), CliError> {
         ));
     }
     let sampling = arguments.nuts.spec();
-    let definitions = [
-        (
-            "baseline",
+    let definitions = cross_backend::scale_scenarios(
+        ["intercept_sd", "coefficient_sd"],
+        [
             arguments.priors.intercept_prior_sd,
             arguments.priors.coefficient_prior_sd,
-        ),
-        (
-            "intercept_sd_lower",
-            arguments.priors.intercept_prior_sd * 0.5,
-            arguments.priors.coefficient_prior_sd,
-        ),
-        (
-            "intercept_sd_upper",
-            arguments.priors.intercept_prior_sd * 2.0,
-            arguments.priors.coefficient_prior_sd,
-        ),
-        (
-            "coefficient_sd_lower",
-            arguments.priors.intercept_prior_sd,
-            arguments.priors.coefficient_prior_sd * 0.5,
-        ),
-        (
-            "coefficient_sd_upper",
-            arguments.priors.intercept_prior_sd,
-            arguments.priors.coefficient_prior_sd * 2.0,
-        ),
-    ];
+        ],
+        0.5,
+        2.0,
+    );
     let total_draw_node_work = arguments
         .maximum_draw_node_work
         .checked_mul(definitions.len() as u64)
@@ -91,7 +74,7 @@ pub(super) fn run(arguments: SensitivityArguments) -> Result<(), CliError> {
         ));
     }
     let mut fits = Vec::with_capacity(definitions.len());
-    for (name, intercept_sd, coefficient_sd) in definitions {
+    for (name, [intercept_sd, coefficient_sd]) in definitions {
         let prepared =
             arbitrary_window_ipp_fit::prepare(crate::bayes::ArbitraryWindowIppFitParameters {
                 events_path: arguments.inputs.events.clone(),
@@ -132,8 +115,10 @@ pub(super) fn run(arguments: SensitivityArguments) -> Result<(), CliError> {
                 baseline_coefficient_sd,
             );
             let maximum_shift = intercept_shift.max(coefficient_shift);
+            let material_change =
+                name != "baseline" && maximum_shift >= arguments.material_standardized_shift;
             SensitivityScenario {
-                name: name.into(),
+                name,
                 intercept_prior_sd: intercept_sd,
                 coefficient_prior_sd: coefficient_sd,
                 backend: fit.backend,
@@ -147,8 +132,7 @@ pub(super) fn run(arguments: SensitivityArguments) -> Result<(), CliError> {
                 intercept_standardized_shift: intercept_shift,
                 coefficient_standardized_shift: coefficient_shift,
                 maximum_standardized_shift: maximum_shift,
-                material_change: name != "baseline"
-                    && maximum_shift >= arguments.material_standardized_shift,
+                material_change,
             }
         })
         .collect::<Vec<_>>();

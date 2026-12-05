@@ -27,12 +27,9 @@ pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliEr
         &input,
         "replicated LGCP input must be a regular file within 16 MiB",
     )?;
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    if r.headers()?.iter().collect::<Vec<_>>()
-        != [
+    let patterns: Vec<ReplicatedLgcpPattern> = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes.as_slice()),
+        &[
             "pattern_id",
             "patient_id",
             "window_sha256",
@@ -40,13 +37,11 @@ pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliEr
             "covariate_sha256",
             "event_count",
             "cell_count",
-        ]
-    {
-        return Err(CliError::Input("replicated LGCP headers differ".into()));
-    }
-    let patterns = r
-        .deserialize()
-        .collect::<Result<Vec<ReplicatedLgcpPattern>, _>>()?;
+        ],
+        "replicated LGCP headers differ",
+        None,
+        std::convert::identity,
+    )?;
     let m = replicated_hierarchical_lgcp(ReplicatedLgcpSpec {
         patterns,
         policy: ReplicatedFieldPolicy::parse(&policy).map_err(map_error)?,

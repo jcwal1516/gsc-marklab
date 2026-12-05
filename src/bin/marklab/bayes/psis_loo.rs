@@ -66,35 +66,20 @@ pub(super) fn run(args: PsisLooArgs) -> Result<(), CliError> {
 fn read_log_likelihood(
     path: &std::path::Path,
 ) -> Result<Vec<PointwiseLogLikelihoodDraw>, CliError> {
-    super::read_csv_input(
+    super::read_exact_csv(
         path,
         Some("PSIS-LOO input must be a regular file within the 16 MiB limit"),
-        |reader| {
-            if !reader
-                .headers()?
-                .iter()
-                .eq(["chain", "draw", "unit_id", "log_likelihood"])
-            {
-                return Err(CliError::Input(
-                    "PSIS-LOO headers must be exactly: chain,draw,unit_id,log_likelihood".into(),
-                ));
-            }
-            let mut draws = Vec::new();
-            for row in reader.deserialize::<LogLikelihoodRow>() {
-                let row = row?;
-                draws.push(PointwiseLogLikelihoodDraw {
-                    chain: row.chain,
-                    draw: row.draw,
-                    unit_id: row.unit_id,
-                    log_likelihood: row.log_likelihood,
-                });
-                if draws.len() > 500_000 {
-                    return Err(CliError::Input(
-                        "PSIS-LOO log-likelihood matrix exceeds 500000 values".into(),
-                    ));
-                }
-            }
-            Ok(draws)
+        &["chain", "draw", "unit_id", "log_likelihood"],
+        "PSIS-LOO headers must be exactly: chain,draw,unit_id,log_likelihood",
+        Some((
+            500_000,
+            "PSIS-LOO log-likelihood matrix exceeds 500000 values",
+        )),
+        |row: LogLikelihoodRow| PointwiseLogLikelihoodDraw {
+            chain: row.chain,
+            draw: row.draw,
+            unit_id: row.unit_id,
+            log_likelihood: row.log_likelihood,
         },
     )
 }

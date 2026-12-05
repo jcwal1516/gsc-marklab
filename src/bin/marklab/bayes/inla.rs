@@ -68,34 +68,16 @@ pub(super) fn run(args: PoissonLognormalInlaArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<PoissonExposureObservation>, CliError> {
-    super::read_csv_input(
+    super::read_exact_csv(
         path,
         Some("Poisson INLA input must be a regular file within the 16 MiB limit"),
-        |reader| {
-            if !reader
-                .headers()?
-                .iter()
-                .eq(["region_id", "count", "exposure"])
-            {
-                return Err(CliError::Input(
-                    "Poisson INLA headers must be exactly: region_id,count,exposure".into(),
-                ));
-            }
-            let mut observations = Vec::new();
-            for row in reader.deserialize::<ObservationRow>() {
-                let row = row?;
-                observations.push(PoissonExposureObservation {
-                    observation_id: row.region_id,
-                    count: row.count,
-                    exposure: row.exposure,
-                });
-                if observations.len() > 16 {
-                    return Err(CliError::Input(
-                        "Poisson INLA region count exceeds 16".into(),
-                    ));
-                }
-            }
-            Ok(observations)
+        &["region_id", "count", "exposure"],
+        "Poisson INLA headers must be exactly: region_id,count,exposure",
+        Some((16, "Poisson INLA region count exceeds 16")),
+        |row: ObservationRow| PoissonExposureObservation {
+            observation_id: row.region_id,
+            count: row.count,
+            exposure: row.exposure,
         },
     )
 }

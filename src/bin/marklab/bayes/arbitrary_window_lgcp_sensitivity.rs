@@ -11,6 +11,7 @@ use super::arbitrary_window_ipp::{
 };
 use super::arbitrary_window_lgcp_fit;
 use super::arbitrary_window_lgcp_fit::{LgcpFieldArgs, LgcpPredictionArgs};
+use super::cross_backend;
 use super::publish_json;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -55,33 +56,15 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
             "arbitrary-window LGCP sensitivity threshold or work ceiling is invalid".into(),
         ));
     }
-    let definitions = [
-        (
-            "baseline",
+    let definitions = cross_backend::scale_scenarios(
+        ["field_amplitude", "field_length_scale"],
+        [
             arguments.field.field_amplitude,
             arguments.field.field_length_scale_um,
-        ),
-        (
-            "field_amplitude_lower",
-            arguments.field.field_amplitude * 0.5,
-            arguments.field.field_length_scale_um,
-        ),
-        (
-            "field_amplitude_upper",
-            arguments.field.field_amplitude * 2.0,
-            arguments.field.field_length_scale_um,
-        ),
-        (
-            "field_length_scale_lower",
-            arguments.field.field_amplitude,
-            arguments.field.field_length_scale_um * 0.5,
-        ),
-        (
-            "field_length_scale_upper",
-            arguments.field.field_amplitude,
-            arguments.field.field_length_scale_um * 2.0,
-        ),
-    ];
+        ],
+        0.5,
+        2.0,
+    );
     let per_fit_work = u64::from(arguments.nuts.chains)
         .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|draws| draws.checked_mul(arguments.limits.maximum_quadrature_nodes as u64))
@@ -96,7 +79,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
         )));
     }
     let mut fits = Vec::with_capacity(definitions.len());
-    for (name, amplitude, length_scale) in definitions {
+    for (name, [amplitude, length_scale]) in definitions {
         let prepared =
             arbitrary_window_lgcp_fit::prepare(crate::bayes::ArbitraryWindowLgcpFitArgs {
                 inputs: arguments.inputs.clone(),
@@ -174,8 +157,10 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
                 baseline_expected.iter().copied(),
             ) / baseline_expected_scale;
             let maximum_shift = intercept_shift.max(coefficient_shift).max(latent_shift);
+            let material_change =
+                name != "baseline" && maximum_shift >= arguments.material_standardized_shift;
             Scenario {
-                name: name.into(),
+                name,
                 field_amplitude: amplitude,
                 field_length_scale_um: length_scale,
                 backend: fit.backend,
@@ -191,8 +176,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
                 latent_field_rms_standardized_shift: latent_shift,
                 expected_count_rms_relative_shift: expected_shift,
                 maximum_standardized_shift: maximum_shift,
-                material_change: name != "baseline"
-                    && maximum_shift >= arguments.material_standardized_shift,
+                material_change,
             }
         })
         .collect::<Vec<_>>();

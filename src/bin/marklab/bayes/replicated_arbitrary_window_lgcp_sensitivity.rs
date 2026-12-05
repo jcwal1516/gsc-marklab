@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use marklab_bayes::FitState;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
+use super::cross_backend;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
 use super::replicated_arbitrary_window_lgcp_fit::{
@@ -43,15 +44,6 @@ pub(crate) struct Arguments {
     out: PathBuf,
 }
 
-#[derive(Clone, Copy)]
-struct Definition {
-    name: &'static str,
-    patient_scale_multiplier: f64,
-    pattern_scale_multiplier: f64,
-    amplitude_multiplier: f64,
-    length_multiplier: f64,
-}
-
 pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
     if !arguments.material_standardized_shift.is_finite()
         || arguments.material_standardized_shift <= 0.0
@@ -62,17 +54,22 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             "replicated LGCP sensitivity controls are invalid".into(),
         ));
     }
-    let definitions = [
-        Definition::baseline(),
-        Definition::patient_scale("patient_sd_prior_lower", 0.5),
-        Definition::patient_scale("patient_sd_prior_upper", 2.0),
-        Definition::pattern_scale("pattern_sd_prior_lower", 0.5),
-        Definition::pattern_scale("pattern_sd_prior_upper", 2.0),
-        Definition::amplitude("field_amplitude_lower", 0.5),
-        Definition::amplitude("field_amplitude_upper", 2.0),
-        Definition::length("field_length_scale_lower", 0.5),
-        Definition::length("field_length_scale_upper", 2.0),
-    ];
+    let definitions = cross_backend::scale_scenarios(
+        [
+            "patient_sd_prior",
+            "pattern_sd_prior",
+            "field_amplitude",
+            "field_length_scale",
+        ],
+        [
+            arguments.priors.patient_sd_prior_scale,
+            arguments.priors.pattern_sd_prior_scale,
+            arguments.field.field_amplitude,
+            arguments.field.field_length_scale_um,
+        ],
+        0.5,
+        2.0,
+    );
     let per_fit_work = u64::from(arguments.nuts.chains)
         .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|draws| draws.checked_mul(arguments.limits.maximum_total_nodes as u64))
@@ -89,13 +86,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
         )));
     }
     let mut fits = Vec::with_capacity(definitions.len());
-    for definition in definitions {
-        let patient_scale =
-            arguments.priors.patient_sd_prior_scale * definition.patient_scale_multiplier;
-        let pattern_scale =
-            arguments.priors.pattern_sd_prior_scale * definition.pattern_scale_multiplier;
-        let amplitude = arguments.field.field_amplitude * definition.amplitude_multiplier;
-        let length = arguments.field.field_length_scale_um * definition.length_multiplier;
+    for (name, [patient_scale, pattern_scale, amplitude, length]) in definitions {
         let prepared = replicated_arbitrary_window_lgcp_fit::prepare(
             crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
                 inputs: arguments.inputs.clone(),
@@ -120,7 +111,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             },
         )?;
         fits.push((
-            definition,
+            name,
             patient_scale,
             pattern_scale,
             amplitude,
@@ -145,9 +136,9 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
         .into_iter()
         .zip(shifts)
         .map(
-            |((definition, patient_scale, pattern_scale, amplitude, length, fit), shifts)| {
+            |((name, patient_scale, pattern_scale, amplitude, length, fit), shifts)| {
                 scenario(
-                    definition.name,
+                    &name,
                     ScenarioPriors {
                         patient_sd_prior_scale: patient_scale,
                         pattern_sd_prior_scale: pattern_scale,
@@ -194,48 +185,4 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             claim_status: ClaimStatus::ExperimentalHierarchyAndKernelSensitivity,
         },
     )
-}
-
-impl Definition {
-    const fn baseline() -> Self {
-        Self {
-            name: "baseline",
-            patient_scale_multiplier: 1.0,
-            pattern_scale_multiplier: 1.0,
-            amplitude_multiplier: 1.0,
-            length_multiplier: 1.0,
-        }
-    }
-
-    const fn patient_scale(name: &'static str, multiplier: f64) -> Self {
-        Self {
-            name,
-            patient_scale_multiplier: multiplier,
-            ..Self::baseline()
-        }
-    }
-
-    const fn pattern_scale(name: &'static str, multiplier: f64) -> Self {
-        Self {
-            name,
-            pattern_scale_multiplier: multiplier,
-            ..Self::baseline()
-        }
-    }
-
-    const fn amplitude(name: &'static str, multiplier: f64) -> Self {
-        Self {
-            name,
-            amplitude_multiplier: multiplier,
-            ..Self::baseline()
-        }
-    }
-
-    const fn length(name: &'static str, multiplier: f64) -> Self {
-        Self {
-            name,
-            length_multiplier: multiplier,
-            ..Self::baseline()
-        }
-    }
 }

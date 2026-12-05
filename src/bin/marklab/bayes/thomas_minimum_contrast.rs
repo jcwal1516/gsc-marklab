@@ -61,24 +61,11 @@ pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
 }
 
 fn read_curve(bytes: &[u8]) -> Result<Vec<ThomasKCurveRow>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["radius_um", "observed_k_um2", "weight"] {
-        return Err(CliError::Input(
-            "Thomas minimum-contrast headers must be exactly: radius_um,observed_k_um2,weight"
-                .into(),
-        ));
-    }
-    let mut curve = Vec::new();
-    for row in reader.deserialize() {
-        curve.push(row?);
-        if curve.len() > 1_000 {
-            return Err(CliError::Input(
-                "Thomas minimum-contrast curve exceeds 1000 rows".into(),
-            ));
-        }
-    }
-    Ok(curve)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["radius_um", "observed_k_um2", "weight"],
+        "Thomas minimum-contrast headers must be exactly: radius_um,observed_k_um2,weight",
+        Some((1_000, "Thomas minimum-contrast curve exceeds 1000 rows")),
+        std::convert::identity,
+    )
 }

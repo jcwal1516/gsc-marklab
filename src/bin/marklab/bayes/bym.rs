@@ -129,42 +129,29 @@ pub(super) fn read_input(
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader.headers()?.iter().eq(["region_id"]) {
-            return Err(CliError::Input(
-                "BYM region headers must be exactly: region_id".into(),
-            ));
-        }
-        reader
-            .deserialize::<RegionRow>()
-            .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
-            .collect()
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["region_id"],
+        "BYM region headers must be exactly: region_id",
+        None,
+        |row: RegionRow| row.region_id,
+    )
 }
 
 fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["source_region", "target_region", "weight"])
-        {
-            return Err(CliError::Input(
-                "BYM edge headers must be exactly: source_region,target_region,weight".into(),
-            ));
-        }
-        reader
-            .deserialize::<EdgeRow>()
-            .map(|row| {
-                row.map(|row| SpatialEdge {
-                    source_region: row.source_region,
-                    target_region: row.target_region,
-                    weight: row.weight,
-                })
-                .map_err(CliError::from)
-            })
-            .collect()
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["source_region", "target_region", "weight"],
+        "BYM edge headers must be exactly: source_region,target_region,weight",
+        None,
+        |row: EdgeRow| SpatialEdge {
+            source_region: row.source_region,
+            target_region: row.target_region,
+            weight: row.weight,
+        },
+    )
 }
 
 pub(super) struct BymData {

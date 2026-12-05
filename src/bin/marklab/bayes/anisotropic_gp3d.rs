@@ -95,64 +95,34 @@ pub(super) fn run(args: AnisotropicGp3dArgs) -> Result<(), CliError> {
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<AnisotropicGp3dObservation>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["observation_id", "x_um", "y_um", "z_um", "value"])
-        {
-            return Err(CliError::Input(
-            "anisotropic 3-D GP observation headers must be exactly: observation_id,x_um,y_um,z_um,value"
-                .into(),
-        ));
-        }
-        let mut values = Vec::new();
-        for row in reader.deserialize::<ObservationRow>() {
-            let row = row?;
-            values.push(AnisotropicGp3dObservation {
-                observation_id: row.observation_id,
-                coordinates_um: [row.x_um, row.y_um, row.z_um],
-                value: row.value,
-            });
-            if values.len() > 64 {
-                return Err(CliError::Input(
-                    "anisotropic 3-D GP observation count exceeds 64".into(),
-                ));
-            }
-        }
-        Ok(values)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["observation_id", "x_um", "y_um", "z_um", "value"],
+        "anisotropic 3-D GP observation headers must be exactly: observation_id,x_um,y_um,z_um,value",
+        Some((64, "anisotropic 3-D GP observation count exceeds 64")),
+        |row: ObservationRow| AnisotropicGp3dObservation {
+            observation_id: row.observation_id,
+            coordinates_um: [row.x_um, row.y_um, row.z_um],
+            value: row.value,
+        },
+    )
 }
 
 fn read_predictions(
     path: &std::path::Path,
 ) -> Result<Vec<AnisotropicGp3dPredictionCoordinate>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader
-            .headers()?
-            .iter()
-            .eq(["prediction_id", "x_um", "y_um", "z_um"])
-        {
-            return Err(CliError::Input(
-            "anisotropic 3-D GP prediction headers must be exactly: prediction_id,x_um,y_um,z_um"
-                .into(),
-        ));
-        }
-        let mut values = Vec::new();
-        for row in reader.deserialize::<PredictionRow>() {
-            let row = row?;
-            values.push(AnisotropicGp3dPredictionCoordinate {
-                prediction_id: row.prediction_id,
-                coordinates_um: [row.x_um, row.y_um, row.z_um],
-            });
-            if values.len() > 512 {
-                return Err(CliError::Input(
-                    "anisotropic 3-D GP prediction count exceeds 512".into(),
-                ));
-            }
-        }
-        Ok(values)
-    })
+    super::read_exact_csv(
+        path,
+        Some(INPUT_FILE_MESSAGE),
+        &["prediction_id", "x_um", "y_um", "z_um"],
+        "anisotropic 3-D GP prediction headers must be exactly: prediction_id,x_um,y_um,z_um",
+        Some((512, "anisotropic 3-D GP prediction count exceeds 512")),
+        |row: PredictionRow| AnisotropicGp3dPredictionCoordinate {
+            prediction_id: row.prediction_id,
+            coordinates_um: [row.x_um, row.y_um, row.z_um],
+        },
+    )
 }
 
 const INPUT_FILE_MESSAGE: &str =

@@ -366,6 +366,59 @@ pub(crate) fn read_csv_input<T>(
     parse_bounded_csv(stream, MAXIMUM_INPUT_BYTES, path, invalid_message, parse)
 }
 
+/// [`exact_csv_rows`] of the CSV input at `path`, read as [`read_csv_input`] reads it.
+pub(crate) fn read_exact_csv<Row: serde::de::DeserializeOwned, T>(
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    columns: &[&str],
+    header_message: &str,
+    limit: Option<(usize, &str)>,
+    convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    read_csv_input(path, invalid_message, |reader| {
+        exact_csv_rows(reader, columns, header_message, limit, convert)
+    })
+}
+
+/// The rows of `reader` in file order, each deserialized as `Row` and converted by `convert`,
+/// once its header is exactly `columns` (else `header_message`). With
+/// `limit = Some((maximum, message))`, the row after the first `maximum` fails with `message`.
+pub(crate) fn exact_csv_rows<R: std::io::Read, Row: serde::de::DeserializeOwned, T>(
+    reader: &mut csv::Reader<R>,
+    columns: &[&str],
+    header_message: &str,
+    limit: Option<(usize, &str)>,
+    mut convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    if !reader.headers()?.iter().eq(columns.iter().copied()) {
+        return Err(CliError::Input(header_message.into()));
+    }
+    let mut rows = Vec::new();
+    for row in reader.deserialize() {
+        rows.push(convert(row?));
+        if let Some((maximum, message)) = limit {
+            if rows.len() > maximum {
+                return Err(CliError::Input(message.into()));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The rows of the CSV `bytes` in file order, each deserialized as `Row` and converted by
+/// `convert`; a malformed row fails as `{invalid}: {error}`.
+pub(crate) fn labelled_csv_rows<Row: serde::de::DeserializeOwned, T>(
+    bytes: &[u8],
+    invalid: &str,
+    mut convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    csv::Reader::from_reader(bytes)
+        .deserialize()
+        .map(|row| row.map(&mut convert))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| CliError::Input(format!("{invalid}: {error}")))
+}
+
 /// Run `parse` over `stream`; once more than `limit` bytes have arrived, any outcome is the
 /// too-large input error rather than the CSV error the parser saw.
 fn parse_bounded_csv<R: std::io::Read, T>(
