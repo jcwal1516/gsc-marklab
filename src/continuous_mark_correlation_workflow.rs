@@ -1,16 +1,16 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
-use crate::workflow_codec::{invalid, nearly_equal, parse_status, unit_interval};
+use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
-use std::{io, str::FromStr};
+use std::io;
 
-use marklab_data::CoordinateFrameId;
+use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::measurement_status_wire::name as status_name;
+use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
 use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
     continuous_mark_correlation::{configuration_digest, mark_statistics},
@@ -105,12 +105,12 @@ impl NodeAnalysis for ContinuousMarkCorrelationAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate_result(output).map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(&ResultWire::from(output))
+        crate::workflow_node::pretty_json(&output.store())
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
         let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = ContinuousMarkCorrelationResult::try_from(wire).map_err(NodeError::decode)?;
+        let result = ContinuousMarkCorrelationResult::load(wire).map_err(NodeError::decode)?;
         validate_result(&result).map_err(NodeError::decode)?;
         let table = self
             .input
@@ -180,287 +180,68 @@ fn config_artifact(config: &ContinuousMarkCorrelationConfig) -> Result<ArtifactR
         permutations: config.permutations(),
         seed: config.seed(),
         alpha: config.alpha(),
-        limits: config.limits().into(),
+        limits: config.limits().store(),
         logical_digest: configuration_digest(config).to_string(),
     })
     .map_err(NodeError::input)?;
     ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LimitsWire {
-    maximum_points: usize,
-    maximum_radii: usize,
-    maximum_directed_pairs: usize,
-    maximum_permutation_pair_evaluations: usize,
-    maximum_retained_bytes: usize,
+mirror! {
+    ResultWire {
+        mark_id: ScalarMarkId,
+        measurement_status: MeasurementStatus,
+        unit: String,
+        coordinate_frame_id: CoordinateFrameId,
+        window: ClassicalWindowSummary,
+        normalization: MarkNormalization,
+        global_mark_mean: f64,
+        global_mark_population_variance: f64,
+        expected_random_label_correlation: f64,
+        geometry: ContinuousMarkCorrelationGeometrySummary,
+        configuration_digest: ContentDigest,
+        limits: ContinuousMarkCorrelationLimits,
+        curve: Vec<ContinuousMarkCorrelationPoint>,
+        inference: ContinuousMarkCorrelationInferenceSummary,
+    } for ContinuousMarkCorrelationResult,
+    format "marklab.continuous-mark-correlation/1"
+        else "unsupported continuous mark-correlation result format"
 }
 
-impl From<ContinuousMarkCorrelationLimits> for LimitsWire {
-    fn from(value: ContinuousMarkCorrelationLimits) -> Self {
-        Self {
-            maximum_points: value.maximum_points,
-            maximum_radii: value.maximum_radii,
-            maximum_directed_pairs: value.maximum_directed_pairs,
-            maximum_permutation_pair_evaluations: value.maximum_permutation_pair_evaluations,
-            maximum_retained_bytes: value.maximum_retained_bytes,
-        }
+mirror! {
+    PointWire {
+        radius_um: f64,
+        shell_lower_um: f64,
+        status: ContinuousMarkCorrelationPointStatus,
+        directed_pairs_in_shell: usize,
+        mark_product_sum_in_shell: f64,
+        correlation: Option<f64>,
+        inference_eligible: bool,
+        lower_correlation: Option<f64>,
+        upper_correlation: Option<f64>,
+    } for ContinuousMarkCorrelationPoint
+}
+
+stored_names! {
+    ContinuousMarkCorrelationPointStatus else "invalid continuous mark-correlation point status" {
+        Available => "available",
+        NoPairsInShell => "no_pairs_in_shell",
     }
 }
 
-impl TryFrom<LimitsWire> for ContinuousMarkCorrelationLimits {
-    type Error = io::Error;
-
-    fn try_from(value: LimitsWire) -> Result<Self, Self::Error> {
-        ContinuousMarkCorrelationLimits::new(
-            value.maximum_points,
-            value.maximum_radii,
-            value.maximum_directed_pairs,
-            value.maximum_permutation_pair_evaluations,
-            value.maximum_retained_bytes,
-        )
-        .map_err(|error| invalid(error.to_string()))
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResultWire {
-    format: String,
-    mark_id: String,
-    measurement_status: String,
-    unit: String,
-    coordinate_frame_id: String,
-    window: ClassicalWindowSummary,
-    normalization: MarkNormalization,
-    global_mark_mean: f64,
-    global_mark_population_variance: f64,
-    expected_random_label_correlation: f64,
-    geometry: GeometryWire,
-    configuration_digest: String,
-    limits: LimitsWire,
-    curve: Vec<PointWire>,
-    inference: InferenceWire,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GeometryWire {
-    point_count: usize,
-    directed_pair_count: usize,
-    geometry_digest: String,
-    pair_plan_digest: String,
-    edge_correction: EdgeCorrection,
-    estimated_storage_bytes: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PointWire {
-    radius_um: f64,
-    shell_lower_um: f64,
-    status: String,
-    directed_pairs_in_shell: usize,
-    mark_product_sum_in_shell: f64,
-    correlation: Option<f64>,
-    inference_eligible: bool,
-    lower_correlation: Option<f64>,
-    upper_correlation: Option<f64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct InferenceWire {
-    null_model: MarkNullModel,
-    permutation_unit: MarkPermutationUnit,
-    #[serde(with = "crate::result_vocabulary::AlternativeWire")]
-    alternative: marklab_cohort::InferenceAlternative,
-    multiplicity: MultiplicityCorrection,
-    correlation: Option<ComponentWire>,
-    permutations_requested: usize,
-    seed: u64,
-    alpha: f64,
-    permutation_pair_evaluations: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentWire {
-    p_global: f64,
-    erl_depth: f64,
-    critical_depth: f64,
-    eligible_radius_count: usize,
-}
-
-impl From<&ContinuousMarkCorrelationResult> for ResultWire {
-    fn from(value: &ContinuousMarkCorrelationResult) -> Self {
-        Self {
-            format: "marklab.continuous-mark-correlation/1".into(),
-            mark_id: value.mark_id.as_str().into(),
-            measurement_status: status_name(value.measurement_status).into(),
-            unit: value.unit.clone(),
-            coordinate_frame_id: value.coordinate_frame_id.as_str().into(),
-            window: value.window.clone(),
-            normalization: value.normalization,
-            global_mark_mean: value.global_mark_mean,
-            global_mark_population_variance: value.global_mark_population_variance,
-            expected_random_label_correlation: value.expected_random_label_correlation,
-            geometry: GeometryWire {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: value.geometry.geometry_digest.to_string(),
-                pair_plan_digest: value.geometry.pair_plan_digest.to_string(),
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: value.configuration_digest.to_string(),
-            limits: value.limits.into(),
-            curve: value.curve.iter().map(PointWire::from).collect(),
-            inference: InferenceWire::from(&value.inference),
-        }
-    }
-}
-
-impl From<&ContinuousMarkCorrelationPoint> for PointWire {
-    fn from(value: &ContinuousMarkCorrelationPoint) -> Self {
-        Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status: match value.status {
-                ContinuousMarkCorrelationPointStatus::Available => "available",
-                ContinuousMarkCorrelationPointStatus::NoPairsInShell => "no_pairs_in_shell",
-            }
-            .into(),
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            mark_product_sum_in_shell: value.mark_product_sum_in_shell,
-            correlation: value.correlation,
-            inference_eligible: value.inference_eligible,
-            lower_correlation: value.lower_correlation,
-            upper_correlation: value.upper_correlation,
-        }
-    }
-}
-
-impl From<&ContinuousMarkCorrelationInferenceSummary> for InferenceWire {
-    fn from(value: &ContinuousMarkCorrelationInferenceSummary) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            correlation: value.correlation.as_ref().map(ComponentWire::from),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<&ContinuousMarkCorrelationComponentInference> for ComponentWire {
-    fn from(value: &ContinuousMarkCorrelationComponentInference) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
-}
-
-impl TryFrom<ResultWire> for ContinuousMarkCorrelationResult {
-    type Error = io::Error;
-
-    fn try_from(value: ResultWire) -> Result<Self, Self::Error> {
-        if value.format != "marklab.continuous-mark-correlation/1" {
-            return Err(invalid(
-                "unsupported continuous mark-correlation result format",
-            ));
-        }
-        Ok(Self {
-            mark_id: ScalarMarkId::new(value.mark_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            measurement_status: parse_status(&value.measurement_status)?,
-            unit: value.unit,
-            coordinate_frame_id: CoordinateFrameId::new(value.coordinate_frame_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            window: value.window,
-            normalization: value.normalization,
-            global_mark_mean: value.global_mark_mean,
-            global_mark_population_variance: value.global_mark_population_variance,
-            expected_random_label_correlation: value.expected_random_label_correlation,
-            geometry: ContinuousMarkCorrelationGeometrySummary {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: ContentDigest::from_str(&value.geometry.geometry_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                pair_plan_digest: ContentDigest::from_str(&value.geometry.pair_plan_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: ContentDigest::from_str(&value.configuration_digest)
-                .map_err(|error| invalid(error.to_string()))?,
-            limits: value.limits.try_into()?,
-            curve: value
-                .curve
-                .into_iter()
-                .map(ContinuousMarkCorrelationPoint::try_from)
-                .collect::<Result<_, _>>()?,
-            inference: value.inference.into(),
-        })
-    }
-}
-
-impl TryFrom<PointWire> for ContinuousMarkCorrelationPoint {
-    type Error = io::Error;
-
-    fn try_from(value: PointWire) -> Result<Self, Self::Error> {
-        let status = match value.status.as_str() {
-            "available" => ContinuousMarkCorrelationPointStatus::Available,
-            "no_pairs_in_shell" => ContinuousMarkCorrelationPointStatus::NoPairsInShell,
-            _ => return Err(invalid("invalid continuous mark-correlation point status")),
-        };
-        Ok(Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status,
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            mark_product_sum_in_shell: value.mark_product_sum_in_shell,
-            correlation: value.correlation,
-            inference_eligible: value.inference_eligible,
-            lower_correlation: value.lower_correlation,
-            upper_correlation: value.upper_correlation,
-        })
-    }
-}
-
-impl From<InferenceWire> for ContinuousMarkCorrelationInferenceSummary {
-    fn from(value: InferenceWire) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            correlation: value.correlation.map(Into::into),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<ComponentWire> for ContinuousMarkCorrelationComponentInference {
-    fn from(value: ComponentWire) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
+mirror! {
+    InferenceWire {
+        null_model: MarkNullModel,
+        permutation_unit: MarkPermutationUnit,
+        #[serde(with = "crate::result_vocabulary::AlternativeWire")]
+        alternative: marklab_cohort::InferenceAlternative,
+        multiplicity: MultiplicityCorrection,
+        correlation: Option<ContinuousMarkCorrelationComponentInference>,
+        permutations_requested: usize,
+        seed: u64,
+        alpha: f64,
+        permutation_pair_evaluations: usize,
+    } for ContinuousMarkCorrelationInferenceSummary
 }
 
 fn validate_result(result: &ContinuousMarkCorrelationResult) -> io::Result<()> {

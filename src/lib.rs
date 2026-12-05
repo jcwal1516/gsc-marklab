@@ -68,6 +68,7 @@ mod isotropic_pair_correlation_workflow;
 mod isotropic_spatial;
 mod isotropic_spatial_workflow;
 mod local_multivariate_moran;
+mod mark_curve_wire;
 mod mark_pair_plan;
 mod mark_weighted_k;
 mod mark_weighted_k_workflow;

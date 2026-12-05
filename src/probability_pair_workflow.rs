@@ -2,16 +2,16 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
     ProbabilityContributionMode,
 };
-use crate::workflow_codec::{invalid, nearly_equal, parse_status, unit_interval};
+use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
-use std::{io, str::FromStr};
+use std::io;
 
-use marklab_data::CoordinateFrameId;
+use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::measurement_status_wire::name as status_name;
+use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
 use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
     marked_workflow::pattern_artifact,
@@ -102,12 +102,12 @@ impl NodeAnalysis for ProbabilityPairAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate_result(output).map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(&ResultWire::from(output))
+        crate::workflow_node::pretty_json(&output.store())
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
         let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = ProbabilityPairResult::try_from(wire).map_err(NodeError::decode)?;
+        let result = ProbabilityPairResult::load(wire).map_err(NodeError::decode)?;
         validate_result(&result).map_err(NodeError::decode)?;
         let table = self
             .input
@@ -190,285 +190,67 @@ fn config_artifact(config: &ProbabilityPairConfig) -> Result<ArtifactRef, NodeEr
         permutations: config.permutations(),
         seed: config.seed(),
         alpha: config.alpha(),
-        limits: config.limits().into(),
+        limits: config.limits().store(),
         logical_digest: configuration_digest(config).to_string(),
     })
     .map_err(NodeError::input)?;
     ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LimitsWire {
-    maximum_points: usize,
-    maximum_radii: usize,
-    maximum_directed_pairs: usize,
-    maximum_permutation_pair_evaluations: usize,
-    maximum_retained_bytes: usize,
+mirror! {
+    ResultWire {
+        mark_id: ScalarMarkId,
+        measurement_status: MeasurementStatus,
+        coordinate_frame_id: CoordinateFrameId,
+        window: ClassicalWindowSummary,
+        normalization: MarkNormalization,
+        effective_positive_mass: f64,
+        effective_negative_mass: f64,
+        expected_random_label_connection: f64,
+        geometry: ProbabilityPairGeometrySummary,
+        configuration_digest: ContentDigest,
+        limits: ProbabilityPairLimits,
+        curve: Vec<ProbabilityPairPoint>,
+        inference: ProbabilityPairInferenceSummary,
+    } for ProbabilityPairResult,
+    format "marklab.probability-pair/1" else "unsupported probability pair result format"
 }
 
-impl From<ProbabilityPairLimits> for LimitsWire {
-    fn from(value: ProbabilityPairLimits) -> Self {
-        Self {
-            maximum_points: value.maximum_points,
-            maximum_radii: value.maximum_radii,
-            maximum_directed_pairs: value.maximum_directed_pairs,
-            maximum_permutation_pair_evaluations: value.maximum_permutation_pair_evaluations,
-            maximum_retained_bytes: value.maximum_retained_bytes,
-        }
+mirror! {
+    PointWire {
+        radius_um: f64,
+        shell_lower_um: f64,
+        status: ProbabilityPairPointStatus,
+        directed_pairs_in_shell: usize,
+        expected_positive_pairs_in_shell: f64,
+        connection_probability: Option<f64>,
+        connection_inference_eligible: bool,
+        lower_connection: Option<f64>,
+        upper_connection: Option<f64>,
+    } for ProbabilityPairPoint
+}
+
+stored_names! {
+    ProbabilityPairPointStatus else "invalid probability pair point status" {
+        Available => "available",
+        NoPairsInShell => "no_pairs_in_shell",
     }
 }
 
-impl TryFrom<LimitsWire> for ProbabilityPairLimits {
-    type Error = io::Error;
-
-    fn try_from(value: LimitsWire) -> Result<Self, Self::Error> {
-        ProbabilityPairLimits::new(
-            value.maximum_points,
-            value.maximum_radii,
-            value.maximum_directed_pairs,
-            value.maximum_permutation_pair_evaluations,
-            value.maximum_retained_bytes,
-        )
-        .map_err(|error| invalid(error.to_string()))
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResultWire {
-    format: String,
-    mark_id: String,
-    measurement_status: String,
-    coordinate_frame_id: String,
-    window: ClassicalWindowSummary,
-    normalization: MarkNormalization,
-    effective_positive_mass: f64,
-    effective_negative_mass: f64,
-    expected_random_label_connection: f64,
-    geometry: GeometryWire,
-    configuration_digest: String,
-    limits: LimitsWire,
-    curve: Vec<PointWire>,
-    inference: InferenceWire,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GeometryWire {
-    point_count: usize,
-    directed_pair_count: usize,
-    geometry_digest: String,
-    pair_plan_digest: String,
-    edge_correction: EdgeCorrection,
-    estimated_storage_bytes: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PointWire {
-    radius_um: f64,
-    shell_lower_um: f64,
-    status: String,
-    directed_pairs_in_shell: usize,
-    expected_positive_pairs_in_shell: f64,
-    connection_probability: Option<f64>,
-    connection_inference_eligible: bool,
-    lower_connection: Option<f64>,
-    upper_connection: Option<f64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct InferenceWire {
-    null_model: MarkNullModel,
-    permutation_unit: MarkPermutationUnit,
-    probability_mode: ProbabilityContributionMode,
-    #[serde(with = "crate::result_vocabulary::AlternativeWire")]
-    alternative: marklab_cohort::InferenceAlternative,
-    multiplicity: MultiplicityCorrection,
-    connection: Option<ComponentWire>,
-    permutations_requested: usize,
-    seed: u64,
-    alpha: f64,
-    permutation_pair_evaluations: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentWire {
-    p_global: f64,
-    erl_depth: f64,
-    critical_depth: f64,
-    eligible_radius_count: usize,
-}
-
-impl From<&ProbabilityPairResult> for ResultWire {
-    fn from(value: &ProbabilityPairResult) -> Self {
-        Self {
-            format: "marklab.probability-pair/1".into(),
-            mark_id: value.mark_id.as_str().into(),
-            measurement_status: status_name(value.measurement_status).into(),
-            coordinate_frame_id: value.coordinate_frame_id.as_str().into(),
-            window: value.window.clone(),
-            normalization: value.normalization,
-            effective_positive_mass: value.effective_positive_mass,
-            effective_negative_mass: value.effective_negative_mass,
-            expected_random_label_connection: value.expected_random_label_connection,
-            geometry: GeometryWire {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: value.geometry.geometry_digest.to_string(),
-                pair_plan_digest: value.geometry.pair_plan_digest.to_string(),
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: value.configuration_digest.to_string(),
-            limits: value.limits.into(),
-            curve: value.curve.iter().map(PointWire::from).collect(),
-            inference: InferenceWire::from(&value.inference),
-        }
-    }
-}
-
-impl From<&ProbabilityPairPoint> for PointWire {
-    fn from(value: &ProbabilityPairPoint) -> Self {
-        Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status: match value.status {
-                ProbabilityPairPointStatus::Available => "available",
-                ProbabilityPairPointStatus::NoPairsInShell => "no_pairs_in_shell",
-            }
-            .into(),
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            expected_positive_pairs_in_shell: value.expected_positive_pairs_in_shell,
-            connection_probability: value.connection_probability,
-            connection_inference_eligible: value.connection_inference_eligible,
-            lower_connection: value.lower_connection,
-            upper_connection: value.upper_connection,
-        }
-    }
-}
-
-impl From<&ProbabilityPairInferenceSummary> for InferenceWire {
-    fn from(value: &ProbabilityPairInferenceSummary) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            probability_mode: value.probability_mode,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            connection: value.connection.as_ref().map(ComponentWire::from),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<&ProbabilityPairComponentInference> for ComponentWire {
-    fn from(value: &ProbabilityPairComponentInference) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
-}
-
-impl TryFrom<ResultWire> for ProbabilityPairResult {
-    type Error = io::Error;
-
-    fn try_from(value: ResultWire) -> Result<Self, Self::Error> {
-        if value.format != "marklab.probability-pair/1" {
-            return Err(invalid("unsupported probability pair result format"));
-        }
-        Ok(Self {
-            mark_id: ScalarMarkId::new(value.mark_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            measurement_status: parse_status(&value.measurement_status)?,
-            coordinate_frame_id: CoordinateFrameId::new(value.coordinate_frame_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            window: value.window,
-            normalization: value.normalization,
-            effective_positive_mass: value.effective_positive_mass,
-            effective_negative_mass: value.effective_negative_mass,
-            expected_random_label_connection: value.expected_random_label_connection,
-            geometry: ProbabilityPairGeometrySummary {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: ContentDigest::from_str(&value.geometry.geometry_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                pair_plan_digest: ContentDigest::from_str(&value.geometry.pair_plan_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: ContentDigest::from_str(&value.configuration_digest)
-                .map_err(|error| invalid(error.to_string()))?,
-            limits: value.limits.try_into()?,
-            curve: value
-                .curve
-                .into_iter()
-                .map(ProbabilityPairPoint::try_from)
-                .collect::<Result<_, _>>()?,
-            inference: value.inference.into(),
-        })
-    }
-}
-
-impl TryFrom<PointWire> for ProbabilityPairPoint {
-    type Error = io::Error;
-
-    fn try_from(value: PointWire) -> Result<Self, Self::Error> {
-        let status = match value.status.as_str() {
-            "available" => ProbabilityPairPointStatus::Available,
-            "no_pairs_in_shell" => ProbabilityPairPointStatus::NoPairsInShell,
-            _ => return Err(invalid("invalid probability pair point status")),
-        };
-        Ok(Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status,
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            expected_positive_pairs_in_shell: value.expected_positive_pairs_in_shell,
-            connection_probability: value.connection_probability,
-            connection_inference_eligible: value.connection_inference_eligible,
-            lower_connection: value.lower_connection,
-            upper_connection: value.upper_connection,
-        })
-    }
-}
-
-impl From<InferenceWire> for ProbabilityPairInferenceSummary {
-    fn from(value: InferenceWire) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            probability_mode: value.probability_mode,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            connection: value.connection.map(Into::into),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<ComponentWire> for ProbabilityPairComponentInference {
-    fn from(value: ComponentWire) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
+mirror! {
+    InferenceWire {
+        null_model: MarkNullModel,
+        permutation_unit: MarkPermutationUnit,
+        probability_mode: ProbabilityContributionMode,
+        #[serde(with = "crate::result_vocabulary::AlternativeWire")]
+        alternative: marklab_cohort::InferenceAlternative,
+        multiplicity: MultiplicityCorrection,
+        connection: Option<ProbabilityPairComponentInference>,
+        permutations_requested: usize,
+        seed: u64,
+        alpha: f64,
+        permutation_pair_evaluations: usize,
+    } for ProbabilityPairInferenceSummary
 }
 
 fn validate_result(result: &ProbabilityPairResult) -> io::Result<()> {
