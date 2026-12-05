@@ -13,9 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use marklab::MarklabError;
 use marklab_project::{
     ArtifactId, ArtifactRef, ArtifactSchema, ContentDigest, DurableProject, DurableProjectLimits,
-    DurableRecoveryAction, MarklabProject, NativeRuntimeProvenance,
+    MarklabProject, NativeRuntimeProvenance,
 };
 use marklab_workflow::{
     execute_algorithm, CacheKeyMaterial, CacheStatus, LocalScheduler, NodeError, NodeId, NodeRun,
@@ -25,7 +26,6 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use super::{bayes, CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES};
 
-const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAXIMUM_PYTHON_SUPPORT_ENTRIES: usize = 1024;
 const MAXIMUM_PYTHON_SUPPORT_FILES: usize = 256;
 const PYTHON_SUPPORT_KIND: &str = "application/vnd.marklab.python-worker-support+source;version=1";
@@ -310,7 +310,7 @@ impl Session {
             DurableProjectLimits::for_object_bytes(maximum_result_bytes).map_err(invalid)?;
         let durable = DurableProject::open_or_create(project_path, limits)
             .map_err(|error| CliError::Backend(error.to_string()))?;
-        report_recovery(&durable);
+        marklab::cli::report_recovery(&durable);
         let mut project =
             MarklabProject::with_inline_artifact_limit(maximum_result_bytes).map_err(invalid)?;
         for artifact in inputs {
@@ -695,53 +695,17 @@ pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, Cl
     ArtifactRef::new(kind, digest, byte_len).map_err(|error| CliError::Input(error.to_string()))
 }
 
+/// [`marklab::cli::native_runtime_provenance`] with its errors in the form this binary reports.
 pub(in super::super) fn native_runtime_provenance() -> Result<NativeRuntimeProvenance, CliError> {
-    let executable = executable_artifact()?;
-    let git_sha = match env!("MARKLAB_BUILD_GIT_SHA") {
-        "" => None,
-        value => Some(value.to_owned()),
-    };
-    let git_dirty = match env!("MARKLAB_BUILD_GIT_DIRTY") {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    };
-    NativeRuntimeProvenance::new(
-        env!("CARGO_PKG_VERSION"),
-        git_sha,
-        git_dirty,
-        env!("MARKLAB_BUILD_RUSTC"),
-        compiled_features(),
-        executable,
-    )
-    .map_err(|error| CliError::Input(error.to_string()))
-}
-
-fn executable_artifact() -> Result<ArtifactRef, CliError> {
-    let path = std::env::current_exe().map_err(|source| CliError::Io {
-        path: PathBuf::from("current executable"),
-        source,
-    })?;
-    let mut file = File::open(&path).map_err(|source| CliError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let mut digest = ContentDigest::builder();
-    let copied =
-        copy_bounded(&mut file, &mut digest, MAXIMUM_EXECUTABLE_BYTES).map_err(|source| {
-            CliError::Io {
-                path: path.clone(),
-                source,
-            }
-        })?;
-    let (digest, byte_len) = digest.finish();
-    if copied != byte_len {
-        return Err(CliError::Input(
-            "executable hashing byte count mismatch".into(),
-        ));
-    }
-    ArtifactRef::new("application/vnd.marklab.executable", digest, byte_len)
-        .map_err(|error| CliError::Input(error.to_string()))
+    marklab::cli::native_runtime_provenance().map_err(|error| match error {
+        MarklabError::CommandIo(source) => CliError::Io {
+            path: PathBuf::from("current executable"),
+            source,
+        },
+        MarklabError::Io { path, source } => CliError::Io { path, source },
+        MarklabError::Validation(message) => CliError::Input(message),
+        other => CliError::Input(other.to_string()),
+    })
 }
 
 fn copy_bounded(
@@ -758,37 +722,6 @@ fn copy_bounded(
         ));
     }
     Ok(copied)
-}
-
-fn compiled_features() -> Vec<String> {
-    let candidates = [
-        (cfg!(feature = "allocator-mimalloc"), "allocator-mimalloc"),
-        (true, "cli"),
-        (cfg!(feature = "csv"), "csv"),
-        (cfg!(feature = "dhat-heap"), "dhat-heap"),
-        (cfg!(feature = "parallel"), "parallel"),
-        (cfg!(feature = "parquet"), "parquet"),
-        (cfg!(feature = "wsi"), "wsi"),
-    ];
-    candidates
-        .into_iter()
-        .filter_map(|(enabled, name)| enabled.then_some(name.to_owned()))
-        .collect()
-}
-
-pub(super) fn report_recovery(project: &DurableProject) {
-    let report = project.open_report();
-    if report.action() != DurableRecoveryAction::None
-        || !report.artifact_store().quarantined().is_empty()
-        || !report.artifact_store().issues().is_empty()
-    {
-        eprintln!(
-            "project recovery: action={:?}, quarantined_objects={}, retained_issues={}",
-            report.action(),
-            report.artifact_store().quarantined().len(),
-            report.artifact_store().issues().len()
-        );
-    }
 }
 
 #[cfg(test)]

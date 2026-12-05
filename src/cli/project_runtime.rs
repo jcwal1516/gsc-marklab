@@ -75,7 +75,11 @@ pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<Arti
         .map_err(|error| MarklabError::Validation(error.to_string()))
 }
 
-pub(super) fn native_runtime_provenance() -> Result<NativeRuntimeProvenance> {
+/// Identify the running marklab build for durable project provenance: crate version, build
+/// commit and dirty flag, compiler, compiled features and the content of the executable.
+///
+/// Every call hashes the whole executable (at most 4 GiB), so a command calls it once.
+pub fn native_runtime_provenance() -> Result<NativeRuntimeProvenance> {
     let executable = executable_artifact()?;
     let git_sha = match env!("MARKLAB_BUILD_GIT_SHA") {
         "" => None,
@@ -145,7 +149,9 @@ fn compiled_features() -> Vec<String> {
         .collect()
 }
 
-pub(super) fn report_recovery(project: &DurableProject) {
+/// Print one line on stderr if opening the durable `project` recovered it, quarantined store
+/// objects or retained store issues; print nothing for a clean open.
+pub fn report_recovery(project: &DurableProject) {
     let report = project.open_report();
     if report.action() != DurableRecoveryAction::None
         || !report.artifact_store().quarantined().is_empty()

@@ -20,12 +20,7 @@ fn regional_assay_command(output: &std::path::Path) -> Command {
 }
 
 fn is_sha256(value: &Value) -> bool {
-    value.as_str().is_some_and(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    value.as_str().is_some_and(marklab_core::backend::is_sha256)
 }
 
 #[test]

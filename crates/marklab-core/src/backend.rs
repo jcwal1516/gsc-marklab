@@ -112,3 +112,28 @@ pub fn is_sha256(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{is_sha256, sha256_hex};
+
+    #[test]
+    fn sha256_text_is_exactly_64_lowercase_hexadecimal_characters() {
+        let digest = sha256_hex(b"marklab");
+        let cases = [
+            (digest.clone(), true),
+            ("0123456789abcdef".repeat(4), true),
+            (digest.to_uppercase(), false),
+            (digest[..63].to_owned(), false),
+            (format!("{digest}0"), false),
+            (format!("{}g", &digest[..63]), false),
+            (format!("{}\u{e9}", &digest[..62]), false),
+            (format!(" {}", &digest[..63]), false),
+            (format!("sha256:{}", &digest[..57]), false),
+            (String::new(), false),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(is_sha256(&value), expected, "{value:?}");
+        }
+    }
+}

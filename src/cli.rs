@@ -52,6 +52,7 @@ use dto::{
 };
 use schema::HeInputFormat;
 
+pub use project_runtime::{native_runtime_provenance, report_recovery};
 pub use schema::{Commands, MultimodalCommands, ProjectCommands};
 
 /// Run one top-level library command parsed by the executable.
