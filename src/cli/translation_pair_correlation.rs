@@ -113,11 +113,6 @@ pub(super) fn run_project(request: Request) -> Result<()> {
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let runtime = native_runtime_provenance()?;
-    let implementation_identity = format!(
-        "{};adapter=translation-pair-correlation-analysis-node-v5;{}",
-        runtime.implementation_identity(),
-        crate::common::GEO_IDENTITY
-    );
     let source_artifacts = vec![
         source_artifact(
             &request.cells,
@@ -128,14 +123,13 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             "application/vnd.marklab.source.observation-window;version=1",
         )?,
     ];
-    let node = TranslationPairCorrelationAnalysisNode::new_with_implementation_identity(
+    let node = TranslationPairCorrelationAnalysisNode::new_with_sources(
         &mut project,
         NodeId::new("translation-pair-correlation")
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
         &pattern,
         &window,
         &config,
-        implementation_identity,
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;

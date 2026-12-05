@@ -39,8 +39,10 @@ The `--project` directory remembers finished work: the inputs, the design, cache
 results and a log of every run. To stop after the first three slides, add
 `--through-slides 3` (no report is written at that point); run the same command again
 without it to finish. On a re-run, unchanged slides and patient results are reused, and a
-changed slide is recomputed together with everything that depends on it. Use a new output
-directory each time you repeat a complete run.
+changed slide is recomputed together with everything that depends on it. Results are reused
+only by the marklab build that produced them: after marklab is rebuilt or upgraded, a re-run
+recomputes every slide and keeps the earlier records. Use a new output directory each time you
+repeat a complete run.
 
 ## Recipe
 

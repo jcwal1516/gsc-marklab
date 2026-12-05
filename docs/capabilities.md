@@ -465,6 +465,8 @@ examples show the supported evidence paths and their scope.
 
 `project` provides durable, identity-checked caching for selected native and Python-backed methods.
 Caching avoids repeating a completed fit; it does not upgrade that fit's scientific maturity.
+A cached result is replayed only by the marklab build that produced it; a rebuilt or upgraded
+marklab recomputes it and keeps the earlier record.
 
 ### Model-specific interpretation retained
 

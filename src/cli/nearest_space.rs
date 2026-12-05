@@ -50,13 +50,12 @@ pub(super) fn run_project(project_path: PathBuf, request: NearestSpaceRequest) -
 
     let mut project = MarklabProject::with_inline_artifact_limit(prepared.memory_bytes)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = NearestSpaceAnalysisNode::new_with_implementation_identity(
+    let node = NearestSpaceAnalysisNode::new_with_sources(
         &mut project,
         node_id()?,
         &prepared.pattern,
         &prepared.window,
         &prepared.config,
-        runtime.implementation_identity().to_owned(),
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;

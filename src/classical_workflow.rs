@@ -31,24 +31,16 @@ impl<'a> ClassicalSpatialAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a ClassicalSpatialConfig,
     ) -> Result<Self, NodeError> {
-        Self::new_with_implementation_identity(
-            project,
-            id,
-            pattern,
-            window,
-            config,
-            adapter_identity(ADAPTER_REVISION),
-            Vec::new(),
-        )
+        Self::new_with_sources(project, id, pattern, window, config, Vec::new())
     }
 
-    pub(crate) fn new_with_implementation_identity(
+    /// [`Self::new`] with the identities of the source files as further inputs.
+    pub(crate) fn new_with_sources(
         project: &mut MarklabProject,
         id: NodeId,
         pattern: &'a Pattern,
         window: &'a ObservationWindow2D,
         config: &'a ClassicalSpatialConfig,
-        implementation_identity: String,
         source_artifacts: Vec<ArtifactRef>,
     ) -> Result<Self, NodeError> {
         let node = PatternWindowAnalysis::node(
@@ -57,7 +49,7 @@ impl<'a> ClassicalSpatialAnalysisNode<'a> {
             pattern,
             window,
             config,
-            implementation_identity,
+            adapter_identity(ADAPTER_REVISION),
             source_artifacts,
         )?;
         Ok(Self { node })

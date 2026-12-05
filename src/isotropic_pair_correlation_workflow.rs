@@ -30,7 +30,19 @@ impl<'a> IsotropicPairCorrelationAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a IsotropicPairCorrelationConfig,
     ) -> Result<Self, NodeError> {
-        Self::new_with_implementation_identity(
+        Self::new_with_sources(project, id, pattern, window, config, Vec::new())
+    }
+
+    /// [`Self::new`] with the identities of the source files as further inputs.
+    pub(crate) fn new_with_sources(
+        project: &mut MarklabProject,
+        id: NodeId,
+        pattern: &'a Pattern,
+        window: &'a ObservationWindow2D,
+        config: &'a IsotropicPairCorrelationConfig,
+        source_artifacts: Vec<ArtifactRef>,
+    ) -> Result<Self, NodeError> {
+        let node = PatternWindowAnalysis::node(
             project,
             id,
             pattern,
@@ -40,26 +52,6 @@ impl<'a> IsotropicPairCorrelationAnalysisNode<'a> {
                 "marklab/{};adapter=isotropic-pair-correlation-node-v4",
                 env!("CARGO_PKG_VERSION")
             ),
-            Vec::new(),
-        )
-    }
-
-    pub(crate) fn new_with_implementation_identity(
-        project: &mut MarklabProject,
-        id: NodeId,
-        pattern: &'a Pattern,
-        window: &'a ObservationWindow2D,
-        config: &'a IsotropicPairCorrelationConfig,
-        implementation_identity: String,
-        source_artifacts: Vec<ArtifactRef>,
-    ) -> Result<Self, NodeError> {
-        let node = PatternWindowAnalysis::node(
-            project,
-            id,
-            pattern,
-            window,
-            config,
-            implementation_identity,
             source_artifacts,
         )?;
         Ok(Self { node })

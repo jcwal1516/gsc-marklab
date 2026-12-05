@@ -137,13 +137,18 @@ fn semantic_record(bytes: &[u8], schema_version: u32, store_id: &str, key: &str)
 }
 
 fn test_runtime() -> NativeRuntimeProvenance {
+    runtime_with_executable(b"test-executable")
+}
+
+/// The test runtime of an executable with these bytes, as after a rebuild of the same version.
+fn runtime_with_executable(bytes: &[u8]) -> NativeRuntimeProvenance {
     NativeRuntimeProvenance::new(
         "0.0.0-test",
         None,
         None,
         "rustc 1.96.0-test",
         vec!["test".to_owned()],
-        ArtifactRef::from_bytes("application/vnd.marklab.executable", b"test-executable")
+        ArtifactRef::from_bytes("application/vnd.marklab.executable", bytes)
             .expect("test executable identity"),
     )
     .expect("test runtime")
@@ -435,6 +440,56 @@ fn durable_reopen_restores_dependency_outputs_without_reexecution() {
         2,
         "hits must not append executions"
     );
+}
+
+#[test]
+fn durable_rerun_with_a_rebuilt_executable_recomputes_and_keeps_the_earlier_record() {
+    let directory = tempfile::tempdir().expect("temporary project directory");
+    let project_path = directory.path().join("project");
+    let limits = DurableProjectLimits::new(64 * 1024, 1024 * 1024, 32, 64 * 1024, 1024)
+        .expect("durable limits");
+    let scheduler = LocalScheduler::new(SchedulerLimits {
+        max_inline_output_bytes: 1024,
+    })
+    .expect("scheduler");
+    let executions = Arc::new(AtomicUsize::new(0));
+    let node = FakeNode::new("rebuilt-runtime", b"source", Arc::clone(&executions)).expect("node");
+    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
+    let schema = ArtifactSchema::new("marklab.test.fake-result", 1).expect("result schema");
+
+    let mut keys = Vec::new();
+    for (runtime, status, executed, records) in [
+        (test_runtime(), CacheStatus::Miss, 1, 1),
+        (
+            runtime_with_executable(b"rebuilt-executable"),
+            CacheStatus::Miss,
+            2,
+            2,
+        ),
+        (test_runtime(), CacheStatus::Hit, 2, 2),
+    ] {
+        let mut durable = DurableProject::open_or_create(&project_path, limits).expect("project");
+        let mut project = MarklabProject::new();
+        project
+            .register_reference(node.input_artifacts()[0].clone())
+            .expect("input");
+        let run = execute_algorithm(
+            &mut durable,
+            &mut project,
+            &graph,
+            &node,
+            &scheduler,
+            schema.clone(),
+            runtime,
+        )
+        .expect("a rebuilt executable recomputes instead of conflicting");
+        assert_eq!(run.cache_status, status);
+        assert_eq!(executions.load(Ordering::SeqCst), executed);
+        assert_eq!(durable.execution_count(), records);
+        keys.push(run.cache_key);
+    }
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(keys[0], keys[2]);
 }
 
 #[test]

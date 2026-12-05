@@ -12,6 +12,9 @@ use marklab_project::{
 /// canonical encoding, and cache material. The scheduler remains the sole cache-key and in-memory
 /// commit owner; the durable project remains the sole cross-process object/ledger/head owner.
 /// Declared dependency outputs must already have been executed or restored into `project`.
+///
+/// The cache key also binds `runtime`, so a different executable (for example a rebuild of the
+/// same version) executes the node again and appends a new record; earlier records remain.
 pub fn execute_algorithm<N: WorkflowNode>(
     durable: &mut DurableProject,
     project: &mut MarklabProject,
@@ -36,9 +39,9 @@ pub fn execute_algorithm<N: WorkflowNode>(
 /// Execute one typed algorithm through durable replay while verifying schema-bound inputs.
 ///
 /// This is the store-aware form of [`execute_algorithm`]. It retains the same durable request,
-/// restore, scheduler, publication, ledger, and head owners, but selects
-/// [`LocalScheduler::run_single_with_store`] so every semantic input is verified in `store` before
-/// a cache hit or execution is accepted.
+/// restore, scheduler, publication, ledger, and head owners, but verifies inputs as
+/// [`LocalScheduler::run_single_with_store`] does, so every semantic input is verified in `store`
+/// before a cache hit or execution is accepted.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_algorithm_with_store<N: WorkflowNode>(
     durable: &mut DurableProject,
@@ -73,7 +76,10 @@ fn execute_algorithm_inner<N: WorkflowNode>(
     runtime: NativeRuntimeProvenance,
     store: Option<&LocalArtifactStore>,
 ) -> Result<NodeRun<N::Output>, ExecuteAlgorithmError> {
-    let cache_key = scheduler.cache_key_for(node)?;
+    // The recorded identity includes the runtime, so the key must bind it too: a rebuilt
+    // executable then misses and recomputes instead of conflicting with an earlier record.
+    let native_runtime = runtime.implementation_identity().to_owned();
+    let cache_key = scheduler.durable_cache_key(node, &native_runtime)?;
     let material = node.cache_key_material();
     let request = DurableExecutionRequest::new(
         node.spec().id().as_str(),
@@ -87,10 +93,7 @@ fn execute_algorithm_inner<N: WorkflowNode>(
         runtime,
     )?;
     durable.restore_success(&request, project)?;
-    let run = match store {
-        Some(store) => scheduler.run_single_with_store(project, graph, node, store)?,
-        None => scheduler.run_single(project, graph, node)?,
-    };
+    let run = scheduler.run_durable(project, graph, node, store, &native_runtime)?;
     if run.cache_status == CacheStatus::Miss {
         let encoded = project.read_inline_verified(&run.artifact)?.to_vec();
         durable.commit_success(&request, run.artifact.kind(), &encoded)?;

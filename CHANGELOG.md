@@ -36,6 +36,16 @@
   Parquet writer's retained charge drops by 3,288 bytes per row group on 64-bit targets. An
   overlap write that missed its budget by less than that now succeeds. Written bytes, digests
   and reader budgets are unchanged.
+- Rerunning a project command after marklab has been rebuilt recomputes the result and records
+  it beside the earlier one, instead of stopping with `durable cache key … conflicts with
+  recorded execution identity`; a later rerun with the same build replays it. Durable cache keys
+  now bind the running build (version, commit, compiler, features and the content of the
+  executable), so every existing project recomputes each step once on its first run after
+  upgrading, and a paused multiplex study resumed under a different build recomputes its
+  finished slides. Earlier ledger records stay and count toward the ledger's 10,000-record and
+  16 MiB limits. Keys of in-memory (non-durable) runs are unchanged. `project classical` and
+  `project nearest-space`, which already bound the build, record a new `cache_key` value in
+  `result.json` and `run_manifest.json`; no scientific value or output digest changes.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

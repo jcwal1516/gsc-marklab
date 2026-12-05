@@ -58,14 +58,13 @@ pub(super) fn run_project(project_path: PathBuf, request: ClassicalRequest) -> R
 
     let mut project = MarklabProject::with_inline_artifact_limit(prepared.memory_bytes)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = ClassicalSpatialAnalysisNode::new_with_implementation_identity(
+    let node = ClassicalSpatialAnalysisNode::new_with_sources(
         &mut project,
         NodeId::new("classical-spatial-analysis")
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
         &prepared.pattern,
         &prepared.window,
         &prepared.config,
-        runtime.implementation_identity().to_owned(),
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;

@@ -108,10 +108,6 @@ pub(super) fn run_project(request: Request) -> Result<()> {
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let runtime = native_runtime_provenance()?;
-    let identity = format!(
-        "{};adapter=isotropic-pair-correlation-node-v4",
-        runtime.implementation_identity()
-    );
     let sources = vec![
         source_artifact(
             &request.cells,
@@ -122,14 +118,13 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             "application/vnd.marklab.source.observation-window;version=1",
         )?,
     ];
-    let node = IsotropicPairCorrelationAnalysisNode::new_with_implementation_identity(
+    let node = IsotropicPairCorrelationAnalysisNode::new_with_sources(
         &mut project,
         NodeId::new("isotropic-pair-correlation")
             .map_err(|e| MarklabError::Validation(e.to_string()))?,
         &pattern,
         &window,
         &config,
-        identity,
         sources,
     )
     .map_err(|e| MarklabError::Validation(e.to_string()))?;

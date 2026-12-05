@@ -106,10 +106,6 @@ pub(super) fn run_project(request: Request) -> Result<()> {
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let runtime = native_runtime_provenance()?;
-    let implementation_identity = format!(
-        "{};adapter=isotropic-spatial-analysis-node-v2",
-        runtime.implementation_identity()
-    );
     let source_artifacts = vec![
         source_artifact(
             &request.cells,
@@ -120,14 +116,13 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             "application/vnd.marklab.source.observation-window;version=1",
         )?,
     ];
-    let node = IsotropicSpatialAnalysisNode::new_with_implementation_identity(
+    let node = IsotropicSpatialAnalysisNode::new_with_sources(
         &mut project,
         NodeId::new("isotropic-spatial")
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
         &pattern,
         &window,
         &config,
-        implementation_identity,
         source_artifacts,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;

@@ -37,7 +37,7 @@ impl LocalScheduler {
         graph: &WorkflowGraph,
         node: &N,
     ) -> Result<NodeRun<N::Output>, WorkflowError> {
-        self.run_single_inner(project, graph, node, None)
+        self.run_single_inner(project, graph, node, None, None)
     }
 
     /// Run or replay one node after verifying every schema-bound input in a local store.
@@ -48,16 +48,38 @@ impl LocalScheduler {
         node: &N,
         store: &LocalArtifactStore,
     ) -> Result<NodeRun<N::Output>, WorkflowError> {
-        self.run_single_inner(project, graph, node, Some(store))
+        self.run_single_inner(project, graph, node, Some(store), None)
     }
 
-    /// Compute the exact deterministic cache key without executing or mutating project state.
+    /// Compute the exact deterministic cache key of [`Self::run_single`] without executing or
+    /// mutating project state.
     ///
-    /// Durable project adapters use this read-only surface to locate verified bytes before
-    /// invoking the normal scheduler hit path. Callers must still use a scheduler run method to
-    /// enforce graph, input, codec, and commit semantics.
+    /// A durable execution ([`crate::execute_algorithm`]) uses a different key, which also binds
+    /// the native runtime that executes the node.
     pub fn cache_key_for<N: WorkflowNode>(&self, node: &N) -> Result<ContentDigest, WorkflowError> {
-        self.cache_key(node)
+        self.cache_key(node, None)
+    }
+
+    /// Run or replay one node of a durable execution under `native_runtime`, the runtime's
+    /// implementation identity, which the cache key binds in addition to the node's material.
+    pub(crate) fn run_durable<N: WorkflowNode>(
+        &self,
+        project: &mut MarklabProject,
+        graph: &WorkflowGraph,
+        node: &N,
+        store: Option<&LocalArtifactStore>,
+        native_runtime: &str,
+    ) -> Result<NodeRun<N::Output>, WorkflowError> {
+        self.run_single_inner(project, graph, node, store, Some(native_runtime))
+    }
+
+    /// The cache key [`Self::run_durable`] uses for `node` under `native_runtime`.
+    pub(crate) fn durable_cache_key<N: WorkflowNode>(
+        &self,
+        node: &N,
+        native_runtime: &str,
+    ) -> Result<ContentDigest, WorkflowError> {
+        self.cache_key(node, Some(native_runtime))
     }
 
     fn run_single_inner<N: WorkflowNode>(
@@ -66,6 +88,7 @@ impl LocalScheduler {
         graph: &WorkflowGraph,
         node: &N,
         store: Option<&LocalArtifactStore>,
+        native_runtime: Option<&str>,
     ) -> Result<NodeRun<N::Output>, WorkflowError> {
         let spec = node.spec();
         let registered = graph
@@ -146,7 +169,7 @@ impl LocalScheduler {
                 source,
             })?;
 
-        let cache_key = self.cache_key(node)?;
+        let cache_key = self.cache_key(node, native_runtime)?;
         if let Some(artifact) = project
             .cached_output(spec.id().as_str(), cache_key)
             .cloned()
@@ -250,7 +273,13 @@ impl LocalScheduler {
         }
     }
 
-    fn cache_key<N: WorkflowNode>(&self, node: &N) -> Result<ContentDigest, WorkflowError> {
+    /// Key of `node`; a durable execution appends its native runtime as a final framed field, so
+    /// an in-memory key (`None`) is unchanged by it.
+    fn cache_key<N: WorkflowNode>(
+        &self,
+        node: &N,
+        native_runtime: Option<&str>,
+    ) -> Result<ContentDigest, WorkflowError> {
         let material = node.cache_key_material();
         if material.execution_policy.is_empty()
             || material.implementation_identity.trim().is_empty()
@@ -283,6 +312,10 @@ impl LocalScheduler {
         fields.push(material.implementation_identity.as_bytes().to_vec());
         fields.push(b"max-inline-output".to_vec());
         fields.push(limit.to_vec());
+        if let Some(native_runtime) = native_runtime {
+            fields.push(b"native-runtime".to_vec());
+            fields.push(native_runtime.as_bytes().to_vec());
+        }
         Ok(ContentDigest::from_framed(fields.iter().map(Vec::as_slice)))
     }
 }
