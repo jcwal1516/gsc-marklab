@@ -261,4 +261,23 @@ fn public_pattern_loader_keeps_filesystem_io_out_of_pattern() {
     assert_eq!(pattern.meta.stain_batch.as_deref(), Some("batch_a"));
     assert_eq!(pattern.meta.block_id.as_deref(), Some("block_a"));
     assert_eq!(pattern.meta.region_id.as_deref(), Some("region_a"));
+
+    // A table spanning two slides is rejected, not merged under the first row's slide_id.
+    let table = fs::read_to_string(&cells).expect("read cells");
+    let second_slide = table
+        .lines()
+        .nth(3)
+        .expect("row 4")
+        .replace("slide_a", "slide_b");
+    let mut rows = table.lines().collect::<Vec<_>>();
+    rows[3] = &second_slide;
+    let two_slides = dir.path().join("two_slides.csv");
+    fs::write(&two_slides, rows.join("\n")).expect("write cells");
+    let error = PatternLoader::new(&mask)
+        .load(&two_slides)
+        .expect_err("a second slide_id must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "input schema error: CSV input must contain one slide_id; row 4 has slide_b after slide_a"
+    );
 }

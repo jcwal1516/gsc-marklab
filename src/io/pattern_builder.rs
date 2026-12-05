@@ -214,6 +214,18 @@ pub(crate) fn validate_decoded_row(
     normalize_row_metadata(row, source_name, row_number)
 }
 
+/// Record a row's `slide_id` in `first` when no slide is recorded yet, and return
+/// `(first, slide_id)` when the row names another slide. A table holds one slide; rows without a
+/// slide ID are skipped.
+pub(crate) fn conflicting_slide_id<'a>(
+    first: &'a mut Option<String>,
+    slide_id: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    let slide_id = slide_id?;
+    let first = &*first.get_or_insert_with(|| slide_id.to_owned());
+    (first != slide_id).then_some((first.as_str(), slide_id))
+}
+
 pub(crate) struct PatternBuilder<'a> {
     mask: &'a TumorMask,
     source_name: &'static str,
@@ -230,6 +242,7 @@ pub(crate) struct PatternBuilder<'a> {
     local_dab: DenseOptionalColumn<f32>,
     local_hema: DenseOptionalColumn<f32>,
     meta: Option<PatternMeta>,
+    slide_id: Option<String>,
     retention: CellRetention,
     internal_control_bin: CategoricalStratumEncoder,
     block_id_strata: CategoricalStratumEncoder,
@@ -267,6 +280,7 @@ impl<'a> PatternBuilder<'a> {
             local_dab: DenseOptionalColumn::default(),
             local_hema: DenseOptionalColumn::default(),
             meta: None,
+            slide_id: None,
             retention: CellRetention::default(),
             internal_control_bin: CategoricalStratumEncoder::default(),
             block_id_strata: CategoricalStratumEncoder::default(),
@@ -299,6 +313,14 @@ impl<'a> PatternBuilder<'a> {
 
     pub(crate) fn push(&mut self, mut row: DecodedCellRow, row_number: usize) -> Result<()> {
         validate_decoded_row(&mut row, self.source_name, row_number)?;
+        if let Some((first, slide_id)) =
+            conflicting_slide_id(&mut self.slide_id, row.slide_id.as_deref())
+        {
+            return Err(MarklabError::Schema(format!(
+                "{} input must contain one slide_id; row {row_number} has {slide_id} after {first}",
+                self.source_name
+            )));
+        }
         if self.allow_sparse {
             self.observe_meta(&row)?;
         }

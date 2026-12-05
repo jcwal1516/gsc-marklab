@@ -151,8 +151,8 @@ below `marklab-core`.
   AssaySpatialSummary, AssaySpatialUnavailable, summarize_assay_spatial}`: compute
   Moran's I and Geary's C for one marker on one slide. Cells missing that marker are left
   out rather than filled in.
-- `pathology::{analyze_multiplex_study, execute_multiplex_study, publish_multiplex_study,
-  MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget}`: run a whole panel
+- `pathology::{analyze_multiplex_study, execute_multiplex_study, execute_multiplex_study_file,
+  publish_multiplex_study, MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget}`: run a whole panel
   across slides and patients, the same code `marklab study` and the Python client call.
   See [multiplex studies](multiplex-study.md).
 

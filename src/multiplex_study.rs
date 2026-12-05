@@ -8,12 +8,14 @@ mod publication;
 mod reduction;
 mod workflow;
 
-pub use workflow::{execute_multiplex_study, MultiplexStudyRun, MultiplexStudyTarget};
+pub use workflow::{
+    execute_multiplex_study, execute_multiplex_study_file, MultiplexStudyRun, MultiplexStudyTarget,
+};
 
 pub use model::MultiplexStudyResult;
 pub(crate) use preparation::{
-    check_cell_ids_across_slides, file_slide_cells, recipe_slide_cells, validate_recipe_slides,
-    CellBudget,
+    check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
+    validate_recipe_slides, CellBudget,
 };
 pub use publication::publish_multiplex_study;
 

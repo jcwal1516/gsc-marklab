@@ -15,7 +15,7 @@ mod row;
 mod parquet_tests;
 
 #[cfg(any(feature = "csv", feature = "parquet"))]
-pub(crate) use pattern_builder::{validate_decoded_row, CellRetention};
+pub(crate) use pattern_builder::{conflicting_slide_id, validate_decoded_row, CellRetention};
 #[cfg(any(feature = "csv", feature = "parquet"))]
 pub(crate) use row::DecodedCellRow;
 

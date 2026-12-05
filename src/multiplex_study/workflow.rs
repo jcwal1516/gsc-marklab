@@ -11,7 +11,7 @@ use super::{
     invalid,
     model::{MultiplexStudyResult, SlideResult},
     nodes::{CohortNode, SlideBatchNode, SlideNode},
-    preparation::PreparedStudy,
+    preparation::{recipe_directory, PreparedStudy},
 };
 use crate::Result;
 
@@ -45,15 +45,50 @@ pub struct MultiplexStudyRun {
 /// through concrete batches of at most 64 dependencies, preserving the durable input bound.
 /// Resume verifies all inputs and dependency outputs; completed statistics and Max-T are restored,
 /// not refitted. Publication is a separate operation so partial runs never masquerade as reports.
-/// A version 2 recipe's file-backed slides need absolute paths here; their tables and masks are
-/// hashed into each slide's source identity, so a changed file is a cache miss.
+/// A version 2 recipe's file-backed slides need absolute paths here (see
+/// [`execute_multiplex_study_file`]); their tables and masks are hashed into each slide's source
+/// identity, so a changed file is a cache miss.
 pub fn execute_multiplex_study(
     root: &Path,
     recipe_json: &[u8],
     target: MultiplexStudyTarget,
     runtime: NativeRuntimeProvenance,
 ) -> Result<MultiplexStudyRun> {
-    let study = PreparedStudy::from_json(recipe_json, None)?;
+    execute(
+        root,
+        PreparedStudy::from_json(recipe_json, None)?,
+        target,
+        runtime,
+    )
+}
+
+/// [`execute_multiplex_study`] for a recipe read from the file at `recipe_path`, whose contents
+/// are `recipe_json`; the file is not read again. A version 2 recipe's file-backed slides resolve
+/// relative table and mask paths against the directory holding `recipe_path`, as `marklab space`
+/// does, and read absolute paths as given. A version 1 recipe runs exactly as through
+/// [`execute_multiplex_study`]. `marklab study run` calls this.
+pub fn execute_multiplex_study_file(
+    root: &Path,
+    recipe_json: &[u8],
+    recipe_path: &Path,
+    target: MultiplexStudyTarget,
+    runtime: NativeRuntimeProvenance,
+) -> Result<MultiplexStudyRun> {
+    let base = recipe_directory(recipe_path);
+    execute(
+        root,
+        PreparedStudy::from_json(recipe_json, Some(base))?,
+        target,
+        runtime,
+    )
+}
+
+fn execute(
+    root: &Path,
+    study: PreparedStudy,
+    target: MultiplexStudyTarget,
+    runtime: NativeRuntimeProvenance,
+) -> Result<MultiplexStudyRun> {
     let stop = match target {
         MultiplexStudyTarget::Complete => study.slides.len(),
         MultiplexStudyTarget::ThroughSlides(count) if count > 0 && count <= study.slides.len() => {

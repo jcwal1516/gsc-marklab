@@ -656,6 +656,12 @@ fn resolve(base: Option<&Path>, slide: &CellTableSlide, what: &str, path: &str) 
     }
 }
 
+/// The directory a recipe file's relative cell-table and mask paths resolve against: the
+/// directory holding the recipe.
+pub(crate) fn recipe_directory(recipe: &Path) -> &Path {
+    recipe.parent().unwrap_or_else(|| Path::new("."))
+}
+
 /// A failure reading one of `slide`'s files, worded with the slide and the file's role.
 fn slide_error(slide: &CellTableSlide, file: &str, error: MarklabError) -> MarklabError {
     let reason = match error {

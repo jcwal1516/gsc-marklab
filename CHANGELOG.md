@@ -18,9 +18,18 @@
   `application/vnd.marklab.multiplex-slide+json;version=2`, covering the slide JSON and the
   contents of the table and mask, so editing either file reruns that slide. `marklab space`
   reads version 2 recipes through the same adapter and resolves the two paths relative to the
-  recipe file; `marklab study run` and the library entry points need absolute paths. Version 1
+  recipe file. `marklab study run` resolves them the same way, through the new library function
+  `marklab::pathology::execute_multiplex_study_file`, which takes the recipe's path alongside its
+  bytes; `execute_multiplex_study`, which takes only bytes, still needs absolute paths. Version 1
   recipes are read exactly as before, with the same outputs and cache keys; the only changed
   text is the unsupported-version message, which now says `version 1 or 2`.
+- `marklab study describe` reports `"version": 2` and `"accepted_versions": [1, 2]`, describes
+  inline and file-backed slides under `"slides"`, and lists the 1 GiB cell-table and 16 MiB mask
+  limits. Its other keys are unchanged.
+- `analyze`, and every command or `PatternLoader` call that reads a cell table through the same
+  loader (classical, nearest-space and the project spatial commands), rejects a table whose rows
+  carry two different `slide_id` values, naming the row and both IDs. Such a table was merged
+  under the first row's `slide_id` before. Rows without a `slide_id` are still accepted.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

@@ -21,8 +21,8 @@ use crate::multiplex_study::model::{
     Slide,
 };
 use crate::multiplex_study::{
-    check_cell_ids_across_slides, file_slide_cells, recipe_slide_cells, validate_recipe_slides,
-    CellBudget,
+    check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
+    validate_recipe_slides, CellBudget,
 };
 use crate::slide_cells::SlideCells;
 use crate::{common::bounded_label, MarklabError, ObservationWindow2D, ObservationWindowLimits};
@@ -544,7 +544,7 @@ fn load_source(
             validate_recipe_slides(&recipe).map_err(study_rejection)?;
             // File-backed slides resolve against the recipe's directory and retain what SPACE's
             // own limits allow.
-            let directory = path.parent().unwrap_or_else(|| Path::new("."));
+            let directory = recipe_directory(&path);
             let mut budget = CellBudget::new(
                 limits.maximum_cells_per_specimen,
                 usize::MAX,

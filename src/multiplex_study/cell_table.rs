@@ -97,8 +97,8 @@ mod reader {
         bounded_file::{self, BoundedFileError, BoundedReader},
         io::{
             bounded_input_error, checked_finite, checked_positive, checked_probability,
-            validate_decoded_row, visit_cell_table, CellRetention, DecodedCellRow,
-            MAXIMUM_CELL_TABLE_BYTES,
+            conflicting_slide_id, validate_decoded_row, visit_cell_table, CellRetention,
+            DecodedCellRow, MAXIMUM_CELL_TABLE_BYTES,
         },
         MarklabError, ObservationWindow2D, Result,
     };
@@ -184,16 +184,12 @@ mod reader {
                 .ok_or_else(|| {
                     MarklabError::Schema(format!("{source_name} row {row_number} has no cell_id"))
                 })?;
-            if let Some(slide_id) = &row.slide_id {
-                match &self.slide_id {
-                    Some(first) if first != slide_id => {
-                        return Err(MarklabError::Schema(format!(
-                            "{source_name} rows carry more than one slide_id ({first} and {slide_id}); a file-backed slide's table holds one slide"
-                        )))
-                    }
-                    Some(_) => {}
-                    None => self.slide_id = Some(slide_id.clone()),
-                }
+            if let Some((first, slide_id)) =
+                conflicting_slide_id(&mut self.slide_id, row.slide_id.as_deref())
+            {
+                return Err(MarklabError::Schema(format!(
+                    "{source_name} rows carry more than one slide_id ({first} and {slide_id}); a file-backed slide's table holds one slide"
+                )));
             }
             let window = self.window;
             if !self.retention.retains(&row, |x, y| window.contains(x, y)) {

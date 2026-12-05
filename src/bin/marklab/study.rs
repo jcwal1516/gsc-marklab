@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use marklab::{
-    pathology::{execute_multiplex_study, publish_multiplex_study, MultiplexStudyTarget},
+    pathology::{execute_multiplex_study_file, publish_multiplex_study, MultiplexStudyTarget},
     MarklabError,
 };
 
@@ -17,7 +17,8 @@ pub(crate) enum StudyCommand {
     Describe,
     /// Execute or resume a strict multiplex recipe and publish its patient-level report.
     Run {
-        /// JSON recipe (version 1 or 2) with named channels, exact windows and patient identities.
+        /// JSON recipe (version 1 or 2) with named channels, exact windows and patient identities;
+        /// version 2 cell-table and mask paths resolve relative to it.
         #[arg(long)]
         recipe: PathBuf,
         /// Local durable project holding verified node outputs and execution provenance.
@@ -38,16 +39,20 @@ pub(crate) fn run(command: StudyCommand) -> marklab::Result<()> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "profile": "marklab.multiplex_study_recipe", "version": 1,
+                    "profile": "marklab.multiplex_study_recipe", "version": 2, "accepted_versions": [1, 2],
                     "scientific_status": "experimental",
                     "domain": "exact 2-D polygon windows and physical micrometre coordinates",
                     "marks": "named continuous, binary and categorical protein-assay channels; explicit measured/predicted status and null observations",
+                    "slides": {
+                        "inline": "versions 1 and 2: cell IDs, micrometre coordinates and every channel's observations, with a GeoJSON MultiPolygon window, in the recipe",
+                        "file_backed": "version 2 only: a native CSV or Parquet cell table with the analyze columns and cell_id on every row, and a GeoJSON mask as the window, each by path, absolute or relative to the recipe file; columns map every declared channel to a native column of its kind; rows are kept as analyze keeps them; one slide per table; inline and file-backed slides can be mixed"
+                    },
                     "spatial_methods": ["global Moran I", "global Geary C"],
                     "spatial_graph": "prespecified radius; strict binary symmetric, explicit binary symmetric including isolates, or strict row-standardized; exact observed-row graph",
                     "patient_reduction": "equal-slide mean; no cell or slide pseudoreplication",
                     "inference": "prespecified independent patient groups; complete-family single-step Max-T; finite Monte Carlo permutations",
                     "missingness": "per-channel complete cases; any required unavailable slide blocks patient inference",
-                    "admitted_profile_limits": {"recipe_bytes": 16 * 1024 * 1024, "channels":64, "selected_channels":32, "slides":1024},
+                    "admitted_profile_limits": {"recipe_bytes": 16 * 1024 * 1024, "channels":64, "selected_channels":32, "slides":1024, "cell_table_bytes": 1024 * 1024 * 1024, "mask_bytes": 16 * 1024 * 1024},
                     "validated_whole_slide_scale": null,
                     "external_biological_validation": true,
                     "external_validation_scope": "Schurch CODEX: 35 patients, 70 fields, two markers; numerical Moran/Geary and patient Max-T agreement; no clinical validation",
@@ -81,7 +86,7 @@ pub(crate) fn run(command: StudyCommand) -> marklab::Result<()> {
             );
             let runtime = super::project::native_runtime_provenance()
                 .map_err(super::bayes::into_marklab_error)?;
-            let run = execute_multiplex_study(&project, &bytes, target, runtime)?;
+            let run = execute_multiplex_study_file(&project, &bytes, &recipe, target, runtime)?;
             if let Some(result) = run.result {
                 publish_multiplex_study(&result, &out)?;
             } else {

@@ -97,8 +97,10 @@ cells inline. Inline and file-backed slides can be mixed in one recipe:
 - A table holds one slide: one `case_id`/`timepoint`/`protein` group among its kept rows and
   at most one `slide_id` value. The recipe's `slide_id` and `patient_id` are the ones used;
   the table's `case_id` is not compared with them.
-- `marklab space` resolves the two paths relative to the recipe file. `marklab study run`
-  and the library read the recipe's contents, not its location, so give them absolute paths.
+- `marklab study run` and `marklab space` resolve the two paths relative to the recipe file;
+  an absolute path is read as given. In the library, `execute_multiplex_study_file` resolves
+  them the same way; `analyze_multiplex_study` and `execute_multiplex_study` read the recipe's
+  contents, not its location, so give them absolute paths.
 - Kept cells count toward the cells-per-slide, total-cell and memory limits as they are
   read. A table can be at most 1 GiB and a mask 16 MiB.
 - A file-backed slide's identity includes the table's and mask's contents, so editing either
