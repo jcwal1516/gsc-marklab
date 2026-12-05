@@ -877,6 +877,43 @@ fn spatial_arrow_decoded_row_group_and_retained_budgets_have_exact_edges() {
         generous,
     )
     .expect("write overlap budget fixture");
+    // Six body buffers (two Utf8 columns), each padded by at most 63 bytes.
+    let overlap_group = 82 + 6 * 63 + 64 * 1024;
+    let overlap_group_exact = EmbeddingColumnarBudgets::new(
+        generous.maximum_file_bytes(),
+        generous.maximum_retained_bytes(),
+        overlap_group,
+        generous.maximum_decoded_bytes(),
+    );
+    write_patch_overlap_graph_arrow(
+        &mut Vec::new(),
+        &fixture.expected,
+        &fixture.context,
+        &fixture.footprints,
+        &fixture.overlap,
+        overlap_group_exact,
+    )
+    .expect("exact overlap writer row-group budget");
+    let overlap_group_short = EmbeddingColumnarBudgets::new(
+        generous.maximum_file_bytes(),
+        generous.maximum_retained_bytes(),
+        overlap_group - 1,
+        generous.maximum_decoded_bytes(),
+    );
+    assert!(matches!(
+        write_patch_overlap_graph_arrow(
+            &mut Vec::new(),
+            &fixture.expected,
+            &fixture.context,
+            &fixture.footprints,
+            &fixture.overlap,
+            overlap_group_short,
+        ),
+        Err(ColumnarError::RowGroupByteBudgetExceeded {
+            required: 65996,
+            ..
+        })
+    ));
     let overlap_decoded = 82_u64;
     let overlap_exact = EmbeddingColumnarBudgets::new(
         generous.maximum_file_bytes(),

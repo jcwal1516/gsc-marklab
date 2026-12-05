@@ -21,10 +21,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Both spatial writers pad seven body buffers per record batch, the footprint layout; the overlap
-/// layout has six. Kept as is so that every writer budget edge stays where it is.
-const PADDED_BUFFERS: usize = 7;
-
 /// Write the exact deterministic Arrow IPC profile for a patch-footprint set.
 pub fn write_patch_footprint_set_arrow(
     output: &mut dyn Write,
@@ -86,7 +82,7 @@ struct WriterEstimates {
 }
 
 fn estimate<R: LogicalRow>(rows: &[R]) -> Result<WriterEstimates, ColumnarError> {
-    let (decoded_bytes, maximum_batch_bytes) = writer_estimates(rows, PADDED_BUFFERS)?;
+    let (decoded_bytes, maximum_batch_bytes) = writer_estimates(rows)?;
     Ok(WriterEstimates {
         decoded_bytes,
         maximum_batch_bytes,
@@ -164,7 +160,7 @@ mod tests {
             decoded_spatial_chunk_bytes(2, 2, 4 * 14, 0),
             Ok(overlap_decoded)
         );
-        let overlap_batch = overlap_decoded + 7 * (ALIGNMENT - 1) + MAXIMUM_MESSAGE_BYTES;
+        let overlap_batch = overlap_decoded + 6 * (ALIGNMENT - 1) + MAXIMUM_MESSAGE_BYTES;
         let overlap = WriterEstimates {
             decoded_bytes: overlap_decoded as u64,
             maximum_batch_bytes: overlap_batch,

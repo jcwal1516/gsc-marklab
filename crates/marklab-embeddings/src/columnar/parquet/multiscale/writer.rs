@@ -10,11 +10,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Both spatial writers charge writer metadata for three column chunks per row group, the
-/// footprint layout; the overlap layout has two. Kept as is so that every writer budget edge
-/// stays where it is.
-const METADATA_COLUMNS: usize = 3;
-
 /// Write the exact deterministic Parquet profile for a patch-footprint set.
 pub fn write_patch_footprint_set_parquet(
     output: &mut (dyn Write + Send),
@@ -27,7 +22,7 @@ pub fn write_patch_footprint_set_parquet(
     let profile = SpatialParquetProfile::Footprint;
     let rows = footprints.footprints();
     enforce_footer_bound(rows.len())?;
-    let estimates = writer_estimates(rows, METADATA_COLUMNS)?;
+    let estimates = writer_estimates(rows)?;
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, None);
     let schema = footprint_schema();
@@ -47,7 +42,7 @@ pub fn write_patch_overlap_graph_parquet(
     let profile = SpatialParquetProfile::Overlap;
     let rows = overlap.edges();
     enforce_footer_bound(rows.len())?;
-    let estimates = writer_estimates(rows, METADATA_COLUMNS)?;
+    let estimates = writer_estimates(rows)?;
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, Some(overlap));
     let schema = overlap_schema();
@@ -67,7 +62,7 @@ mod tests {
     use super::*;
     use crate::columnar::parquet::{
         columns::{estimate_writer, ChunkEstimate},
-        writer::{estimate_metadata_retained_bytes, WRITER_FIXED_RETAINED_BYTES},
+        writer::{estimate_metadata_retained_bytes_for_columns, WRITER_FIXED_RETAINED_BYTES},
     };
 
     #[test]
@@ -77,7 +72,6 @@ mod tests {
         let footprint = estimate_writer(
             3,
             3,
-            METADATA_COLUMNS,
             std::iter::once(Ok(ChunkEstimate {
                 decoded_bytes: footprint_decoded,
                 input_batch_bytes: footprint_decoded,
@@ -96,7 +90,6 @@ mod tests {
         let overlap = estimate_writer(
             2,
             2,
-            METADATA_COLUMNS,
             std::iter::once(Ok(ChunkEstimate {
                 decoded_bytes: overlap_decoded,
                 input_batch_bytes: overlap_decoded,
@@ -123,7 +116,8 @@ mod tests {
             + retained_chunks
             + page_transient
             + WRITER_FIXED_RETAINED_BYTES;
-        let metadata = estimate_metadata_retained_bytes(1).expect("metadata estimate");
+        let metadata =
+            estimate_metadata_retained_bytes_for_columns(1, columns).expect("metadata estimate");
         WriterEstimates {
             decoded_bytes: input_batch as u64,
             row_group_bytes,

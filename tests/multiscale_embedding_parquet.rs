@@ -895,6 +895,44 @@ fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
         generous,
     )
     .expect("write overlap budget fixture");
+    // Writer metadata for two leaf columns in the one row group; the formula's constants are
+    // private to the crate.
+    let overlap_retained = 214_058;
+    let overlap_retained_exact = EmbeddingColumnarBudgets::new(
+        generous.maximum_file_bytes(),
+        overlap_retained,
+        generous.maximum_row_group_bytes(),
+        generous.maximum_decoded_bytes(),
+    );
+    write_patch_overlap_graph_parquet(
+        &mut Vec::new(),
+        &fixture.expected,
+        &fixture.context,
+        &fixture.footprints,
+        &fixture.overlap,
+        overlap_retained_exact,
+    )
+    .expect("exact overlap writer retained budget");
+    let overlap_retained_short = EmbeddingColumnarBudgets::new(
+        generous.maximum_file_bytes(),
+        overlap_retained - 1,
+        generous.maximum_row_group_bytes(),
+        generous.maximum_decoded_bytes(),
+    );
+    assert!(matches!(
+        write_patch_overlap_graph_parquet(
+            &mut Vec::new(),
+            &fixture.expected,
+            &fixture.context,
+            &fixture.footprints,
+            &fixture.overlap,
+            overlap_retained_short,
+        ),
+        Err(ColumnarError::RetainedByteBudgetExceeded {
+            required: 214058,
+            ..
+        })
+    ));
     let overlap_exact = EmbeddingColumnarBudgets::new(
         generous.maximum_file_bytes(),
         generous.maximum_retained_bytes(),

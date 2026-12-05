@@ -761,16 +761,14 @@ pub(in crate::columnar::parquet) struct ChunkEstimate {
     pub(in crate::columnar::parquet) uncompressed_value_bytes: usize,
 }
 
-/// Writer estimates of the canonical rows, charging writer metadata for `metadata_columns`
-/// column chunks per row group.
+/// Writer estimates of the canonical rows, charging pages and writer metadata for every column of
+/// the profile.
 pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
-    metadata_columns: usize,
 ) -> Result<WriterEstimates, ColumnarError> {
     estimate_writer(
         rows.len(),
         R::COLUMNS.len(),
-        metadata_columns,
         rows.chunks(ROW_GROUP_ROWS).map(chunk_estimate),
     )
 }
@@ -821,11 +819,11 @@ fn chunk_estimate<R: LogicalRow>(chunk: &[R]) -> Result<ChunkEstimate, ColumnarE
 }
 
 /// Writer estimates from per-row-group chunk estimates: the largest row group's input, encoder
-/// workspace, retained and transient pages, plus the writer metadata of every row group.
+/// workspace, retained and transient pages, plus the writer metadata of every row group, for
+/// `columns` leaf columns.
 pub(in crate::columnar::parquet) fn estimate_writer(
     row_count: usize,
     columns: usize,
-    metadata_columns: usize,
     chunks: impl Iterator<Item = Result<ChunkEstimate, ColumnarError>>,
 ) -> Result<WriterEstimates, ColumnarError> {
     let mut decoded = 0_u64;
@@ -864,11 +862,9 @@ pub(in crate::columnar::parquet) fn estimate_writer(
         .and_then(|value| value.checked_add(page_transient))
         .and_then(|value| value.checked_add(WRITER_FIXED_RETAINED_BYTES))
         .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata = estimate_metadata_retained_bytes_for_columns(
-        row_count.div_ceil(ROW_GROUP_ROWS),
-        metadata_columns,
-    )
-    .map_err(|_| ColumnarError::SizeOverflow)?;
+    let metadata =
+        estimate_metadata_retained_bytes_for_columns(row_count.div_ceil(ROW_GROUP_ROWS), columns)
+            .map_err(|_| ColumnarError::SizeOverflow)?;
     let retained_bytes = row_group_bytes
         .checked_add(metadata)
         .ok_or(ColumnarError::SizeOverflow)?

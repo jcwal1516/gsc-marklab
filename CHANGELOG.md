@@ -30,6 +30,12 @@
   loader (classical, nearest-space and the project spatial commands), rejects a table whose rows
   carry two different `slide_id` values, naming the row and both IDs. Such a table was merged
   under the first row's `slide_id` before. Rows without a `slide_id` are still accepted.
+- The patch-overlap table writers charge memory for the table's real layout: six Arrow body
+  buffers, not seven, and two Parquet leaf columns of footer metadata, not three. The Arrow IPC
+  writer's per-batch charge drops by 63 bytes and its retained charge by up to 126 bytes; the
+  Parquet writer's retained charge drops by 3,288 bytes per row group on 64-bit targets. An
+  overlap write that missed its budget by less than that now succeeds. Written bytes, digests
+  and reader budgets are unchanged.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

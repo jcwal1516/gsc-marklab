@@ -114,13 +114,10 @@ pub(crate) fn validate_schema_metadata(
     )
 }
 
-/// Decoded bytes of all record batches and the retained bytes of the largest one, padding
-/// `padded_buffers` body buffers to the alignment.
-pub(crate) fn writer_estimates<R: LogicalRow>(
-    rows: &[R],
-    padded_buffers: usize,
-) -> Result<(u64, usize), ColumnarError> {
-    let padding = padded_buffers
+/// Decoded bytes of all record batches and the retained bytes of the largest one, padding every
+/// body buffer of the profile to the alignment.
+pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize), ColumnarError> {
+    let padding = buffer_count::<R>()
         .checked_mul(ALIGNMENT - 1)
         .ok_or(ColumnarError::SizeOverflow)?;
     let mut decoded = 0_u64;

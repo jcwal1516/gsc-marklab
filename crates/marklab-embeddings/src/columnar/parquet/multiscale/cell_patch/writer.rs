@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::{CellPatchAssignment, CellPatchEdge, CellPatchLink};
+use crate::CellPatchLink;
 
 use super::super::writer_resources::enforce_footer_bound;
 use super::profile::{
@@ -8,7 +8,6 @@ use super::profile::{
     EDGE_ROOT,
 };
 use crate::columnar::{
-    logical::LogicalRow,
     multiscale::validate_cell_patch_domain,
     parquet::columns::{write_rows, writer_estimates},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
@@ -23,7 +22,7 @@ pub fn write_cell_patch_assignment_table_parquet(
     validate_cell_patch_domain(link)?;
     let rows = link.assignments();
     enforce_footer_bound(rows.len())?;
-    writer_estimates(rows, CellPatchAssignment::COLUMNS.len())?.enforce(budgets)?;
+    writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Assignment, link)?;
     write_rows(
         output,
@@ -44,7 +43,7 @@ pub fn write_cell_patch_edge_table_parquet(
     validate_cell_patch_domain(link)?;
     let rows = link.edges();
     enforce_footer_bound(rows.len())?;
-    writer_estimates(rows, CellPatchEdge::COLUMNS.len())?.enforce(budgets)?;
+    writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Edge, link)?;
     write_rows(output, edge_schema(), properties, EDGE_ROOT, rows, budgets)
 }
