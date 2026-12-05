@@ -156,11 +156,18 @@ pub(crate) fn aggregate_decoded_bytes<R: LogicalRow>(
     rows: &[R],
     block_rows: usize,
 ) -> Result<u64, ColumnarError> {
+    sum_blocks(rows, block_rows, decoded_bytes)
+}
+
+/// `bytes` summed over consecutive blocks of `block_rows` rows.
+pub(crate) fn sum_blocks<R>(
+    rows: &[R],
+    block_rows: usize,
+    bytes: impl Fn(&[R]) -> Result<usize, ColumnarError>,
+) -> Result<u64, ColumnarError> {
     rows.chunks(block_rows).try_fold(0_u64, |total, block| {
         total
-            .checked_add(
-                u64::try_from(decoded_bytes(block)?).map_err(|_| ColumnarError::SizeOverflow)?,
-            )
+            .checked_add(u64::try_from(bytes(block)?).map_err(|_| ColumnarError::SizeOverflow)?)
             .ok_or(ColumnarError::SizeOverflow)
     })
 }
@@ -293,12 +300,7 @@ pub(crate) fn visit_stock_batch<R: LogicalRow>(
     global_row: &mut usize,
     mut visit: impl FnMut(usize, &StockRow<'_, R>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    if batch.num_columns() != R::COLUMNS.len() {
-        return Err(stock_decode);
-    }
-    for column in batch.columns() {
-        column.to_data().validate_full().map_err(|_| stock_decode)?;
-    }
+    validate_stock_columns(batch, R::COLUMNS.len(), stock_decode)?;
     for (column, values) in R::COLUMNS.iter().zip(batch.columns()) {
         let typed = match column.values {
             ColumnValues::Utf8(_) => values.as_any().is::<StringArray>(),
@@ -328,6 +330,21 @@ pub(crate) fn visit_stock_batch<R: LogicalRow>(
         *global_row = global_row
             .checked_add(1)
             .ok_or(ColumnarError::SizeOverflow)?;
+    }
+    Ok(())
+}
+
+/// Require a stock-decoded batch to have `columns` columns whose arrays are fully valid.
+pub(crate) fn validate_stock_columns(
+    batch: &RecordBatch,
+    columns: usize,
+    stock_decode: ColumnarError,
+) -> Result<(), ColumnarError> {
+    if batch.num_columns() != columns {
+        return Err(stock_decode);
+    }
+    for column in batch.columns() {
+        column.to_data().validate_full().map_err(|_| stock_decode)?;
     }
     Ok(())
 }

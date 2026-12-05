@@ -1,24 +1,12 @@
-use std::{io::Write, sync::Arc};
-
-use arrow::datatypes::Schema;
-use parquet::file::properties::WriterProperties;
+use std::io::Write;
 
 use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
 
 use super::profile::{footprint_schema, overlap_schema, writer_properties, SpatialParquetProfile};
 use super::writer_resources::enforce_footer_bound;
-#[cfg(test)]
-use crate::columnar::parquet::{
-    columns::{self, ChunkEstimate},
-    writer::{estimate_metadata_retained_bytes, WRITER_FIXED_RETAINED_BYTES},
-};
 use crate::columnar::{
-    logical::{build_record_batch, LogicalRow},
-    multiscale::{
-        enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
-        validate_footprint_domain, validate_overlap_domain,
-    },
-    parquet::columns::{write_row_groups, writer_estimates, WriterEstimates},
+    multiscale::{validate_footprint_domain, validate_overlap_domain},
+    parquet::columns::{write_rows, writer_estimates, WriterEstimates},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
@@ -43,7 +31,7 @@ pub fn write_patch_footprint_set_parquet(
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, None);
     let schema = footprint_schema();
-    write_rows(output, profile, schema, properties, rows, budgets)
+    write_rows(output, schema, properties, profile.root(), rows, budgets)
 }
 
 /// Write the exact deterministic Parquet profile for a patch-overlap graph.
@@ -63,43 +51,7 @@ pub fn write_patch_overlap_graph_parquet(
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, Some(overlap));
     let schema = overlap_schema();
-    write_rows(output, profile, schema, properties, rows, budgets)
-}
-
-fn write_rows<R: LogicalRow>(
-    output: &mut (dyn Write + Send),
-    profile: SpatialParquetProfile,
-    schema: Schema,
-    properties: WriterProperties,
-    rows: &[R],
-    budgets: EmbeddingColumnarBudgets,
-) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
-    let (digest, encoded_len) = write_row_groups(
-        output,
-        Arc::new(schema),
-        properties,
-        profile.root(),
-        rows.len(),
-        budgets,
-        |schema, start, end| {
-            let batch = rows.get(start..end).ok_or(ColumnarError::SizeOverflow)?;
-            build_record_batch(schema, batch, ColumnarError::ParquetWriter)
-        },
-    )?;
-    Ok(SpatialColumnarWriteSummary::new(
-        digest,
-        encoded_len,
-        u64::try_from(rows.len()).map_err(|_| ColumnarError::SizeOverflow)?,
-    ))
-}
-
-#[cfg(test)]
-fn estimate_writer(
-    row_count: usize,
-    columns: usize,
-    chunks: impl Iterator<Item = Result<ChunkEstimate, ColumnarError>>,
-) -> Result<WriterEstimates, ColumnarError> {
-    columns::estimate_writer(row_count, columns, METADATA_COLUMNS, chunks)
+    write_rows(output, schema, properties, profile.root(), rows, budgets)
 }
 
 fn enforce_writer_estimates(
@@ -107,14 +59,16 @@ fn enforce_writer_estimates(
     estimates: WriterEstimates,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    enforce_decoded_budget(estimates.decoded_bytes, budgets)?;
-    enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
-    enforce_retained_budget(estimates.retained_bytes, budgets)
+    estimates.enforce(budgets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::columnar::parquet::{
+        columns::{estimate_writer, ChunkEstimate},
+        writer::{estimate_metadata_retained_bytes, WRITER_FIXED_RETAINED_BYTES},
+    };
 
     #[test]
     fn scalar_profile_memory_oracles_drive_exact_and_one_short_edges() {
@@ -123,6 +77,7 @@ mod tests {
         let footprint = estimate_writer(
             3,
             3,
+            METADATA_COLUMNS,
             std::iter::once(Ok(ChunkEstimate {
                 decoded_bytes: footprint_decoded,
                 input_batch_bytes: footprint_decoded,
@@ -141,6 +96,7 @@ mod tests {
         let overlap = estimate_writer(
             2,
             2,
+            METADATA_COLUMNS,
             std::iter::once(Ok(ChunkEstimate {
                 decoded_bytes: overlap_decoded,
                 input_batch_bytes: overlap_decoded,

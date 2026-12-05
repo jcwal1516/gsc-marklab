@@ -1,5 +1,7 @@
 use std::io::Write;
 
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
+
 use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
 
 #[cfg(test)]
@@ -58,17 +60,28 @@ pub fn write_patch_overlap_graph_arrow(
     write_rows(output, &schema, rows, budgets)
 }
 
-fn write_rows<R: LogicalRow>(
+/// Write the canonical rows of a profile in record batches.
+pub(super) fn write_rows<R: LogicalRow>(
     output: &mut dyn Write,
-    schema: &arrow::datatypes::Schema,
+    schema: &Schema,
     rows: &[R],
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
-    let encoded =
-        write_record_batches(output, schema, rows.len(), budgets, |schema, start, end| {
-            let batch = rows.get(start..end).ok_or(ColumnarError::SizeOverflow)?;
-            build_record_batch(schema, batch, ColumnarError::ArrowWriter)
-        })?;
+    write_batches(output, schema, rows.len(), budgets, |schema, start, end| {
+        let batch = rows.get(start..end).ok_or(ColumnarError::SizeOverflow)?;
+        build_record_batch(schema, batch, ColumnarError::ArrowWriter)
+    })
+}
+
+/// Write `row_count` rows in the record batches `build_batch` makes for each row range.
+pub(super) fn write_batches(
+    output: &mut dyn Write,
+    schema: &Schema,
+    row_count: usize,
+    budgets: EmbeddingColumnarBudgets,
+    build_batch: impl FnMut(&Schema, usize, usize) -> Result<RecordBatch, ColumnarError>,
+) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
+    let encoded = write_record_batches(output, schema, row_count, budgets, build_batch)?;
     Ok(SpatialColumnarWriteSummary::new(
         encoded.content_digest,
         encoded.encoded_byte_len,

@@ -5,10 +5,31 @@ use crate::{
         encoding_version, schema_id, SpatialArtifactRole, SpatialPhysicalEncoding,
     },
     rational::greatest_common_divisor,
-    CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchLink,
+    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchLink,
 };
 
 use super::ColumnarError;
+use crate::columnar::logical::{
+    decoded_spatial_chunk_bytes, text_bytes, ColumnRole, LogicalColumn, LogicalRow,
+};
+
+/// The canonical cell-patch assignment columns, shared by the Arrow IPC and Parquet profiles.
+impl LogicalRow for CellPatchAssignment {
+    const COLUMNS: &'static [LogicalColumn<Self>] = &[
+        LogicalColumn::utf8("cell_id", ColumnRole::Key, |row| row.cell_id().as_str()),
+        LogicalColumn::utf8("assignment_status", ColumnRole::Value, |row| {
+            row.status().wire_name()
+        }),
+        LogicalColumn::uint64("anchor_x_bits", ColumnRole::Value, |row| {
+            row.anchor_px()[0].to_bits()
+        }),
+        LogicalColumn::uint64("anchor_y_bits", ColumnRole::Value, |row| {
+            row.anchor_px()[1].to_bits()
+        }),
+        LogicalColumn::uint64("edge_start", ColumnRole::Value, |row| row.edge_start()),
+        LogicalColumn::uint64("edge_count", ColumnRole::Value, |row| row.edge_count()),
+    ];
+}
 
 pub(crate) const CELL_PATCH_METADATA_KEYS: [&str; 11] = [
     "marklab.assignment_mode",
@@ -171,76 +192,15 @@ fn validate_interpolation_group(edges: &[crate::CellPatchEdge]) -> Result<(), Co
     Ok(())
 }
 
-pub(crate) fn assignment_decoded_bytes(
-    rows: &[crate::CellPatchAssignment],
-) -> Result<usize, ColumnarError> {
-    let cell_text = rows.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let status_text = rows.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.status().wire_name().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let text_bytes = cell_text
-        .checked_add(status_text)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    decoded_bytes(rows.len(), 6, 2, text_bytes, 4)
-}
-
+/// Decoded Arrow bytes of one block of edges: validity for all four columns, the patch-ID offsets
+/// and text, and eight bytes per row for the row index and both weight columns.
 pub(crate) fn edge_decoded_bytes(rows: &[crate::CellPatchEdge]) -> Result<usize, ColumnarError> {
-    let patch_text = rows.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.patch_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    decoded_bytes(rows.len(), 4, 1, patch_text, 3)
-}
-
-fn decoded_bytes(
-    rows: usize,
-    validity_columns: usize,
-    utf8_columns: usize,
-    text_bytes: usize,
-    u64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .and_then(|value| value.checked_mul(validity_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .and_then(|value| value.checked_mul(utf8_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let values = rows
-        .checked_mul(size_of::<u64>())
-        .and_then(|value| value.checked_mul(u64_columns))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_add(offsets)
-        .and_then(|value| value.checked_add(text_bytes))
-        .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
+    let patch_text = text_bytes(rows, |row| row.patch_id().as_str())?;
+    decoded_spatial_chunk_bytes(rows.len(), 1, patch_text, 3)
 }
 
 fn binding_mismatch<T>() -> Result<T, ColumnarError> {
     Err(ColumnarError::ArtifactBindingMismatch)
-}
-
-pub(crate) fn cell_patch_assignment_fields() -> Vec<arrow::datatypes::Field> {
-    use arrow::datatypes::{DataType, Field};
-    vec![
-        Field::new("cell_id", DataType::Utf8, false),
-        Field::new("assignment_status", DataType::Utf8, false),
-        Field::new("anchor_x_bits", DataType::UInt64, false),
-        Field::new("anchor_y_bits", DataType::UInt64, false),
-        Field::new("edge_start", DataType::UInt64, false),
-        Field::new("edge_count", DataType::UInt64, false),
-    ]
 }
 
 pub(crate) fn cell_patch_edge_fields() -> Vec<arrow::datatypes::Field> {

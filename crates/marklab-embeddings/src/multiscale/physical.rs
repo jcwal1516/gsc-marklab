@@ -343,17 +343,9 @@ pub(crate) fn table_manifest(
             vec!["left_patch_id".to_owned(), "right_patch_id".to_owned()],
         ),
         #[cfg(feature = "parquet")]
-        SpatialArtifactRole::CellPatchAssignment => (
-            vec![
-                scalar_column("cell_id", TableScalarType::Utf8)?,
-                scalar_column("assignment_status", TableScalarType::Utf8)?,
-                scalar_column("anchor_x_bits", TableScalarType::U64)?,
-                scalar_column("anchor_y_bits", TableScalarType::U64)?,
-                scalar_column("edge_start", TableScalarType::U64)?,
-                scalar_column("edge_count", TableScalarType::U64)?,
-            ],
-            vec!["cell_id".to_owned()],
-        ),
+        SpatialArtifactRole::CellPatchAssignment => {
+            crate::columnar::logical::manifest_columns::<crate::CellPatchAssignment>()?
+        }
         #[cfg(feature = "parquet")]
         SpatialArtifactRole::CellPatchEdge => (
             vec![

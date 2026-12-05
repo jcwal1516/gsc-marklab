@@ -14,9 +14,8 @@ mod patch_region;
 
 pub(crate) use crate::multiscale::physical::MatrixPhysicalProfile;
 pub(crate) use cell_patch::{
-    assignment_decoded_bytes, cell_patch_assignment_fields, cell_patch_dependencies,
-    cell_patch_edge_fields, cell_patch_metadata, edge_decoded_bytes, validate_cell_patch_domain,
-    CELL_PATCH_METADATA_KEYS,
+    cell_patch_dependencies, cell_patch_edge_fields, cell_patch_metadata, edge_decoded_bytes,
+    validate_cell_patch_domain, CELL_PATCH_METADATA_KEYS,
 };
 pub(crate) use matrix::{
     matrix_decoded_bytes, matrix_dependencies, matrix_metadata, matrix_schema_fields,

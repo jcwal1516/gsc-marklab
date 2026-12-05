@@ -267,14 +267,6 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
     })
 }
 
-/// Require an all-valid bitmap: every byte set.
-pub(super) fn validate_all_ones(bytes: &[u8]) -> Result<(), ColumnarError> {
-    if bytes.iter().any(|byte| *byte != u8::MAX) {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use arrow_ipc::{

@@ -28,8 +28,8 @@ use crate::columnar::{
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
 use crate::{
-    CellPatchAssignmentMode, EmbeddingStatus, PatchFootprint, PatchOverlapEdge,
-    PatchRegionDeclaration,
+    CellPatchAssignment, CellPatchAssignmentMode, EmbeddingStatus, PatchFootprint,
+    PatchOverlapEdge, PatchRegionDeclaration,
 };
 
 use super::{
@@ -54,7 +54,7 @@ pub(super) enum ReadProfile<'a> {
     RowLink(&'a [EmbeddingStatus]),
     Footprint,
     Overlap,
-    Assignment(CellPatchAssignmentMode),
+    Assignment,
     Edge(CellPatchAssignmentMode),
     PatchRegion,
     Matrix(MatrixPhysicalProfile, u32),
@@ -66,7 +66,7 @@ impl ReadProfile<'_> {
             Self::RowLink(_) => &row_link::profile::METADATA_KEYS,
             Self::Footprint => &crate::columnar::multiscale::FOOTPRINT_METADATA_KEYS,
             Self::Overlap => &crate::columnar::multiscale::OVERLAP_METADATA_KEYS,
-            Self::Assignment(_) | Self::Edge(_) => &CELL_PATCH_METADATA_KEYS,
+            Self::Assignment | Self::Edge(_) => &CELL_PATCH_METADATA_KEYS,
             Self::PatchRegion => &PATCH_REGION_METADATA_KEYS,
             Self::Matrix(_, _) => &MATRIX_METADATA_KEYS,
         }
@@ -75,8 +75,8 @@ impl ReadProfile<'_> {
     pub(super) fn columns(self) -> usize {
         match self {
             Self::Overlap => 2,
-            Self::Assignment(_) => 6,
-            Self::Edge(_) => 4,
+            Self::Assignment => CellPatchAssignment::COLUMNS.len(),
+            Self::Edge(_) => cell_patch::profile::EDGE_COLUMNS,
             Self::PatchRegion => PatchRegionDeclaration::COLUMNS.len(),
             _ => 3,
         }
@@ -84,19 +84,9 @@ impl ReadProfile<'_> {
 
     fn limits(self, groups: usize) -> Result<CompactLimits, ColumnarError> {
         match self {
-            Self::Assignment(_) => cell_patch::preflight::footer_compact_limits(
-                groups,
-                cell_patch::profile::CellPatchParquetProfile::Assignment,
-            ),
-            Self::Edge(_) => cell_patch::preflight::footer_compact_limits(
-                groups,
-                cell_patch::profile::CellPatchParquetProfile::Edge,
-            ),
-            Self::PatchRegion => columns::footer_compact_limits(
-                groups,
-                PatchRegionDeclaration::COLUMNS.len(),
-                PATCH_REGION_METADATA_KEYS.len(),
-            ),
+            Self::Assignment | Self::Edge(_) | Self::PatchRegion => {
+                columns::footer_compact_limits(groups, self.columns(), self.keys().len())
+            }
             Self::Matrix(_, _) => matrix::preflight::footer_compact_limits(groups),
             _ => footer_compact_limits_with_metadata(groups, self.keys().len()),
         }
@@ -111,14 +101,11 @@ impl ReadProfile<'_> {
             Self::Overlap => {
                 multiscale::preflight::validate_schema(schema, SpatialParquetProfile::Overlap)
             }
-            Self::Assignment(_) => cell_patch::preflight::validate_schema(
+            Self::Assignment => columns::validate_schema::<CellPatchAssignment>(
                 schema,
-                cell_patch::profile::CellPatchParquetProfile::Assignment,
+                cell_patch::profile::ASSIGNMENT_ROOT,
             ),
-            Self::Edge(_) => cell_patch::preflight::validate_schema(
-                schema,
-                cell_patch::profile::CellPatchParquetProfile::Edge,
-            ),
+            Self::Edge(_) => cell_patch::preflight::validate_edge_schema(schema),
             Self::PatchRegion => columns::validate_schema::<PatchRegionDeclaration>(
                 schema,
                 patch_region::profile::ROOT,
@@ -132,7 +119,7 @@ impl ReadProfile<'_> {
             Self::RowLink(_) => row_link::profile::row_link_schema(),
             Self::Footprint => multiscale::profile::footprint_schema(),
             Self::Overlap => multiscale::profile::overlap_schema(),
-            Self::Assignment(_) => cell_patch::profile::assignment_schema(),
+            Self::Assignment => cell_patch::profile::assignment_schema(),
             Self::Edge(_) => cell_patch::profile::edge_schema(),
             Self::PatchRegion => patch_region::profile::schema(),
             Self::Matrix(profile, dimension) => {
@@ -159,14 +146,8 @@ impl ReadProfile<'_> {
             Self::Overlap => {
                 multiscale::preflight::column_profile(SpatialParquetProfile::Overlap, index)?
             }
-            Self::Assignment(_) => cell_patch::preflight::column_profile(
-                cell_patch::profile::CellPatchParquetProfile::Assignment,
-                index,
-            )?,
-            Self::Edge(_) => cell_patch::preflight::column_profile(
-                cell_patch::profile::CellPatchParquetProfile::Edge,
-                index,
-            )?,
+            Self::Assignment => columns::column_profile::<CellPatchAssignment>(index)?,
+            Self::Edge(_) => cell_patch::preflight::edge_column_profile(index)?,
             Self::PatchRegion => columns::column_profile::<PatchRegionDeclaration>(index)?,
             Self::Matrix(profile, _) => {
                 let (kind, path) = matrix::preflight::column_profile_for(profile, index)?;
@@ -226,24 +207,21 @@ impl ReadProfile<'_> {
                 rows,
                 None,
             ),
-            Self::Assignment(mode) => cell_patch::preflight::validate_pages_profile(
+            Self::Assignment => columns::validate_pages::<CellPatchAssignment>(
                 bytes,
                 start,
                 start,
                 end,
-                cell_patch::profile::CellPatchParquetProfile::Assignment,
                 column,
                 group_start,
                 rows,
-                mode,
                 None,
             ),
-            Self::Edge(mode) => cell_patch::preflight::validate_pages_profile(
+            Self::Edge(mode) => cell_patch::preflight::validate_edge_pages(
                 bytes,
                 start,
                 start,
                 end,
-                cell_patch::profile::CellPatchParquetProfile::Edge,
                 column,
                 group_start,
                 rows,
@@ -631,22 +609,6 @@ fn allocate_bytes(length: usize) -> Result<Vec<u8>, ColumnarError> {
         .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
     bytes.resize(length, 0);
     Ok(bytes)
-}
-
-pub(super) fn validate_batch_arrays(
-    batch: &RecordBatch,
-    columns: usize,
-) -> Result<(), ColumnarError> {
-    if batch.num_columns() != columns {
-        return Err(failure(ParquetFailure::StockDecode));
-    }
-    for column in batch.columns() {
-        column
-            .to_data()
-            .validate_full()
-            .map_err(|_| failure(ParquetFailure::StockDecode))?;
-    }
-    Ok(())
 }
 
 pub(super) fn failure(reason: ParquetFailure) -> ColumnarError {

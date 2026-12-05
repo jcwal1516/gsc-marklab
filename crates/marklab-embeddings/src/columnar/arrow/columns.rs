@@ -7,7 +7,7 @@ use std::{
     ops::Range,
 };
 
-use arrow::datatypes::Schema;
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
 use arrow_ipc::{reader::FileReaderBuilder, Endianness};
 
 use super::physical::{
@@ -55,6 +55,25 @@ pub(crate) fn validate_schema<R: LogicalRow>(
 pub(crate) fn validate_fields<R: LogicalRow>(
     schema: arrow_ipc::Schema<'_>,
 ) -> Result<(), ColumnarError> {
+    let fields = schema_fields(schema, R::COLUMNS.len())?;
+    for (index, column) in R::COLUMNS.iter().enumerate() {
+        match column.values {
+            ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
+            ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
+            ColumnValues::Int64(_) => validate_i64_field(fields.get(index), column.name)?,
+        }
+    }
+    Ok(())
+}
+
+/// The fields of a little-endian, feature-free schema with exactly `columns` fields.
+pub(crate) fn schema_fields(
+    schema: arrow_ipc::Schema<'_>,
+    columns: usize,
+) -> Result<
+    flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<arrow_ipc::Field<'_>>>,
+    ColumnarError,
+> {
     if schema.endianness() != Endianness::Little
         || schema
             .features()
@@ -65,17 +84,10 @@ pub(crate) fn validate_fields<R: LogicalRow>(
     let fields = schema
         .fields()
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if fields.len() != R::COLUMNS.len() {
+    if fields.len() != columns {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
-    for (index, column) in R::COLUMNS.iter().enumerate() {
-        match column.values {
-            ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
-            ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
-            ColumnValues::Int64(_) => validate_i64_field(fields.get(index), column.name)?,
-        }
-    }
-    Ok(())
+    Ok(fields)
 }
 
 /// Require the schema's application metadata to be exactly `metadata`.
@@ -99,13 +111,25 @@ pub(crate) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
     padded_buffers: usize,
 ) -> Result<(u64, usize), ColumnarError> {
+    estimate_batches(
+        rows.chunks(RECORD_BATCH_ROWS).map(decoded_bytes),
+        padded_buffers,
+    )
+}
+
+/// Decoded bytes of all record batches and the retained bytes of the largest one, from the decoded
+/// bytes of each batch, padding `padded_buffers` body buffers to the alignment.
+pub(crate) fn estimate_batches(
+    batches: impl Iterator<Item = Result<usize, ColumnarError>>,
+    padded_buffers: usize,
+) -> Result<(u64, usize), ColumnarError> {
     let padding = padded_buffers
         .checked_mul(ALIGNMENT - 1)
         .ok_or(ColumnarError::SizeOverflow)?;
     let mut decoded = 0_u64;
     let mut maximum_batch = 0_usize;
-    for block in rows.chunks(RECORD_BATCH_ROWS) {
-        let bytes = decoded_bytes(block)?;
+    for bytes in batches {
+        let bytes = bytes?;
         decoded = decoded
             .checked_add(u64::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?)
             .ok_or(ColumnarError::SizeOverflow)?;
@@ -141,14 +165,7 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     rows: usize,
     checks: BodyChecks,
 ) -> Result<u64, ColumnarError> {
-    let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
-    validate_record_batch_features(batch)?;
-    if nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
-        || rows == 0
-        || rows > RECORD_BATCH_ROWS
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
-    }
+    let batch = decode_record_rows(message_bytes, body, declared_body_len, rows)?;
     let nodes = batch
         .nodes()
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidFieldNodes))?;
@@ -171,6 +188,29 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     let lengths = expected_lengths(selected)?;
     let ranges = validate_ranges(buffers, body, &lengths)?;
     validate_rows(body, &ranges, selected, checks)?;
+    charged_bytes(&lengths)
+}
+
+/// Decode one feature-free record-batch message of exactly `rows` rows, at most one batch.
+pub(crate) fn decode_record_rows<'a>(
+    message_bytes: &'a [u8],
+    body: &[u8],
+    declared_body_len: i64,
+    rows: usize,
+) -> Result<arrow_ipc::RecordBatch<'a>, ColumnarError> {
+    let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
+    validate_record_batch_features(batch)?;
+    if nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
+        || rows == 0
+        || rows > RECORD_BATCH_ROWS
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
+    }
+    Ok(batch)
+}
+
+/// Decoded bytes a record batch with these buffer lengths charges.
+pub(crate) fn charged_bytes(lengths: &[BufferLength]) -> Result<u64, ColumnarError> {
     lengths.iter().try_fold(0_u64, |total, length| {
         total
             .checked_add(
@@ -206,7 +246,9 @@ fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, 
     Ok(lengths)
 }
 
-fn validate_ranges(
+/// Require the body buffers at their aligned, zero-padded offsets with the expected lengths;
+/// returns the range of each buffer.
+pub(crate) fn validate_ranges(
     buffers: flatbuffers::Vector<'_, arrow_ipc::Buffer>,
     body: &[u8],
     lengths: &[BufferLength],
@@ -252,15 +294,7 @@ fn validate_rows<R: LogicalRow>(
     selected: &[R],
     checks: BodyChecks,
 ) -> Result<(), ColumnarError> {
-    let all_valid = |buffer: usize| {
-        if body[ranges[buffer].clone()]
-            .iter()
-            .any(|byte| *byte != u8::MAX)
-        {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-        }
-        Ok(())
-    };
+    let all_valid = |buffer: usize| validate_all_valid(&body[ranges[buffer].clone()]);
     if checks.bitmaps_first {
         let mut buffer = 0_usize;
         for column in R::COLUMNS {
@@ -292,7 +326,16 @@ fn validate_rows<R: LogicalRow>(
     Ok(())
 }
 
-fn validate_utf8<'a>(
+/// Require an all-valid bitmap: every byte set.
+pub(crate) fn validate_all_valid(bitmap: &[u8]) -> Result<(), ColumnarError> {
+    if bitmap.iter().any(|byte| *byte != u8::MAX) {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+    }
+    Ok(())
+}
+
+/// Require the offsets and text of one UTF-8 column to be exactly `expected`.
+pub(crate) fn validate_utf8<'a>(
     offsets: &[u8],
     values: &[u8],
     expected: impl Iterator<Item = &'a str>,
@@ -331,7 +374,11 @@ fn validate_utf8<'a>(
     Ok(())
 }
 
-fn validate_u64(bytes: &[u8], expected: impl Iterator<Item = u64>) -> Result<(), ColumnarError> {
+/// Require the little-endian values of one 64-bit column to be exactly `expected`.
+pub(crate) fn validate_u64(
+    bytes: &[u8],
+    expected: impl Iterator<Item = u64>,
+) -> Result<(), ColumnarError> {
     let mut count = 0_usize;
     for (index, expected) in expected.enumerate() {
         let at = index
@@ -384,6 +431,39 @@ pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
     maximum_batch_decoded: usize,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
+    let stock_decode = arrow_failure(ArrowIpcFailure::StockDecode);
+    decode_stock_batches(
+        source,
+        expected_schema,
+        retained_preflight,
+        maximum_batch_decoded,
+        canonical.len(),
+        budgets,
+        |batch, global_row| {
+            visit_stock_batch::<R>(batch, stock_decode, global_row, |index, row| {
+                let expected = canonical
+                    .get(index)
+                    .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
+                if !row.matches(expected) {
+                    return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
+                }
+                Ok(())
+            })
+        },
+    )
+}
+
+/// Re-read a preflighted file with the stock Arrow decoder, visit every batch with the running
+/// row index, and require `expected_rows` rows in all.
+pub(crate) fn decode_stock_batches<S: Read + Seek>(
+    source: S,
+    expected_schema: impl FnOnce() -> Result<Schema, ColumnarError>,
+    retained_preflight: usize,
+    maximum_batch_decoded: usize,
+    expected_rows: usize,
+    budgets: EmbeddingColumnarBudgets,
+    mut visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
+) -> Result<(), ColumnarError> {
     let retained = retained_preflight
         .checked_add(maximum_batch_decoded)
         .and_then(|value| value.checked_add(64 * 1024))
@@ -402,17 +482,9 @@ pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
     let mut global_row = 0_usize;
     for decoded in &mut reader {
         let batch = decoded.map_err(|_| stock_decode)?;
-        visit_stock_batch::<R>(&batch, stock_decode, &mut global_row, |index, row| {
-            let expected = canonical
-                .get(index)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-            if !row.matches(expected) {
-                return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-            }
-            Ok(())
-        })?;
+        visit_batch(&batch, &mut global_row)?;
     }
-    if global_row != canonical.len() {
+    if global_row != expected_rows {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
     Ok(())

@@ -1,13 +1,14 @@
 use std::io::{Cursor, Read, Seek};
 
 use arrow::array::Array;
-use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
     columnar::{
         admission::validate_identity,
-        multiscale::{cell_patch_dependencies, enforce_file_budget, enforce_retained_budget},
+        arrow::columns::{decode_stock_batches, decode_stock_rows},
+        logical::validate_stock_columns,
+        multiscale::{cell_patch_dependencies, enforce_file_budget},
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
     multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
@@ -22,7 +23,7 @@ use super::{
         preflight_cell_patch_edge_table_arrow_bytes, preflight_reader,
         CellPatchAssignmentArrowPreflight, CellPatchEdgeArrowPreflight, CommonArrowPreflight,
     },
-    profile::{arrow_failure, expected_schema, CellPatchArrowProfile},
+    profile::{arrow_failure, expected_schema, CellPatchArrowProfile, EDGE_FIELDS},
 };
 
 /// Fully decode and validate borrowed canonical cell-patch assignment Arrow bytes.
@@ -206,88 +207,33 @@ fn decode_arrow<R: Read + Seek>(
     maximum_batch_decoded_bytes: usize,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let retained = retained_preflight_bytes
-        .checked_add(maximum_batch_decoded_bytes)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    enforce_retained_budget(retained, budgets)?;
-    let schema = expected_schema(profile, link)?;
-    let mut reader = FileReaderBuilder::new()
-        .with_max_footer_fb_depth(8)
-        .with_max_footer_fb_tables(32)
-        .build(source)
-        .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-    if reader.schema().as_ref() != &schema || !reader.custom_metadata().is_empty() {
-        return Err(arrow_failure(ArrowIpcFailure::StockDecode));
+    let schema = || expected_schema(profile, link);
+    match profile {
+        CellPatchArrowProfile::Assignment => decode_stock_rows(
+            source,
+            link.assignments(),
+            schema,
+            retained_preflight_bytes,
+            maximum_batch_decoded_bytes,
+            budgets,
+        ),
+        CellPatchArrowProfile::Edge => decode_stock_batches(
+            source,
+            schema,
+            retained_preflight_bytes,
+            maximum_batch_decoded_bytes,
+            link.edge_count(),
+            budgets,
+            |batch, global_row| {
+                validate_stock_columns(
+                    batch,
+                    EDGE_FIELDS,
+                    arrow_failure(ArrowIpcFailure::StockDecode),
+                )?;
+                decode_edge_batch(batch, link, global_row)
+            },
+        ),
     }
-    let mut global_row = 0_usize;
-    for decoded in &mut reader {
-        let batch = decoded.map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        if batch.num_columns() != profile.field_count() {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        for column in batch.columns() {
-            column
-                .to_data()
-                .validate_full()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        }
-        match profile {
-            CellPatchArrowProfile::Assignment => {
-                decode_assignment_batch(&batch, link, &mut global_row)?
-            }
-            CellPatchArrowProfile::Edge => decode_edge_batch(&batch, link, &mut global_row)?,
-        }
-    }
-    if global_row != profile.row_count(link) {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
-    }
-    Ok(())
-}
-
-fn decode_assignment_batch(
-    batch: &arrow::record_batch::RecordBatch,
-    link: &CellPatchLink,
-    global_row: &mut usize,
-) -> Result<(), ColumnarError> {
-    let cells = string_column(batch, 0)?;
-    let statuses = string_column(batch, 1)?;
-    let x = u64_column(batch, 2)?;
-    let y = u64_column(batch, 3)?;
-    let starts = u64_column(batch, 4)?;
-    let counts = u64_column(batch, 5)?;
-    if [
-        cells.null_count(),
-        statuses.null_count(),
-        x.null_count(),
-        y.null_count(),
-        starts.null_count(),
-        counts.null_count(),
-    ]
-    .iter()
-    .any(|count| *count != 0)
-    {
-        return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-    }
-    for local in 0..batch.num_rows() {
-        let row = link
-            .assignments()
-            .get(*global_row)
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-        if cells.value(local) != row.cell_id().as_str()
-            || statuses.value(local) != row.status().wire_name()
-            || x.value(local) != row.anchor_px()[0].to_bits()
-            || y.value(local) != row.anchor_px()[1].to_bits()
-            || starts.value(local) != row.edge_start()
-            || counts.value(local) != row.edge_count()
-        {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-        }
-        *global_row = global_row
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok(())
 }
 
 fn decode_edge_batch(

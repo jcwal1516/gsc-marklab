@@ -195,7 +195,7 @@ pub(crate) fn read_cell_patch_assignment_table_parquet_reader<R: Read + Seek + ?
     let (prepared, rows) = collect_rows(
         reader,
         record,
-        ReadProfile::Assignment(context.common.mode),
+        ReadProfile::Assignment,
         count,
         budgets,
         |batch, index, output| {
