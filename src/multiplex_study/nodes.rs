@@ -46,7 +46,7 @@ impl<'a> SlideNode<'a> {
         let cells = &slide.cells;
         if output.slide_id != cells.slide_id().as_str()
             || output.patient_id != cells.patient_id().as_str()
-            || output.group != slide.source.group
+            || output.group != slide.source.group()
             || output.coordinate_frame_id != cells.frame_id().as_str()
             || output.source_sha256 != slide.source_artifact.digest().to_string()
             || output.panel_identity != slide.panel_artifact.digest().to_string()
@@ -108,11 +108,7 @@ impl WorkflowNode for SlideNode<'_> {
         &self.inputs
     }
     fn verify_input_content(&self) -> std::result::Result<(), NodeError> {
-        let source = ArtifactRef::from_bytes(
-            self.slide.source_artifact.kind(),
-            &serde_json::to_vec(&self.slide.source).map_err(NodeError::input)?,
-        )
-        .map_err(NodeError::input)?;
+        let source = self.slide.source.artifact().map_err(NodeError::input)?;
         if source != self.slide.source_artifact {
             return Err(NodeError::input(invalid(
                 "slide source changed after admission",

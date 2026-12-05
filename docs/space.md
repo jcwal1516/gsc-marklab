@@ -75,7 +75,9 @@ Cells come directly from inputs Marklab already reads. You do not need a SPACE-s
   as `marklab study` checks them: channel declarations, bounded and unique slide and patient
   IDs, one group per patient, cell IDs unique across the recipe and increasing within each
   slide, the exact channel set and the window limits. The recipe's Moran design, including
-  its two group names, and its `limits` are not applied.
+  its two group names, and its `limits` are not applied. A version 2 recipe's file-backed
+  slides read their cell table and mask relative to the recipe file, under SPACE's own cell
+  and memory limits, and take their values from the study's typed mark table.
 - **`cellvit_he_csv`**: `specimens`, one entry per CellViT H&E classification table (`cell_id`,
   `x_centroid_um`, `y_centroid_um`, `predicted_class`, `class_probability`; the
   [multimodal](capabilities.md) reader), each with `path`, `window_path`, `specimen_id`,

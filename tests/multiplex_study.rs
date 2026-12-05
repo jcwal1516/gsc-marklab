@@ -402,3 +402,152 @@ fn constant_and_unrepresentable_variances_have_distinct_diagnostics() {
         assert_eq!(status, "unavailable");
     }
 }
+
+fn without_source_identities(recipe: &serde_json::Value) -> serde_json::Value {
+    let result = analyze_multiplex_study(&serde_json::to_vec(recipe).unwrap()).unwrap();
+    let mut document = serde_json::to_value(result).unwrap();
+    document["recipe_sha256"] = serde_json::Value::Null;
+    for slide in document["slides"].as_array_mut().unwrap() {
+        slide["source_sha256"] = serde_json::Value::Null;
+    }
+    document
+}
+
+#[test]
+fn file_backed_slides_match_the_same_cells_given_inline() {
+    // Slides 0 (CSV) and 1 (Parquet when compiled in) are file-backed; the rest stay inline.
+    let directory = tempfile::tempdir().unwrap();
+    let (inline, file_backed) = support::native_pair(directory.path(), |name| {
+        directory.path().join(name).display().to_string()
+    });
+    let expected = without_source_identities(&inline);
+    assert_eq!(expected["inference"]["status"], "available");
+    assert_eq!(without_source_identities(&file_backed), expected);
+}
+
+#[test]
+fn a_cached_file_backed_study_is_reused_until_its_table_changes() {
+    use marklab::pathology::{execute_multiplex_study, MultiplexStudyTarget};
+    let directory = tempfile::tempdir().unwrap();
+    let (mut inline, recipe) = support::native_pair(directory.path(), |name| {
+        directory.path().join(name).display().to_string()
+    });
+    let bytes = serde_json::to_vec(&recipe).unwrap();
+    let root = directory.path().join("project");
+    let run = || {
+        let run = execute_multiplex_study(&root, &bytes, MultiplexStudyTarget::Complete, runtime())
+            .unwrap();
+        (run.executed_slides, run.restored_slides)
+    };
+    assert_eq!(run(), (12, 0));
+    assert_eq!(run(), (0, 12));
+    let slide = &mut inline["slides"][0];
+    slide["observations"]["CD3"][1] = 6.5.into();
+    support::write_native_table(
+        &directory.path().join("slide-0-0.csv"),
+        &support::native_rows(slide),
+    );
+    assert_eq!(run(), (1, 11));
+}
+
+#[test]
+fn file_backed_slides_are_rejected_before_analysis() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name).display().to_string();
+    let (inline, recipe) = support::native_pair(directory.path(), path);
+    let table = |name: &str, change: &dyn Fn(&mut Vec<support::NativeRow>)| {
+        let mut rows = support::native_rows(&inline["slides"][0]);
+        change(&mut rows);
+        support::write_native_table(&directory.path().join(name), &rows);
+        serde_json::Value::from(path(name))
+    };
+    let cells = "/slides/0/cells";
+    let cases = [
+        (
+            "unmapped channel",
+            format!("{cells}/columns"),
+            serde_json::json!({"CD3": "local_dab_od", "positive": "mark", "cell_type": "histologic_compartment"}),
+            "must map exactly the declared channels",
+        ),
+        (
+            "unknown column",
+            format!("{cells}/columns/CD3"),
+            "area".into(),
+            "area, which is not a mappable cell-table column",
+        ),
+        (
+            "kind mismatch",
+            format!("{cells}/columns/CD3"),
+            "mark".into(),
+            "maps the continuous channel CD3 to the binary column mark",
+        ),
+        (
+            "undeclared level",
+            format!("{cells}/path"),
+            table("level.csv", &|rows| {
+                rows[0].histologic_compartment = Some("stroma".into())
+            }),
+            "stroma is not a declared level of channel cell_type",
+        ),
+        (
+            "duplicate cell_id",
+            format!("{cells}/path"),
+            table("duplicate.csv", &|rows| {
+                rows[1].cell_id = rows[0].cell_id.clone()
+            }),
+            "cell_id cell-5 appears more than once",
+        ),
+        (
+            "two slides",
+            format!("{cells}/path"),
+            table("slides.csv", &|rows| rows[1].slide_id = "other".into()),
+            "more than one slide_id",
+        ),
+        (
+            "missing table",
+            format!("{cells}/path"),
+            path("absent.csv").into(),
+            "absent.csv",
+        ),
+        (
+            "missing mask",
+            format!("{cells}/mask"),
+            path("absent.geojson").into(),
+            "absent.geojson",
+        ),
+        (
+            "relative path",
+            format!("{cells}/path"),
+            "slide-0-0.csv".into(),
+            "is relative",
+        ),
+        (
+            "version 1 cells",
+            "/version".into(),
+            1.into(),
+            "unknown field `cells`",
+        ),
+        (
+            "rows per slide",
+            format!("{cells}/path"),
+            table("rows.csv", &|rows| {
+                let mut extra = support::native_rows(&inline["slides"][0]).remove(0);
+                extra.cell_id = "cell-6".into();
+                extra.x_um = 5.5;
+                rows.push(extra);
+            }),
+            "retains more than 6 cells",
+        ),
+    ];
+    for (name, pointer, value, expected) in cases {
+        let mut changed = recipe.clone();
+        *changed.pointer_mut(&pointer).unwrap() = value;
+        if name == "rows per slide" {
+            changed["limits"] = serde_json::json!({"maximum_rows_per_slide": 6});
+        }
+        let error = analyze_multiplex_study(&serde_json::to_vec(&changed).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+}

@@ -14,6 +14,11 @@ mod row;
 #[cfg(all(test, feature = "parquet"))]
 mod parquet_tests;
 
+#[cfg(any(feature = "csv", feature = "parquet"))]
+pub(crate) use pattern_builder::{validate_decoded_row, CellRetention};
+#[cfg(any(feature = "csv", feature = "parquet"))]
+pub(crate) use row::DecodedCellRow;
+
 use std::{path::Path, time::Duration};
 
 use crate::{
@@ -143,6 +148,53 @@ fn load_cells(
             "cell input extension must be .parquet or .csv".into(),
         )),
     }
+}
+
+/// How `analyze` names the cell table at `path` in its messages, `"CSV"` or `"Parquet"`, by
+/// extension. Fails as `analyze` does for any other extension or a reader this build leaves out.
+pub(crate) fn cell_table_source_name(path: &Path) -> Result<&'static str> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("csv") if cfg!(feature = "csv") => Ok("CSV"),
+        Some("csv") => Err(MarklabError::Schema(
+            "CSV input support is disabled; enable the csv feature".into(),
+        )),
+        Some("parquet") if cfg!(feature = "parquet") => Ok("Parquet"),
+        Some("parquet") => Err(MarklabError::Schema(
+            "Parquet input support is disabled; enable the parquet feature".into(),
+        )),
+        _ => Err(MarklabError::Schema(
+            "cell input extension must be .parquet or .csv".into(),
+        )),
+    }
+}
+
+/// Decode every row of the cell table `file`, opened from `path`, as `analyze` decodes it. A CSV
+/// table fails once more than `maximum_bytes` arrive; the caller bounds a Parquet file at open.
+#[cfg(any(feature = "csv", feature = "parquet"))]
+pub(crate) fn visit_cell_table(
+    path: &Path,
+    file: std::fs::File,
+    maximum_bytes: u64,
+    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+) -> Result<()> {
+    let source_name = cell_table_source_name(path)?;
+    #[cfg(feature = "csv")]
+    if source_name == "CSV" {
+        return csv::visit_decoded_file(path, file, maximum_bytes, visit);
+    }
+    #[cfg(not(feature = "csv"))]
+    let _ = maximum_bytes;
+    #[cfg(feature = "parquet")]
+    if source_name == "Parquet" {
+        return parquet::loader::visit_decoded_file(file, visit);
+    }
+    Err(MarklabError::Schema(format!(
+        "{source_name} input support is disabled"
+    )))
 }
 
 #[cfg(any(feature = "csv", feature = "parquet"))]

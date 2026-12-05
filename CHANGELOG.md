@@ -4,6 +4,23 @@
 
 ### Scientific and serialized contracts
 
+- Multiplex study recipes gain version 2, in which a slide can name a native cell table (CSV or
+  Parquet, the `analyze` columns) and a GeoJSON mask instead of carrying its cells inline:
+  `"cells": {"path": ..., "mask": ..., "columns": {<channel>: <native column>}}`. Inline and
+  file-backed slides can be mixed. `columns` maps exactly the declared channels to native columns
+  of their kind (`mark`; `mark_probability`, `tumor_probability`, `nucleus_area_um2`,
+  `local_dab_od`, `local_hematoxylin_od`; `histologic_compartment`, `slide_region`, `block_id`,
+  `stain_batch`). Rows are kept by the same mask and quality rule as `analyze`; cell IDs become
+  `"{length}:{slide_id}:{cell_id}"` as the Python client writes them, kept rows are sorted by that
+  ID, and a repeated `cell_id` or a table carrying more than one `slide_id` is rejected. Kept cells
+  count toward the recipe's per-slide, total and memory limits as they are read; a table may be
+  at most 1 GiB and a mask 16 MiB. A file-backed slide's durable identity is a new kind,
+  `application/vnd.marklab.multiplex-slide+json;version=2`, covering the slide JSON and the
+  contents of the table and mask, so editing either file reruns that slide. `marklab space`
+  reads version 2 recipes through the same adapter and resolves the two paths relative to the
+  recipe file; `marklab study run` and the library entry points need absolute paths. Version 1
+  recipes are read exactly as before, with the same outputs and cache keys; the only changed
+  text is the unsupported-version message, which now says `version 1 or 2`.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

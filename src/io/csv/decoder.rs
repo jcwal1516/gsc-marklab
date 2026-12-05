@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::{fs::File, path::Path};
 
 use crate::{
-    bounded_file::{self, BoundedFileError},
+    bounded_file::{self, BoundedFileError, BoundedReader},
     errors::{MarklabError, Result},
     io::{
         bounded_input_error,
@@ -17,8 +17,20 @@ pub(super) fn visit_decoded_rows(
     maximum_bytes: u64,
     visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
 ) -> Result<()> {
-    let mut stream = bounded_file::open_stream(path, maximum_bytes)
+    let file = bounded_file::open(path, maximum_bytes)
         .map_err(|error| bounded_input_error(path, "cell table", error))?;
+    visit_decoded_file(path, file, maximum_bytes, visit)
+}
+
+/// Decode the cell table `file`, opened from `path`, failing once more than `maximum_bytes`
+/// arrive.
+pub(crate) fn visit_decoded_file(
+    path: &Path,
+    file: File,
+    maximum_bytes: u64,
+    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+) -> Result<()> {
+    let mut stream = BoundedReader::new(file, maximum_bytes);
     let visited = visit_rows(path, ::csv::Reader::from_reader(&mut stream), visit);
     if stream.exceeded() {
         return Err(bounded_input_error(

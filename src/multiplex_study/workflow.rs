@@ -45,13 +45,15 @@ pub struct MultiplexStudyRun {
 /// through concrete batches of at most 64 dependencies, preserving the durable input bound.
 /// Resume verifies all inputs and dependency outputs; completed statistics and Max-T are restored,
 /// not refitted. Publication is a separate operation so partial runs never masquerade as reports.
+/// A version 2 recipe's file-backed slides need absolute paths here; their tables and masks are
+/// hashed into each slide's source identity, so a changed file is a cache miss.
 pub fn execute_multiplex_study(
     root: &Path,
     recipe_json: &[u8],
     target: MultiplexStudyTarget,
     runtime: NativeRuntimeProvenance,
 ) -> Result<MultiplexStudyRun> {
-    let study = PreparedStudy::from_json(recipe_json)?;
+    let study = PreparedStudy::from_json(recipe_json, None)?;
     let stop = match target {
         MultiplexStudyTarget::Complete => study.slides.len(),
         MultiplexStudyTarget::ThroughSlides(count) if count > 0 && count <= study.slides.len() => {

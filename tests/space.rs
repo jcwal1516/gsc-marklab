@@ -1,3 +1,6 @@
+#[path = "support/multiplex_study.rs"]
+mod support;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -1192,6 +1195,33 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
                 .groups
                 .get("group")
                 .is_some_and(|group| group == "third"))
+    );
+}
+
+#[test]
+fn file_backed_recipe_slides_census_like_the_same_cells_inline() {
+    // Version 2 slides 0 (CSV) and 1 (Parquet when compiled in) resolve against the recipe.
+    let directory = tempfile::tempdir().unwrap();
+    let (inline, file_backed) = support::native_pair(directory.path(), str::to_owned);
+    let census = |name: &str, recipe: &Value| {
+        std::fs::write(
+            directory.path().join(format!("{name}.json")),
+            recipe.to_string(),
+        )
+        .unwrap();
+        let request = directory.path().join(format!("{name}-request.json"));
+        let body = json!({
+            "format": "marklab.space_request", "version": 1,
+            "source": {"kind": "multiplex_study_recipe", "path": format!("{name}.json")},
+            "objects": ["cell_type"], "independent_scalars": ["CD3"],
+            "census": {"radii_um": [1.5], "sample_size": [2], "seed": 5}
+        });
+        std::fs::write(&request, body.to_string()).unwrap();
+        space_census(&load_space_input(&request).unwrap()).unwrap()
+    };
+    assert_eq!(
+        census("file-backed", &file_backed),
+        census("inline", &inline)
     );
 }
 

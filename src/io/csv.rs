@@ -10,6 +10,8 @@ use crate::{
 mod decoder;
 mod schema;
 
+pub(crate) use decoder::visit_decoded_file;
+
 #[cfg(test)]
 pub fn load_pattern_csv_with_diagnostics(
     path: impl AsRef<Path>,

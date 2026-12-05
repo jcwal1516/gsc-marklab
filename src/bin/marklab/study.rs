@@ -17,7 +17,7 @@ pub(crate) enum StudyCommand {
     Describe,
     /// Execute or resume a strict multiplex recipe and publish its patient-level report.
     Run {
-        /// Version-one JSON recipe with named channels, exact windows and patient identities.
+        /// JSON recipe (version 1 or 2) with named channels, exact windows and patient identities.
         #[arg(long)]
         recipe: PathBuf,
         /// Local durable project holding verified node outputs and execution provenance.

@@ -160,6 +160,60 @@ impl PatternBuildCounters {
     }
 }
 
+/// `analyze`'s retention rule for decoded cell rows, with the QC counts of rows inside the mask.
+#[derive(Debug, Default)]
+pub(crate) struct CellRetention {
+    counters: PatternBuildCounters,
+}
+
+impl CellRetention {
+    /// Whether `row` is retained: it lies inside the mask (`contains`), has valid tumour and IHC
+    /// calls, a valid internal control where one is recorded, and no artifact or nonviable
+    /// exclusion. Every row inside the mask is counted for the QC fractions.
+    pub(crate) fn retains(
+        &mut self,
+        row: &DecodedCellRow,
+        contains: impl FnOnce(f64, f64) -> bool,
+    ) -> bool {
+        if !contains(row.x_um, row.y_um) {
+            return false;
+        }
+        self.counters.observe(PatternRowQc {
+            valid_tumor: row.valid_tumor,
+            valid_ihc: row.valid_ihc,
+            internal_control_valid: row.internal_control.as_ref().map(|state| state.is_valid()),
+            artifact_excluded: row
+                .artifact_flags
+                .is_available()
+                .then(|| row.artifact_flags.is_excluded()),
+            nonviable_excluded: row
+                .nonviable_flags
+                .is_available()
+                .then(|| row.nonviable_flags.is_excluded()),
+        })
+    }
+}
+
+/// Reject a decoded row `analyze` rejects: non-finite coordinates, a mark other than 0 or 1, or
+/// metadata that breaks the identifier rule. An empty optional metadata value becomes missing.
+pub(crate) fn validate_decoded_row(
+    row: &mut DecodedCellRow,
+    source_name: &str,
+    row_number: usize,
+) -> Result<()> {
+    if !row.x_um.is_finite() || !row.y_um.is_finite() {
+        return Err(MarklabError::Schema(format!(
+            "{source_name} row {row_number} has non-finite coordinates"
+        )));
+    }
+    if row.mark > 1 {
+        return Err(MarklabError::Schema(format!(
+            "{source_name} row {row_number} mark must be 0 or 1"
+        )));
+    }
+    normalize_row_metadata(row, source_name, row_number)
+}
+
 pub(crate) struct PatternBuilder<'a> {
     mask: &'a TumorMask,
     source_name: &'static str,
@@ -176,7 +230,7 @@ pub(crate) struct PatternBuilder<'a> {
     local_dab: DenseOptionalColumn<f32>,
     local_hema: DenseOptionalColumn<f32>,
     meta: Option<PatternMeta>,
-    qc_counters: PatternBuildCounters,
+    retention: CellRetention,
     internal_control_bin: CategoricalStratumEncoder,
     block_id_strata: CategoricalStratumEncoder,
     slide_region_strata: CategoricalStratumEncoder,
@@ -213,7 +267,7 @@ impl<'a> PatternBuilder<'a> {
             local_dab: DenseOptionalColumn::default(),
             local_hema: DenseOptionalColumn::default(),
             meta: None,
-            qc_counters: PatternBuildCounters::default(),
+            retention: CellRetention::default(),
             internal_control_bin: CategoricalStratumEncoder::default(),
             block_id_strata: CategoricalStratumEncoder::default(),
             slide_region_strata: CategoricalStratumEncoder::default(),
@@ -244,40 +298,12 @@ impl<'a> PatternBuilder<'a> {
     }
 
     pub(crate) fn push(&mut self, mut row: DecodedCellRow, row_number: usize) -> Result<()> {
-        if !row.x_um.is_finite() || !row.y_um.is_finite() {
-            return Err(MarklabError::Schema(format!(
-                "{} row {row_number} has non-finite coordinates",
-                self.source_name
-            )));
-        }
-        if row.mark > 1 {
-            return Err(MarklabError::Schema(format!(
-                "{} row {row_number} mark must be 0 or 1",
-                self.source_name
-            )));
-        }
-        normalize_row_metadata(&mut row, self.source_name, row_number)?;
+        validate_decoded_row(&mut row, self.source_name, row_number)?;
         if self.allow_sparse {
             self.observe_meta(&row)?;
         }
-        if !self.mask.contains(row.x_um, row.y_um) {
-            return Ok(());
-        }
-
-        let row_qc = PatternRowQc {
-            valid_tumor: row.valid_tumor,
-            valid_ihc: row.valid_ihc,
-            internal_control_valid: row.internal_control.as_ref().map(|state| state.is_valid()),
-            artifact_excluded: row
-                .artifact_flags
-                .is_available()
-                .then(|| row.artifact_flags.is_excluded()),
-            nonviable_excluded: row
-                .nonviable_flags
-                .is_available()
-                .then(|| row.nonviable_flags.is_excluded()),
-        };
-        if !self.qc_counters.observe(row_qc) {
+        let mask = self.mask;
+        if !self.retention.retains(&row, |x, y| mask.contains(x, y)) {
             return Ok(());
         }
 
@@ -380,7 +406,7 @@ impl<'a> PatternBuilder<'a> {
     pub(crate) fn finish(self) -> Result<PatternLoadResult> {
         let decode_and_filter = self.decode_and_filter_start.elapsed();
         if !self.allow_sparse {
-            self.qc_counters.validate_denominator()?;
+            self.retention.counters.validate_denominator()?;
         }
         let meta = self.meta.ok_or_else(|| {
             MarklabError::Validation(if self.allow_sparse {
@@ -470,10 +496,10 @@ impl<'a> PatternBuilder<'a> {
             )?;
         drop(nearest_neighbor_enter);
         let nearest_neighbor = nearest_neighbor_start.elapsed();
-        if self.qc_counters.in_mask == 0 && self.allow_sparse {
+        if self.retention.counters.in_mask == 0 && self.allow_sparse {
             pattern.window.valid_mask_fraction = 0.0;
         } else {
-            self.qc_counters.apply_to(&mut pattern)?;
+            self.retention.counters.apply_to(&mut pattern)?;
         }
 
         Ok(PatternLoadResult {

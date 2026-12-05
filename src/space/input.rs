@@ -13,12 +13,18 @@ use super::{
     invalid, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
 };
 use crate::bounded_file::{self, BoundedFileError};
+use crate::marks::{AssayMarkValues, ScalarMarkId};
 #[cfg(feature = "cli")]
 use crate::multimodal::load_cellvit_he_cell_table_csv;
 use crate::multiplex_study::model::{
-    binary_observation, category_code, Channel, ChannelKind, Recipe, Slide,
+    binary_observation, category_code, CellTableSlide, Channel, ChannelKind, Recipe, RecipeSlide,
+    Slide,
 };
-use crate::multiplex_study::{recipe_slide_cells, validate_recipe_slides};
+use crate::multiplex_study::{
+    check_cell_ids_across_slides, file_slide_cells, recipe_slide_cells, validate_recipe_slides,
+    CellBudget,
+};
+use crate::slide_cells::SlideCells;
 use crate::{common::bounded_label, MarklabError, ObservationWindow2D, ObservationWindowLimits};
 
 pub const SPACE_REQUEST_FORMAT: &str = "marklab.space_request";
@@ -527,19 +533,48 @@ fn load_source(
         Source::MultiplexStudyRecipe { path } => {
             let path = resolve(base, &path)?;
             let bytes = read_bounded(&path, MAXIMUM_RECIPE_BYTES, "multiplex study recipe")?;
-            let recipe: Recipe = serde_json::from_slice(&bytes)
+            let recipe = Recipe::from_slice(&bytes)
                 .map_err(|error| invalid(format!("invalid multiplex study recipe: {error}")))?;
-            if recipe.format != "marklab.multiplex_study_recipe" || recipe.version != 1 {
+            if recipe.format != "marklab.multiplex_study_recipe" || !matches!(recipe.version, 1 | 2)
+            {
                 return Err(invalid(
-                    "the recipe must be marklab.multiplex_study_recipe version 1",
+                    "the recipe must be marklab.multiplex_study_recipe version 1 or 2",
                 ));
             }
             validate_recipe_slides(&recipe).map_err(study_rejection)?;
+            // File-backed slides resolve against the recipe's directory and retain what SPACE's
+            // own limits allow.
+            let directory = path.parent().unwrap_or_else(|| Path::new("."));
+            let mut budget = CellBudget::new(
+                limits.maximum_cells_per_specimen,
+                usize::MAX,
+                limits.maximum_retained_bytes,
+                recipe.channels.len(),
+            );
+            let mut file_backed = Vec::with_capacity(recipe.slides.len());
             let raw = recipe
                 .slides
                 .into_iter()
-                .map(|slide| recipe_specimen(slide, &recipe.channels))
+                .map(|slide| match slide {
+                    RecipeSlide::Inline(slide) => {
+                        file_backed.push(false);
+                        recipe_specimen(slide, &recipe.channels)
+                    }
+                    RecipeSlide::Cells(slide) => {
+                        file_backed.push(true);
+                        cell_table_specimen(&slide, &recipe.channels, directory, &mut budget)
+                    }
+                })
                 .collect::<Result<Vec<_>, SpaceError>>()?;
+            if file_backed.contains(&true) {
+                let ids = |wanted: bool| {
+                    raw.iter()
+                        .zip(&file_backed)
+                        .filter(move |(_, file)| **file == wanted)
+                        .flat_map(|(specimen, _)| specimen.cell_ids.iter().map(String::as_str))
+                };
+                check_cell_ids_across_slides(ids(false), ids(true)).map_err(study_rejection)?;
+            }
             Ok(("multiplex_study_recipe", recipe.channels, raw))
         }
         Source::CellvitHeCsv {
@@ -575,9 +610,64 @@ fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, Sp
     let cells = recipe_slide_cells(&slide, channels, usize::MAX).map_err(study_rejection)?;
     let window_geojson = serde_json::to_string(&slide.window)
         .map_err(|error| invalid(format!("window JSON: {error}")))?;
-    Ok(RawSpecimen {
+    Ok(cells_specimen(
+        &cells,
+        slide.group,
+        window_geojson,
+        slide.observations,
+    ))
+}
+
+/// One file-backed slide of a version 2 recipe, read through the study's adapter. Its mask is
+/// the window and its observations come from the slide's mark table.
+fn cell_table_specimen(
+    slide: &CellTableSlide,
+    channels: &[Channel],
+    directory: &Path,
+    budget: &mut CellBudget,
+) -> Result<RawSpecimen, SpaceError> {
+    let file =
+        file_slide_cells(slide, channels, Some(directory), budget).map_err(study_rejection)?;
+    let observations = channels
+        .iter()
+        .map(|channel| {
+            let id = ScalarMarkId::new(&channel.id).map_err(|error| invalid(error.to_string()))?;
+            let (_, values) = file.cells.marks().assay_column(&id).ok_or_else(|| {
+                invalid(format!(
+                    "slide {} has no channel {}",
+                    slide.slide_id, channel.id
+                ))
+            })?;
+            let values = match values {
+                AssayMarkValues::Continuous(values) => values.clone(),
+                AssayMarkValues::Binary(values) => {
+                    values.iter().map(|value| value.map(f64::from)).collect()
+                }
+                AssayMarkValues::Categorical { values, .. } => {
+                    values.iter().map(|value| value.map(f64::from)).collect()
+                }
+            };
+            Ok((channel.id.clone(), values))
+        })
+        .collect::<Result<BTreeMap<_, _>, SpaceError>>()?;
+    Ok(cells_specimen(
+        &file.cells,
+        slide.group.clone(),
+        file.mask_geojson,
+        observations,
+    ))
+}
+
+/// A specimen with the slide's identity, frame, cell IDs and coordinates.
+fn cells_specimen(
+    cells: &SlideCells,
+    group: String,
+    window_geojson: String,
+    observations: BTreeMap<String, Vec<Option<f64>>>,
+) -> RawSpecimen {
+    RawSpecimen {
         id: cells.slide_id().as_str().to_owned(),
-        groups: BTreeMap::from([("group".to_owned(), slide.group)]),
+        groups: BTreeMap::from([("group".to_owned(), group)]),
         coordinate_frame_id: cells.frame_id().as_str().to_owned(),
         window_geojson,
         cell_ids: cells
@@ -592,9 +682,9 @@ fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, Sp
             .map(|(&x, &y)| [x, y])
             .collect(),
         z_um: None,
-        observations: slide.observations,
+        observations,
         grid_steps: None,
-    })
+    }
 }
 
 /// A multiplex study rejection, worded as `marklab study` words it.
