@@ -8,11 +8,9 @@ use std::mem::size_of;
 use marklab_project::ContentDigest;
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::columnar::parquet::format::{
-    ConvertedType, FieldRepetitionType, FileMetaData, SchemaElement, Type,
-};
+use crate::columnar::parquet::format::{FileMetaData, SchemaElement, Type};
 
-use crate::columnar::parquet::schema::{is_group, is_required_utf8 as is_utf8};
+use crate::columnar::parquet::schema::is_embedding_schema;
 use crate::{
     EmbeddingEntityKind, MultiscaleEmbeddingQcSummary, PatchEmbeddingTable, RegionEmbeddingTable,
     SlideEmbeddingTable,
@@ -508,44 +506,10 @@ pub(in crate::columnar::parquet) fn validate_schema_profile(
     schema: &[SchemaElement],
     profile: crate::columnar::multiscale::MatrixPhysicalProfile,
 ) -> Result<(), ColumnarError> {
-    if schema.len() != 6
-        || !is_group(&schema[0], profile.parquet_root(), None, 3, None, false)
-        || !is_utf8(&schema[1], profile.id_column())
-        || !is_group(
-            &schema[2],
-            "embedding",
-            Some(FieldRepetitionType::REQUIRED),
-            1,
-            Some(ConvertedType::LIST),
-            true,
-        )
-        || !is_group(
-            &schema[3],
-            "list",
-            Some(FieldRepetitionType::REPEATED),
-            1,
-            None,
-            false,
-        )
-        || !is_f32_element(&schema[4])
-        || !is_utf8(&schema[5], "embedding_status")
-    {
+    if !is_embedding_schema(schema, profile.parquet_root(), profile.id_column()) {
         return Err(parquet_failure(ParquetFailure::InvalidSchema));
     }
     Ok(())
-}
-
-fn is_f32_element(element: &SchemaElement) -> bool {
-    element.type_ == Some(Type::FLOAT)
-        && element.type_length.is_none()
-        && element.repetition_type == Some(FieldRepetitionType::REQUIRED)
-        && element.name == "element"
-        && element.num_children.is_none()
-        && element.converted_type.is_none()
-        && element.scale.is_none()
-        && element.precision.is_none()
-        && element.field_id.is_none()
-        && element.logical_type.is_none()
 }
 
 fn column_profile(

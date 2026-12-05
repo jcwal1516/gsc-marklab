@@ -1,7 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
 use arrow::datatypes::{DataType, Field, Schema};
-use arrow_ipc::{Precision, Type};
 use flatbuffers::VerifierOptions;
 
 pub(super) use super::super::{
@@ -9,7 +8,9 @@ pub(super) use super::super::{
 };
 use super::super::{ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError};
 use super::{
-    columns::{schema_fields, validate_schema_features, validate_schema_metadata},
+    columns::{
+        schema_fields, validate_embedding_field, validate_schema_features, validate_schema_metadata,
+    },
     physical::validate_required_utf8_field,
 };
 
@@ -65,49 +66,9 @@ pub(super) fn validate_flatbuffer_schema(
     validate_schema_metadata(schema, &metadata_entries(bindings))?;
     let fields = schema_fields(schema, 3)?;
     validate_required_utf8_field(fields.get(0), "cell_id")?;
-    let embedding = fields.get(1);
-    if embedding.name() != Some("embedding")
-        || embedding.nullable()
-        || embedding.dictionary().is_some()
-        || embedding
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || embedding.type_type() != Type::FixedSizeList
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let list = embedding
-        .type_as_fixed_size_list()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    let dimension = list.listSize();
-    if dimension <= 0 || dimension > MAXIMUM_DIMENSION as i32 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let children = embedding
-        .children()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if children.len() != 1 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let child = children.get(0);
-    if child.name() != Some("item")
-        || child.nullable()
-        || child.dictionary().is_some()
-        || child
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || child
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || child.type_type() != Type::FloatingPoint
-        || child
-            .type_as_floating_point()
-            .is_none_or(|floating| floating.precision() != Precision::SINGLE)
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
+    let dimension = validate_embedding_field(fields.get(1), None)?;
     validate_required_utf8_field(fields.get(2), "embedding_status")?;
-    u32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)
+    Ok(dimension)
 }
 
 pub(super) fn embedding_schema(

@@ -8,7 +8,7 @@ use std::{
 };
 
 use arrow::{datatypes::Schema, record_batch::RecordBatch};
-use arrow_ipc::{reader::FileReaderBuilder, Endianness};
+use arrow_ipc::{reader::FileReaderBuilder, Endianness, Precision, Type};
 
 use super::physical::{
     align, checked_range, decode_record_batch_message, nonnegative_i64, validate_i64_field,
@@ -16,8 +16,8 @@ use super::physical::{
     validity_bytes, BufferLength,
 };
 use super::profile::{
-    arrow_failure, ALIGNMENT, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_MESSAGE_BYTES,
-    RECORD_BATCH_ROWS,
+    arrow_failure, ALIGNMENT, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION,
+    MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS,
 };
 use crate::columnar::{
     enforce_retained_budget,
@@ -259,6 +259,57 @@ fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, 
         }
     }
     Ok(lengths)
+}
+
+/// Require the non-null `embedding` field: a fixed-size list of non-null single-precision `item`
+/// values whose length is `expected`, or from 1 to `MAXIMUM_DIMENSION` without one; returns the
+/// list length.
+pub(crate) fn validate_embedding_field(
+    embedding: arrow_ipc::Field<'_>,
+    expected: Option<u32>,
+) -> Result<u32, ColumnarError> {
+    let invalid = || arrow_failure(ArrowIpcFailure::InvalidSchema);
+    if embedding.name() != Some("embedding")
+        || embedding.nullable()
+        || embedding.dictionary().is_some()
+        || embedding
+            .custom_metadata()
+            .is_some_and(|metadata| !metadata.is_empty())
+        || embedding.type_type() != Type::FixedSizeList
+    {
+        return Err(invalid());
+    }
+    let dimension = embedding
+        .type_as_fixed_size_list()
+        .and_then(|list| u32::try_from(list.listSize()).ok())
+        .ok_or_else(invalid)?;
+    let allowed = match expected {
+        Some(expected) => dimension == expected,
+        None => (1..=MAXIMUM_DIMENSION).contains(&dimension),
+    };
+    if !allowed {
+        return Err(invalid());
+    }
+    let children = embedding.children().ok_or_else(invalid)?;
+    if children.len() != 1 {
+        return Err(invalid());
+    }
+    let item = children.get(0);
+    if item.name() != Some("item")
+        || item.nullable()
+        || item.dictionary().is_some()
+        || item
+            .custom_metadata()
+            .is_some_and(|metadata| !metadata.is_empty())
+        || item.children().is_some_and(|children| !children.is_empty())
+        || item.type_type() != Type::FloatingPoint
+        || item
+            .type_as_floating_point()
+            .is_none_or(|floating| floating.precision() != Precision::SINGLE)
+    {
+        return Err(invalid());
+    }
+    Ok(dimension)
 }
 
 /// Require the body buffers at their aligned, zero-padded offsets with the expected lengths;
