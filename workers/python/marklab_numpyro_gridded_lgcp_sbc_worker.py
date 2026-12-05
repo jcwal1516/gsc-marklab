@@ -3,32 +3,23 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-import arviz as az
 import jax
 
 jax.config.update("jax_enable_x64", True)
 
 import numpy as np
-import numpyro
-from numpyro.infer import MCMC, NUTS
+from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import marklab_numpyro_gridded_lgcp_worker as lgcp
 from marklab_worker_support import gridded_lgcp as source_contract
 from marklab_worker_support import numpyro_sbc, versions
-from marklab_worker_support.diagnostics import (
-    divergence_count,
-    minimum_ebfmi,
-    rank_convergence,
-    tree_depth_hits,
-)
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
@@ -37,15 +28,11 @@ from marklab_worker_support.protocol import (
     integer,
     number,
     obj,
-    read_request,
-    require_versions,
     run_worker,
     seeder,
     sha256_digest,
     worker_digests,
-    write_result,
 )
-from marklab_worker_support.sbc import rank_and_coverage
 
 REQUEST_FORMAT = "marklab.numpyro_gridded_lgcp_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_gridded_lgcp_sbc_worker_result"
@@ -166,35 +153,13 @@ def fit(
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Fit ``lgcp.model`` to one count grid by NUTS; return the samples, with the latent field
     ``L z`` of each draw as ``latent_field``, and the convergence diagnostics."""
-    sampler = MCMC(
-        kernel,
-        num_warmup=config["tune"],
-        num_samples=config["draws"],
-        num_chains=config["chains"],
-        chain_method="sequential",
-        progress_bar=False,
-    )
-    sampler.run(
-        jax.random.PRNGKey(seed),
-        **lgcp.model_arguments(config, counts),
-        extra_fields=("diverging", "num_steps", "energy"),
-    )
-    samples = {
-        name: np.asarray(value, dtype=np.float64)
-        for name, value in sampler.get_samples(group_by_chain=True).items()
-    }
-    samples["latent_field"] = np.einsum("ij,cdj->cdi", config["cholesky"], samples["field_raw"])
-    posterior = az.from_dict({"posterior": {name: samples[name] for name in MONITORED}})
-    r_hat, ess_bulk, ess_tail = rank_convergence(posterior, MONITORED)
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    return samples, {
-        "r_hat": r_hat,
-        "ess_bulk": ess_bulk,
-        "ess_tail": ess_tail,
-        "minimum_ebfmi": minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64)),
-        "divergences": divergence_count(extra["diverging"]),
-        "max_tree_depth_hits": tree_depth_hits(extra["num_steps"], config["maximum_tree_depth"]),
-    }
+
+    def latent_field(samples: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return {"latent_field": np.einsum("ij,cdj->cdi", config["cholesky"], samples["field_raw"])}
+
+    key = jax.random.PRNGKey(seed)
+    arguments = lgcp.model_arguments(config, counts)
+    return numpyro_sbc.sample_replicate(kernel, config, key, MONITORED, arguments, latent_field)
 
 
 def ranks(
@@ -206,10 +171,7 @@ def ranks(
         "coefficient": samples["coefficient"].reshape(-1),
         "latent_cell": samples["latent_field"][..., config["latent_cell_index"]].reshape(-1),
     }
-    row = {f"true_{name}": value for name, value in truth.items()}
-    for name in SBC_PARAMETERS:
-        row[f"{name}_rank"], row[f"{name}_covered"] = rank_and_coverage(draws[name], truth[name])
-    return row
+    return numpyro_sbc.scalar_ranks(truth, draws)
 
 
 def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -225,26 +187,8 @@ def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str
     return numpyro_sbc.calibrate(config, seed_for, simulate, partial(fit, kernel), ranks)
 
 
-def main() -> int:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = validate(json.loads(raw), lock_digest, worker_digest)
-    completed, failures = run_sbc(config)
-    diagnostics = numpyro_sbc.summarize(SBC_PARAMETERS, completed, config)
-    result = numpyro_sbc.result(
-        RESULT_FORMAT,
-        raw,
-        lock_digest,
-        worker_digest,
-        config,
-        completed,
-        failures,
-        diagnostics,
-        diagnostics.values(),
-    )
-    write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
-    return 0
+def main() -> None:
+    numpyro_sbc.answer(__file__, validate, run_sbc, SBC_PARAMETERS, RESULT_FORMAT)
 
 
 if __name__ == "__main__":

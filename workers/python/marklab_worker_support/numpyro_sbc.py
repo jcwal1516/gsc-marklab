@@ -309,6 +309,38 @@ def result(
     }
 
 
+def answer(
+    worker_file: str,
+    validate: Callable[[Any, str, str], dict[str, Any]],
+    run: Callable[[dict[str, Any]], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    parameters: Iterable[str],
+    result_format: str,
+) -> None:
+    """Answer one SBC request of at most 2 MiB whose ranks are of the scalar ``parameters``.
+
+    ``validate(request, lock, worker)`` returns the configuration and ``run(config)`` the
+    completed replicates and the failures.
+    """
+    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
+    lock_sha, worker_sha = worker_digests(worker_file)
+    raw = read_request(2 * MIB)
+    config = validate(json.loads(raw), lock_sha, worker_sha)
+    completed, failures = run(config)
+    diagnostics = summarize(parameters, completed, config)
+    output = result(
+        result_format,
+        raw,
+        lock_sha,
+        worker_sha,
+        config,
+        completed,
+        failures,
+        diagnostics,
+        diagnostics.values(),
+    )
+    write_result(output, max_bytes=config["maximum_output_bytes"], newline=False)
+
+
 def serve(
     worker_file: str,
     request_format: str,

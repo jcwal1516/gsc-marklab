@@ -1,3 +1,4 @@
+import importlib
 import importlib.util
 import unittest
 from contextlib import ExitStack
@@ -46,6 +47,10 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location(path.stem, path)
             worker = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(worker)
+            # Both workers sample and rank through the shared SBC driver, so its sampler,
+            # convergence summaries, and ranks are what the fakes replace.
+            nuts = importlib.import_module("marklab_worker_support.numpyro_nuts")
+            sbc_driver = worker.numpyro_sbc
             samples = {
                 name: np.zeros((2, 100))
                 for name in (
@@ -80,7 +85,7 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
                     if diagnostic is not None:
                         metrics[diagnostic] = value
                     sampler = stack.enter_context(
-                        mock.patch.object(worker, "MCMC")
+                        mock.patch.object(nuts, "MCMC")
                     ).return_value
                     sampler.get_samples.return_value = samples
                     sampler.get_extra_fields.return_value = {
@@ -90,7 +95,7 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
                     }
                     stack.enter_context(
                         mock.patch.object(
-                            worker,
+                            nuts,
                             "rank_convergence",
                             return_value=(
                                 metrics["r_hat"],
@@ -101,21 +106,21 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
                     )
                     stack.enter_context(
                         mock.patch.object(
-                            worker,
+                            nuts,
                             "divergence_count",
                             return_value=metrics["divergences"],
                         )
                     )
                     stack.enter_context(
                         mock.patch.object(
-                            worker,
+                            nuts,
                             "tree_depth_hits",
                             return_value=metrics["max_tree_depth_hits"],
                         )
                     )
                     stack.enter_context(
                         mock.patch.object(
-                            worker,
+                            nuts,
                             "minimum_ebfmi",
                             return_value=metrics["minimum_ebfmi"],
                         )
@@ -128,7 +133,7 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
                         )
                     ranks = stack.enter_context(
                         mock.patch.object(
-                            worker, "rank_and_coverage", return_value=(50, True)
+                            sbc_driver, "rank_and_coverage", return_value=(50, True)
                         )
                     )
                     completed, failures = worker.run_sbc(config)

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from functools import partial
 from pathlib import Path
@@ -13,22 +12,14 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
-import arviz as az
 import jax.numpy as jnp
 import numpy as np
-import numpyro
-from numpyro.infer import MCMC, NUTS
+from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import marklab_numpyro_hierarchical_worker as hierarchy
 from marklab_worker_support import numpyro_sbc, versions
-from marklab_worker_support.diagnostics import (
-    divergence_count,
-    minimum_ebfmi,
-    rank_convergence,
-    tree_depth_hits,
-)
 from marklab_worker_support.nuts_contract import nuts_sampling
 from marklab_worker_support.protocol import (
     MIB,
@@ -38,14 +29,9 @@ from marklab_worker_support.protocol import (
     integer,
     number,
     obj,
-    read_request,
-    require_versions,
     run_worker,
     seeder,
-    worker_digests,
-    write_result,
 )
-from marklab_worker_support.sbc import rank_and_coverage
 
 REQUEST_FORMAT = "marklab.numpyro_hierarchical_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_hierarchical_sbc_worker_result"
@@ -219,116 +205,68 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
 seed_for = seeder("marklab-hierarchical-sbc-v1")
 
 
-def fit_replicate(
-    config: dict[str, Any], kernel: NUTS, patient_index: np.ndarray, replicate: int
-) -> dict[str, Any] | str:
-    """Simulate one data set from the prior, refit it, and return its ranks or failure reason.
+def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
+    """Draw the truth and the observations from the hierarchy that ``hierarchy.model`` defines.
 
-    The truth is drawn from the same hierarchy that ``hierarchy.model`` defines: a normal
-    global mean, a half-normal between-patient SD, non-centred patient means, and normal
-    observations with the known SD.
+    A normal global mean, a half-normal between-patient SD, non-centred patient means, and
+    normal observations with the known SD; return the truth and the model arguments.
     """
-    rng = np.random.default_rng(seed_for(config["seed"], "simulate", replicate))
-    true_global = float(rng.normal(config["global_mean"], config["global_sd"]))
-    true_between = float(abs(rng.normal(0.0, config["between_sd"])))
-    patient_z = rng.normal(0.0, 1.0, config["patients"])
-    patient_means = true_global + true_between * patient_z
-    observations = rng.normal(patient_means[patient_index], config["known_sigma"])
-    sampler = MCMC(
-        kernel,
-        num_warmup=config["tune"],
-        num_samples=config["draws"],
-        num_chains=config["chains"],
-        chain_method="sequential",
-        progress_bar=False,
-    )
-    sampler.run(
-        jax.random.PRNGKey(seed_for(config["seed"], "fit", replicate)),
-        patient_index=jnp.asarray(patient_index),
-        observations=jnp.asarray(observations),
-        patient_count=config["patients"],
-        global_prior_mean=config["global_mean"],
-        global_prior_sd=config["global_sd"],
-        between_prior_sd=config["between_sd"],
-        known_sigma=config["known_sigma"],
-        extra_fields=("diverging", "num_steps", "energy"),
-    )
-    samples = {
-        name: np.asarray(value, dtype=np.float64)
-        for name, value in sampler.get_samples(group_by_chain=True).items()
-    }
-    posterior = az.from_dict({"posterior": {name: samples[name] for name in PARAMETERS}})
-    r_hat, ess_bulk, ess_tail = rank_convergence(posterior, PARAMETERS)
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    divergences = divergence_count(extra["diverging"])
-    depth_hits = tree_depth_hits(extra["num_steps"], config["maximum_tree_depth"])
-    ebfmi = minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64))
-    failure = numpyro_sbc.diagnostics_failure(
-        {
-            "r_hat": r_hat,
-            "ess_bulk": ess_bulk,
-            "ess_tail": ess_tail,
-            "minimum_ebfmi": ebfmi,
-            "divergences": divergences,
-            "max_tree_depth_hits": depth_hits,
-        },
-        config,
-    )
-    if failure is not None:
-        return failure
-    global_rank, global_covered = rank_and_coverage(samples["global_mean"].reshape(-1), true_global)
-    between_rank, between_covered = rank_and_coverage(
-        samples["between_patient_sd"].reshape(-1), true_between
-    )
-    return {
-        "replicate": replicate,
-        "true_global_mean": true_global,
-        "true_between_patient_sd": true_between,
-        "global_mean_rank": global_rank,
-        "between_patient_sd_rank": between_rank,
-        "global_mean_covered": global_covered,
-        "between_patient_sd_covered": between_covered,
-        "r_hat": r_hat,
-        "ess_bulk": ess_bulk,
-        "ess_tail": ess_tail,
-        "divergences": divergences,
-        "max_tree_depth_hits": depth_hits,
-    }
-
-
-def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     patient_index = np.repeat(
         np.arange(config["patients"], dtype=np.int32), config["observations_per_patient"]
     )
+    true_global = float(rng.normal(config["global_mean"], config["global_sd"]))
+    true_between = float(abs(rng.normal(0.0, config["between_sd"])))
+    patient_means = true_global + true_between * rng.normal(0.0, 1.0, config["patients"])
+    observations = rng.normal(patient_means[patient_index], config["known_sigma"])
+    truth = {"global_mean": true_global, "between_patient_sd": true_between}
+    return truth, {
+        "patient_index": jnp.asarray(patient_index),
+        "observations": jnp.asarray(observations),
+        "patient_count": config["patients"],
+        "global_prior_mean": config["global_mean"],
+        "global_prior_sd": config["global_sd"],
+        "between_prior_sd": config["between_sd"],
+        "known_sigma": config["known_sigma"],
+    }
+
+
+def fit(
+    kernel: NUTS, config: dict[str, Any], arguments: dict[str, Any], seed: int
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Refit ``hierarchy.model`` to one simulated data set by NUTS."""
+    key = jax.random.PRNGKey(seed)
+    return numpyro_sbc.sample_replicate(kernel, config, key, PARAMETERS, arguments)
+
+
+def ranks(
+    config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
+) -> dict[str, Any]:
+    """Rank the true global mean and between-patient SD among the posterior draws."""
+    return numpyro_sbc.scalar_ranks(truth, {name: samples[name].reshape(-1) for name in truth})
+
+
+def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Simulate prior-generated data sets and refit the hierarchy to each by NUTS.
+
+    The E-BFMI gates convergence but, unlike the other diagnostics, is not reported per
+    replicate.
+    """
     kernel = NUTS(
         hierarchy.model,
         target_accept_prob=config["target_accept"],
         max_tree_depth=config["maximum_tree_depth"],
     )
-    return numpyro_sbc.run_replicates(
-        config["replicates"], partial(fit_replicate, config, kernel, patient_index)
+    completed, failures = numpyro_sbc.calibrate(
+        config, seed_for, simulate, partial(fit, kernel), ranks
     )
+    rows = [
+        {key: value for key, value in row.items() if key != "minimum_ebfmi"} for row in completed
+    ]
+    return rows, failures
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = validate(json.loads(raw), lock_digest, worker_digest)
-    completed, failures = run_sbc(config)
-    diagnostics = numpyro_sbc.summarize(PARAMETERS, completed, config)
-    result = numpyro_sbc.result(
-        RESULT_FORMAT,
-        raw,
-        lock_digest,
-        worker_digest,
-        config,
-        completed,
-        failures,
-        diagnostics,
-        diagnostics.values(),
-    )
-    write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
+    numpyro_sbc.answer(__file__, validate, run_sbc, PARAMETERS, RESULT_FORMAT)
 
 
 if __name__ == "__main__":
