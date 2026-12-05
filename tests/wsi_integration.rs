@@ -105,7 +105,7 @@ fn inspect_slide_reports_corrupt_or_unsupported_input() {
         .args(["inspect-slide", slide.to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Slide("));
+        .stderr(predicate::str::contains("Error: slide error: "));
 }
 
 #[test]

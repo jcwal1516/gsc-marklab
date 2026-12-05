@@ -42,13 +42,21 @@ mod study;
 mod topology;
 mod worker_process;
 
-fn main() -> marklab::Result<()> {
-    if std::env::args_os().nth(1).as_deref()
+/// Run the command and print a failure's display text, exiting 1 as a returned error did.
+fn main() -> std::process::ExitCode {
+    let outcome = if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(
             "--internal-projected-variogram-kernel",
-        ))
-    {
-        return projected_variogram_kernel::run().map_err(Into::into);
+        )) {
+        projected_variogram_kernel::run().map_err(Into::into)
+    } else {
+        command_tree::run()
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::ExitCode::FAILURE
+        }
     }
-    command_tree::run()
 }
