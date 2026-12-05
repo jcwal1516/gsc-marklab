@@ -185,7 +185,7 @@ fn summary(id: &str, cells: usize, same: usize, cross: usize) -> CompartmentCell
     }
 }
 
-fn binary_entropy(probability: f64) -> f64 {
+pub(crate) fn binary_entropy(probability: f64) -> f64 {
     let mut value = 0.0;
     if probability > 0.0 {
         value -= probability * probability.ln();

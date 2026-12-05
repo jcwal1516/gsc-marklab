@@ -94,17 +94,8 @@ impl NodeAnalysis for ContinuousMarkCorrelationAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let pattern = pattern_artifact(self.input.pattern())?;
-        crate::workflow_node::verify_input(inputs, 0, &pattern)?;
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        crate::workflow_node::verify_input(inputs, 1, &declared)?;
-        let window = window_artifact(self.window)?;
-        crate::workflow_node::verify_input(inputs, 2, &window)?;
-        let config = config_artifact(self.config)?;
-        crate::workflow_node::verify_input(inputs, 3, &config)
+        let config = || config_artifact(self.config);
+        crate::workflow_node::verify_declared_window_inputs(inputs, self.input, self.window, config)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -114,9 +105,7 @@ impl NodeAnalysis for ContinuousMarkCorrelationAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate_result(output).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(&ResultWire::from(output))
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(&ResultWire::from(output))
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {

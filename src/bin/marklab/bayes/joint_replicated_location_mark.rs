@@ -313,7 +313,8 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     })
 }
 
-fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
+/// Bounded read of one joint location input file.
+pub(super) fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
     super::read_input(
         path,
         &format!(

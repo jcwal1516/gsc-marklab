@@ -8,7 +8,7 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::measurement_status_wire::parse as parse_measurement_status;
+use crate::measurement_status_wire::{name as status_name, parse as parse_measurement_status};
 use crate::{
     autocorrelation::{
         ScalarVariogramBin, ScalarVariogramConditioning, ScalarVariogramEnvelopeRow,
@@ -547,15 +547,6 @@ impl TryFrom<ScalarVariogramWire> for ScalarVariogramInferenceResult {
             seed: value.seed,
             multiplicity_policy: VariogramMultiplicity::TwoSidedExtremeRankLengthGlobalEnvelope,
         })
-    }
-}
-
-fn status_name(status: MeasurementStatus) -> &'static str {
-    match status {
-        MeasurementStatus::Measured => "measured",
-        MeasurementStatus::ImportedPrediction => "imported_prediction",
-        MeasurementStatus::MorphologyPrediction => "morphology_prediction",
-        MeasurementStatus::DerivedSummary => "derived_summary",
     }
 }
 

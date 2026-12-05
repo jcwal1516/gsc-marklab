@@ -92,9 +92,7 @@ impl NodeAnalysis for SoftClassCompositionAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.mark_id, self.limits).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {

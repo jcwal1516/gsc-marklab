@@ -6,7 +6,7 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeRun, NodeSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::measurement_status_wire::parse as parse_measurement_status;
+use crate::measurement_status_wire::{name as status_name, parse as parse_measurement_status};
 use crate::{
     autocorrelation::{
         global_moran_permutation, GlobalMoranAlternative, GlobalMoranConditioning,
@@ -557,15 +557,6 @@ fn decode_prepost(bytes: &[u8]) -> io::Result<GlobalMoranPrePostResult> {
         post,
         statistic_delta_post_minus_pre: wire.statistic_delta_post_minus_pre,
     })
-}
-
-fn status_name(status: MeasurementStatus) -> &'static str {
-    match status {
-        MeasurementStatus::Measured => "measured",
-        MeasurementStatus::ImportedPrediction => "imported_prediction",
-        MeasurementStatus::MorphologyPrediction => "morphology_prediction",
-        MeasurementStatus::DerivedSummary => "derived_summary",
-    }
 }
 
 fn parse_status(value: &str) -> io::Result<MeasurementStatus> {

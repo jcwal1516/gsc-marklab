@@ -6,8 +6,11 @@ use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
 
 use crate::{
-    geom::window::ObservationWindow2D, marked_workflow::pattern_artifact,
-    observation_window_artifact::full_window_artifact, Pattern,
+    geom::window::ObservationWindow2D,
+    marked_workflow::pattern_artifact,
+    observation_window_artifact::{frame_bound_window_artifact, full_window_artifact},
+    scalar_mark::DeclaredScalarPatternInput,
+    Pattern,
 };
 
 /// Model-specific work; codecs and input validation remain with the analysis.
@@ -156,6 +159,47 @@ pub(crate) fn verify_inputs(
         verify_input(inputs, index, &current)?;
     }
     Ok(())
+}
+
+/// Recompute and check the pattern, declared marks, frame-bound window and configuration of a
+/// declared-input node one at a time, in that order.
+pub(crate) fn verify_declared_window_inputs(
+    inputs: &[ArtifactRef],
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
+    config: impl FnOnce() -> Result<ArtifactRef, NodeError>,
+) -> Result<(), NodeError> {
+    verify_input(inputs, 0, &pattern_artifact(input.pattern())?)?;
+    let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
+    verify_input(inputs, 1, &declared)?;
+    verify_input(inputs, 2, &frame_bound_window_artifact(window)?)?;
+    verify_input(inputs, 3, &config()?)
+}
+
+/// Recompute the declared marks, the configuration bound to their digest, the pattern and the
+/// frame-bound window of a declared-input node, then check them as one group.
+pub(crate) fn verify_declared_window_group(
+    inputs: &[ArtifactRef],
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
+    config: impl FnOnce(ContentDigest) -> Result<ArtifactRef, NodeError>,
+) -> Result<(), NodeError> {
+    let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
+    let config = config(declared.digest())?;
+    let current = [
+        pattern_artifact(input.pattern())?,
+        declared,
+        frame_bound_window_artifact(window)?,
+        config,
+    ];
+    verify_inputs(inputs, current)
+}
+
+/// Pretty JSON bytes of a node output that has already been validated.
+pub(crate) fn pretty_json(output: &impl serde::Serialize) -> Result<Box<[u8]>, NodeError> {
+    serde_json::to_vec_pretty(output)
+        .map(Vec::into_boxed_slice)
+        .map_err(NodeError::encoding)
 }
 
 /// Configuration of an estimator that analyses one pattern in one observation window.

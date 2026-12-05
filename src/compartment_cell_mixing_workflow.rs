@@ -7,7 +7,7 @@ use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    compartment_cell_mixing::configuration_digest,
+    compartment_cell_mixing::{binary_entropy, configuration_digest},
     compartment_interface_workflow::partition_artifact,
     compartments::{
         BinaryCompartmentPartition2D, CompartmentCellMixingConfig, CompartmentCellMixingResult,
@@ -102,9 +102,7 @@ impl NodeAnalysis for CompartmentCellMixingAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.partition, self.config).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -277,20 +275,4 @@ fn valid_summary(value: &crate::compartments::CompartmentCellMixingSummary) -> b
         && (0.0..=1.0).contains(&value.normalized_neighbor_label_entropy)
         && value.normalized_neighbor_label_entropy.to_bits()
             == (expected_entropy / 2.0_f64.ln()).to_bits()
-}
-
-fn binary_entropy(probability: f64) -> f64 {
-    let mut value = 0.0;
-    if probability > 0.0 {
-        value -= probability * probability.ln();
-    }
-    if probability < 1.0 {
-        let complement = 1.0 - probability;
-        value -= complement * complement.ln();
-    }
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
 }

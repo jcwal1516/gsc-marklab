@@ -12,6 +12,7 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 use serde::Deserialize;
 
+use super::joint_replicated_location_mark::read;
 use super::publish_json;
 use super::run_worker;
 use super::worker_identity;
@@ -441,16 +442,6 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
             ClaimStatus::DiagnosticOnlyNonconvergedJointLocationEmbedding
         },
     })
-}
-
-fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    super::read_input(
-        path,
-        &format!(
-            "input must be a regular file within 16 MiB: {}",
-            path.display()
-        ),
-    )
 }
 
 impl Prepared {

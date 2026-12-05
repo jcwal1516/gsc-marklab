@@ -82,18 +82,8 @@ impl NodeAnalysis for SoftNeighborhoodCompositionAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        let config = config_artifact(declared.digest(), self.window, self.mark_id, self.config)?;
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            declared,
-            window_artifact(self.window)?,
-            config,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
+        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -109,9 +99,7 @@ impl NodeAnalysis for SoftNeighborhoodCompositionAnalysis<'_> {
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.window, self.mark_id, self.config)
             .map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -225,7 +213,7 @@ fn validate(
     Ok(())
 }
 
-fn valid_probability_vector(values: &[f64], classes: usize) -> bool {
+pub(crate) fn valid_probability_vector(values: &[f64], classes: usize) -> bool {
     values.len() == classes
         && values
             .iter()

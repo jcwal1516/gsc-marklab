@@ -14,6 +14,7 @@ use crate::{
         SoftMultiscaleNeighborhoodResult,
     },
     soft_multiscale_neighborhood::configuration_digest,
+    soft_neighborhood_composition_workflow::valid_probability_vector,
     ObservationWindow2D,
 };
 
@@ -85,18 +86,8 @@ impl NodeAnalysis for SoftMultiscaleNeighborhoodAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        let config = config_artifact(declared.digest(), self.window, self.mark_id, self.config)?;
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            declared,
-            window_artifact(self.window)?,
-            config,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
+        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -112,9 +103,7 @@ impl NodeAnalysis for SoftMultiscaleNeighborhoodAnalysis<'_> {
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.window, self.mark_id, self.config)
             .map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -212,7 +201,7 @@ fn validate(
                 || value
                     .mean_neighbor_probabilities
                     .as_ref()
-                    .is_some_and(|values| !valid_vector(values, levels.len()))
+                    .is_some_and(|values| !valid_probability_vector(values, levels.len()))
             {
                 return Err(invalid("soft multiscale row is inconsistent"));
             }
@@ -228,7 +217,7 @@ fn validate(
             || scale
                 .mean_neighbor_class_mass
                 .as_ref()
-                .is_some_and(|values| !valid_vector(values, levels.len()))
+                .is_some_and(|values| !valid_probability_vector(values, levels.len()))
         {
             return Err(invalid("soft multiscale scale is inconsistent"));
         }
@@ -267,12 +256,4 @@ fn validate(
         return Err(invalid("soft multiscale aggregate is inconsistent"));
     }
     Ok(())
-}
-
-fn valid_vector(values: &[f64], classes: usize) -> bool {
-    values.len() == classes
-        && values
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
-        && (values.iter().sum::<f64>() - 1.0).abs() <= 1e-5
 }
