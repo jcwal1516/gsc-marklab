@@ -13,9 +13,9 @@ use crate::{
 
 const PATTERN_KIND: &str = "application/vnd.marklab.compat-pattern+json";
 const CONFIG_KIND: &str = "application/vnd.marklab.analysis-config+toml;version=0.2";
-const RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.4";
-const ADAPTER_REVISION: &str = "marked-analysis-v6";
-const DECLARED_ADAPTER_REVISION: &str = "declared-marked-analysis-v6";
+const RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
+const ADAPTER_REVISION: &str = "marked-analysis-v7";
+const DECLARED_ADAPTER_REVISION: &str = "declared-marked-analysis-v7";
 const PREPOST_ADAPTER_REVISION: &str = "marked-prepost-v1";
 
 /// Marked analysis as one typed workflow node.
@@ -448,7 +448,7 @@ mod audit_cache_tests {
         node.node.implementation_identity = node
             .node
             .implementation_identity
-            .replace("adapter=marked-analysis-v6;", "adapter=marked-analysis-v5;");
+            .replace("adapter=marked-analysis-v7;", "adapter=marked-analysis-v6;");
         assert_ne!(corrected, scheduler.cache_key_for(&node).unwrap());
     }
 }

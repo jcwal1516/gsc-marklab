@@ -46,6 +46,15 @@
   16 MiB limits. Keys of in-memory (non-durable) runs are unchanged. `project classical` and
   `project nearest-space`, which already bound the build, record a new `cache_key` value in
   `result.json` and `run_manifest.json`; no scientific value or output digest changes.
+- Every `marklab` command reports a failure as `Error: <message>`, for example
+  `Error: configuration error: ...`, instead of the Rust debug form (`Error: Config("...")`).
+  Multi-line messages print as lines and quotes are no longer escaped. Exit codes are unchanged:
+  1 for a failed command, 2 for a usage error.
+- Marked-analysis and marked pre/post project nodes label their stored result
+  `application/vnd.marklab.result+json;version=0.5`, matching the format 0.5 document they have
+  stored since that format was introduced; the label still said 0.4. The marked-analysis adapter
+  revisions move to `marked-analysis-v7` and `declared-marked-analysis-v7`, so a project saved
+  earlier recomputes those nodes once under new cache keys and keeps its old ledger entries.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

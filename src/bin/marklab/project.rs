@@ -118,7 +118,7 @@ mod vector_semivariogram;
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_RESULT_BYTES: usize = 1024 * 1024;
 const MAXIMUM_WITNESS_RESULT_BYTES: usize = 32 * 1024 * 1024;
-const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.4";
+const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
 
 mod worker_contract;
 use marklab_core::backend::is_sha256;
