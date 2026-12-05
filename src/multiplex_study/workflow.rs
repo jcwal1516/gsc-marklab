@@ -132,7 +132,8 @@ fn execute(
     let mut restored_slides = 0;
     let mut total_edge_work = 0usize;
     for node in nodes.iter_mut().take(stop) {
-        node.remaining_edge_work = study.recipe.limits.maximum_edge_evaluations - total_edge_work;
+        node.analysis.remaining_edge_work =
+            study.recipe.limits.maximum_edge_evaluations - total_edge_work;
         for artifact in node.input_artifacts() {
             project
                 .register_reference(artifact.clone())

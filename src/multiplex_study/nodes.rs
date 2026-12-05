@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::model::Availability;
 use super::{
     analyze_slide, invalid,
@@ -5,16 +7,20 @@ use super::{
     preparation::{PreparedSlide, PreparedStudy},
     reduction,
 };
-use crate::{exact_float_json, Result};
+use crate::{
+    exact_float_json,
+    workflow_node::{NodeAnalysis, TypedNode},
+    Result,
+};
 use marklab_project::{ArtifactRef, ContentDigest};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 
-pub(super) struct SlideNode<'a> {
-    spec: NodeSpec,
+/// One slide's statistics; set `analysis.remaining_edge_work` before each execution.
+pub(super) type SlideNode<'a> = TypedNode<SlideAnalysis<'a>>;
+
+pub(super) struct SlideAnalysis<'a> {
     study: &'a PreparedStudy,
     slide: &'a PreparedSlide,
-    inputs: Vec<ArtifactRef>,
-    configuration: ContentDigest,
     pub remaining_edge_work: usize,
 }
 
@@ -31,16 +37,24 @@ impl<'a> SlideNode<'a> {
                 "missingness": study.recipe.design.missingness, "limits": study.recipe.limits,
             }),
         )?);
-        Ok(Self {
+        Ok(TypedNode {
             spec: spec(&id, "multiplex_slide", Vec::new())?,
-            study,
-            slide,
-            inputs: vec![slide.source_artifact.clone(), slide.panel_artifact.clone()],
-            configuration,
-            remaining_edge_work: study.recipe.limits.maximum_edge_evaluations,
+            analysis: SlideAnalysis {
+                study,
+                slide,
+                remaining_edge_work: study.recipe.limits.maximum_edge_evaluations,
+            },
+            inputs: [slide.source_artifact.clone(), slide.panel_artifact.clone()],
+            configuration_digest: configuration,
+            execution_policy: Cow::Borrowed(
+                b"serial;per-channel-complete-cases;shared-radius-graph;bounded-study-work",
+            ),
+            implementation_identity: "marklab-multiplex-slide-v1".into(),
         })
     }
+}
 
+impl SlideAnalysis<'_> {
     fn validate(&self, output: &SlideResult) -> Result<()> {
         let slide = self.slide;
         let cells = &slide.cells;
@@ -99,15 +113,10 @@ impl<'a> SlideNode<'a> {
     }
 }
 
-impl WorkflowNode for SlideNode<'_> {
+impl NodeAnalysis for SlideAnalysis<'_> {
     type Output = SlideResult;
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-    fn verify_input_content(&self) -> std::result::Result<(), NodeError> {
+    type Inputs = [ArtifactRef; 2];
+    fn verify_input_content(&self, _: &[ArtifactRef]) -> std::result::Result<(), NodeError> {
         let source = self.slide.source.artifact().map_err(NodeError::input)?;
         if source != self.slide.source_artifact {
             return Err(NodeError::input(invalid(
@@ -115,14 +124,6 @@ impl WorkflowNode for SlideNode<'_> {
             )));
         }
         Ok(())
-    }
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration,
-            execution_policy:
-                b"serial;per-channel-complete-cases;shared-radius-graph;bounded-study-work",
-            implementation_identity: "marklab-multiplex-slide-v1",
-        }
     }
     fn execute(&self) -> std::result::Result<Self::Output, NodeError> {
         analyze_slide(self.study, self.slide, self.remaining_edge_work)
@@ -143,10 +144,10 @@ impl WorkflowNode for SlideNode<'_> {
 }
 
 /// A concrete bounded fan-in when a study exceeds the durable owner's 64-input limit.
-pub(super) struct SlideBatchNode<'a> {
-    spec: NodeSpec,
+pub(super) type SlideBatchNode<'a> = TypedNode<SlideBatch<'a>>;
+
+pub(super) struct SlideBatch<'a> {
     rows: &'a [SlideResult],
-    inputs: Vec<ArtifactRef>,
 }
 impl<'a> SlideBatchNode<'a> {
     pub fn new(
@@ -155,16 +156,21 @@ impl<'a> SlideBatchNode<'a> {
         inputs: Vec<ArtifactRef>,
         dependencies: Vec<NodeId>,
     ) -> Result<Self> {
-        Ok(Self {
+        Ok(TypedNode {
             spec: spec(
                 &format!("multiplex-collection-{index}"),
                 "multiplex_slide_collection",
                 dependencies,
             )?,
-            rows,
+            analysis: SlideBatch { rows },
             inputs,
+            configuration_digest: ContentDigest::from_bytes(b"ordered-slide-collection-v1"),
+            execution_policy: Cow::Borrowed(b"serial;at-most-64-verified-dependencies"),
+            implementation_identity: "marklab-multiplex-collection-v1".into(),
         })
     }
+}
+impl SlideBatch<'_> {
     fn validate(&self, output: &[SlideResult]) -> Result<()> {
         if exact_float_json::encode(&output)? != exact_float_json::encode(&self.rows)? {
             return Err(invalid(
@@ -174,23 +180,11 @@ impl<'a> SlideBatchNode<'a> {
         Ok(())
     }
 }
-impl WorkflowNode for SlideBatchNode<'_> {
+impl NodeAnalysis for SlideBatch<'_> {
     type Output = Vec<SlideResult>;
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-    fn verify_input_content(&self) -> std::result::Result<(), NodeError> {
+    type Inputs = Vec<ArtifactRef>;
+    fn verify_input_content(&self, _: &[ArtifactRef]) -> std::result::Result<(), NodeError> {
         Ok(())
-    }
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: ContentDigest::from_bytes(b"ordered-slide-collection-v1"),
-            execution_policy: b"serial;at-most-64-verified-dependencies",
-            implementation_identity: "marklab-multiplex-collection-v1",
-        }
     }
     fn execute(&self) -> std::result::Result<Self::Output, NodeError> {
         Ok(self.rows.to_vec())
@@ -210,11 +204,11 @@ impl WorkflowNode for SlideBatchNode<'_> {
     }
 }
 
-pub(super) struct CohortNode<'a> {
-    spec: NodeSpec,
+pub(super) type CohortNode<'a> = TypedNode<Cohort<'a>>;
+
+pub(super) struct Cohort<'a> {
     study: &'a PreparedStudy,
     slides: &'a [SlideResult],
-    inputs: Vec<ArtifactRef>,
 }
 impl<'a> CohortNode<'a> {
     pub fn new(
@@ -223,17 +217,21 @@ impl<'a> CohortNode<'a> {
         inputs: Vec<ArtifactRef>,
         dependencies: Vec<NodeId>,
     ) -> Result<Self> {
-        Ok(Self {
+        Ok(TypedNode {
             spec: spec(
                 "multiplex-patient-inference",
                 "multiplex_study",
                 dependencies,
             )?,
-            study,
-            slides,
+            analysis: Cohort { study, slides },
             inputs,
+            configuration_digest: study.recipe_digest,
+            execution_policy: Cow::Borrowed(b"serial;equal-slide-patient-mean;complete-family-max-t;no-silent-exclusions;experimental"),
+            implementation_identity: "marklab-multiplex-study-v2".into(),
         })
     }
+}
+impl Cohort<'_> {
     fn validate(&self, output: &MultiplexStudyResult) -> Result<()> {
         if output.format != "marklab.multiplex_study_result"
             || output.version != 1
@@ -261,19 +259,11 @@ impl<'a> CohortNode<'a> {
         Ok(())
     }
 }
-impl WorkflowNode for CohortNode<'_> {
+impl NodeAnalysis for Cohort<'_> {
     type Output = MultiplexStudyResult;
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-    fn verify_input_content(&self) -> std::result::Result<(), NodeError> {
+    type Inputs = Vec<ArtifactRef>;
+    fn verify_input_content(&self, _: &[ArtifactRef]) -> std::result::Result<(), NodeError> {
         Ok(())
-    }
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial { configuration_digest: self.study.recipe_digest, execution_policy: b"serial;equal-slide-patient-mean;complete-family-max-t;no-silent-exclusions;experimental", implementation_identity: "marklab-multiplex-study-v2" }
     }
     fn execute(&self) -> std::result::Result<Self::Output, NodeError> {
         reduction::reduce(self.study, self.slides.to_vec()).map_err(NodeError::execution)
