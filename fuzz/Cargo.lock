@@ -1448,6 +1448,7 @@ dependencies = [
 name = "marklab-cohort"
 version = "0.1.0"
 dependencies = [
+ "marklab-core",
  "marklab-numerics",
  "sha2",
  "statrs",
