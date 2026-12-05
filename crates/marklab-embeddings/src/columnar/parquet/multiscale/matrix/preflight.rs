@@ -1,7 +1,7 @@
 use crate::columnar::parquet::physical::{decode_stock_metadata, read_footer, RawFooter};
 use crate::columnar::parquet::profile::MAXIMUM_FOOTER_BYTES;
 
-use crate::columnar::parquet::levels::{check_level_stream, LevelPattern};
+use crate::columnar::parquet::levels::LevelPattern;
 use std::io::{Cursor, Read, Seek};
 use std::mem::size_of;
 
@@ -9,19 +9,22 @@ use marklab_project::ContentDigest;
 use parquet::file::metadata::ParquetMetaData;
 
 use crate::columnar::parquet::format::{
-    ConvertedType, FieldRepetitionType, FileMetaData, LogicalType, SchemaElement, Type,
+    ConvertedType, FieldRepetitionType, FileMetaData, SchemaElement, Type,
 };
 
-use crate::columnar::parquet::schema::is_required_utf8 as is_utf8;
+use crate::columnar::parquet::schema::{is_group, is_required_utf8 as is_utf8};
 use crate::{
     EmbeddingEntityKind, MultiscaleEmbeddingQcSummary, PatchEmbeddingTable, RegionEmbeddingTable,
     SlideEmbeddingTable,
 };
 
 pub(super) use super::super::super::physical::parquet_failure;
-use super::super::super::physical::{
-    level_error, read_data_page, read_exact_at, validate_f32, validate_row_group_tree,
-    validate_strings,
+use super::super::super::{
+    columns::{validate_application_metadata, validate_row_counts},
+    physical::{
+        read_data_page, read_exact_at, validate_f32, validate_level_stream,
+        validate_row_group_tree, validate_strings,
+    },
 };
 use super::profile::COLUMN_COUNT;
 use crate::columnar::{
@@ -233,14 +236,13 @@ where
     F: FnMut(usize, usize, usize, usize, usize) -> Result<usize, ColumnarError>,
 {
     let expected_rows = table.row_count();
-    if metadata.version != 2
-        || usize::try_from(metadata.num_rows).ok() != Some(expected_rows)
-        || metadata.row_groups.len() != expected_rows.div_ceil(ROW_GROUP_ROWS)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
+    validate_row_counts(metadata, expected_rows)?;
     validate_schema(&metadata.schema, table)?;
-    validate_metadata(metadata, table)?;
+    // The caller has validated the table's domain, so its metadata is always available.
+    validate_application_metadata(
+        metadata,
+        &matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?,
+    )?;
     validate_row_group_tree::<COLUMN_COUNT, _, _>(
         footer_start,
         metadata,
@@ -495,14 +497,6 @@ fn validate_plain_f32(
     Ok(())
 }
 
-fn validate_level_stream(
-    bytes: &[u8],
-    expected_values: usize,
-    pattern: LevelPattern,
-) -> Result<(), ColumnarError> {
-    check_level_stream(bytes, expected_values, |index| pattern.level(index)).map_err(level_error)
-}
-
 fn validate_schema(
     schema: &[SchemaElement],
     table: &dyn MultiscaleMatrixTable,
@@ -541,30 +535,6 @@ pub(in crate::columnar::parquet) fn validate_schema_profile(
     Ok(())
 }
 
-fn is_group(
-    element: &SchemaElement,
-    name: &str,
-    repetition: Option<FieldRepetitionType>,
-    children: i32,
-    converted: Option<ConvertedType>,
-    list_logical: bool,
-) -> bool {
-    element.type_.is_none()
-        && element.type_length.is_none()
-        && element.repetition_type == repetition
-        && element.name == name
-        && element.num_children == Some(children)
-        && element.converted_type == converted
-        && element.scale.is_none()
-        && element.precision.is_none()
-        && element.field_id.is_none()
-        && if list_logical {
-            matches!(element.logical_type, Some(LogicalType::LIST(_)))
-        } else {
-            element.logical_type.is_none()
-        }
-}
-
 fn is_f32_element(element: &SchemaElement) -> bool {
     element.type_ == Some(Type::FLOAT)
         && element.type_length.is_none()
@@ -576,38 +546,6 @@ fn is_f32_element(element: &SchemaElement) -> bool {
         && element.precision.is_none()
         && element.field_id.is_none()
         && element.logical_type.is_none()
-}
-
-fn validate_metadata(
-    metadata: &FileMetaData,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<(), ColumnarError> {
-    let entries = metadata
-        .key_value_metadata
-        .as_ref()
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
-    let expected = matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?;
-    if entries.len() != expected.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
-    }
-    let mut total = 0_usize;
-    for (entry, (key, value)) in entries.iter().zip(expected) {
-        let observed = entry
-            .value
-            .as_deref()
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
-        total = total
-            .checked_add(entry.key.len())
-            .and_then(|sum| sum.checked_add(observed.len()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if entry.key != key || observed != value || observed.is_empty() {
-            return Err(parquet_failure(ParquetFailure::InvalidMetadata));
-        }
-    }
-    if total > MAXIMUM_APPLICATION_METADATA_BYTES {
-        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
-    }
-    Ok(())
 }
 
 fn column_profile(

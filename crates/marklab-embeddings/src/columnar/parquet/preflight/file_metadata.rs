@@ -9,12 +9,11 @@ use crate::{
     ExpectedCellSet,
 };
 
-use super::super::profile::{embedding_decoded_bytes, CREATED_BY, ROW_GROUP_ROWS};
-use super::{
-    pages::ValidatedPages,
-    parquet_failure,
-    schema::{validate_metadata, validate_schema},
+use super::super::{
+    columns::{validate_application_metadata, validate_row_counts},
+    profile::{embedding_decoded_bytes, metadata_entries, CREATED_BY, ROW_GROUP_ROWS},
 };
+use super::{pages::ValidatedPages, parquet_failure, schema::validate_schema};
 
 pub(super) fn validate_file_metadata<F>(
     metadata: &FileMetaData,
@@ -29,14 +28,9 @@ where
     F: FnMut(usize, usize, usize, usize, u32) -> Result<ValidatedPages, ColumnarError>,
 {
     let expected_rows = expected.cells().len();
-    if metadata.version != 2
-        || usize::try_from(metadata.num_rows).ok() != Some(expected_rows)
-        || metadata.row_groups.len() != expected_rows.div_ceil(ROW_GROUP_ROWS)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
+    validate_row_counts(metadata, expected_rows)?;
     validate_schema(&metadata.schema)?;
-    validate_metadata(metadata, bindings)?;
+    validate_application_metadata(metadata, &metadata_entries(bindings))?;
     if metadata.created_by.as_deref() != Some(CREATED_BY)
         || metadata.encryption_algorithm.is_some()
         || metadata.footer_signing_key_metadata.is_some()

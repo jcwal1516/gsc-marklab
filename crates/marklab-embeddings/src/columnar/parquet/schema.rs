@@ -14,6 +14,32 @@ pub(super) fn has_writer_column_orders(schema: &[SchemaElement], orders: &[Colum
         })
 }
 
+/// Whether `element` is a group named `name` with `children` children, the given repetition and
+/// converted type, and the `LIST` logical type when `list` is set (no logical type otherwise).
+pub(super) fn is_group(
+    element: &SchemaElement,
+    name: &str,
+    repetition: Option<FieldRepetitionType>,
+    children: i32,
+    converted: Option<ConvertedType>,
+    list: bool,
+) -> bool {
+    element.type_.is_none()
+        && element.type_length.is_none()
+        && element.repetition_type == repetition
+        && element.name == name
+        && element.num_children == Some(children)
+        && element.converted_type == converted
+        && element.scale.is_none()
+        && element.precision.is_none()
+        && element.field_id.is_none()
+        && if list {
+            matches!(element.logical_type, Some(LogicalType::LIST(_)))
+        } else {
+            element.logical_type.is_none()
+        }
+}
+
 pub(super) fn is_required_utf8(element: &SchemaElement, name: &str) -> bool {
     element.type_ == Some(Type::BYTE_ARRAY)
         && element.type_length.is_none()

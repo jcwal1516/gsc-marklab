@@ -75,11 +75,21 @@ pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [
     ]
 }
 
-pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {
-    let metadata = METADATA_KEYS
+/// Application metadata of the table in key order.
+pub(super) fn metadata_entries(
+    bindings: CellEmbeddingTablePhysicalBindings,
+) -> Vec<(String, String)> {
+    METADATA_KEYS
         .iter()
         .zip(metadata_values(bindings))
-        .map(|(key, value)| KeyValue::new((*key).to_owned(), Some(value)))
+        .map(|(key, value)| ((*key).to_owned(), value))
+        .collect()
+}
+
+pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {
+    let metadata = metadata_entries(bindings)
+        .into_iter()
+        .map(|(key, value)| KeyValue::new(key, Some(value)))
         .collect();
     writer_properties_with_metadata(metadata)
 }

@@ -14,8 +14,6 @@ use super::super::super::multiscale::{
 use super::super::columns::{validate_fields, validate_schema_metadata};
 use crate::{columnar::logical::arrow_fields, multiscale::physical::SpatialPhysicalEncoding};
 
-pub(super) const METADATA_LIMIT: usize = 64 * 1024;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SpatialArrowProfile {
     Footprint,

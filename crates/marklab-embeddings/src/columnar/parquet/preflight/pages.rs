@@ -1,10 +1,11 @@
 use crate::columnar::{ColumnarError, ParquetFailure};
 
-use super::super::{physical::read_data_page, profile::ROW_GROUP_ROWS};
-use super::{
-    levels::{validate_level_stream, validate_plain_byte_arrays, LevelPattern},
-    parquet_failure,
+use super::super::{
+    levels::LevelPattern,
+    physical::{read_data_page, validate_level_stream},
+    profile::ROW_GROUP_ROWS,
 };
+use super::{levels::validate_plain_byte_arrays, parquet_failure};
 
 #[derive(Clone, Copy)]
 pub(super) struct ValidatedPages {
