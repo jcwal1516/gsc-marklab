@@ -15,7 +15,7 @@
 //! lowest objective with the spread across starts.
 
 use marklab_core::backend::is_worker_timeout;
-use marklab_core::backend::versions::{POT_VERSION, PYTHON_VERSION};
+use marklab_core::backend::versions::POT_VERSION;
 use marklab_core::backend::{BackendContract, ClaimStatus, FitState, WorkerBackend, WorkerError};
 use serde::{Deserialize, Serialize};
 
@@ -92,13 +92,12 @@ impl UnbalancedFusedGromovWassersteinWorkerRequest {
         Ok(Self {
             format: "marklab.pot_unbalanced_fused_gromov_wasserstein_request",
             version: 1,
-            backend: BackendContract {
-                name: "pot",
-                version: POT_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pot",
+                POT_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             source: spec.source,
             target: spec.target,
             source_structure_row_major: spec.source_structure_row_major,

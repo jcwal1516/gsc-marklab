@@ -12,7 +12,6 @@ use statrs::distribution::{ContinuousCDF, Normal};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_BACKEND;
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
@@ -177,13 +176,12 @@ impl PriorSensitivityWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: spec.model_ir(),
             observations: spec.observations,
             priors: spec.priors,

@@ -13,15 +13,9 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
         replicated_conditional_multitype_mark_sbc as replicated,
     };
     use marklab_bayes::BackendContract;
-    use marklab_core::backend::versions::{JAX_VERSION, NUMPYRO_VERSION, PYTHON_VERSION};
+    use marklab_core::backend::versions::{JAX_VERSION, NUMPYRO_VERSION};
 
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: "lock".into(),
-        worker_sha256: "worker".into(),
-    };
+    let backend = BackendContract::new("numpyro", NUMPYRO_VERSION, "lock".into(), "worker".into());
     let sampling = NutsSamplingSpec {
         chains: 2,
         tune_per_chain: 500,

@@ -60,6 +60,10 @@
   notice. The `marklab` binary calls these instead of carrying its own copies. Its error for an
   executable larger than 4 GiB now reads `Marklab executable exceeds the four-GiB provenance
   hashing limit` instead of `input exceeds its provenance hashing limit`.
+- `marklab_core::backend::BackendContract::new` (also `marklab_bayes::BackendContract::new`)
+  builds a backend contract from a name, a version and the two asset digests, and pins this
+  release's Python version. Every worker request in the workspace now builds its contract through
+  it; the fields stay public and the serialized contract is unchanged.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

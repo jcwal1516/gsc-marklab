@@ -6,7 +6,6 @@ use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     build_gridded_lgcp, json_sha256,
@@ -139,13 +138,12 @@ impl GriddedLgcpFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: GriddedLgcpFitModelIr {
                 construction: built.model,
                 field_parameterization: "noncentered_fixed_cholesky_times_standard_normal",

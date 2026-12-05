@@ -4,7 +4,6 @@ use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{
@@ -117,13 +116,12 @@ impl SpatialVaryingCoefficientWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: SpatialVaryingCoefficientModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,

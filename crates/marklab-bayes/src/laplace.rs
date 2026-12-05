@@ -4,7 +4,6 @@ use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_PYTENSOR_BACKEND;
 use crate::ClaimStatus;
 use crate::{
@@ -97,13 +96,12 @@ impl PoissonLaplaceWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy_pytensor",
-                version: SCIPY_PYTENSOR_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy_pytensor",
+                SCIPY_PYTENSOR_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: PoissonLaplaceModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,

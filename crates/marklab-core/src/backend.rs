@@ -27,6 +27,25 @@ pub struct BackendContract {
     pub worker_sha256: String,
 }
 
+impl BackendContract {
+    /// The contract for backend `name` at `version` with these worker assets, pinning this
+    /// release's Python version.
+    pub fn new(
+        name: &'static str,
+        version: &'static str,
+        environment_lock_sha256: String,
+        worker_sha256: String,
+    ) -> Self {
+        Self {
+            name,
+            version,
+            python_version: versions::PYTHON_VERSION,
+            environment_lock_sha256,
+            worker_sha256,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// Completion state reported by a scientific worker.

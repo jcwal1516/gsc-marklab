@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::worker_process::{self, WorkerBackend, WorkerEnvironment};
 
-use marklab_bayes::{backend_versions::PYTHON_VERSION, BackendContract, BayesError};
+use marklab_bayes::{BackendContract, BayesError};
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
@@ -69,14 +69,13 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
 
 impl WorkerIdentity {
     /// The backend contract a request binds for the `name` backend at `version`.
-    pub(crate) fn contract(self, name: &'static str, version: &'static str) -> BackendContract {
-        BackendContract {
+    pub(crate) fn contract(&self, name: &'static str, version: &'static str) -> BackendContract {
+        BackendContract::new(
             name,
             version,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: self.environment_lock_sha256,
-            worker_sha256: self.worker_sha256,
-        }
+            self.environment_lock_sha256.clone(),
+            self.worker_sha256.clone(),
+        )
     }
 }
 

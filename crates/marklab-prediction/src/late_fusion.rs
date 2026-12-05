@@ -5,7 +5,6 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 use marklab_numerics::{clipped_logit, sigmoid};
@@ -117,13 +116,12 @@ impl LateFusionWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_late_fusion_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             base_prediction_source: "patient_level_out_of_fold",
             patients: spec.patients,
             modalities: spec.modalities,

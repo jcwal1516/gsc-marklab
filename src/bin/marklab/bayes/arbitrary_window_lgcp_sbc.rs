@@ -5,7 +5,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_lgcp_sbc::{
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::NumpyroGriddedLgcpSbcWorkerRequest;
 
 use super::arbitrary_window_ipp::{
@@ -20,7 +19,6 @@ use super::CliError;
 use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::vocabulary::StatisticalUnit;
 
 const WORKER: &str = "marklab_numpyro_arbitrary_window_lgcp_sbc_worker.py";
@@ -92,13 +90,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     let request = WorkerRequest {
         format: "marklab.numpyro_arbitrary_window_lgcp_sbc_request",
         version: 1,
-        backend: BackendContract {
-            name: "numpyro",
-            version: NUMPYRO_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: worker.environment_lock_sha256.clone(),
-            worker_sha256: worker.worker_sha256.clone(),
-        },
+        backend: worker.contract("numpyro", NUMPYRO_VERSION),
         source_backend: source_sbc_request.backend.clone(),
         jax_version: JAX_VERSION,
         source_request_sha256: &prepared.request_sha256,

@@ -157,13 +157,12 @@ impl PsisLooWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "arviz",
-                version: ARVIZ_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "arviz",
+                ARVIZ_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model_name: spec.model_name,
             likelihood_target: spec.likelihood_target,
             data_identity_sha256: spec.data_identity_sha256,

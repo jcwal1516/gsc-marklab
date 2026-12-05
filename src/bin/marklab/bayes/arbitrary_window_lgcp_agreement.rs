@@ -23,7 +23,6 @@ use super::CliError;
 use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -148,20 +147,13 @@ fn execute_numpyro(
     let request = NumpyroRequest {
         format: "marklab.numpyro_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "numpyro",
-            version: NUMPYRO_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: worker.environment_lock_sha256.clone(),
-            worker_sha256: worker.worker_sha256.clone(),
-        },
-        source_backend: BackendContract {
-            name: "numpyro",
-            version: NUMPYRO_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: worker.environment_lock_sha256.clone(),
-            worker_sha256: source_worker.worker_sha256.clone(),
-        },
+        backend: worker.contract("numpyro", NUMPYRO_VERSION),
+        source_backend: BackendContract::new(
+            "numpyro",
+            NUMPYRO_VERSION,
+            worker.environment_lock_sha256,
+            source_worker.worker_sha256,
+        ),
         jax_version: JAX_VERSION,
         source_request_sha256: &prepared.request_sha256,
         source_request: &prepared.request,

@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 
-use marklab_core::backend::versions::{PYTHON_VERSION, SCIPY_BACKEND};
+use marklab_core::backend::versions::SCIPY_BACKEND;
 use marklab_core::backend::{is_worker_timeout, BackendContract, ClaimStatus, FitState};
 use marklab_core::backend::{WorkerBackend, WorkerError};
 use serde::{Deserialize, Serialize};
@@ -368,13 +368,12 @@ pub struct ThomasClusterRequest<P> {
 }
 
 fn backend(environment_lock_sha256: String, worker_sha256: String) -> BackendContract {
-    BackendContract {
-        name: BACKEND_NAME,
-        version: SCIPY_BACKEND,
-        python_version: PYTHON_VERSION,
+    BackendContract::new(
+        BACKEND_NAME,
+        SCIPY_BACKEND,
         environment_lock_sha256,
         worker_sha256,
-    }
+    )
 }
 
 fn common_is_valid(

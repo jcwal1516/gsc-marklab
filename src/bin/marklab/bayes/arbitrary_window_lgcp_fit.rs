@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use marklab_bayes::json_sha256;
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::GriddedLgcpFitSpec;
 use marklab_bayes::GriddedLgcpFitWorkerRequest;
 use marklab_bayes::GriddedLgcpSpec;
@@ -28,7 +27,6 @@ use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 
 const WORKER: &str = "marklab_pymc_arbitrary_window_lgcp_worker.py";
 
@@ -203,13 +201,7 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
     let request = WorkerRequest {
         format: "marklab.pymc_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "pymc",
-            version: PYMC_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: worker.environment_lock_sha256.clone(),
-            worker_sha256: worker.worker_sha256.clone(),
-        },
+        backend: worker.contract("pymc", PYMC_VERSION),
         source_request_sha256,
         source_request,
         input: input.clone(),

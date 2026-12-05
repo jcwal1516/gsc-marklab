@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::JAX_VERSION;
 use crate::backend_versions::NUMPY_SCIPY_BACKEND;
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{
@@ -272,13 +271,12 @@ impl NormalMeanSbcWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "numpy_scipy",
-                version: NUMPY_SCIPY_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "numpy_scipy",
+                NUMPY_SCIPY_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: NormalMeanSbcModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,

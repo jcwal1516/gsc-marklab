@@ -4,7 +4,6 @@ pub use marklab_core::backend::{
 use serde::{Deserialize, Serialize};
 
 pub use crate::backend_versions::PYMC_VERSION;
-use crate::backend_versions::PYTHON_VERSION;
 use crate::validation::is_sha256;
 use crate::BayesError;
 use marklab_core::backend::BackendCapability;
@@ -20,13 +19,12 @@ pub(crate) fn numpyro_contract(
     environment_lock_sha256: String,
     worker_sha256: String,
 ) -> BackendContract {
-    BackendContract {
-        name: "numpyro",
-        version: crate::backend_versions::NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
+    BackendContract::new(
+        "numpyro",
+        crate::backend_versions::NUMPYRO_VERSION,
         environment_lock_sha256,
         worker_sha256,
-    }
+    )
 }
 
 /// The NumPyro backend contract and source-request digest of a NumPyro refit of a PyMC
@@ -270,13 +268,12 @@ impl NormalMeanWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: spec.model_ir(),
             observations: spec.observations.clone(),
             sampling,

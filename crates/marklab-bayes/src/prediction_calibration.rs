@@ -8,7 +8,6 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_VERSION;
 use crate::{BackendContract, BayesError, WorkerBackend};
 
@@ -94,13 +93,12 @@ impl PredictionCalibrationWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_prediction_calibration_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             method: "platt_logistic",
             rows: spec.rows,
             bins: spec.bins,

@@ -5,7 +5,6 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 use marklab_numerics::{clipped_logit, sigmoid};
@@ -128,13 +127,12 @@ impl MixtureOfExpertsWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_mixture_of_experts_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             patients: spec.patients,
             context_names: spec.context_names,
             expert_names: spec.expert_names,

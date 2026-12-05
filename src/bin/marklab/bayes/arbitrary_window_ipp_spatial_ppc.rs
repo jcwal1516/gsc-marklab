@@ -20,7 +20,6 @@ use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -181,13 +180,7 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
     let request = SpatialPpcRequest {
         format: "marklab.pymc_arbitrary_window_ipp_spatial_ppc_request",
         version: 1,
-        backend: BackendContract {
-            name: "pymc",
-            version: PYMC_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: worker.environment_lock_sha256.clone(),
-            worker_sha256: worker.worker_sha256.clone(),
-        },
+        backend: worker.contract("pymc", PYMC_VERSION),
         source_request_sha256: prepared.request_sha256.clone(),
         source_request: prepared.request.clone(),
         input: input.clone(),

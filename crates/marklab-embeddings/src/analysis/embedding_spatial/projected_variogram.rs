@@ -12,7 +12,6 @@ use super::{
     validate_projected_feature_names, validate_projected_points, CompensatedSum,
     EmbeddingDistanceBin, SCIPY_VERSION,
 };
-use marklab_core::backend::versions::PYTHON_VERSION;
 
 /// One spatial embedding row with biological-unit, split, and permutation identities.
 #[derive(Clone, Debug, Serialize)]
@@ -187,13 +186,12 @@ impl ProjectedEmbeddingVariogramWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_projected_embedding_variograms_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             feature_names: spec.feature_names,
             points: spec.points,
             bins: spec.bins,

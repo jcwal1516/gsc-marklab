@@ -8,7 +8,6 @@ use crate::fgw_common::{
 };
 use crate::{FgwPlanEntry, FgwSupport};
 use marklab_core::backend::versions::POT_VERSION;
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::backend::{BackendContract, FitState, WorkerBackend, WorkerError};
 
@@ -70,13 +69,12 @@ impl PartialFusedGromovWassersteinWorkerRequest {
         Ok(Self {
             format: "marklab.pot_partial_fused_gromov_wasserstein_request",
             version: 1,
-            backend: BackendContract {
-                name: "pot",
-                version: POT_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pot",
+                POT_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             source: spec.source,
             target: spec.target,
             source_structure_row_major: spec.source_structure_row_major,
