@@ -237,6 +237,29 @@ pub(super) fn validate_u64_field(
     Ok(())
 }
 
+/// Require one required, non-dictionary signed 64-bit field with exact name.
+pub(super) fn validate_i64_field(
+    field: arrow_ipc::Field<'_>,
+    name: &str,
+) -> Result<(), ColumnarError> {
+    let integer = field.type_as_int();
+    if field.name() != Some(name)
+        || field.nullable()
+        || field.dictionary().is_some()
+        || field
+            .custom_metadata()
+            .is_some_and(|metadata| !metadata.is_empty())
+        || field
+            .children()
+            .is_some_and(|children| !children.is_empty())
+        || field.type_type() != Type::Int
+        || integer.is_none_or(|integer| integer.bitWidth() != 64 || !integer.is_signed())
+    {
+        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
+    }
+    Ok(())
+}
+
 pub(crate) fn write_record_batches<F>(
     output: &mut dyn Write,
     schema: &Schema,

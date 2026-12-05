@@ -27,7 +27,10 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
-use crate::{CellPatchAssignmentMode, EmbeddingStatus, PatchRegionDeclaration};
+use crate::{
+    CellPatchAssignmentMode, EmbeddingStatus, PatchFootprint, PatchOverlapEdge,
+    PatchRegionDeclaration,
+};
 
 use super::{
     columns,
@@ -61,8 +64,8 @@ impl ReadProfile<'_> {
     fn keys(self) -> &'static [&'static str] {
         match self {
             Self::RowLink(_) => &row_link::profile::METADATA_KEYS,
-            Self::Footprint => &multiscale::profile::FOOTPRINT_METADATA_KEYS,
-            Self::Overlap => &multiscale::profile::OVERLAP_METADATA_KEYS,
+            Self::Footprint => &crate::columnar::multiscale::FOOTPRINT_METADATA_KEYS,
+            Self::Overlap => &crate::columnar::multiscale::OVERLAP_METADATA_KEYS,
             Self::Assignment(_) | Self::Edge(_) => &CELL_PATCH_METADATA_KEYS,
             Self::PatchRegion => &PATCH_REGION_METADATA_KEYS,
             Self::Matrix(_, _) => &MATRIX_METADATA_KEYS,
@@ -203,28 +206,24 @@ impl ReadProfile<'_> {
                 None,
                 Some(statuses),
             ),
-            Self::Footprint => multiscale::preflight::validate_pages_profile(
+            Self::Footprint => columns::validate_pages::<PatchFootprint>(
                 bytes,
                 start,
                 start,
                 end,
-                SpatialParquetProfile::Footprint,
                 column,
                 group_start,
                 rows,
-                None,
                 None,
             ),
-            Self::Overlap => multiscale::preflight::validate_pages_profile(
+            Self::Overlap => columns::validate_pages::<PatchOverlapEdge>(
                 bytes,
                 start,
                 start,
                 end,
-                SpatialParquetProfile::Overlap,
                 column,
                 group_start,
                 rows,
-                None,
                 None,
             ),
             Self::Assignment(mode) => cell_patch::preflight::validate_pages_profile(

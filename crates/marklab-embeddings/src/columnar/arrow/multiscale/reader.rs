@@ -1,7 +1,5 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::{Array, Int64Array};
-use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
@@ -16,18 +14,18 @@ use super::{
         preflight_reader, PatchFootprintArrowPreflight, PatchOverlapArrowPreflight,
     },
     profile::{arrow_failure, expected_schema, SpatialArrowProfile},
-    string_column,
 };
 use crate::{
     columnar::{
         admission::validate_identity,
+        arrow::columns::decode_stock_rows,
         multiscale::{
-            enforce_file_budget, enforce_retained_budget, footprint_dependencies,
-            overlap_dependencies,
+            enforce_file_budget, footprint_dependencies, overlap_dependencies,
+            validate_spatial_record,
         },
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
-    multiscale::physical::{record_matches_encoding, SpatialArtifactRole, SpatialPhysicalEncoding},
+    multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
 };
 
 /// Fully decode and validate borrowed canonical footprint Arrow bytes.
@@ -41,12 +39,13 @@ pub fn validate_patch_footprint_set_arrow_bytes(
 ) -> Result<PatchFootprintArrowPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded_len,
         SpatialArtifactRole::Footprint,
+        SpatialPhysicalEncoding::Arrow,
         footprints.row_count(),
-        footprint_dependencies(footprints),
+        &footprint_dependencies(footprints),
     )?;
     let preflight =
         preflight_patch_footprint_set_arrow_bytes(bytes, expected, context, footprints, budgets)?;
@@ -81,12 +80,13 @@ pub fn validate_patch_overlap_graph_arrow_bytes(
 ) -> Result<PatchOverlapArrowPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded_len,
         SpatialArtifactRole::Overlap,
+        SpatialPhysicalEncoding::Arrow,
         overlap.edge_count(),
-        overlap_dependencies(footprints, overlap),
+        &overlap_dependencies(footprints, overlap),
     )?;
     let preflight = preflight_patch_overlap_graph_arrow_bytes(
         bytes, expected, context, footprints, overlap, budgets,
@@ -138,12 +138,13 @@ pub(crate) fn validate_patch_footprint_set_arrow_reader<R: Read + Seek + ?Sized>
         .seek(std::io::SeekFrom::End(0))
         .map_err(|_| arrow_failure(ArrowIpcFailure::ArtifactRead))?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded_len,
         SpatialArtifactRole::Footprint,
+        SpatialPhysicalEncoding::Arrow,
         footprints.row_count(),
-        footprint_dependencies(footprints),
+        &footprint_dependencies(footprints),
     )?;
     let common = preflight_reader(
         reader,
@@ -200,12 +201,13 @@ pub(crate) fn validate_patch_overlap_graph_arrow_reader<R: Read + Seek + ?Sized>
         .seek(std::io::SeekFrom::End(0))
         .map_err(|_| arrow_failure(ArrowIpcFailure::ArtifactRead))?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded_len,
         SpatialArtifactRole::Overlap,
+        SpatialPhysicalEncoding::Arrow,
         overlap.edge_count(),
-        overlap_dependencies(footprints, overlap),
+        &overlap_dependencies(footprints, overlap),
     )?;
     let common = preflight_reader(
         reader,
@@ -352,116 +354,25 @@ fn decode_arrow<R: Read + Seek>(
     maximum_batch_decoded_bytes: usize,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let retained = retained_preflight_bytes
-        .checked_add(maximum_batch_decoded_bytes)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    enforce_retained_budget(retained, budgets)?;
-    let schema = expected_schema(profile, expected, context, footprints, overlap)?;
-    let mut reader = FileReaderBuilder::new()
-        .with_max_footer_fb_depth(8)
-        .with_max_footer_fb_tables(32)
-        .build(source)
-        .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-    if reader.schema().as_ref() != &schema || !reader.custom_metadata().is_empty() {
-        return Err(arrow_failure(ArrowIpcFailure::StockDecode));
+    let schema = || expected_schema(profile, expected, context, footprints, overlap);
+    match profile {
+        SpatialArrowProfile::Footprint => decode_stock_rows(
+            source,
+            footprints.footprints(),
+            schema,
+            retained_preflight_bytes,
+            maximum_batch_decoded_bytes,
+            budgets,
+        ),
+        SpatialArrowProfile::Overlap => decode_stock_rows(
+            source,
+            overlap
+                .ok_or(ColumnarError::ArtifactBindingMismatch)?
+                .edges(),
+            schema,
+            retained_preflight_bytes,
+            maximum_batch_decoded_bytes,
+            budgets,
+        ),
     }
-    let mut global_row = 0_usize;
-    for decoded in &mut reader {
-        let batch = decoded.map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        if batch.num_columns() != profile.field_count() {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        for column in batch.columns() {
-            column
-                .to_data()
-                .validate_full()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        }
-        match profile {
-            SpatialArrowProfile::Footprint => {
-                let ids = string_column(&batch, 0)?;
-                let x = i64_column(&batch, 1)?;
-                let y = i64_column(&batch, 2)?;
-                if ids.null_count() != 0 || x.null_count() != 0 || y.null_count() != 0 {
-                    return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-                }
-                for local in 0..batch.num_rows() {
-                    let row = footprints
-                        .footprints()
-                        .get(global_row)
-                        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-                    if ids.value(local) != row.patch_id().as_str()
-                        || x.value(local) != row.origin_px()[0]
-                        || y.value(local) != row.origin_px()[1]
-                    {
-                        return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-                    }
-                    global_row = global_row
-                        .checked_add(1)
-                        .ok_or(ColumnarError::SizeOverflow)?;
-                }
-            }
-            SpatialArrowProfile::Overlap => {
-                let left = string_column(&batch, 0)?;
-                let right = string_column(&batch, 1)?;
-                if left.null_count() != 0 || right.null_count() != 0 {
-                    return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-                }
-                let overlap = overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?;
-                for local in 0..batch.num_rows() {
-                    let edge = overlap
-                        .edges()
-                        .get(global_row)
-                        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-                    if left.value(local) != edge.left_patch_id().as_str()
-                        || right.value(local) != edge.right_patch_id().as_str()
-                    {
-                        return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-                    }
-                    global_row = global_row
-                        .checked_add(1)
-                        .ok_or(ColumnarError::SizeOverflow)?;
-                }
-            }
-        }
-    }
-    let expected_rows = match profile {
-        SpatialArrowProfile::Footprint => footprints.row_count(),
-        SpatialArrowProfile::Overlap => overlap
-            .ok_or(ColumnarError::ArtifactBindingMismatch)?
-            .edge_count(),
-    };
-    if global_row != expected_rows {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
-    }
-    Ok(())
-}
-
-fn i64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&Int64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
-}
-
-fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    role: SpatialArtifactRole,
-    row_count: usize,
-    dependencies: Vec<marklab_project::ArtifactId>,
-) -> Result<(), ColumnarError> {
-    let row_count = u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?;
-    if record.content().byte_len() != encoded_len
-        || record.dependencies() != dependencies
-        || !record_matches_encoding(record, role, SpatialPhysicalEncoding::Arrow, row_count)
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
 }

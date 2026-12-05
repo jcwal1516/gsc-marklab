@@ -5,18 +5,29 @@ use marklab_project::ContentDigest;
 
 use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
 
+#[cfg(test)]
+use super::super::physical::validate_record_batch_features;
 use super::super::physical::{
-    align, checked_range, decode_footer, decode_record_batch_message, nonnegative_i32,
-    nonnegative_i64, read_footer, traverse_record_batches, validate_footer_features,
-    validate_record_batch_features, validity_bytes, BufferLength,
+    decode_footer, read_footer, traverse_record_batches, validate_footer_features,
 };
 use super::{
-    super::profile::{ALIGNMENT, EOS_BYTES, RECORD_BATCH_ROWS},
+    super::{
+        columns::{validate_record_message, BodyChecks},
+        profile::{EOS_BYTES, RECORD_BATCH_ROWS},
+    },
     profile::{arrow_failure, expected_schema, validate_flatbuffer_schema, SpatialArrowProfile},
 };
 use crate::columnar::{
-    multiscale::{decoded_spatial_chunk_bytes, enforce_decoded_budget, enforce_file_budget},
+    logical::aggregate_decoded_bytes,
+    multiscale::{enforce_decoded_budget, enforce_file_budget},
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
+};
+
+/// Footprint and overlap bodies check each column's bitmap just before its values and report a
+/// negative text offset as an invalid buffer.
+const BODY_CHECKS: BodyChecks = BodyChecks {
+    bitmaps_first: false,
+    negative_offset: ArrowIpcFailure::InvalidBuffers,
 };
 
 macro_rules! preflight_summary {
@@ -177,7 +188,17 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
             .ok_or(ColumnarError::ArtifactBindingMismatch)?
             .edge_count(),
     };
-    let expected_decoded_bytes = decoded_bytes(profile, footprints, overlap, RECORD_BATCH_ROWS)?;
+    let expected_decoded_bytes = match profile {
+        SpatialArrowProfile::Footprint => {
+            aggregate_decoded_bytes(footprints.footprints(), RECORD_BATCH_ROWS)?
+        }
+        SpatialArrowProfile::Overlap => aggregate_decoded_bytes(
+            overlap
+                .ok_or(ColumnarError::ArtifactBindingMismatch)?
+                .edges(),
+            RECORD_BATCH_ROWS,
+        )?,
+    };
     enforce_decoded_budget(expected_decoded_bytes, budgets)?;
     let schema_end = super::super::physical::validate_schema_message(
         reader,
@@ -204,17 +225,27 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
         blocks.iter(),
         row_count,
         budgets,
-        |message, body, declared_body_len, start, rows| {
-            validate_record_message(
+        |message, body, declared_body_len, start, rows| match profile {
+            SpatialArrowProfile::Footprint => validate_record_message(
                 message,
                 body,
                 declared_body_len,
-                profile,
+                footprints.footprints(),
                 start,
                 rows,
-                footprints,
-                overlap,
-            )
+                BODY_CHECKS,
+            ),
+            SpatialArrowProfile::Overlap => validate_record_message(
+                message,
+                body,
+                declared_body_len,
+                overlap
+                    .ok_or(ColumnarError::ArtifactBindingMismatch)?
+                    .edges(),
+                start,
+                rows,
+                BODY_CHECKS,
+            ),
         },
     )?;
     if traversal.end_offset != footer_start.saturating_sub(EOS_BYTES)
@@ -236,314 +267,12 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_record_message(
-    message_bytes: &[u8],
-    body: &[u8],
-    declared_body_len: i64,
-    profile: SpatialArrowProfile,
-    start: usize,
-    rows: usize,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<u64, ColumnarError> {
-    let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
-    validate_record_batch_features(batch)?;
-    if nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
-        || rows == 0
-        || rows > RECORD_BATCH_ROWS
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
-    }
-    let nodes = batch
-        .nodes()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidFieldNodes))?;
-    if nodes.len() != profile.field_count()
-        || nodes.iter().any(|node| {
-            nonnegative_i64(node.length(), ArrowIpcFailure::InvalidFieldNodes).ok() != Some(rows)
-                || node.null_count() != 0
-        })
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
-    }
-    let buffers = batch
-        .buffers()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-    if buffers.len() != profile.buffer_count() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    let validity = BufferLength::Validity(validity_bytes(rows)?);
-    let offsets = rows
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let expected_lengths = match profile {
-        SpatialArrowProfile::Footprint => {
-            let patch_bytes = footprint_text_bytes(footprints, start, rows)?;
-            let value_bytes = rows.checked_mul(8).ok_or(ColumnarError::SizeOverflow)?;
-            vec![
-                validity,
-                BufferLength::Exact(offsets),
-                BufferLength::Exact(patch_bytes),
-                validity,
-                BufferLength::Exact(value_bytes),
-                validity,
-                BufferLength::Exact(value_bytes),
-            ]
-        }
-        SpatialArrowProfile::Overlap => {
-            let overlap = overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?;
-            let (left, right) = overlap_text_bytes(overlap, start, rows)?;
-            vec![
-                validity,
-                BufferLength::Exact(offsets),
-                BufferLength::Exact(left),
-                validity,
-                BufferLength::Exact(offsets),
-                BufferLength::Exact(right),
-            ]
-        }
-    };
-    let mut ranges = Vec::new();
-    let range_bytes = buffers
-        .len()
-        .checked_mul(size_of::<std::ops::Range<usize>>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    ranges
-        .try_reserve_exact(buffers.len())
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: range_bytes,
-        })?;
-    let mut next = 0_usize;
-    let mut decoded = 0_u64;
-    for (buffer, expected_len) in buffers.iter().zip(expected_lengths) {
-        let offset = nonnegative_i64(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
-        let length = nonnegative_i64(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
-        let aligned = align(next)?;
-        if offset != aligned || offset % ALIGNMENT != 0 || !expected_len.accepts(length) {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-        }
-        if offset > body.len() || body[next..offset].iter().any(|byte| *byte != 0) {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-        }
-        let end = offset
-            .checked_add(length)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if end > body.len() {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-        }
-        ranges.push(offset..end);
-        next = end;
-        decoded = decoded
-            .checked_add(
-                u64::try_from(expected_len.decoded_bytes())
-                    .map_err(|_| ColumnarError::SizeOverflow)?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    let aligned_end = align(next)?;
-    if aligned_end != body.len() || body[next..aligned_end].iter().any(|byte| *byte != 0) {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    match profile {
-        SpatialArrowProfile::Footprint => {
-            validate_all_ones(&body[ranges[0].clone()])?;
-            validate_utf8_rows(
-                &body[ranges[1].clone()],
-                &body[ranges[2].clone()],
-                footprints.footprints()[checked_range(start, rows)?]
-                    .iter()
-                    .map(|row| row.patch_id().as_str()),
-            )?;
-            validate_all_ones(&body[ranges[3].clone()])?;
-            validate_i64_rows(
-                &body[ranges[4].clone()],
-                footprints.footprints()[checked_range(start, rows)?]
-                    .iter()
-                    .map(|row| row.origin_px()[0]),
-            )?;
-            validate_all_ones(&body[ranges[5].clone()])?;
-            validate_i64_rows(
-                &body[ranges[6].clone()],
-                footprints.footprints()[checked_range(start, rows)?]
-                    .iter()
-                    .map(|row| row.origin_px()[1]),
-            )?;
-        }
-        SpatialArrowProfile::Overlap => {
-            let edges = &overlap
-                .ok_or(ColumnarError::ArtifactBindingMismatch)?
-                .edges()[checked_range(start, rows)?];
-            validate_all_ones(&body[ranges[0].clone()])?;
-            validate_utf8_rows(
-                &body[ranges[1].clone()],
-                &body[ranges[2].clone()],
-                edges.iter().map(|edge| edge.left_patch_id().as_str()),
-            )?;
-            validate_all_ones(&body[ranges[3].clone()])?;
-            validate_utf8_rows(
-                &body[ranges[4].clone()],
-                &body[ranges[5].clone()],
-                edges.iter().map(|edge| edge.right_patch_id().as_str()),
-            )?;
-        }
-    }
-    Ok(decoded)
-}
-
 /// Require an all-valid bitmap: every byte set.
 pub(super) fn validate_all_ones(bytes: &[u8]) -> Result<(), ColumnarError> {
     if bytes.iter().any(|byte| *byte != u8::MAX) {
         return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
     }
     Ok(())
-}
-
-fn validate_utf8_rows<'a>(
-    offsets: &[u8],
-    values: &[u8],
-    rows: impl Iterator<Item = &'a str>,
-) -> Result<(), ColumnarError> {
-    let mut expected_offset = 0_usize;
-    let mut row_count = 0_usize;
-    for (index, expected) in rows.enumerate() {
-        let observed_start = read_i32(offsets, index)?;
-        if observed_start != expected_offset {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-        }
-        let end = expected_offset
-            .checked_add(expected.len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if values.get(expected_offset..end) != Some(expected.as_bytes()) {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-        }
-        expected_offset = end;
-        row_count = index.checked_add(1).ok_or(ColumnarError::SizeOverflow)?;
-    }
-    let expected_offset_bytes = row_count
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(size_of::<i32>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    if offsets.len() != expected_offset_bytes
-        || read_i32(offsets, row_count)? != expected_offset
-        || expected_offset != values.len()
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-    }
-    Ok(())
-}
-
-fn validate_i64_rows(values: &[u8], rows: impl Iterator<Item = i64>) -> Result<(), ColumnarError> {
-    let mut count = 0_usize;
-    for (index, expected) in rows.enumerate() {
-        let start = index.checked_mul(8).ok_or(ColumnarError::SizeOverflow)?;
-        let end = start.checked_add(8).ok_or(ColumnarError::SizeOverflow)?;
-        let observed = i64::from_le_bytes(
-            values
-                .get(start..end)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
-                .try_into()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
-        );
-        if observed != expected {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-        }
-        count = index + 1;
-    }
-    if values.len() != count.checked_mul(8).ok_or(ColumnarError::SizeOverflow)? {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    Ok(())
-}
-
-fn read_i32(bytes: &[u8], index: usize) -> Result<usize, ColumnarError> {
-    let start = index.checked_mul(4).ok_or(ColumnarError::SizeOverflow)?;
-    let end = start.checked_add(4).ok_or(ColumnarError::SizeOverflow)?;
-    let value = i32::from_le_bytes(
-        bytes
-            .get(start..end)
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?
-            .try_into()
-            .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidBuffers))?,
-    );
-    nonnegative_i32(value, ArrowIpcFailure::InvalidBuffers)
-}
-
-fn footprint_text_bytes(
-    footprints: &PatchFootprintSet,
-    start: usize,
-    rows: usize,
-) -> Result<usize, ColumnarError> {
-    footprints.footprints()[checked_range(start, rows)?]
-        .iter()
-        .try_fold(0_usize, |total, row| {
-            total
-                .checked_add(row.patch_id().as_str().len())
-                .ok_or(ColumnarError::SizeOverflow)
-        })
-}
-
-fn overlap_text_bytes(
-    overlap: &PatchOverlapGraph,
-    start: usize,
-    rows: usize,
-) -> Result<(usize, usize), ColumnarError> {
-    overlap.edges()[checked_range(start, rows)?]
-        .iter()
-        .try_fold((0_usize, 0_usize), |(left, right), edge| {
-            Ok((
-                left.checked_add(edge.left_patch_id().as_str().len())
-                    .ok_or(ColumnarError::SizeOverflow)?,
-                right
-                    .checked_add(edge.right_patch_id().as_str().len())
-                    .ok_or(ColumnarError::SizeOverflow)?,
-            ))
-        })
-}
-
-fn decoded_bytes(
-    profile: SpatialArrowProfile,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-    chunk_rows: usize,
-) -> Result<u64, ColumnarError> {
-    let mut total = 0_u64;
-    match profile {
-        SpatialArrowProfile::Footprint => {
-            for rows in footprints.footprints().chunks(chunk_rows) {
-                let text = rows.iter().try_fold(0_usize, |sum, row| {
-                    sum.checked_add(row.patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)
-                })?;
-                total = total
-                    .checked_add(
-                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 1, text, 2)?)
-                            .map_err(|_| ColumnarError::SizeOverflow)?,
-                    )
-                    .ok_or(ColumnarError::SizeOverflow)?;
-            }
-        }
-        SpatialArrowProfile::Overlap => {
-            for rows in overlap
-                .ok_or(ColumnarError::ArtifactBindingMismatch)?
-                .edges()
-                .chunks(chunk_rows)
-            {
-                let text = rows.iter().try_fold(0_usize, |sum, row| {
-                    sum.checked_add(row.left_patch_id().as_str().len())
-                        .and_then(|value| value.checked_add(row.right_patch_id().as_str().len()))
-                        .ok_or(ColumnarError::SizeOverflow)
-                })?;
-                total = total
-                    .checked_add(
-                        u64::try_from(decoded_spatial_chunk_bytes(rows.len(), 2, text, 0)?)
-                            .map_err(|_| ColumnarError::SizeOverflow)?,
-                    )
-                    .ok_or(ColumnarError::SizeOverflow)?;
-            }
-        }
-    }
-    Ok(total)
 }
 
 #[cfg(test)]

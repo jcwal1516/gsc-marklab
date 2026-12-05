@@ -1,11 +1,11 @@
 use std::{io::Write, sync::Arc};
 
-use crate::PatchRegionLink;
+use crate::{PatchRegionDeclaration, PatchRegionLink};
 
 use super::super::writer_resources::enforce_footer_bound;
 use super::profile::{schema, writer_properties, ROOT};
 use crate::columnar::{
-    logical::build_record_batch,
+    logical::{build_record_batch, LogicalRow},
     multiscale::{
         enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
         validate_patch_region_domain,
@@ -23,7 +23,7 @@ pub fn write_patch_region_link_parquet(
     validate_patch_region_domain(link)?;
     let rows = link.nonzero_relations();
     enforce_footer_bound(rows.len())?;
-    let estimates = writer_estimates(rows)?;
+    let estimates = writer_estimates(rows, PatchRegionDeclaration::COLUMNS.len())?;
     enforce_decoded_budget(estimates.decoded_bytes, budgets)?;
     enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
     enforce_retained_budget(estimates.retained_bytes, budgets)?;

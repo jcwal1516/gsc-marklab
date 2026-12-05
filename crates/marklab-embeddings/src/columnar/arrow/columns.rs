@@ -11,7 +11,7 @@ use arrow::datatypes::Schema;
 use arrow_ipc::{reader::FileReaderBuilder, Endianness};
 
 use super::physical::{
-    align, checked_range, decode_record_batch_message, nonnegative_i64,
+    align, checked_range, decode_record_batch_message, nonnegative_i64, validate_i64_field,
     validate_record_batch_features, validate_required_utf8_field, validate_u64_field,
     validity_bytes, BufferLength,
 };
@@ -32,7 +32,7 @@ use crate::columnar::{
 fn column_buffers<R>(column: &LogicalColumn<R>) -> usize {
     match column.values {
         ColumnValues::Utf8(_) => 3,
-        ColumnValues::UInt64(_) => 2,
+        ColumnValues::UInt64(_) | ColumnValues::Int64(_) => 2,
     }
 }
 
@@ -46,6 +46,14 @@ pub(crate) fn buffer_count<R: LogicalRow>() -> usize {
 pub(crate) fn validate_schema<R: LogicalRow>(
     schema: arrow_ipc::Schema<'_>,
     metadata: &[(String, String)],
+) -> Result<(), ColumnarError> {
+    validate_fields::<R>(schema)?;
+    validate_schema_metadata(schema, metadata)
+}
+
+/// Require a little-endian, feature-free schema whose fields are exactly the profile's columns.
+pub(crate) fn validate_fields<R: LogicalRow>(
+    schema: arrow_ipc::Schema<'_>,
 ) -> Result<(), ColumnarError> {
     if schema.endianness() != Endianness::Little
         || schema
@@ -64,8 +72,17 @@ pub(crate) fn validate_schema<R: LogicalRow>(
         match column.values {
             ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
             ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
+            ColumnValues::Int64(_) => validate_i64_field(fields.get(index), column.name)?,
         }
     }
+    Ok(())
+}
+
+/// Require the schema's application metadata to be exactly `metadata`.
+pub(crate) fn validate_schema_metadata(
+    schema: arrow_ipc::Schema<'_>,
+    metadata: &[(String, String)],
+) -> Result<(), ColumnarError> {
     let failure = arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata);
     let entries = schema.custom_metadata().ok_or(failure)?;
     validate_metadata_entries(
@@ -76,9 +93,15 @@ pub(crate) fn validate_schema<R: LogicalRow>(
     )
 }
 
-/// Decoded bytes of all record batches and the retained bytes of the largest one.
-pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize), ColumnarError> {
-    let padding = buffer_count::<R>() * (ALIGNMENT - 1);
+/// Decoded bytes of all record batches and the retained bytes of the largest one, padding
+/// `padded_buffers` body buffers to the alignment.
+pub(crate) fn writer_estimates<R: LogicalRow>(
+    rows: &[R],
+    padded_buffers: usize,
+) -> Result<(u64, usize), ColumnarError> {
+    let padding = padded_buffers
+        .checked_mul(ALIGNMENT - 1)
+        .ok_or(ColumnarError::SizeOverflow)?;
     let mut decoded = 0_u64;
     let mut maximum_batch = 0_usize;
     for block in rows.chunks(RECORD_BATCH_ROWS) {
@@ -96,6 +119,17 @@ pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize)
     Ok((decoded, maximum_batch))
 }
 
+/// Order and failure of the body checks that differ between kinds; each kind keeps the failure it
+/// has always reported for a hostile body.
+#[derive(Clone, Copy)]
+pub(crate) struct BodyChecks {
+    /// Check every validity bitmap before any values; otherwise each column's bitmap directly
+    /// precedes its values.
+    pub(crate) bitmaps_first: bool,
+    /// Failure for a negative UTF-8 offset.
+    pub(crate) negative_offset: ArrowIpcFailure,
+}
+
 /// Validate one record-batch message of the profile against `canonical[start..start + rows]`
 /// and return the decoded bytes it charges.
 pub(crate) fn validate_record_message<R: LogicalRow>(
@@ -105,6 +139,7 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     canonical: &[R],
     start: usize,
     rows: usize,
+    checks: BodyChecks,
 ) -> Result<u64, ColumnarError> {
     let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
     validate_record_batch_features(batch)?;
@@ -135,7 +170,7 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
         .ok_or(ColumnarError::SizeOverflow)?;
     let lengths = expected_lengths(selected)?;
     let ranges = validate_ranges(buffers, body, &lengths)?;
-    validate_rows(body, &ranges, selected)?;
+    validate_rows(body, &ranges, selected, checks)?;
     lengths.iter().try_fold(0_u64, |total, length| {
         total
             .checked_add(
@@ -163,7 +198,9 @@ fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, 
                 lengths.push(BufferLength::Exact(offsets));
                 lengths.push(BufferLength::Exact(text_bytes(selected, get)?));
             }
-            ColumnValues::UInt64(_) => lengths.push(BufferLength::Exact(values)),
+            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => {
+                lengths.push(BufferLength::Exact(values))
+            }
         }
     }
     Ok(lengths)
@@ -207,32 +244,47 @@ fn validate_ranges(
     Ok(ranges)
 }
 
-/// Check every validity bitmap first, then each column's values, in column order.
+/// Check each column's all-valid bitmap and values in column order, with the bitmaps first when
+/// `checks` says so.
 fn validate_rows<R: LogicalRow>(
     body: &[u8],
     ranges: &[Range<usize>],
     selected: &[R],
+    checks: BodyChecks,
 ) -> Result<(), ColumnarError> {
-    let mut buffer = 0_usize;
-    for column in R::COLUMNS {
+    let all_valid = |buffer: usize| {
         if body[ranges[buffer].clone()]
             .iter()
             .any(|byte| *byte != u8::MAX)
         {
             return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
         }
-        buffer += column_buffers(column);
+        Ok(())
+    };
+    if checks.bitmaps_first {
+        let mut buffer = 0_usize;
+        for column in R::COLUMNS {
+            all_valid(buffer)?;
+            buffer += column_buffers(column);
+        }
     }
     let mut buffer = 0_usize;
     for column in R::COLUMNS {
+        if !checks.bitmaps_first {
+            all_valid(buffer)?;
+        }
+        let values = &body[ranges[buffer + 1].clone()];
         match column.values {
             ColumnValues::Utf8(get) => validate_utf8(
-                &body[ranges[buffer + 1].clone()],
+                values,
                 &body[ranges[buffer + 2].clone()],
                 selected.iter().map(get),
+                checks.negative_offset,
             )?,
-            ColumnValues::UInt64(get) => {
-                validate_u64(&body[ranges[buffer + 1].clone()], selected.iter().map(get))?
+            ColumnValues::UInt64(get) => validate_u64(values, selected.iter().map(get))?,
+            // Little-endian two's complement: equal bit patterns are equal values.
+            ColumnValues::Int64(get) => {
+                validate_u64(values, selected.iter().map(|row| get(row) as u64))?
             }
         }
         buffer += column_buffers(column);
@@ -244,15 +296,18 @@ fn validate_utf8<'a>(
     offsets: &[u8],
     values: &[u8],
     expected: impl Iterator<Item = &'a str>,
+    negative_offset: ArrowIpcFailure,
 ) -> Result<(), ColumnarError> {
+    let offset_at = |at: usize| {
+        usize::try_from(read_i32(offsets, at)?).map_err(|_| arrow_failure(negative_offset))
+    };
     let mut offset = 0_usize;
     let mut count = 0_usize;
     for (index, value) in expected.enumerate() {
         let at = index
             .checked_mul(size_of::<i32>())
             .ok_or(ColumnarError::SizeOverflow)?;
-        let observed = read_i32(offsets, at)?;
-        if usize::try_from(observed).ok() != Some(offset) {
+        if offset_at(at)? != offset {
             return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
         }
         let end = offset
@@ -267,7 +322,7 @@ fn validate_utf8<'a>(
     let terminal = count
         .checked_mul(size_of::<i32>())
         .ok_or(ColumnarError::SizeOverflow)?;
-    if usize::try_from(read_i32(offsets, terminal)?).ok() != Some(offset)
+    if offset_at(terminal)? != offset
         || terminal.checked_add(size_of::<i32>()) != Some(offsets.len())
         || offset != values.len()
     {

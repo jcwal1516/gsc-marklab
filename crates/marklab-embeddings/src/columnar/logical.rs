@@ -8,7 +8,10 @@
 use std::{marker::PhantomData, mem::size_of, sync::Arc};
 
 use arrow::{
-    array::{Array, ArrayRef, StringArray, StringBuilder, UInt64Array, UInt64Builder},
+    array::{
+        Array, ArrayRef, Int64Array, Int64Builder, StringArray, StringBuilder, UInt64Array,
+        UInt64Builder,
+    },
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
@@ -31,6 +34,8 @@ pub(crate) enum ColumnValues<R> {
     Utf8(fn(&R) -> &str),
     /// Required unsigned 64-bit integer.
     UInt64(fn(&R) -> u64),
+    /// Required signed 64-bit integer.
+    Int64(fn(&R) -> i64),
 }
 
 impl<R> Clone for ColumnValues<R> {
@@ -64,6 +69,14 @@ impl<R> LogicalColumn<R> {
             values: ColumnValues::UInt64(get),
         }
     }
+
+    pub(crate) const fn int64(name: &'static str, role: ColumnRole, get: fn(&R) -> i64) -> Self {
+        Self {
+            name,
+            role,
+            values: ColumnValues::Int64(get),
+        }
+    }
 }
 
 /// A canonical row whose table has one fixed, flat, required column profile.
@@ -80,6 +93,7 @@ pub(crate) fn arrow_fields<R: LogicalRow>() -> Vec<Field> {
             let data_type = match column.values {
                 ColumnValues::Utf8(_) => DataType::Utf8,
                 ColumnValues::UInt64(_) => DataType::UInt64,
+                ColumnValues::Int64(_) => DataType::Int64,
             };
             Field::new(column.name, data_type, false)
         })
@@ -95,6 +109,7 @@ pub(crate) fn manifest_columns<R: LogicalRow>(
             let scalar = match column.values {
                 ColumnValues::Utf8(_) => TableScalarType::Utf8,
                 ColumnValues::UInt64(_) => TableScalarType::U64,
+                ColumnValues::Int64(_) => TableScalarType::I64,
             };
             TableColumn::new(column.name, TableColumnType::Scalar(scalar), false)
         })
@@ -130,7 +145,7 @@ pub(crate) fn decoded_bytes<R: LogicalRow>(rows: &[R]) -> Result<usize, Columnar
                     .checked_add(text_bytes(rows, get)?)
                     .ok_or(ColumnarError::SizeOverflow)?;
             }
-            ColumnValues::UInt64(_) => integer_columns += 1,
+            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => integer_columns += 1,
         }
     }
     decoded_spatial_chunk_bytes(rows.len(), utf8_columns, text, integer_columns)
@@ -202,6 +217,13 @@ pub(crate) fn build_record_batch<R: LogicalRow>(
                     }
                     Arc::new(values.finish())
                 }
+                ColumnValues::Int64(get) => {
+                    let mut values = Int64Builder::with_capacity(rows.len());
+                    for row in rows {
+                        values.append_value(get(row));
+                    }
+                    Arc::new(values.finish())
+                }
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -239,6 +261,17 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
         )
     }
 
+    /// Value of a signed 64-bit column, or `None` for another column.
+    pub(crate) fn signed(&self, column: usize) -> Option<i64> {
+        let values = self.batch.columns().get(column)?;
+        Some(
+            values
+                .as_any()
+                .downcast_ref::<Int64Array>()?
+                .value(self.local),
+        )
+    }
+
     /// Whether every cell equals the corresponding cell of the canonical row.
     pub(crate) fn matches(&self, expected: &R) -> bool {
         R::COLUMNS
@@ -247,6 +280,7 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
             .all(|(index, column)| match column.values {
                 ColumnValues::Utf8(get) => self.text(index) == Some(get(expected)),
                 ColumnValues::UInt64(get) => self.unsigned(index) == Some(get(expected)),
+                ColumnValues::Int64(get) => self.signed(index) == Some(get(expected)),
             })
     }
 }
@@ -269,6 +303,7 @@ pub(crate) fn visit_stock_batch<R: LogicalRow>(
         let typed = match column.values {
             ColumnValues::Utf8(_) => values.as_any().is::<StringArray>(),
             ColumnValues::UInt64(_) => values.as_any().is::<UInt64Array>(),
+            ColumnValues::Int64(_) => values.as_any().is::<Int64Array>(),
         };
         if !typed {
             return Err(stock_decode);

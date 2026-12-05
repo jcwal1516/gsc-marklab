@@ -1,44 +1,33 @@
-use std::{
-    io::{Cursor, Read, Seek, SeekFrom},
-    sync::Arc,
-};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, Int64Array, RecordBatchReader};
-use bytes::Bytes;
+use arrow::datatypes::Schema;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
-use parquet::{
-    arrow::arrow_reader::{
-        ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
-    },
-    file::metadata::RowGroupMetaData,
-};
 
 use crate::{
-    ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph,
-    VerifiedDirectPatchEmbeddingArtifactGraph, VerifiedPatchFootprintArtifact,
+    ExpectedPatchSet, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchOverlapEdge,
+    PatchOverlapGraph, VerifiedDirectPatchEmbeddingArtifactGraph, VerifiedPatchFootprintArtifact,
     VerifiedPatchOverlapArtifact,
 };
 
 use super::{
-    super::physical::validated_stock_group_range,
     preflight::{
         parquet_failure, prepare_reader, CommonParquetPreflight, PatchFootprintParquetPreflight,
         PatchOverlapParquetPreflight,
     },
-    profile::{expected_schema, SpatialParquetProfile},
-    string_column,
+    profile::{footprint_schema, overlap_schema, SpatialParquetProfile},
 };
 use crate::{
     columnar::{
         admission::validate_identity,
+        logical::{visit_stock_batch, LogicalRow},
         multiscale::{
-            enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
-            footprint_dependencies, overlap_dependencies,
+            enforce_file_budget, footprint_dependencies, overlap_dependencies,
+            validate_spatial_record,
         },
-        parquet::{profile::ROW_GROUP_ROWS, reader::RowGroupWindow},
+        parquet::columns::{decode_stock_groups, GroupPeak},
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
-    multiscale::physical::{record_matches_encoding, SpatialArtifactRole, SpatialPhysicalEncoding},
+    multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
 };
 
 /// Fully decode and validate borrowed canonical footprint Parquet bytes.
@@ -52,12 +41,13 @@ pub fn validate_patch_footprint_set_parquet_bytes(
 ) -> Result<PatchFootprintParquetPreflight, ColumnarError> {
     let encoded = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded,
         SpatialArtifactRole::Footprint,
+        SpatialPhysicalEncoding::Parquet,
         footprints.row_count(),
-        footprint_dependencies(footprints),
+        &footprint_dependencies(footprints),
     )?;
     let prepared = prepare_reader(
         &mut Cursor::new(bytes),
@@ -95,12 +85,13 @@ pub fn validate_patch_overlap_graph_parquet_bytes(
 ) -> Result<PatchOverlapParquetPreflight, ColumnarError> {
     let encoded = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded, budgets)?;
-    validate_record(
+    validate_spatial_record(
         record,
         encoded,
         SpatialArtifactRole::Overlap,
+        SpatialPhysicalEncoding::Parquet,
         overlap.edge_count(),
-        overlap_dependencies(footprints, overlap),
+        &overlap_dependencies(footprints, overlap),
     )?;
     let prepared = prepare_reader(
         &mut Cursor::new(bytes),
@@ -140,12 +131,13 @@ pub fn validate_patch_footprint_set_parquet_from_store(
             .seek(SeekFrom::End(0))
             .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
         enforce_file_budget(encoded, budgets)?;
-        validate_record(
+        validate_spatial_record(
             record,
             encoded,
             SpatialArtifactRole::Footprint,
+            SpatialPhysicalEncoding::Parquet,
             footprints.row_count(),
-            footprint_dependencies(footprints),
+            &footprint_dependencies(footprints),
         )?;
         let prepared = prepare_reader(
             reader,
@@ -187,12 +179,13 @@ pub fn validate_patch_overlap_graph_parquet_from_store(
             .seek(SeekFrom::End(0))
             .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
         enforce_file_budget(encoded, budgets)?;
-        validate_record(
+        validate_spatial_record(
             record,
             encoded,
             SpatialArtifactRole::Overlap,
+            SpatialPhysicalEncoding::Parquet,
             overlap.edge_count(),
-            overlap_dependencies(footprints, overlap),
+            &overlap_dependencies(footprints, overlap),
         )?;
         let prepared = prepare_reader(
             reader,
@@ -335,209 +328,84 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     prepared: CommonParquetPreflight,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let maximum_group_peak = prepared
-        .metadata
-        .row_groups()
-        .iter()
-        .try_fold(0_usize, |maximum, group| {
-            estimate_group_peak(group).map(|required| maximum.max(required))
-        })?;
-    let retained = prepared
-        .metadata
-        .memory_size()
-        .checked_add(maximum_group_peak)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(prepared.retained_preflight_bytes);
-    enforce_retained_budget(retained, budgets)?;
-
-    let metadata = Arc::new(prepared.metadata);
-    let schema = expected_schema(profile);
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(schema.clone())),
-    )
-    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let mut global_row = 0_usize;
-    for (group_index, group) in metadata.row_groups().iter().enumerate() {
-        let rows = usize::try_from(group.num_rows())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        let (start, length) = validated_stock_group_range(group, profile.column_count())?;
-        let peak = estimate_group_peak(group)?;
-        enforce_row_group_budget(peak, budgets)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-        bytes.resize(length, 0);
-        source
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| source.read_exact(&mut bytes))
-            .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-        let end = start
-            .checked_add(u64::try_from(length).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![group_index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        if reader.schema().as_ref() != &schema {
-            return Err(parquet_failure(ParquetFailure::StockDecode));
-        }
-        let group_start = global_row;
-        for decoded in &mut reader {
-            let batch = decoded.map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-            validate_batch(&batch, profile, footprints, overlap, &mut global_row)?;
-        }
-        if global_row
-            .checked_sub(group_start)
-            .ok_or(ColumnarError::SizeOverflow)?
-            != rows
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-        }
-    }
-    let expected_rows = match profile {
-        SpatialParquetProfile::Footprint => footprints.row_count(),
-        SpatialParquetProfile::Overlap => overlap
-            .ok_or(ColumnarError::ArtifactBindingMismatch)?
-            .edge_count(),
-    };
-    if global_row != expected_rows {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    Ok(())
-}
-
-fn validate_batch(
-    batch: &arrow::record_batch::RecordBatch,
-    profile: SpatialParquetProfile,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-    global_row: &mut usize,
-) -> Result<(), ColumnarError> {
     match profile {
-        SpatialParquetProfile::Footprint => {
-            visit_footprint_batch(batch, global_row, |index, id, origin| {
-                let row = footprints
-                    .footprints()
-                    .get(index)
-                    .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?;
-                if id != row.patch_id().as_str() || origin != row.origin_px() {
-                    return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-                }
-                Ok(())
-            })
-        }
-        SpatialParquetProfile::Overlap => {
-            let overlap = overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?;
-            visit_overlap_batch(batch, global_row, |index, left, right| {
-                let row = overlap
-                    .edges()
-                    .get(index)
-                    .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?;
-                if left != row.left_patch_id().as_str() || right != row.right_patch_id().as_str() {
-                    return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-                }
-                Ok(())
-            })
-        }
+        SpatialParquetProfile::Footprint => decode_rows(
+            source,
+            footprints.footprints(),
+            footprint_schema(),
+            prepared,
+            budgets,
+        ),
+        SpatialParquetProfile::Overlap => decode_rows(
+            source,
+            overlap
+                .ok_or(ColumnarError::ArtifactBindingMismatch)?
+                .edges(),
+            overlap_schema(),
+            prepared,
+            budgets,
+        ),
     }
 }
 
+/// Re-read every preflighted row group with the stock decoder and require the canonical rows.
+fn decode_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
+    source: &mut S,
+    canonical: &[R],
+    schema: Schema,
+    prepared: CommonParquetPreflight,
+    budgets: EmbeddingColumnarBudgets,
+) -> Result<(), ColumnarError> {
+    decode_stock_groups(
+        source,
+        canonical,
+        schema,
+        prepared.metadata,
+        prepared.retained_preflight_bytes,
+        GroupPeak::EncodedOutput,
+        budgets,
+        |index, row| {
+            let expected = canonical
+                .get(index)
+                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?;
+            if !row.matches(expected) {
+                return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Visit each stock-decoded footprint row as its patch ID and origin.
 pub(in crate::columnar::parquet) fn visit_footprint_batch(
     batch: &arrow::record_batch::RecordBatch,
     global_row: &mut usize,
     mut visit: impl FnMut(usize, &str, [i64; 2]) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    super::super::read::validate_batch_arrays(batch, 3)?;
-    let ids = string_column(batch, 0)?;
-    let x = i64_column(batch, 1)?;
-    let y = i64_column(batch, 2)?;
-    if ids.null_count() != 0 || x.null_count() != 0 || y.null_count() != 0 {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    for local in 0..batch.num_rows() {
-        visit(
-            *global_row,
-            ids.value(local),
-            [x.value(local), y.value(local)],
-        )?;
-        *global_row = global_row
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok(())
+    let stock_decode = || parquet_failure(ParquetFailure::StockDecode);
+    visit_stock_batch::<PatchFootprint>(batch, stock_decode(), global_row, |index, row| {
+        let origin = [
+            row.signed(1).ok_or_else(stock_decode)?,
+            row.signed(2).ok_or_else(stock_decode)?,
+        ];
+        visit(index, row.text(0).ok_or_else(stock_decode)?, origin)
+    })
 }
 
+/// Visit each stock-decoded overlap row as its left and right patch IDs.
 pub(in crate::columnar::parquet) fn visit_overlap_batch(
     batch: &arrow::record_batch::RecordBatch,
     global_row: &mut usize,
     mut visit: impl FnMut(usize, &str, &str) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    super::super::read::validate_batch_arrays(batch, 2)?;
-    let left = string_column(batch, 0)?;
-    let right = string_column(batch, 1)?;
-    if left.null_count() != 0 || right.null_count() != 0 {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    for local in 0..batch.num_rows() {
-        visit(*global_row, left.value(local), right.value(local))?;
-        *global_row = global_row
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok(())
-}
-
-fn estimate_group_peak(group: &RowGroupMetaData) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_stock_group_range(group, group.num_columns())?;
-    let rows = usize::try_from(group.num_rows())
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let arrow_output = encoded
-        .checked_add(rows.checked_mul(24).ok_or(ColumnarError::SizeOverflow)?)
-        .and_then(|value| value.checked_add((rows + 1).checked_mul(8)?))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    encoded
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(arrow_output.checked_mul(2)?))
-        .and_then(|value| value.checked_add(rows.checked_mul(4)?))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-fn i64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&Int64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
-pub(in crate::columnar::parquet) fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    role: SpatialArtifactRole,
-    rows: usize,
-    dependencies: Vec<marklab_project::ArtifactId>,
-) -> Result<(), ColumnarError> {
-    if record.content().byte_len() != encoded_len
-        || record.dependencies() != dependencies
-        || !record_matches_encoding(
-            record,
-            role,
-            SpatialPhysicalEncoding::Parquet,
-            u64::try_from(rows).map_err(|_| ColumnarError::SizeOverflow)?,
+    let stock_decode = || parquet_failure(ParquetFailure::StockDecode);
+    visit_stock_batch::<PatchOverlapEdge>(batch, stock_decode(), global_row, |index, row| {
+        visit(
+            index,
+            row.text(0).ok_or_else(stock_decode)?,
+            row.text(1).ok_or_else(stock_decode)?,
         )
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
+    })
 }
 
 pub(crate) fn verify_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(
@@ -547,12 +415,13 @@ pub(crate) fn verify_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<VerifiedPatchFootprintArtifact, ColumnarError> {
     let values = &context.values;
-    validate_record(
+    validate_spatial_record(
         record,
         record.content().byte_len(),
         SpatialArtifactRole::Footprint,
+        SpatialPhysicalEncoding::Parquet,
         values.footprints.row_count(),
-        footprint_dependencies(values.footprints),
+        &footprint_dependencies(values.footprints),
     )?;
     let prepared = prepare_reader(
         reader,
@@ -589,12 +458,13 @@ pub(crate) fn verify_patch_overlap_graph_parquet_reader<R: Read + Seek + ?Sized>
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<VerifiedPatchOverlapArtifact, ColumnarError> {
     let values = &context.values;
-    validate_record(
+    validate_spatial_record(
         record,
         record.content().byte_len(),
         SpatialArtifactRole::Overlap,
+        SpatialPhysicalEncoding::Parquet,
         values.overlap.edge_count(),
-        overlap_dependencies(values.footprints, values.overlap),
+        &overlap_dependencies(values.footprints, values.overlap),
     )?;
     let prepared = prepare_reader(
         reader,

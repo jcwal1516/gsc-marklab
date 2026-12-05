@@ -11,12 +11,19 @@ use super::super::super::physical::{
 use super::profile::{arrow_failure, schema, validate_flatbuffer_schema};
 use crate::columnar::{
     arrow::{
-        columns::validate_record_message,
+        columns::{validate_record_message, BodyChecks},
         profile::{EOS_BYTES, RECORD_BATCH_ROWS},
     },
     logical::aggregate_decoded_bytes,
     multiscale::{enforce_decoded_budget, enforce_file_budget, validate_patch_region_domain},
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
+};
+
+/// Patch-region bodies check every bitmap before any values and report a negative text offset as
+/// a non-canonical row.
+const BODY_CHECKS: BodyChecks = BodyChecks {
+    bitmaps_first: true,
+    negative_offset: ArrowIpcFailure::InvalidCanonicalRows,
 };
 
 /// Validated structural declaration for one canonical patch-region Arrow table.
@@ -128,6 +135,7 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
                 canonical,
                 start,
                 rows,
+                BODY_CHECKS,
             )
         },
     )?;

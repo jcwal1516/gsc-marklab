@@ -13,7 +13,10 @@ use crate::columnar::{
         enforce_decoded_budget, enforce_file_budget, patch_region_metadata,
         validate_patch_region_domain,
     },
-    parquet::{columns::prepare_profile, profile::ROW_GROUP_ROWS},
+    parquet::{
+        columns::{prepare_profile, FooterLimits},
+        profile::ROW_GROUP_ROWS,
+    },
     ColumnarError, EmbeddingColumnarBudgets,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
@@ -104,6 +107,7 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
         canonical,
         ROOT,
         &patch_region_metadata(SpatialPhysicalEncoding::Parquet, link),
+        FooterLimits::PerColumn,
         budgets,
     )?;
     Ok(PreparedPatchRegionParquet {

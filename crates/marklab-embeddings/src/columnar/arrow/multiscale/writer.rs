@@ -1,29 +1,27 @@
-use std::{io::Write, sync::Arc};
-
-use arrow::{
-    array::{ArrayRef, Int64Builder, StringBuilder},
-    datatypes::Schema,
-    record_batch::RecordBatch,
-};
-use arrow_ipc::{
-    writer::{FileWriter, IpcWriteOptions},
-    MetadataVersion,
-};
+use std::io::Write;
 
 use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
 
+#[cfg(test)]
+use super::super::profile::{ALIGNMENT, MAXIMUM_MESSAGE_BYTES};
+#[cfg(test)]
+use crate::columnar::logical::decoded_spatial_chunk_bytes;
+
 use super::{
-    super::physical::enforce_writer_budgets,
-    super::{
-        profile::{ALIGNMENT, MAXIMUM_FOOTER_BYTES, MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS},
-        writer::DigestingWriter,
-    },
+    super::physical::{enforce_writer_budgets, write_record_batches},
+    super::profile::{MAXIMUM_FOOTER_BYTES, RECORD_BATCH_ROWS},
     profile::{footprint_schema, overlap_schema},
 };
 use crate::columnar::{
-    multiscale::{decoded_spatial_chunk_bytes, validate_footprint_domain, validate_overlap_domain},
+    arrow::columns::writer_estimates,
+    logical::{build_record_batch, LogicalRow},
+    multiscale::{validate_footprint_domain, validate_overlap_domain},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
+
+/// Both spatial writers pad seven body buffers per record batch, the footprint layout; the overlap
+/// layout has six. Kept as is so that every writer budget edge stays where it is.
+const PADDED_BUFFERS: usize = 7;
 
 /// Write the exact deterministic Arrow IPC profile for a patch-footprint set.
 pub fn write_patch_footprint_set_arrow(
@@ -34,14 +32,12 @@ pub fn write_patch_footprint_set_arrow(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_footprint_domain(expected, context, footprints)?;
-    let row_count = footprints.row_count();
-    enforce_footer_bound(row_count)?;
-    let estimates = footprint_estimates(footprints)?;
-    enforce_writer_estimates(row_count, estimates, budgets)?;
+    let rows = footprints.footprints();
+    enforce_footer_bound(rows.len())?;
+    let estimates = estimate(rows)?;
+    enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let schema = footprint_schema(expected, context, footprints)?;
-    write_arrow(output, &schema, row_count, budgets, |schema, start, end| {
-        build_footprint_batch(schema, footprints, start, end)
-    })
+    write_rows(output, &schema, rows, budgets)
 }
 
 /// Write the exact deterministic Arrow IPC profile for a patch-overlap graph.
@@ -54,123 +50,30 @@ pub fn write_patch_overlap_graph_arrow(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_overlap_domain(expected, context, footprints, overlap)?;
-    let row_count = overlap.edge_count();
-    enforce_footer_bound(row_count)?;
-    let estimates = overlap_estimates(overlap)?;
-    enforce_writer_estimates(row_count, estimates, budgets)?;
+    let rows = overlap.edges();
+    enforce_footer_bound(rows.len())?;
+    let estimates = estimate(rows)?;
+    enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let schema = overlap_schema(expected, context, footprints, overlap)?;
-    write_arrow(output, &schema, row_count, budgets, |schema, start, end| {
-        build_overlap_batch(schema, overlap, start, end)
-    })
+    write_rows(output, &schema, rows, budgets)
 }
 
-fn write_arrow<F>(
+fn write_rows<R: LogicalRow>(
     output: &mut dyn Write,
-    schema: &Schema,
-    row_count: usize,
+    schema: &arrow::datatypes::Schema,
+    rows: &[R],
     budgets: EmbeddingColumnarBudgets,
-    mut build_batch: F,
-) -> Result<SpatialColumnarWriteSummary, ColumnarError>
-where
-    F: FnMut(&Schema, usize, usize) -> Result<RecordBatch, ColumnarError>,
-{
-    let options = IpcWriteOptions::try_new(ALIGNMENT, false, MetadataVersion::V5)
-        .map_err(|_| ColumnarError::ArrowWriter)?;
-    let mut sink = DigestingWriter::new(output, budgets.maximum_file_bytes());
-    let write_result = (|| {
-        let mut writer = FileWriter::try_new_with_options(&mut sink, schema, options)
-            .map_err(|_| ColumnarError::ArrowWriter)?;
-        let mut start = 0_usize;
-        while start < row_count {
-            let end = start
-                .checked_add(RECORD_BATCH_ROWS)
-                .map(|value| value.min(row_count))
-                .ok_or(ColumnarError::SizeOverflow)?;
-            writer
-                .write(&build_batch(schema, start, end)?)
-                .map_err(|_| ColumnarError::ArrowWriter)?;
-            start = end;
-        }
-        writer.finish().map_err(|_| ColumnarError::ArrowWriter)
-    })();
-    if let Some(observed) = sink.budget_exceeded() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
-    write_result?;
-    let (digest, encoded_len) = sink.finish();
+) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
+    let encoded =
+        write_record_batches(output, schema, rows.len(), budgets, |schema, start, end| {
+            let batch = rows.get(start..end).ok_or(ColumnarError::SizeOverflow)?;
+            build_record_batch(schema, batch, ColumnarError::ArrowWriter)
+        })?;
     Ok(SpatialColumnarWriteSummary::new(
-        digest,
-        encoded_len,
-        u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?,
+        encoded.content_digest,
+        encoded.encoded_byte_len,
+        encoded.row_count,
     ))
-}
-
-fn build_footprint_batch(
-    schema: &Schema,
-    footprints: &PatchFootprintSet,
-    start: usize,
-    end: usize,
-) -> Result<RecordBatch, ColumnarError> {
-    let rows = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-    let selected = footprints
-        .footprints()
-        .get(start..end)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let text_bytes = selected.iter().try_fold(0_usize, |total, row| {
-        total
-            .checked_add(row.patch_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let mut patch_ids = StringBuilder::with_capacity(rows, text_bytes);
-    let mut origin_x = Int64Builder::with_capacity(rows);
-    let mut origin_y = Int64Builder::with_capacity(rows);
-    for row in selected {
-        patch_ids.append_value(row.patch_id().as_str());
-        origin_x.append_value(row.origin_px()[0]);
-        origin_y.append_value(row.origin_px()[1]);
-    }
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(patch_ids.finish()),
-        Arc::new(origin_x.finish()),
-        Arc::new(origin_y.finish()),
-    ];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| ColumnarError::ArrowWriter)
-}
-
-fn build_overlap_batch(
-    schema: &Schema,
-    overlap: &PatchOverlapGraph,
-    start: usize,
-    end: usize,
-) -> Result<RecordBatch, ColumnarError> {
-    let rows = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-    let selected = overlap
-        .edges()
-        .get(start..end)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let (left_bytes, right_bytes) =
-        selected
-            .iter()
-            .try_fold((0_usize, 0_usize), |(left, right), edge| {
-                Ok::<_, ColumnarError>((
-                    left.checked_add(edge.left_patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)?,
-                    right
-                        .checked_add(edge.right_patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)?,
-                ))
-            })?;
-    let mut left = StringBuilder::with_capacity(rows, left_bytes);
-    let mut right = StringBuilder::with_capacity(rows, right_bytes);
-    for edge in selected {
-        left.append_value(edge.left_patch_id().as_str());
-        right.append_value(edge.right_patch_id().as_str());
-    }
-    let columns: Vec<ArrayRef> = vec![Arc::new(left.finish()), Arc::new(right.finish())];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| ColumnarError::ArrowWriter)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,54 +82,11 @@ struct WriterEstimates {
     maximum_batch_bytes: usize,
 }
 
-fn footprint_estimates(footprints: &PatchFootprintSet) -> Result<WriterEstimates, ColumnarError> {
-    estimate_chunks(
-        footprints
-            .footprints()
-            .chunks(RECORD_BATCH_ROWS)
-            .map(|chunk| {
-                let text = chunk.iter().try_fold(0_usize, |total, row| {
-                    total
-                        .checked_add(row.patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)
-                })?;
-                decoded_spatial_chunk_bytes(chunk.len(), 1, text, 2)
-            }),
-    )
-}
-
-fn overlap_estimates(overlap: &PatchOverlapGraph) -> Result<WriterEstimates, ColumnarError> {
-    estimate_chunks(overlap.edges().chunks(RECORD_BATCH_ROWS).map(|chunk| {
-        let text = chunk.iter().try_fold(0_usize, |total, edge| {
-            total
-                .checked_add(edge.left_patch_id().as_str().len())
-                .and_then(|value| value.checked_add(edge.right_patch_id().as_str().len()))
-                .ok_or(ColumnarError::SizeOverflow)
-        })?;
-        decoded_spatial_chunk_bytes(chunk.len(), 2, text, 0)
-    }))
-}
-
-fn estimate_chunks(
-    chunks: impl Iterator<Item = Result<usize, ColumnarError>>,
-) -> Result<WriterEstimates, ColumnarError> {
-    let mut decoded = 0_u64;
-    let mut maximum = 0_usize;
-    for bytes in chunks {
-        let bytes = bytes?;
-        decoded = decoded
-            .checked_add(u64::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        maximum = maximum.max(
-            bytes
-                .checked_add(7 * (ALIGNMENT - 1))
-                .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-    }
+fn estimate<R: LogicalRow>(rows: &[R]) -> Result<WriterEstimates, ColumnarError> {
+    let (decoded_bytes, maximum_batch_bytes) = writer_estimates(rows, PADDED_BUFFERS)?;
     Ok(WriterEstimates {
-        decoded_bytes: decoded,
-        maximum_batch_bytes: maximum,
+        decoded_bytes,
+        maximum_batch_bytes,
     })
 }
 

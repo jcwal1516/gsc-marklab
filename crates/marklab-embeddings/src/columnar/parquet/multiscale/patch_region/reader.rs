@@ -17,7 +17,7 @@ use crate::columnar::{
     admission::validate_identity,
     logical::{visit_stock_batch, StockRow},
     multiscale::{enforce_file_budget, patch_region_dependencies, validate_spatial_record},
-    parquet::columns::decode_stock_groups,
+    parquet::columns::{decode_stock_groups, GroupPeak},
     ColumnarError, ParquetFailure,
 };
 use crate::multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding};
@@ -117,6 +117,7 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
         schema(),
         prepared.metadata,
         prepared.retained_preflight_bytes,
+        GroupPeak::CanonicalDecoded,
         budgets,
         |index, row| {
             parse_row(row)?;

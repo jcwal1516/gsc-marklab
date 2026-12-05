@@ -283,7 +283,8 @@ pub(crate) fn read_patch_footprint_set_arrow_reader<R: Read + Seek + ?Sized>(
     )?;
     enforce_retained_budget(held, budgets)?;
     let mut rows = try_capacity(count)?;
-    collect(source, record, 7, held, budgets, |start, batch| {
+    let buffers = super::columns::buffer_count::<PatchFootprint>();
+    collect(source, record, buffers, held, budgets, |start, batch| {
         for local in 0..batch.rows {
             let id = &context.expected.ids()[start + local];
             if batch.text(1, 2, local)? != id.as_str() {

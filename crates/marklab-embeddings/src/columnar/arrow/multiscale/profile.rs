@@ -1,59 +1,25 @@
 use arrow::datatypes::Schema;
-use arrow_ipc::{Endianness, Type};
+#[cfg(test)]
+use arrow_ipc::Endianness;
 
-use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
+use crate::{
+    ExpectedPatchSet, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchOverlapEdge,
+    PatchOverlapGraph,
+};
 
 use super::super::super::multiscale::{
-    validate_footprint_domain, validate_overlap_domain, ArrowIpcFailure, ColumnarError,
+    footprint_metadata, overlap_metadata, validate_footprint_domain, validate_overlap_domain,
+    ArrowIpcFailure, ColumnarError,
 };
-use super::super::physical::validate_required_utf8_field;
-use crate::multiscale::physical::{
-    encoding_version, schema_id, SpatialArtifactRole, SpatialPhysicalEncoding,
-};
+use super::super::columns::{validate_fields, validate_schema_metadata};
+use crate::{columnar::logical::arrow_fields, multiscale::physical::SpatialPhysicalEncoding};
 
 pub(super) const METADATA_LIMIT: usize = 64 * 1024;
-
-pub(super) const FOOTPRINT_METADATA_KEYS: [&str; 7] = [
-    "marklab.encoding_version",
-    "marklab.expected_patches_artifact_id",
-    "marklab.logical_digest",
-    "marklab.owning_slide_id",
-    "marklab.patch_context_artifact_id",
-    "marklab.schema_id",
-    "marklab.schema_version",
-];
-
-pub(super) const OVERLAP_METADATA_KEYS: [&str; 8] = [
-    "marklab.encoding_version",
-    "marklab.expected_patches_artifact_id",
-    "marklab.footprint_artifact_id",
-    "marklab.logical_digest",
-    "marklab.owning_slide_id",
-    "marklab.patch_context_artifact_id",
-    "marklab.schema_id",
-    "marklab.schema_version",
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SpatialArrowProfile {
     Footprint,
     Overlap,
-}
-
-impl SpatialArrowProfile {
-    pub(super) fn field_count(self) -> usize {
-        match self {
-            Self::Footprint => 3,
-            Self::Overlap => 2,
-        }
-    }
-
-    pub(super) fn buffer_count(self) -> usize {
-        match self {
-            Self::Footprint => 7,
-            Self::Overlap => 6,
-        }
-    }
 }
 
 pub(super) fn footprint_schema(
@@ -63,8 +29,8 @@ pub(super) fn footprint_schema(
 ) -> Result<Schema, ColumnarError> {
     validate_footprint_domain(expected, context, footprints)?;
     Ok(Schema::new_with_metadata(
-        crate::columnar::multiscale::footprint_fields(),
-        footprint_metadata(expected, footprints),
+        arrow_fields::<PatchFootprint>(),
+        footprint_metadata(SpatialPhysicalEncoding::Arrow, expected, footprints),
     ))
 }
 
@@ -76,8 +42,13 @@ pub(super) fn overlap_schema(
 ) -> Result<Schema, ColumnarError> {
     validate_overlap_domain(expected, context, footprints, overlap)?;
     Ok(Schema::new_with_metadata(
-        crate::columnar::multiscale::overlap_fields(),
-        overlap_metadata(expected, footprints, overlap),
+        arrow_fields::<PatchOverlapEdge>(),
+        overlap_metadata(
+            SpatialPhysicalEncoding::Arrow,
+            expected,
+            footprints,
+            overlap,
+        ),
     ))
 }
 
@@ -90,21 +61,20 @@ pub(super) fn validate_flatbuffer_schema(
     overlap: Option<&PatchOverlapGraph>,
 ) -> Result<(), ColumnarError> {
     validate_schema_shape(schema, profile)?;
-    validate_metadata(
-        schema.custom_metadata(),
-        profile,
-        expected,
-        footprints,
-        overlap,
-    )?;
+    let encoding = SpatialPhysicalEncoding::Arrow;
     match profile {
-        SpatialArrowProfile::Footprint => validate_footprint_domain(expected, context, footprints),
-        SpatialArrowProfile::Overlap => validate_overlap_domain(
-            expected,
-            context,
-            footprints,
-            overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?,
-        ),
+        SpatialArrowProfile::Footprint => {
+            validate_schema_metadata(schema, &footprint_metadata(encoding, expected, footprints))?;
+            validate_footprint_domain(expected, context, footprints)
+        }
+        SpatialArrowProfile::Overlap => {
+            let overlap = overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?;
+            validate_schema_metadata(
+                schema,
+                &overlap_metadata(encoding, expected, footprints, overlap),
+            )?;
+            validate_overlap_domain(expected, context, footprints, overlap)
+        }
     }
 }
 
@@ -112,29 +82,9 @@ fn validate_schema_shape(
     schema: arrow_ipc::Schema<'_>,
     profile: SpatialArrowProfile,
 ) -> Result<(), ColumnarError> {
-    if schema.endianness() != Endianness::Little
-        || schema
-            .features()
-            .is_some_and(|features| !features.is_empty())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let fields = schema
-        .fields()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if fields.len() != profile.field_count() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
     match profile {
-        SpatialArrowProfile::Footprint => {
-            validate_required_utf8_field(fields.get(0), "patch_id")?;
-            validate_i64_field(fields.get(1), "origin_x_px")?;
-            validate_i64_field(fields.get(2), "origin_y_px")
-        }
-        SpatialArrowProfile::Overlap => {
-            validate_required_utf8_field(fields.get(0), "left_patch_id")?;
-            validate_required_utf8_field(fields.get(1), "right_patch_id")
-        }
+        SpatialArrowProfile::Footprint => validate_fields::<PatchFootprint>(schema),
+        SpatialArrowProfile::Overlap => validate_fields::<PatchOverlapEdge>(schema),
     }
 }
 
@@ -154,118 +104,6 @@ pub(super) fn expected_schema(
             overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?,
         ),
     }
-}
-
-fn footprint_metadata(
-    expected: &ExpectedPatchSet,
-    footprints: &PatchFootprintSet,
-) -> [(String, String); 7] {
-    let values = [
-        encoding_version(
-            SpatialArtifactRole::Footprint,
-            SpatialPhysicalEncoding::Arrow,
-        )
-        .to_owned(),
-        footprints.expected_patches_artifact_id().to_string(),
-        footprints.logical_digest().to_string(),
-        expected.owning_slide_id().as_str().to_owned(),
-        footprints.patch_context_artifact_id().to_string(),
-        schema_id(SpatialArtifactRole::Footprint).to_owned(),
-        "1".to_owned(),
-    ];
-    std::array::from_fn(|index| {
-        (
-            FOOTPRINT_METADATA_KEYS[index].to_owned(),
-            values[index].clone(),
-        )
-    })
-}
-
-fn overlap_metadata(
-    expected: &ExpectedPatchSet,
-    footprints: &PatchFootprintSet,
-    overlap: &PatchOverlapGraph,
-) -> [(String, String); 8] {
-    let values = [
-        encoding_version(SpatialArtifactRole::Overlap, SpatialPhysicalEncoding::Arrow).to_owned(),
-        overlap.expected_patches_artifact_id().to_string(),
-        overlap.patch_footprints_artifact_id().to_string(),
-        overlap.logical_digest().to_string(),
-        expected.owning_slide_id().as_str().to_owned(),
-        footprints.patch_context_artifact_id().to_string(),
-        schema_id(SpatialArtifactRole::Overlap).to_owned(),
-        "1".to_owned(),
-    ];
-    std::array::from_fn(|index| {
-        (
-            OVERLAP_METADATA_KEYS[index].to_owned(),
-            values[index].clone(),
-        )
-    })
-}
-
-fn validate_metadata(
-    metadata: Option<
-        flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<arrow_ipc::KeyValue<'_>>>,
-    >,
-    profile: SpatialArrowProfile,
-    expected: &ExpectedPatchSet,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<(), ColumnarError> {
-    let expected_entries: Vec<(String, String)> = match profile {
-        SpatialArrowProfile::Footprint => footprint_metadata(expected, footprints).into(),
-        SpatialArrowProfile::Overlap => overlap_metadata(
-            expected,
-            footprints,
-            overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?,
-        )
-        .into(),
-    };
-    let metadata =
-        metadata.ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-    if metadata.len() != expected_entries.len() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    let mut total = 0_usize;
-    for (entry, (expected_key, expected_value)) in metadata.iter().zip(expected_entries) {
-        let key = entry
-            .key()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        let value = entry
-            .value()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        total = total
-            .checked_add(key.len())
-            .and_then(|sum| sum.checked_add(value.len()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if key != expected_key || value != expected_value || value.is_empty() {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-        }
-    }
-    if total > METADATA_LIMIT {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    Ok(())
-}
-
-fn validate_i64_field(field: arrow_ipc::Field<'_>, name: &str) -> Result<(), ColumnarError> {
-    let integer = field.type_as_int();
-    if field.name() != Some(name)
-        || field.nullable()
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Int
-        || integer.is_none_or(|integer| integer.bitWidth() != 64 || !integer.is_signed())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    Ok(())
 }
 
 pub(super) fn arrow_failure(reason: ArrowIpcFailure) -> ColumnarError {

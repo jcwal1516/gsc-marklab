@@ -60,3 +60,16 @@ pub(super) fn is_unsigned_u64(
                 if integer.bit_width == 64 && !integer.is_signed
         )
 }
+
+pub(super) fn is_required_i64(element: &SchemaElement, name: &str) -> bool {
+    element.type_ == Some(Type::INT64)
+        && element.type_length.is_none()
+        && element.repetition_type == Some(FieldRepetitionType::REQUIRED)
+        && element.name == name
+        && element.num_children.is_none()
+        && element.converted_type.is_none()
+        && element.scale.is_none()
+        && element.precision.is_none()
+        && element.field_id.is_none()
+        && element.logical_type.is_none()
+}
