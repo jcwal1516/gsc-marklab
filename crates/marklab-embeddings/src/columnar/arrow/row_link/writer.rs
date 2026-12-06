@@ -2,10 +2,13 @@ use std::io::Write;
 
 use crate::{
     columnar::{
-        arrow::physical::{enforce_writer_budgets, write_record_batches},
+        arrow::{
+            columns::buffer_count,
+            physical::{enforce_writer_budgets, write_record_batches},
+        },
         logical::{aggregate_decoded_bytes, build_record_batch},
     },
-    CellEmbeddingRowLink,
+    CellEmbeddingRowLink, CellEmbeddingRowLinkEntry,
 };
 
 use super::{
@@ -76,7 +79,9 @@ fn estimate_batch_bytes(row_link: &CellEmbeddingRowLink) -> Result<usize, Column
         .checked_add(offsets)
         .and_then(|value| value.checked_add(values))
         .and_then(|value| value.checked_add(validity))
-        .and_then(|value| value.checked_add(7 * (ALIGNMENT - 1)))
+        .and_then(|value| {
+            value.checked_add(buffer_count::<CellEmbeddingRowLinkEntry>() * (ALIGNMENT - 1))
+        })
         .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
         .ok_or(ColumnarError::SizeOverflow)
 }

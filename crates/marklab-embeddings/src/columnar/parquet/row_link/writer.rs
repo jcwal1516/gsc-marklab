@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::CellEmbeddingRowLink;
+use crate::{columnar::logical::LogicalRow, CellEmbeddingRowLink, CellEmbeddingRowLinkEntry};
 
 use super::super::super::{
     arrow::physical::validity_bytes, enforce_decoded_budget, enforce_retained_budget,
@@ -11,7 +11,7 @@ use super::{
         columns::write_rows,
         profile::{MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
-            estimate_metadata_retained_bytes, MAXIMUM_ENCODED_FOOTER_BASE_BYTES,
+            estimate_metadata_retained_bytes_for_columns, MAXIMUM_ENCODED_FOOTER_BASE_BYTES,
             MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP, WRITER_FIXED_RETAINED_BYTES,
         },
     },
@@ -84,8 +84,9 @@ fn estimate_writer_memory(
     let level_bytes = validity_bytes(group_rows)?
         .checked_mul(2)
         .ok_or(ColumnarError::SizeOverflow)?;
+    let columns = CellEmbeddingRowLinkEntry::COLUMNS.len();
     let pages = group_rows
-        .checked_mul(3)
+        .checked_mul(columns)
         .ok_or(ColumnarError::SizeOverflow)?;
     let page_overhead = pages
         .checked_mul(1024 + 4 * size_of::<bytes::Bytes>())
@@ -109,7 +110,7 @@ fn estimate_writer_memory(
         .checked_add(level_bytes)
         .and_then(|value| value.checked_mul(4))
         .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata = estimate_metadata_retained_bytes(row_group_count)?;
+    let metadata = estimate_metadata_retained_bytes_for_columns(row_group_count, columns)?;
     let row_group_local_peak = input_batch
         .checked_add(level_workspaces)
         .and_then(|value| value.checked_add(row_group_bytes))
