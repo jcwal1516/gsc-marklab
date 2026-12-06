@@ -246,6 +246,21 @@ fn reconciliation_manifest_is_strict_bounded_and_privacy_safe() {
     let npy = npy(1, 1.0);
     let csv = csv("alpha", 1);
     let valid = manifest(1, "privacy-sentinel");
+    let (json_hash, pt_hash) = ("a".repeat(64), "b".repeat(64));
+    let with_hash = |from: &str, to: &str| {
+        String::from_utf8(valid.clone())
+            .expect("manifest text")
+            .replace(from, to)
+            .into_bytes()
+    };
+
+    let invalid_hashes = [
+        with_hash(&json_hash, &"A".repeat(64)),
+        with_hash(&json_hash, &"a".repeat(63)),
+        with_hash(&pt_hash, &"b".repeat(65)),
+        with_hash(&pt_hash, &"g".repeat(64)),
+    ]
+    .map(|manifest| (manifest, ManifestFailure::InvalidHash));
 
     let cases = [
         (
@@ -285,7 +300,7 @@ fn reconciliation_manifest_is_strict_bounded_and_privacy_safe() {
         ),
     ];
 
-    for (manifest, reason) in cases {
+    for (manifest, reason) in invalid_hashes.into_iter().chain(cases) {
         let limits = budgets(npy.len(), csv.len(), manifest.len());
         let mut reconciler = SourceBundleReconciler::new(limits, 1);
         let error = reconciler
@@ -297,6 +312,10 @@ fn reconciliation_manifest_is_strict_bounded_and_privacy_safe() {
         ));
         assert!(!error.to_string().contains("privacy-sentinel"));
     }
+    let lowercase = with_hash(&json_hash, &"0123456789abcdef".repeat(4));
+    SourceBundleReconciler::new(budgets(npy.len(), csv.len(), lowercase.len()), 1)
+        .push_bytes(&npy, &csv, &lowercase)
+        .expect("lowercase hexadecimal digests");
 
     let limits = SourceBundleBudgets::new(
         npy.len() as u64,
