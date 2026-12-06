@@ -68,6 +68,9 @@
   `String` instead of a `&'static str`, so `bayes conditional-multitype-mark-sensitivity` builds
   its five scenarios with the shared prior-scale builder. Scenario names, order and scales in the
   result are unchanged.
+- A configuration file that cannot be parsed at all is reported as
+  `configuration error: TOML parse error ...`, without the meaningless `.: ` prefix. An error in a
+  named field still names it.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

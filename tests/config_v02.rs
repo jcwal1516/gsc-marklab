@@ -71,6 +71,24 @@ fn config_errors_identify_the_nested_field_path() {
             .contains("validation.largest_interpretable_scale_fraction"),
         "unexpected error: {error}"
     );
+    assert!(
+        error
+            .to_string()
+            .starts_with("configuration error: validation.largest_interpretable_scale_fraction: "),
+        "unexpected error: {error}"
+    );
+
+    // A document that fails before any field is reached has no path to name.
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let malformed = directory.path().join("malformed.toml");
+    std::fs::write(&malformed, "{}").expect("write malformed config");
+    let error = AnalysisConfig::from_toml_path(&malformed).expect_err("malformed TOML");
+    assert!(
+        error
+            .to_string()
+            .starts_with("configuration error: TOML parse error"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

@@ -41,12 +41,12 @@ impl AnalysisConfig {
 fn deserialize_toml(text: &str) -> Result<AnalysisConfig> {
     let deserializer = toml::de::Deserializer::new(text);
     serde_path_to_error::deserialize(deserializer).map_err(|error| {
-        let path = error.path().to_string();
         let detail = error.inner();
-        if path.is_empty() {
+        // The root path has no segments and displays as ".", which names nothing.
+        if error.path().iter().next().is_none() {
             MarklabError::Config(detail.to_string())
         } else {
-            MarklabError::Config(format!("{path}: {detail}"))
+            MarklabError::Config(format!("{}: {detail}", error.path()))
         }
     })
 }
