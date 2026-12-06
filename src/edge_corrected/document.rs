@@ -11,6 +11,7 @@ use crate::{
     },
     workflow_codec::unit_interval,
 };
+pub(crate) use marklab_core::backend::is_sha256 as valid_digest;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Statistic {
@@ -316,9 +317,6 @@ pub(crate) fn validate_analysis(
     Ok(())
 }
 
-pub(crate) fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
 fn nonnegative(value: Option<f64>) -> bool {
     value.is_some_and(|value| value.is_finite() && value >= 0.0)
 }

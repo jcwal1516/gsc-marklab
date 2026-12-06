@@ -85,7 +85,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let source: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
     let input_sha = source["input_sha256"]
         .as_str()
-        .filter(|value| value.len() == 64)
+        .filter(|value| marklab_core::backend::is_sha256(value))
         .ok_or_else(|| CliError::Input("prepared calibration input digest differs".into()))?
         .to_owned();
     let node_type_rows = source["node_type_counts"]

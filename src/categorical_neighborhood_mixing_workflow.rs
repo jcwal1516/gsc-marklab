@@ -188,7 +188,7 @@ fn validate(
         || result.radius_um.to_bits() != config.radius_um().to_bits()
         || result.class_ids != levels
         || result.configuration_digest != expected_digest.to_string()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || result.point_count != input.pattern().len()
         || result.cell_counts != cell_counts
         || result.directed_pair_counts.len() != matrix_len

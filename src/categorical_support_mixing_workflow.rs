@@ -219,7 +219,7 @@ fn validate(
         || result.class_ids != levels
         || result.support_semantics != CATEGORICAL_SUPPORT_SEMANTICS
         || result.configuration_digest != expected.to_string()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || result.point_count != input.pattern().len()
         || result.directed_pair_visits == 0
         || result.directed_pair_visits > config.limits().maximum_pair_visits

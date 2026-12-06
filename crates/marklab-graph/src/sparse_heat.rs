@@ -72,11 +72,7 @@ impl GraphSparseRadiusHeatResult {
             || self.matrix_vector_work > spec.maximum_matrix_vector_work
             || self.working_bytes > spec.maximum_working_bytes
             || self.matrix_vector_products != self.selected_order
-            || self.graph_digest.len() != 64
-            || self
-                .graph_digest
-                .bytes()
-                .any(|byte| !(byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || self
                 .coefficients
                 .iter()

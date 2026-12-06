@@ -173,11 +173,7 @@ fn validate(
         || result.random_label_null
             != ProbabilityRowNullModel::CompleteProbabilityRowsWithoutReplacement
         || result.configuration_digest != expected_digest.to_string()
-        || result.graph_digest.len() != 64
-        || !result
-            .graph_digest
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || result.matrix.len() != matrix_cells
         || result.directed_pair_visits > config.limits().maximum_pair_visits
         || result.probability_product_evaluations != expected_products

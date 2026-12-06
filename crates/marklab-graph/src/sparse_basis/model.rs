@@ -198,7 +198,7 @@ impl GraphSparseRadiusBasisResult {
             || self.orthogonality_max_abs_error > spec.residual_tolerance.max(1e-10)
             || self.maximum_residual_l2.to_bits() != derived_maximum_residual_l2.to_bits()
             || self.orthogonality_max_abs_error.to_bits() != derived_orthogonality_error.to_bits()
-            || self.graph_digest.len() != 64
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || self.modes.iter().enumerate().any(|(index, mode)| {
                 mode.mode_index != index
                     || mode.component_index >= self.component_count

@@ -13,6 +13,26 @@ fn joint_location_embedding_fit_predicts_heldout_embeddings_from_observed_locati
     let output = directory.path().join("fit.json");
     fixture::write_inputs(&location, &embedding);
 
+    let uppercase = fixture::arguments(&location, &embedding, &output)
+        .into_iter()
+        .map(|argument| {
+            if argument == "a".repeat(64) {
+                "A".repeat(64)
+            } else {
+                argument
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_cmd::Command::cargo_bin("marklab")
+        .expect("binary")
+        .args(uppercase)
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "embedding projection identity must be a SHA-256 digest",
+        ));
+    assert!(!output.exists());
+
     fixture::command(&location, &embedding, &output)
         .assert()
         .success();

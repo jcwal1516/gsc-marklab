@@ -71,6 +71,12 @@
 - A configuration file that cannot be parsed at all is reported as
   `configuration error: TOML parse error ...`, without the meaningless `.: ` prefix. An error in a
   named field still names it.
+- SHA-256 text is checked the same way everywhere: exactly 64 lowercase hexadecimal characters.
+  An uppercase digest is now rejected in the edge-corrected spatial and pair-correlation result
+  documents, in `--embedding-projection-identity` and in the SAR, BYM and BYM2 weights identity,
+  each with its existing message. Stored graph and node results that checked only the length of a
+  digest now reject non-hexadecimal text as well. Marklab writes lowercase digests, so its own
+  output is unaffected.
 - `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
   does and rejects, with the study's message, a recipe the study rejects at slide level:
   cell IDs that are not increasing within a slide or repeat across slides, a slide without

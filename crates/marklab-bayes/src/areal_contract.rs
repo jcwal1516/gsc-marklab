@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sar_fit::design_full_rank;
 use crate::validation::require_identifier;
-use crate::validation::{all_finite, diagnostics_satisfy_policy};
+use crate::validation::{all_finite, diagnostics_satisfy_policy, is_sha256};
 use crate::{
     BayesError, DiagnosticPolicy, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary,
     ScalarSummary,
@@ -97,12 +97,7 @@ pub(crate) fn validate_spec(spec: ArealSpec<'_>, model: &str) -> Result<(), Baye
             "{model} ICAR components do not cover every region"
         )));
     }
-    if spec.weights_digest_sha256.len() != 64
-        || !spec
-            .weights_digest_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !is_sha256(spec.weights_digest_sha256) {
         return Err(BayesError::InvalidSpec(format!(
             "{model} requires a SHA-256 weights identity"
         )));

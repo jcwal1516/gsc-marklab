@@ -4,7 +4,9 @@ use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -204,12 +206,7 @@ fn validate_spec(spec: &SarFitSpec) -> Result<(), BayesError> {
             ));
         }
     }
-    if spec.weights_digest_sha256.len() != 64
-        || !spec
-            .weights_digest_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !is_sha256(&spec.weights_digest_sha256) {
         return Err(BayesError::InvalidSpec(
             "SAR fit requires a SHA-256 weights identity".into(),
         ));
@@ -521,6 +518,18 @@ mod tests {
             SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180),
             Err(BayesError::InvalidSpec(_))
         ));
+    }
+
+    #[test]
+    fn request_rejects_an_uppercase_weights_identity() {
+        let mut spec = fixture();
+        spec.weights_digest_sha256 = "A".repeat(64);
+        match SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180) {
+            Err(BayesError::InvalidSpec(message)) => {
+                assert_eq!(message, "SAR fit requires a SHA-256 weights identity");
+            }
+            _ => panic!("an uppercase weights identity must be rejected"),
+        }
     }
 
     #[test]

@@ -168,7 +168,7 @@ fn validate(
         || result.radius_um.to_bits() != config.radius_um().to_bits()
         || result.class_ids != levels
         || result.configuration_digest != expected_digest.to_string()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || result.rows.len() != input.pattern().len()
         || result.directed_pair_visits > config.limits().maximum_pair_visits
         || result.estimated_storage_bytes > config.limits().maximum_retained_bytes

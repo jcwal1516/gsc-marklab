@@ -200,7 +200,7 @@ fn validate(
         || result.positive.cell_count != positive_count
         || result.estimated_storage_bytes > config.limits().maximum_retained_bytes
         || result.limits != config.limits()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || !finite_unit(result.cross_compartment_edge_fraction)
         || result.edge_type_entropy_nats.to_bits() != expected_edge_entropy.to_bits()
         || result.normalized_edge_type_entropy.to_bits()

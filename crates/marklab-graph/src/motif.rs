@@ -96,11 +96,7 @@ impl TypedTriangleMotifSummaryResult {
         let expected_p_value = (1 + exceedance_count) as f64 / (spec.permutations + 1) as f64;
         if self.format != "marklab.typed_triangle_motif_summary"
             || self.version != 1
-            || self.graph_digest.len() != 64
-            || !self
-                .graph_digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || self.motif_id != spec.motif_id
             || self.required_labels != required_labels
             || self.node_count != spec.nodes.len()

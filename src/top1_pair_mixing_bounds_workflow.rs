@@ -241,7 +241,7 @@ fn validate(
         || result.source_class_count != config.source_class_count()
         || result.uncertainty_semantics != TOP1_PAIR_MIXING_UNCERTAINTY_SEMANTICS
         || result.configuration_digest != expected.to_string()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || result.point_count != input.pattern().len()
         || result.matrix.len() != matrix_len
         || result.directed_pair_visits == 0

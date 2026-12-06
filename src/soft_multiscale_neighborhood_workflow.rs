@@ -210,7 +210,7 @@ fn validate(
             .checked_add(scale.directed_pair_visits)
             .ok_or_else(|| invalid("soft multiscale visit count overflow"))?;
         if scale.radius_um.to_bits() != radius.to_bits()
-            || scale.graph_digest.len() != 64
+            || !marklab_core::backend::is_sha256(&scale.graph_digest)
             || scale.directed_pair_visits != scale_visits
             || scale.zero_neighbor_cell_count != scale_zeros
             || scale.mean_neighbor_class_mass.is_some() != (scale.directed_pair_visits > 0)

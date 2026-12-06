@@ -119,6 +119,20 @@ fn isotropic_node_misses_hits_round_trips_and_invalidates_arc_limits() {
     let mut corrupted: serde_json::Value = serde_json::from_str(&encoded).expect("JSON value");
     corrupted["analysis"]["curve"][0]["inverse_visible_arc_fraction_sum"] = serde_json::json!(0.0);
     assert!(IsotropicSpatialResultDocument::from_json(&corrupted.to_string()).is_err());
+    let mut uppercase: serde_json::Value = serde_json::from_str(&encoded).expect("JSON value");
+    let digest = uppercase["analysis"]["geometry"]["logical_digest"]
+        .as_str()
+        .expect("geometry digest")
+        .to_ascii_uppercase();
+    uppercase["analysis"]["geometry"]["logical_digest"] = serde_json::json!(digest);
+    let error = IsotropicSpatialResultDocument::from_json(&uppercase.to_string())
+        .expect_err("an uppercase digest is not canonical");
+    assert!(
+        error
+            .to_string()
+            .contains("isotropic estimator identity or configuration is invalid"),
+        "{error}"
+    );
 
     let changed_config = config(199_999);
     let changed = IsotropicSpatialAnalysisNode::new(

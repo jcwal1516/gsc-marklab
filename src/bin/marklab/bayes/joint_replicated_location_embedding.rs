@@ -167,12 +167,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .map_err(|_| CliError::Input("location CSV is not UTF-8".into()))?;
     let embedding_csv = String::from_utf8(embedding_bytes)
         .map_err(|_| CliError::Input("embedding CSV is not UTF-8".into()))?;
-    if args.embedding_projection_identity.len() != 64
-        || !args
-            .embedding_projection_identity
-            .bytes()
-            .all(|value| value.is_ascii_hexdigit())
-    {
+    if !marklab_core::backend::is_sha256(&args.embedding_projection_identity) {
         return Err(CliError::Input(
             "embedding projection identity must be a SHA-256 digest".into(),
         ));

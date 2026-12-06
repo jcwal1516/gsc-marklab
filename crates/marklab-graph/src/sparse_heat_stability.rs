@@ -129,11 +129,7 @@ impl GraphSparseRadiusHeatStabilityResult {
                 .enumerate()
                 .any(|(index, result)| {
                     result.replicate != index
-                        || result.graph_digest.len() != 64
-                        || result
-                            .graph_digest
-                            .bytes()
-                            .any(|byte| !(byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+                        || !marklab_core::backend::is_sha256(&result.graph_digest)
                         || result.edge_count > spec.maximum_edges
                         || result.candidate_pair_evaluations > spec.maximum_candidate_pairs
                         || result.matrix_vector_work > spec.maximum_matrix_vector_work

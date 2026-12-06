@@ -308,11 +308,7 @@ pub(crate) fn validate_witness_persistence_bottleneck_stability_result(
         || result.essential_interval_policy != "infinite_death_equal_counts_else_infinite_mismatch"
         || result.claim_status != ClaimStatus::WitnessCoordinateBottleneckStabilityDiagnostic
         || !same_topology_backend(&result.backend, &prepared.backend)
-        || result.bottleneck_request_sha256.len() != 64
-        || !result
-            .bottleneck_request_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        || !marklab_core::backend::is_sha256(&result.bottleneck_request_sha256)
         || result
             .maximum_bottleneck_distance_um_squared_allowed
             .to_bits()
