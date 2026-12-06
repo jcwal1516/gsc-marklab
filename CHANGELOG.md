@@ -505,6 +505,9 @@
 
 ### Engineering in the unreleased development batch
 
+- Debug and test builds compile `sha2` optimised. A durable project command hashes the whole
+  executable, which dominated its run time in a debug build: `project classical` on a four-cell
+  fixture went from about 7 s to about 0.6 s. Release builds and all outputs are unchanged.
 - Update Arrow and Parquet from 56 to 60. Parquet 60 keeps its Thrift footer types private, so
   the bounded Parquet preflight carries parquet 56.2.1's generated types (Apache License 2.0) with
   a local generic serialization trait and the IEEE 754 column order added. Newly written embedding

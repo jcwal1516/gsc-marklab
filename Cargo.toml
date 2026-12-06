@@ -212,6 +212,10 @@ required-features = ["parquet"]
 [profile.dev]
 debug = "line-tables-only"
 
+# Durable project commands hash the whole debug executable; unoptimised SHA-256 dominates them.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
