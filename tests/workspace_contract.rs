@@ -158,6 +158,46 @@ fn workspace_preserves_root_compatibility_and_standalone_fuzz_boundary() {
 }
 
 #[test]
+fn grouped_integration_test_files_are_declared_in_their_main() {
+    let metadata = cargo_metadata();
+    let mains = metadata["packages"]
+        .as_array()
+        .expect("metadata packages")
+        .iter()
+        .flat_map(|package| package["targets"].as_array().expect("package targets"))
+        .filter(|target| target["kind"] == serde_json::json!(["test"]))
+        .map(|target| Path::new(target["src_path"].as_str().expect("target source path")))
+        .filter(|path| path.ends_with("main.rs"))
+        .collect::<Vec<_>>();
+    assert!(
+        !mains.is_empty(),
+        "tests/<group>/main.rs binaries are missing"
+    );
+    for main in mains {
+        let text = fs::read_to_string(main)
+            .unwrap_or_else(|error| panic!("read {}: {error}", main.display()));
+        let declared = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("mod ")?.strip_suffix(';'))
+            .collect::<HashSet<_>>();
+        let directory = main.parent().expect("test group directory");
+        for file in fs::read_dir(directory).expect("read test group") {
+            let path = file.expect("test group entry").path();
+            if path.extension().is_none_or(|extension| extension != "rs") || path == main {
+                continue;
+            }
+            let name = path.file_stem().and_then(|stem| stem.to_str());
+            assert!(
+                name.is_some_and(|name| declared.contains(name)),
+                "{} is not declared in {}, so it would never be built",
+                path.display(),
+                main.display()
+            );
+        }
+    }
+}
+
+#[test]
 fn workspace_packages_enforce_layers_features_and_benchmark_harness_policy() {
     let metadata = cargo_metadata();
     let workspace_ids = metadata["workspace_members"]

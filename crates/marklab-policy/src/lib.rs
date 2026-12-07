@@ -8,7 +8,7 @@ mod execution_mode;
 mod validation_ladder;
 
 // The identifier rule of `marklab-core`, restated because this crate sits in the same layer and
-// may not depend on it. `tests/identifier_rule.rs` holds both to the shared fixture.
+// may not depend on it. `tests/contracts/identifier_rule.rs` holds both to the shared fixture.
 pub(crate) const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes \
      without surrounding whitespace or control characters";
 

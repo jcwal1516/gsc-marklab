@@ -580,7 +580,7 @@ counting visits every disc once and stops at the request's work limit.
     without zeros;
   - pixel placement, 8-connected patch labelling by hand, and patch refills that keep every
     disc's count and every layer's totals.
-- **Integration tests (`tests/space.rs`):**
+- **Integration tests (`tests/pathology/space.rs`):**
   - hand-computed census values, including the inclusive radius and unclassified cells, and
     spheres instead of discs in a three-dimensional table;
   - a striped pattern detected against random labels;

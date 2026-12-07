@@ -150,7 +150,7 @@ Evidence, with thresholds fixed before the comparisons ran:
   dense kernel's 0.1-correlation distance, must each correlate at least 0.9 with the truth and
   at least 0.95 with each other. For seed 59 the correlations are 0.980 (SPDE–truth), 0.983
   (dense–truth) and 0.992 (SPDE–dense).
-- `tests/multimodal_spatial_latent_factor_cli.rs` fits 36 regions in 2-D with both priors by
+- `tests/multimodal/multimodal_spatial_latent_factor_cli.rs` fits 36 regions in 2-D with both priors by
   PyMC NUTS. The SPDE and dense posterior-mean factors must each correlate at least 0.9 with the
   generating field and at least 0.9 with each other. On the development host both fits were
   complete without divergences (rank R-hat 1.014 dense, 1.021 SPDE); the correlations were

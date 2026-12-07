@@ -505,6 +505,13 @@
 
 ### Engineering in the unreleased development batch
 
+- Build the root package's integration tests as 29 binaries instead of 497. Test files moved,
+  names unchanged, into `tests/<group>/` behind one `main.rs` per group, so a former
+  `--test graph_heat_cli` is now `--test graph graph_heat_cli::`. Fifteen files that need their
+  own process or are named by CI stay standalone. The `pr` and `calibration` nextest profiles now
+  select by test-name prefix and choose the same tests as before. A clean all-features test build
+  went from 30 to 20 minutes and its `target/debug` from 11 GB to 7.7 GB. A workspace contract test
+  fails if a file in a group directory is not declared in its `main.rs`.
 - Debug and test builds compile `sha2` optimised. A durable project command hashes the whole
   executable, which dominated its run time in a debug build: `project classical` on a four-cell
   fixture went from about 7 s to about 0.6 s. Release builds and all outputs are unchanged.

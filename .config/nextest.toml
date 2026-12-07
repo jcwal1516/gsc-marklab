@@ -3,9 +3,14 @@
 # about 45% of the backend test time but rarely change between pull requests, so pull requests
 # run the `pr` profile and the weekly backend-calibration workflow runs `calibration`. The
 # native normal-mean, SBI and causal sensitivity tests are fast and stay in `pr`.
+#
+# The root package's integration tests are built as a few binaries (`tests/<group>/main.rs`), one
+# module per test file, so each test name starts with its file name and the filters match that
+# prefix. The `package(marklab) and kind(test)` guard keeps every library and other package's test
+# in `pr` and lets `calibration` skip those binaries without listing them.
 
 [profile.pr]
-default-filter = "not ((binary(/^bayes_.+_(sbc|sensitivity|agreement)_cli$/) and not binary(/^bayes_normal_mean_/)) or binary(/^durable_.+_sbc_project$/))"
+default-filter = "not (package(marklab) and kind(test) and ((test(/^bayes_[a-z0-9_]+_(sbc|sensitivity|agreement)_cli::/) and not test(/^bayes_normal_mean_/)) or test(/^durable_[a-z0-9_]+_sbc_project::/)))"
 
 [profile.calibration]
-default-filter = "(binary(/^bayes_.+_(sbc|sensitivity|agreement)_cli$/) and not binary(/^bayes_normal_mean_/)) or binary(/^durable_.+_sbc_project$/)"
+default-filter = "package(marklab) and kind(test) and ((test(/^bayes_[a-z0-9_]+_(sbc|sensitivity|agreement)_cli::/) and not test(/^bayes_normal_mean_/)) or test(/^durable_[a-z0-9_]+_sbc_project::/))"

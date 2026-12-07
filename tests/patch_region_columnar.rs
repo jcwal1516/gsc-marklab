@@ -1,7 +1,7 @@
 #![cfg(feature = "parquet")]
 
 #[allow(dead_code, unused_imports)]
-#[path = "patch_region_link/support.rs"]
+#[path = "embeddings/patch_region_link/support.rs"]
 mod support;
 
 use std::{fs, io, io::Write, process::Command};

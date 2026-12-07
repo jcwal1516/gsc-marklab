@@ -69,7 +69,7 @@ evenly, by counting them in equal square quadrats.
   cells within a quadrat are not independent tissue samples, and the test is not a patient
   comparison.
 - **Evidence:** hand-counted indices and degenerate inputs (unit tests); exact quadrat
-  inclusion on rectangular, shifted and L-shaped windows (`tests/structure_descriptors.rs`).
+  inclusion on rectangular, shifted and L-shaped windows (`tests/spatial/structure_descriptors.rs`).
   [`compare_vegan.R`](../tests/fixtures/morisita/compare_vegan.R) compares the command with
   `vegan::dispindmorisita` 2.7-6 on public Schürch et al. CODEX cells (CC BY 4.0): B cells,
   CD8⁺ T cells and CD68⁺CD163⁺ macrophages in the first ten TMA A spots, 100 µm quadrats from
@@ -106,7 +106,7 @@ and checks those predictions on held-out tissue blocks.
 - **Evidence:** closed-form unit tests (symmetric pair weights and variance; exact
   interpolation without nugget; insufficient neighbors) and a block hold-out test in which each
   block is predicted exactly by the other block's constant value
-  (`tests/structure_descriptors.rs`). [`compare_skgstat.py`](../tests/fixtures/kriging/compare_skgstat.py)
+  (`tests/spatial/structure_descriptors.rs`). [`compare_skgstat.py`](../tests/fixtures/kriging/compare_skgstat.py)
   compares the command with SciKit-GStat 1.0.23 `OrdinaryKriging` on 600 public Schürch et al.
   cells (log1p CD45 intensity, spot reg001_A): an exponential variogram with SciKit-GStat
   effective range 150 µm (Marklab `a` = 50 µm), partial sill equal to the sample variance and
@@ -142,7 +142,7 @@ six-fold arrangement of closely packed epithelium.
   affect bond angles, and there is no calibrated test against a null arrangement here.
 - **Evidence:** a rotated triangular lattice gives `ψ₆ = e^{6iθ}` for every included cell and
   a square lattice gives `|ψ₄| = 1` and `|ψ₆| = 0`, with the outer ring excluded
-  (`tests/structure_descriptors.rs`, within 1e-12). [`compare_freud.py`](../tests/fixtures/bond_order/compare_freud.py)
+  (`tests/spatial/structure_descriptors.rs`, within 1e-12). [`compare_freud.py`](../tests/fixtures/bond_order/compare_freud.py)
   compares the command with freud 3.6.1 `order.Hexatic` on tumor cells in three public Schürch
   et al. spots, with the 6 nearest neighbors and with all neighbors within 25 µm (six cases,
   734 compared cells). freud stores positions and results in single precision, which made the
@@ -182,7 +182,7 @@ scales: how many boxes it touches as boxes grow, and how unevenly its mass is sp
   uncertainty. Masks of different size or resolution are not directly comparable.
 - **Evidence:** a level-4 Sierpinski carpet gives `N = 8^{4−j}` at sizes `3^j` and dimension
   `ln 8 / ln 3`; a checkerboard gives `Λ(1) = 2` and `Λ(2) = 1`; a corner pixel shows partial
-  edge boxes (`tests/structure_descriptors.rs`).
+  edge boxes (`tests/spatial/structure_descriptors.rs`).
   [`compare_lacunaritycovariance.R`](../tests/fixtures/lacunarity/compare_lacunaritycovariance.R)
   rasterizes tumor cells, CD8+ T cells, B cells and CD68+CD163+ macrophages in ten public
   Schürch et al. TMA A spots onto 3.02 µm pixels (40 masks, box sizes 1–45 pixels) and compares
@@ -227,7 +227,7 @@ respects how both measurements vary across the tissue.
 - **Evidence:** hand-computed values on Golomb-ruler marks, whose distinct pairwise
   differences keep floating-point rounding from splitting distance ties (`11/6` and `-7/24`
   nats); singleton blocks give `p = 1`; seeded draws are reproducible
-  (`tests/structure_descriptors.rs`).
+  (`tests/spatial/structure_descriptors.rs`).
   [`compare_sklearn.py`](../tests/fixtures/mutual_information/compare_sklearn.py), with criteria
   fixed beforehand:
   - **Estimates:** 60 cases (ten public Schürch et al. spots, three marker pairs on cells
@@ -271,7 +271,7 @@ rejoin along that axis.
 - **Does not establish:** that a branch or loop is real. There is no stability or significance
   assessment, and small parameter changes can split or merge nodes.
 - **Evidence:** ten cells on a line give the known two-node graph and its single-cell and
-  minimum-overlap variants (`tests/structure_descriptors.rs`).
+  minimum-overlap variants (`tests/spatial/structure_descriptors.rs`).
   [`compare_kmapper.py`](../tests/fixtures/mapper/compare_kmapper.py) compares 12 graphs: three
   public Schürch et al. spots (1,164–1,422 cells), eight standardized arcsinh marker
   features, two lenses (first principal component; distance to the nearest tumor cell) and two
@@ -300,7 +300,7 @@ random catalog drawn from the tissue.
   correlated across bins, Poisson errors understate the variance of clustered patterns, and a
   spatial jackknife or bootstrap would have to be declared separately.
 - **Evidence:** a three-cell example gives the hand-counted `DD`, `DR` and `RR` and `ξ = 5/3`,
-  with a pair at exactly a bin edge in the upper bin (`tests/structure_descriptors.rs`).
+  with a pair at exactly a bin edge in the upper bin (`tests/spatial/structure_descriptors.rs`).
   [`compare_treecorr.py`](../tests/fixtures/landy_szalay/compare_treecorr.py) compares 15
   public Schürch et al. cell patterns (tumor cells, CD8+ T cells and CD68+CD163+ macrophages in
   five spots, 38–873 cells, uniform random catalogs of at least 2,000 and 20 n points, bins of
@@ -335,7 +335,7 @@ packed epithelium can be, by measuring density fluctuations at long wavelengths.
   the `k → 0` limit.
 - **Evidence:** a lattice filling the rectangle gives `S = 0` at every allowed wavevector short
   of the reciprocal lattice, and two cells 2.5 µm apart give `S = 1 + cos(k_x · 2.5)`
-  (`tests/structure_descriptors.rs`).
+  (`tests/spatial/structure_descriptors.rs`).
   [`compare_structure_factor.py`](../tests/fixtures/hyperuniformity/compare_structure_factor.py)
   compares five public Schürch et al. spots (300 µm central squares, 219–715 cells, 9,024
   wavevectors to 1 rad/µm per axis) with structure-factor 2.2.1. That package declares Python
