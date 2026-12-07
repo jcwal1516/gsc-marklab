@@ -1,7 +1,7 @@
 //! Python backend releases pinned by `workers/python/uv.lock`.
 //!
 //! Workers refuse to run under any other release, and results record these versions.
-//! `tests/backend_versions.rs` checks every constant against the lock file.
+//! The unit test at the end of this file checks every constant against the lock file.
 
 /// Pinned python version for the worker protocol.
 pub const PYTHON_VERSION: &str = "3.12";

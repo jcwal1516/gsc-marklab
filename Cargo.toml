@@ -207,8 +207,8 @@ name = "patch_embeddings"
 harness = false
 required-features = ["parquet"]
 
-# Line tables keep file and line numbers in backtraces. Full debug information made each of the
-# roughly 500 integration-test binaries several times larger. The test profile inherits this.
+# Line tables keep file and line numbers in backtraces. Full debug information made each
+# integration-test binary several times larger. The test profile inherits this.
 [profile.dev]
 debug = "line-tables-only"
 
