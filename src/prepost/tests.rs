@@ -4,14 +4,15 @@ use crate::{
         pooled_bin_difference::pooled_bin_difference_diagnostic,
     },
     prepost::{
-        compare_marked_prepost, compare_multimodal_prepost, compare_multimodal_prepost_with_margin,
+        compare_marked_prepost, compare_marked_prepost_for_patient, compare_multimodal_prepost,
+        compare_multimodal_prepost_for_patient, compare_multimodal_prepost_with_margin,
     },
     AnalysisSection, AnalysisStatus, AnisotropySummary, ComponentMode, ComponentModeSelection,
     CrossInteractionCurve, CrossInteractionPoint, CurveComparisonAvailability, FunctionalSummary,
     Interpretation, InterpretationClass, MarkPairCovariancePoint, MarkedPatternResult,
-    MultimodalResult, MultiscaleResidualSummary, NeighborhoodTerritory, PrimaryEndpoint,
+    MultimodalResult, MultiscaleResidualSummary, NeighborhoodTerritory, PatientId, PrimaryEndpoint,
     PrimaryEndpointKind, QcSummary, ResolvedComponentMode, ScaleEnergyPoint, SpectrumNullModel,
-    SpectrumPoint, SpectrumSummary, WindowSummary,
+    SpectrumPoint, SpectrumSummary, StatusFlag, WindowSummary,
 };
 
 fn minimal_analysis_result(case_id: &str, timepoint: &str) -> MarkedPatternResult {
@@ -225,6 +226,63 @@ fn multimodal_prepost_applies_prespecified_descriptive_margin() {
 
     assert_eq!(margin.margin, Some(0.15));
     assert_eq!(margin.within_margin, Some(true));
+}
+
+const DECLARED_SENTENCE: &str =
+    " The pair is declared by the caller: both sections sample the same lesion of patient patient_001.";
+
+#[test]
+fn declared_patient_replaces_only_the_case_id_match() {
+    let pre = minimal_analysis_result("biopsy_001", "pre");
+    let post = minimal_analysis_result("resection_002", "post");
+    let patient = PatientId::new("patient_001").expect("patient ID");
+
+    let undeclared = compare_marked_prepost(&pre, &post);
+    assert_eq!(
+        undeclared.status_flags,
+        [StatusFlag::PrePostNotAnatomicallyComparable]
+    );
+    assert_eq!(undeclared.declared_patient_id, None);
+    let json = serde_json::to_value(&undeclared).expect("comparison json");
+    assert!(json.get("declared_patient_id").is_none());
+
+    let declared = compare_marked_prepost_for_patient(&pre, &post, &patient);
+    assert!(declared.status_flags.is_empty());
+    assert_eq!(declared.declared_patient_id.as_deref(), Some("patient_001"));
+    assert!(declared.interpretation_text.ends_with(DECLARED_SENTENCE));
+
+    let mut other_protein = post.clone();
+    other_protein.protein = "MLH1".into();
+    let mismatched = compare_marked_prepost_for_patient(&pre, &other_protein, &patient);
+    assert_eq!(
+        mismatched.status_flags,
+        [StatusFlag::PrePostNotAnatomicallyComparable]
+    );
+    assert_eq!(
+        mismatched.declared_patient_id.as_deref(),
+        Some("patient_001")
+    );
+    assert_eq!(
+        mismatched.interpretation_text,
+        undeclared.interpretation_text
+    );
+}
+
+#[test]
+fn multimodal_declared_patient_pair_is_comparable_across_case_ids() {
+    let pre = multimodal_result("pre", Vec::new());
+    let mut post = multimodal_result("post", Vec::new());
+    post.case_id = "case2".into();
+    let patient = PatientId::new("patient_001").expect("patient ID");
+
+    assert_eq!(
+        compare_multimodal_prepost(&pre, &post).status_flags,
+        [StatusFlag::PrePostNotAnatomicallyComparable]
+    );
+    let declared = compare_multimodal_prepost_for_patient(&pre, &post, None, &patient);
+    assert!(declared.status_flags.is_empty());
+    assert_eq!(declared.declared_patient_id.as_deref(), Some("patient_001"));
+    assert!(declared.interpretation_text.ends_with(DECLARED_SENTENCE));
 }
 
 #[test]

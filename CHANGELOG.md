@@ -4,6 +4,21 @@
 
 ### Scientific and serialized contracts
 
+- Pre/post comparisons accept a declared patient. `marklab prepost`, `marklab multimodal
+  prepost` and `marklab project marked-prepost` take an optional `--patient-id`, and a
+  `multimodal batch` manifest takes an optional `patient_id` column on pre/post rows (an analyze
+  row that sets it is rejected). The declaration states that both sections sample the same
+  lesion of that patient, before and after treatment, and replaces the `case_id` match that
+  decides `PrePostNotAnatomicallyComparable`; the `protein` match and the `pre`/`post` timepoint
+  labels are still required. A declared comparison records the ID in the new optional
+  `PrePostResult` field `declared_patient_id` and adds one sentence naming the declaration to a
+  comparable interpretation. Without a declaration the result bytes are unchanged and the field
+  is absent, so existing documents read as before; builds from before this change reject a
+  document that carries the field. The durable comparison node's configuration digest covers the
+  declared patient, so a declared comparison is cached apart from the undeclared one, whose key
+  is unchanged. New library functions: `compare_marked_prepost_for_patient`,
+  `compare_multimodal_prepost_for_patient` and `MarkedPrePostNode::with_declared_patient`.
+  Constructing `PrePostResult` with a struct literal now needs the new field.
 - Multiplex study recipes gain version 2, in which a slide can name a native cell table (CSV or
   Parquet, the `analyze` columns) and a GeoJSON mask instead of carrying its cells inline:
   `"cells": {"path": ..., "mask": ..., "columns": {<channel>: <native column>}}`. Inline and

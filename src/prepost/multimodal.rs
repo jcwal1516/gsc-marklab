@@ -1,4 +1,7 @@
-use crate::output::{AnalysisSection, MultimodalResult, PrePostResult};
+use crate::{
+    output::{AnalysisSection, MultimodalResult, PrePostResult},
+    PatientId,
+};
 
 use super::{
     context::ComparisonContext, curves::append_cross_interaction_curve_comparisons, territories,
@@ -26,6 +29,32 @@ pub fn compare_multimodal_prepost_with_margin(
     post: &MultimodalResult,
     cross_interaction_margin: Option<f64>,
 ) -> PrePostResult {
+    compare(pre, post, cross_interaction_margin, None)
+}
+
+/// Compare two multimodal results that the caller declares sample the same lesion of
+/// `patient_id`, before and after treatment.
+///
+/// The declaration replaces the case-ID match, so a biopsy and a resection filed under
+/// different case numbers can be compared; the protein and the `pre`/`post` timepoint labels
+/// must still match. It is the caller's statement, recorded in `declared_patient_id`, and
+/// makes no paired-cell, causal or equivalence claim. Otherwise this is
+/// [`compare_multimodal_prepost_with_margin`].
+pub fn compare_multimodal_prepost_for_patient(
+    pre: &MultimodalResult,
+    post: &MultimodalResult,
+    cross_interaction_margin: Option<f64>,
+    patient_id: &PatientId,
+) -> PrePostResult {
+    compare(pre, post, cross_interaction_margin, Some(patient_id))
+}
+
+fn compare(
+    pre: &MultimodalResult,
+    post: &MultimodalResult,
+    cross_interaction_margin: Option<f64>,
+    declared_patient: Option<&PatientId>,
+) -> PrePostResult {
     let context = ComparisonContext::from_metadata(
         &pre.case_id,
         &pre.timepoint,
@@ -33,6 +62,7 @@ pub fn compare_multimodal_prepost_with_margin(
         &post.case_id,
         &post.timepoint,
         &post.protein,
+        declared_patient,
     );
     let territory_summary = territories::multimodal_summary(pre, post);
     let delta_territory_count = territory_summary
@@ -52,6 +82,7 @@ pub fn compare_multimodal_prepost_with_margin(
 
     PrePostResult {
         status_flags: context.status_flags,
+        declared_patient_id: context.declared_patient_id,
         curve_comparisons,
         delta_xi_um: AnalysisSection::NotApplicable,
         delta_low_k_excess: AnalysisSection::NotApplicable,

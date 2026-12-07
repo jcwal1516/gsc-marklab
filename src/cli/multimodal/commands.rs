@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use crate::{
     common::{bounded_label, identifier_error},
     output::read_result_document_path_or_dir,
-    prepost::compare_multimodal_prepost,
-    MarklabError, MultimodalResult, OutputWriter, Result, ResultDocument,
+    prepost::{compare_multimodal_prepost, compare_multimodal_prepost_for_patient},
+    MarklabError, MultimodalResult, OutputWriter, PatientId, Result, ResultDocument,
 };
 
 use super::super::{
@@ -12,7 +12,12 @@ use super::super::{
     HeInputFormat, MultimodalAnalyzeRequest, MultimodalManifestRow,
 };
 
-pub(in crate::cli) fn prepost(pre: PathBuf, post: PathBuf, out: PathBuf) -> Result<()> {
+pub(in crate::cli) fn prepost(
+    pre: PathBuf,
+    post: PathBuf,
+    declared_patient: Option<PatientId>,
+    out: PathBuf,
+) -> Result<()> {
     let pre_result = read_analysis_result_path_or_dir(&pre)?;
     let post_result = read_analysis_result_path_or_dir(&post)?;
     if pre_result.registration.value().is_none() && pre_result.fused_cell_summary.value().is_none()
@@ -25,7 +30,12 @@ pub(in crate::cli) fn prepost(pre: PathBuf, post: PathBuf, out: PathBuf) -> Resu
         bail!("multimodal prepost requires a multimodal post result");
     }
 
-    let delta = compare_multimodal_prepost(&pre_result, &post_result);
+    let delta = match &declared_patient {
+        Some(patient_id) => {
+            compare_multimodal_prepost_for_patient(&pre_result, &post_result, None, patient_id)
+        }
+        None => compare_multimodal_prepost(&pre_result, &post_result),
+    };
     let document = ResultDocument::multimodal_prepost(delta);
     OutputWriter::write_comparison_transaction(&document, out, |staging| {
         super::analyze::write_pretty_json(
@@ -52,7 +62,25 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
         if option_path_is_present(&row.pre) || option_path_is_present(&row.post) {
             let pre = required_manifest_path(&manifest, row_number, "pre", &row.pre)?;
             let post = required_manifest_path(&manifest, row_number, "post", &row.post)?;
-            prepost(pre, post, row_out)?;
+            let declared_patient = row
+                .patient_id
+                .map(|value| {
+                    PatientId::new(value).map_err(|_| {
+                        MarklabError::Validation(identifier_error(format_args!(
+                            "{} row {}: patient_id",
+                            manifest.display(),
+                            row_number
+                        )))
+                    })
+                })
+                .transpose()?;
+            prepost(pre, post, declared_patient, row_out)?;
+        } else if row.patient_id.is_some() {
+            bail!(
+                "{} row {}: patient_id applies only to rows with pre and post",
+                manifest.display(),
+                row_number
+            );
         } else {
             let he_cells =
                 required_manifest_path(&manifest, row_number, "he_cells", &row.he_cells)?;

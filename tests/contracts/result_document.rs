@@ -49,6 +49,7 @@ fn sample_result() -> MultimodalResult {
 fn sample_prepost_result() -> PrePostResult {
     PrePostResult {
         status_flags: Vec::new(),
+        declared_patient_id: None,
         curve_comparisons: Vec::new(),
         delta_xi_um: AnalysisSection::NotApplicable,
         delta_low_k_excess: AnalysisSection::available(0.25),

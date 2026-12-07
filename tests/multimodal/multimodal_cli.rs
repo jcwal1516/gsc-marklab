@@ -641,6 +641,47 @@ fn multimodal_prepost_cli_writes_cross_curve_delta_result() {
 }
 
 #[test]
+fn multimodal_prepost_cli_declared_patient_pairs_different_case_ids() {
+    let pre = MultimodalFixture::new();
+    let post = MultimodalFixture::new();
+    let delta_dir = tempfile::tempdir().expect("delta");
+    let delta_out = delta_dir.path().join("delta");
+    pre.run_as("biopsy_001", "pre").assert().success();
+    post.run_as("resection_002", "post").assert().success();
+    let prepost = |patient_id: &str| {
+        let mut command = Command::cargo_bin("marklab").expect("binary");
+        command.args([
+            "multimodal",
+            "prepost",
+            "--pre",
+            pre.out.to_str().unwrap(),
+            "--post",
+            post.out.to_str().unwrap(),
+            "--out",
+            delta_out.to_str().unwrap(),
+            "--patient-id",
+            patient_id,
+        ]);
+        command
+    };
+
+    prepost("")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("--patient-id must be"));
+    assert!(!delta_out.exists());
+    prepost("patient_001").assert().success();
+
+    let delta: Value = serde_json::from_str(
+        &std::fs::read_to_string(delta_out.join("prepost.json")).expect("delta"),
+    )
+    .expect("json");
+    let result = &delta["analysis"]["result"];
+    assert!(result.get("status_flags").is_none(), "{result}");
+    assert_eq!(result["declared_patient_id"], "patient_001");
+}
+
+#[test]
 fn multimodal_batch_runs_analyze_and_prepost_manifest_rows() {
     let analyze = MultimodalFixture::new();
     let pre = MultimodalFixture::new();
@@ -655,9 +696,9 @@ fn multimodal_batch_runs_analyze_and_prepost_manifest_rows() {
     std::fs::write(
         &manifest,
         format!(
-            "id,he_cells,ihc_cells,landmarks,config,case_id,timepoint,protein,pre,post\n\
-reanalyze,{},{},{},{},case_001,post,MSH6,,\n\
-pair,,,,,,,,{},{}\n",
+            "id,he_cells,ihc_cells,landmarks,config,case_id,timepoint,protein,pre,post,patient_id\n\
+reanalyze,{},{},{},{},case_001,post,MSH6,,,\n\
+pair,,,,,,,,{},{},patient_001\n",
             analyze.he.display(),
             analyze.ihc.display(),
             analyze.landmarks.display(),
@@ -682,7 +723,34 @@ pair,,,,,,,,{},{}\n",
         .success();
 
     assert!(out.join("reanalyze").join("result.json").exists());
-    assert!(out.join("pair").join("prepost.json").exists());
+    let pair: Value = serde_json::from_str(
+        &std::fs::read_to_string(out.join("pair").join("prepost.json")).expect("pair"),
+    )
+    .expect("pair json");
+    assert_eq!(
+        pair["analysis"]["result"]["declared_patient_id"],
+        "patient_001"
+    );
+
+    // A patient declaration on an analyze row is an error, never ignored.
+    let rejected_out = batch_dir.path().join("rejected");
+    std::fs::write(
+        &manifest,
+        format!(
+            "id,he_cells,ihc_cells,landmarks,config,case_id,timepoint,protein,pre,post,patient_id\n\
+reanalyze,{},{},{},{},case_001,post,MSH6,,,patient_001\n",
+            analyze.he.display(),
+            analyze.ihc.display(),
+            analyze.landmarks.display(),
+            analyze.config.display(),
+        ),
+    )
+    .expect("manifest");
+    let stderr = multimodal_batch(&manifest, &rejected_out);
+    assert!(
+        stderr.contains("row 2: patient_id applies only to rows with pre and post"),
+        "{stderr}"
+    );
 }
 
 fn multimodal_batch(manifest: &std::path::Path, out: &std::path::Path) -> String {
@@ -826,6 +894,12 @@ impl MultimodalFixture {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
+        let mut command = self.run_as("case_001", "post");
+        command.args(extra_args);
+        command
+    }
+
+    fn run_as(&self, case_id: &str, timepoint: &str) -> Command {
         let mut command = Command::cargo_bin("marklab").expect("binary");
         command.args([
             "multimodal",
@@ -841,13 +915,12 @@ impl MultimodalFixture {
             "--out",
             self.out.to_str().unwrap(),
             "--case-id",
-            "case_001",
+            case_id,
             "--timepoint",
-            "post",
+            timepoint,
             "--protein",
             "MSH6",
         ]);
-        command.args(extra_args);
         command
     }
 

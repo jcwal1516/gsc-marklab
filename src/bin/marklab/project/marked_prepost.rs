@@ -4,6 +4,7 @@ use super::{
     NodeId, NodeSpec, Path, PathBuf, ResultDocument, Session, WorkflowGraph, WorkflowNode,
     MARKED_RESULT_KIND, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
 };
+use marklab::PatientId;
 
 pub(super) fn run_marked_prepost(args: MarkedPrepostProjectArgs) -> Result<(), CliError> {
     let MarkedPrepostProjectArgs {
@@ -11,7 +12,15 @@ pub(super) fn run_marked_prepost(args: MarkedPrepostProjectArgs) -> Result<(), C
         pre: pre_path,
         post: post_path,
         out: output_path,
+        patient_id,
     } = args;
+    let declared_patient = patient_id
+        .map(|value| {
+            PatientId::new(value).map_err(|_| {
+                CliError::Input(format!("--patient-id {}", marklab_core::IDENTIFIER_RULE))
+            })
+        })
+        .transpose()?;
     let pre_path = result_document_path(pre_path);
     let post_path = result_document_path(post_path);
     let pre_source = source_artifact(&pre_path, MARKED_RESULT_KIND)?;
@@ -37,6 +46,10 @@ pub(super) fn run_marked_prepost(args: MarkedPrepostProjectArgs) -> Result<(), C
         &post_run,
     )
     .map_err(invalid)?;
+    let comparison = match declared_patient {
+        Some(patient_id) => comparison.with_declared_patient(patient_id),
+        None => comparison,
+    };
     let graph = WorkflowGraph::new([
         pre.spec().clone(),
         post.spec().clone(),

@@ -1303,6 +1303,10 @@ pub(crate) struct MarkedPrepostProjectArgs {
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
+    /// Patient whose same lesion both analyses sample, before and after treatment. Declares
+    /// the pair comparable when the two analyses carry different case IDs.
+    #[arg(long)]
+    pub(super) patient_id: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

@@ -178,8 +178,10 @@ pub use output::{
 };
 pub use prepost::{
     compare_declared_marked_prepost, compare_declared_marked_prevalence, compare_marked_prepost,
-    compare_multimodal_prepost, compare_multimodal_prepost_with_margin, DeclaredMarkedPrePostError,
-    DeclaredMarkedPrePostResult, DeclaredMarkedPrevalenceChange, DeclaredMarkedPrevalenceStatus,
+    compare_marked_prepost_for_patient, compare_multimodal_prepost,
+    compare_multimodal_prepost_for_patient, compare_multimodal_prepost_with_margin,
+    DeclaredMarkedPrePostError, DeclaredMarkedPrePostResult, DeclaredMarkedPrevalenceChange,
+    DeclaredMarkedPrevalenceStatus,
 };
 pub use registration::{
     landmarks::LandmarkPair,

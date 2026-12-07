@@ -11,8 +11,11 @@ pub use declared_marked::{
     DeclaredMarkedPrePostError, DeclaredMarkedPrePostResult, DeclaredMarkedPrevalenceChange,
     DeclaredMarkedPrevalenceStatus,
 };
-pub use marked::compare_marked_prepost;
-pub use multimodal::{compare_multimodal_prepost, compare_multimodal_prepost_with_margin};
+pub use marked::{compare_marked_prepost, compare_marked_prepost_for_patient};
+pub use multimodal::{
+    compare_multimodal_prepost, compare_multimodal_prepost_for_patient,
+    compare_multimodal_prepost_with_margin,
+};
 
 use crate::output::AnalysisSection;
 

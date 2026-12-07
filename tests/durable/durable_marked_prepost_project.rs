@@ -175,3 +175,73 @@ fn marked_prepost_replays_three_typed_nodes_without_second_execution() {
         ["marked-pre-import", "marked-post-import", "marked-prepost"]
     );
 }
+
+#[test]
+fn marked_prepost_caches_a_declared_patient_apart_from_the_undeclared_pair() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mask = directory.path().join("mask.geojson");
+    let config = directory.path().join("config.toml");
+    let project = directory.path().join("project");
+    fs::write(
+        &mask,
+        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+    )
+    .expect("mask fixture");
+    write_config(&config);
+    // A biopsy and a resection of one patient filed under different case numbers.
+    let mut results = Vec::new();
+    for (case_id, timepoint, marks) in [
+        ("biopsy_01", "pre", [1, 0, 0, 0]),
+        ("resection_02", "post", [1, 0, 1, 0]),
+    ] {
+        let cells = directory.path().join(format!("{timepoint}.csv"));
+        let rows = marks
+            .iter()
+            .enumerate()
+            .map(|(x, mark)| format!("{x},0,{mark},{case_id},{timepoint},MSH6,true,true\n"))
+            .collect::<String>();
+        fs::write(
+            &cells,
+            format!("x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n{rows}"),
+        )
+        .expect("cells fixture");
+        let result = directory.path().join(format!("{timepoint}-result"));
+        analyze(&cells, &mask, &config, &result);
+        results.push(result);
+    }
+    let (pre, post) = (&results[0], &results[1]);
+    let out = |name: &str| directory.path().join(name);
+    let comparison = |name: &str| {
+        let bytes = fs::read(out(name)).expect("comparison");
+        serde_json::from_slice::<serde_json::Value>(&bytes).expect("result JSON")["analysis"]
+            ["result"]
+            .clone()
+    };
+
+    project_prepost(&project, pre, post, &out("invalid.json"))
+        .args(["--patient-id", "patient\t01"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("--patient-id must be"));
+    project_prepost(&project, pre, post, &out("undeclared.json"))
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("comparison=miss"));
+    assert_eq!(
+        comparison("undeclared.json")["status_flags"],
+        serde_json::json!(["PrePostNotAnatomicallyComparable"])
+    );
+    for (name, cache_status) in [
+        ("declared.json", "pre=hit post=hit comparison=miss"),
+        ("replayed.json", "pre=hit post=hit comparison=hit"),
+    ] {
+        project_prepost(&project, pre, post, &out(name))
+            .args(["--patient-id", "patient_01"])
+            .assert()
+            .success()
+            .stderr(predicates::str::contains(cache_status));
+        let declared = comparison(name);
+        assert!(declared.get("status_flags").is_none(), "{declared}");
+        assert_eq!(declared["declared_patient_id"], "patient_01");
+    }
+}

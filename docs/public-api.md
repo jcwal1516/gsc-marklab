@@ -71,6 +71,10 @@ Run the label-shuffling analysis on one tissue section.
   `compare_multimodal_prepost_with_margin`: compare two finished analyses, such as before
   and after treatment. These work without the `cli` feature. Single-section and multimodal
   results use separate functions so they cannot be mixed up.
+- `compare_marked_prepost_for_patient`, `compare_multimodal_prepost_for_patient`: the same
+  comparisons when the caller declares that both sections sample the same lesion of one
+  `PatientId`. The declaration replaces the `case_id` match; protein and the `pre`/`post`
+  timepoint labels must still match.
 - `PrePostResult`, `TerritoryPrePostSummary`, `CurveComparisonResult`,
   `CurveComparisonMethod`, `CurveComparisonAvailability`: the comparison results.
 

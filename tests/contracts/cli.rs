@@ -1038,6 +1038,10 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
     let pre_out = dir.path().join("pre");
     let post_out = dir.path().join("post");
     let delta_out = dir.path().join("delta");
+    // A post-treatment resection is usually filed under a different case number.
+    let resection_cells = dir.path().join("resection_cells.csv");
+    let resection_out = dir.path().join("resection");
+    let declared_out = dir.path().join("declared");
 
     fs::write(
         &pre_cells,
@@ -1058,13 +1062,24 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
     )
     .expect("write post cells");
     fs::write(
+        &resection_cells,
+        fs::read_to_string(&post_cells)
+            .expect("post cells")
+            .replace("case_001", "case_002"),
+    )
+    .expect("write resection cells");
+    fs::write(
         &mask,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
     )
     .expect("write mask");
     write_config(&config);
 
-    for (cells, out) in [(&pre_cells, &pre_out), (&post_cells, &post_out)] {
+    for (cells, out) in [
+        (&pre_cells, &pre_out),
+        (&post_cells, &post_out),
+        (&resection_cells, &resection_out),
+    ] {
         Command::cargo_bin("marklab")
             .expect("bin")
             .args([
@@ -1105,6 +1120,35 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
     let lower = text.to_lowercase();
     assert!(lower.contains("coarse-scale organization"));
     assert!(!lower.contains("same cells"));
+
+    let declared_prepost = |patient_id: &str| {
+        let mut command = Command::cargo_bin("marklab").expect("bin");
+        command.args([
+            "prepost",
+            "--pre",
+            pre_out.to_str().unwrap(),
+            "--post",
+            resection_out.to_str().unwrap(),
+            "--out",
+            declared_out.to_str().unwrap(),
+            "--patient-id",
+            patient_id,
+        ]);
+        command
+    };
+    declared_prepost(" patient_001")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("--patient-id must be"));
+    assert!(!declared_out.exists());
+    declared_prepost("patient_001").assert().success();
+    let declared: Value = serde_json::from_str(
+        &fs::read_to_string(declared_out.join("prepost.json")).expect("declared delta"),
+    )
+    .expect("declared delta JSON");
+    let result = &declared["analysis"]["result"];
+    assert!(result.get("status_flags").is_none(), "{result}");
+    assert_eq!(result["declared_patient_id"], "patient_001");
 }
 
 #[cfg(feature = "cli")]

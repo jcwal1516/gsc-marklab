@@ -241,6 +241,10 @@ run fails and no document is written.
 
 ## Comparisons (`PrePostResult`)
 
+`declared_patient_id` is present only when the caller declared, with `--patient-id`, that
+both sections sample the same lesion of one patient. The declaration stands in for a
+matching `case_id`; without it the field is absent and older documents read unchanged.
+
 Each `CurveComparisonResult` has `availability` (`available` or `insufficient_data`) and a
 `method`:
 

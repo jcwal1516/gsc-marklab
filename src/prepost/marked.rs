@@ -1,4 +1,7 @@
-use crate::output::{AnalysisSection, CurveComparisonResult, MarkedPatternResult, PrePostResult};
+use crate::{
+    output::{AnalysisSection, CurveComparisonResult, MarkedPatternResult, PrePostResult},
+    PatientId,
+};
 
 use super::{
     axes::{mark_pair_covariance_axes_aligned, spectrum_axes_aligned},
@@ -16,6 +19,30 @@ pub fn compare_marked_prepost(
     pre: &MarkedPatternResult,
     post: &MarkedPatternResult,
 ) -> PrePostResult {
+    compare(pre, post, None)
+}
+
+/// Compare two marked-pattern results that the caller declares sample the same lesion of
+/// `patient_id`, before and after treatment.
+///
+/// The declaration replaces the case-ID match, so a biopsy and a resection filed under
+/// different case numbers can be compared; the protein and the `pre`/`post` timepoint labels
+/// must still match. It is the caller's statement, recorded in `declared_patient_id`, and
+/// makes no paired-cell, causal or equivalence claim. Otherwise this is
+/// [`compare_marked_prepost`].
+pub fn compare_marked_prepost_for_patient(
+    pre: &MarkedPatternResult,
+    post: &MarkedPatternResult,
+    patient_id: &PatientId,
+) -> PrePostResult {
+    compare(pre, post, Some(patient_id))
+}
+
+fn compare(
+    pre: &MarkedPatternResult,
+    post: &MarkedPatternResult,
+    declared_patient: Option<&PatientId>,
+) -> PrePostResult {
     let context = ComparisonContext::from_metadata(
         &pre.case_id,
         &pre.timepoint,
@@ -23,6 +50,7 @@ pub fn compare_marked_prepost(
         &post.case_id,
         &post.timepoint,
         &post.protein,
+        declared_patient,
     );
     let territory_summary = territories::marked_summary(pre, post);
     let delta_territory_count = territory_summary
@@ -45,6 +73,7 @@ pub fn compare_marked_prepost(
 
     PrePostResult {
         status_flags: context.status_flags,
+        declared_patient_id: context.declared_patient_id,
         curve_comparisons: curve_comparisons(pre, post),
         delta_xi_um: numeric_delta(
             pre_spectrum.and_then(|value| value.xi_um),

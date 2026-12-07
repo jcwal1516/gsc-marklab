@@ -5,10 +5,10 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeRun, NodeSpec};
 
 use crate::{
-    compare_marked_prepost,
+    compare_marked_prepost, compare_marked_prepost_for_patient,
     scalar_mark::{DeclaredMarkUse, DeclaredScalarIdentity, DeclaredScalarPatternInput},
-    AnalysisConfig, AnalysisEngine, MarkedPatternResult, Pattern, PrePostResult, ResultDocument,
-    ThreadSetting, RESULT_FORMAT_VERSION,
+    AnalysisConfig, AnalysisEngine, MarkedPatternResult, PatientId, Pattern, PrePostResult,
+    ResultDocument, ThreadSetting, RESULT_FORMAT_VERSION,
 };
 
 const PATTERN_KIND: &str = "application/vnd.marklab.compat-pattern+json";
@@ -17,6 +17,7 @@ const RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
 const ADAPTER_REVISION: &str = "marked-analysis-v7";
 const DECLARED_ADAPTER_REVISION: &str = "declared-marked-analysis-v7";
 const PREPOST_ADAPTER_REVISION: &str = "marked-prepost-v1";
+const PREPOST_CONFIGURATION: &[u8] = b"marklab-marked-prepost-configuration-v1";
 
 /// Marked analysis as one typed workflow node.
 pub struct MarkedAnalysisNode<'a> {
@@ -262,6 +263,7 @@ pub struct MarkedPrePostNode<'a> {
 struct MarkedPrePostAnalysis<'a> {
     pre: &'a MarkedPatternResult,
     post: &'a MarkedPatternResult,
+    declared_patient: Option<PatientId>,
 }
 
 impl<'a> MarkedPrePostNode<'a> {
@@ -303,8 +305,7 @@ impl<'a> MarkedPrePostNode<'a> {
         let node_pre = &pre.output;
         let node_post = &post.output;
         let node_inputs = [pre.artifact.clone(), post.artifact.clone()];
-        let node_configuration_digest =
-            ContentDigest::from_bytes(b"marklab-marked-prepost-configuration-v1");
+        let node_configuration_digest = ContentDigest::from_bytes(PREPOST_CONFIGURATION);
         let node_execution_policy = b"deterministic-descriptive-comparison-v1".to_vec();
         let node_implementation_identity = format!(
             "marklab/{};adapter={PREPOST_ADAPTER_REVISION};result={RESULT_FORMAT_VERSION}",
@@ -316,6 +317,7 @@ impl<'a> MarkedPrePostNode<'a> {
                 analysis: MarkedPrePostAnalysis {
                     pre: node_pre,
                     post: node_post,
+                    declared_patient: None,
                 },
                 inputs: node_inputs,
                 configuration_digest: node_configuration_digest,
@@ -323,6 +325,21 @@ impl<'a> MarkedPrePostNode<'a> {
                 implementation_identity: node_implementation_identity,
             },
         })
+    }
+
+    /// Declare that both inputs sample the same lesion of `patient_id`, before and after
+    /// treatment, as [`compare_marked_prepost_for_patient`] does.
+    ///
+    /// The declaration is part of the node's configuration digest, so a declared comparison
+    /// is cached apart from the undeclared one and from other patients.
+    pub fn with_declared_patient(mut self, patient_id: PatientId) -> Self {
+        self.node.configuration_digest = ContentDigest::from_framed([
+            PREPOST_CONFIGURATION,
+            b"declared-patient".as_slice(),
+            patient_id.as_str().as_bytes(),
+        ]);
+        self.node.analysis.declared_patient = Some(patient_id);
+        self
     }
 
     /// Return the versioned dependency-bearing specification registered in the graph.
@@ -343,7 +360,10 @@ impl NodeAnalysis for MarkedPrePostAnalysis<'_> {
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
-        Ok(compare_marked_prepost(self.pre, self.post))
+        Ok(match &self.declared_patient {
+            Some(patient_id) => compare_marked_prepost_for_patient(self.pre, self.post, patient_id),
+            None => compare_marked_prepost(self.pre, self.post),
+        })
     }
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {

@@ -188,6 +188,7 @@ pub(super) struct MultimodalManifestRow {
     pub(super) protein: Option<String>,
     pub(super) pre: Option<PathBuf>,
     pub(super) post: Option<PathBuf>,
+    pub(super) patient_id: Option<String>,
 }
 
 #[derive(clap::Args, Debug, Default)]

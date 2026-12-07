@@ -135,6 +135,17 @@ Compare two sections, for example before and after treatment:
 marklab prepost --pre out/case_001_pre --post out/case_001_post --out out/case_001_change
 ```
 
+The two analyses count as comparable only when they share a `case_id` and a `protein` and
+their timepoints are `pre` and `post`; otherwise the result is flagged and its deltas are
+diagnostics only. A pre-treatment biopsy and a post-treatment resection of one patient often
+carry different case numbers. In that case pass `--patient-id <PATIENT_ID>` to declare that
+both sections sample the same lesion of that patient, before and after treatment. The
+declaration replaces only the `case_id` match: `protein` and the `pre`/`post` timepoint
+labels are still required. The result records the ID as `declared_patient_id`. The
+declaration is yours; it makes no claim that the same cells were measured.
+`marklab multimodal prepost` and `marklab project marked-prepost` take the same option, and
+a `multimodal batch` manifest takes it as an optional `patient_id` column on pre/post rows.
+
 Run the classical Ripley K/L analysis:
 
 ```bash
