@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use marklab_transport::{
     entropic_soft_assignment, sinkhorn_ot, unbalanced_sinkhorn, EntropicSoftAssignmentSpec,
@@ -12,7 +12,7 @@ use super::cli_schema::PartialOtArgs;
 use super::cli_schema::SinkhornOtArgs;
 use super::cli_schema::UnbalancedSinkhornArgs;
 use super::worker_identity;
-use super::{embedding_spatial, publish_json, run_worker, CliError};
+use super::{embedding_spatial, exact_csv_rows, publish_json, run_worker, CliError};
 
 #[derive(Deserialize)]
 struct SourceRow {
@@ -43,65 +43,17 @@ pub(super) fn run_sinkhorn(args: SinkhornOtArgs) -> Result<(), CliError> {
         maximum_iterations,
         out,
     } = args;
-    let source_bytes = embedding_spatial::read(&source)?;
-    let target_bytes = embedding_spatial::read(&target)?;
-    let cost_bytes = embedding_spatial::read(&cost)?;
-    let source_rows = read_source(&source_bytes)?;
-    let target_rows = read_target(&target_bytes)?;
-    let mut costs = BTreeMap::new();
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(cost_bytes.as_slice());
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["source_id", "target_id", "cost"])
-    {
-        return Err(CliError::Input("transport cost header differs".into()));
-    }
-    for row in reader.deserialize::<CostRow>() {
-        let row = row?;
-        if costs
-            .insert((row.source_id, row.target_id), row.cost)
-            .is_some()
-        {
-            return Err(CliError::Input("duplicate transport cost pair".into()));
-        }
-    }
-    let costs_row_major = source_rows
-        .iter()
-        .flat_map(|source_row| {
-            target_rows.iter().map(|target_row| {
-                costs
-                    .get(&(source_row.id.clone(), target_row.id.clone()))
-                    .copied()
-                    .ok_or_else(|| CliError::Input("transport cost matrix is incomplete".into()))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if costs.len() != costs_row_major.len() {
-        return Err(CliError::Input(
-            "transport cost matrix contains undeclared identities".into(),
-        ));
-    }
+    let inputs = TransportInputs::read(&source, &target, &cost)?;
     let result = sinkhorn_ot(SinkhornSpec {
-        source: source_rows,
-        target: target_rows,
-        costs_row_major,
+        source: inputs.source,
+        target: inputs.target,
+        costs_row_major: inputs.costs_row_major,
         epsilon,
         tolerance,
         maximum_iterations,
     })
     .map_err(map)?;
-    publish_json(
-        &out,
-        &Output {
-            source_sha256: marklab_bayes::sha256_hex(&source_bytes),
-            target_sha256: marklab_bayes::sha256_hex(&target_bytes),
-            cost_sha256: marklab_bayes::sha256_hex(&cost_bytes),
-            result,
-        },
-    )
+    inputs.files.publish(&out, result)
 }
 
 pub(super) fn run_unbalanced(args: UnbalancedSinkhornArgs) -> Result<(), CliError> {
@@ -116,16 +68,11 @@ pub(super) fn run_unbalanced(args: UnbalancedSinkhornArgs) -> Result<(), CliErro
         maximum_iterations,
         out,
     } = args;
-    let source_bytes = embedding_spatial::read(&source)?;
-    let target_bytes = embedding_spatial::read(&target)?;
-    let cost_bytes = embedding_spatial::read(&cost)?;
-    let source_rows = read_source(&source_bytes)?;
-    let target_rows = read_target(&target_bytes)?;
-    let costs_row_major = read_costs(&cost_bytes, &source_rows, &target_rows)?;
+    let inputs = TransportInputs::read(&source, &target, &cost)?;
     let result = unbalanced_sinkhorn(UnbalancedSinkhornSpec {
-        source: source_rows,
-        target: target_rows,
-        costs_row_major,
+        source: inputs.source,
+        target: inputs.target,
+        costs_row_major: inputs.costs_row_major,
         epsilon,
         tau_source,
         tau_target,
@@ -133,15 +80,7 @@ pub(super) fn run_unbalanced(args: UnbalancedSinkhornArgs) -> Result<(), CliErro
         maximum_iterations,
     })
     .map_err(map)?;
-    publish_json(
-        &out,
-        &UnbalancedOutput {
-            source_sha256: marklab_bayes::sha256_hex(&source_bytes),
-            target_sha256: marklab_bayes::sha256_hex(&target_bytes),
-            cost_sha256: marklab_bayes::sha256_hex(&cost_bytes),
-            result,
-        },
-    )
+    inputs.files.publish(&out, result)
 }
 
 pub(super) fn run_soft_assignment(args: EntropicSoftAssignmentArgs) -> Result<(), CliError> {
@@ -155,31 +94,18 @@ pub(super) fn run_soft_assignment(args: EntropicSoftAssignmentArgs) -> Result<()
         maximum_iterations,
         out,
     } = args;
-    let source_bytes = embedding_spatial::read(&source)?;
-    let target_bytes = embedding_spatial::read(&target)?;
-    let cost_bytes = embedding_spatial::read(&cost)?;
-    let source_rows = read_source(&source_bytes)?;
-    let target_rows = read_target(&target_bytes)?;
-    let costs_row_major = read_costs(&cost_bytes, &source_rows, &target_rows)?;
+    let inputs = TransportInputs::read(&source, &target, &cost)?;
     let result = entropic_soft_assignment(EntropicSoftAssignmentSpec {
-        source: source_rows,
-        target: target_rows,
-        costs_row_major,
+        source: inputs.source,
+        target: inputs.target,
+        costs_row_major: inputs.costs_row_major,
         epsilon,
         dustbin_cost,
         tolerance,
         maximum_iterations,
     })
     .map_err(map)?;
-    publish_json(
-        &out,
-        &SoftAssignmentOutput {
-            source_sha256: marklab_bayes::sha256_hex(&source_bytes),
-            target_sha256: marklab_bayes::sha256_hex(&target_bytes),
-            cost_sha256: marklab_bayes::sha256_hex(&cost_bytes),
-            result,
-        },
-    )
+    inputs.files.publish(&out, result)
 }
 
 pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
@@ -192,20 +118,15 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
         timeout_seconds,
         out,
     } = args;
-    let source_bytes = embedding_spatial::read(&source)?;
-    let target_bytes = embedding_spatial::read(&target)?;
-    let cost_bytes = embedding_spatial::read(&cost)?;
-    let source_rows = read_source(&source_bytes)?;
-    let target_rows = read_target(&target_bytes)?;
-    let costs_row_major = read_costs(&cost_bytes, &source_rows, &target_rows)?;
+    let inputs = TransportInputs::read(&source, &target, &cost)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_name = "marklab_scipy_partial_transport_worker.py";
     let identity = worker_identity(repository, worker_name)?;
     let request = PartialTransportWorkerRequest::new(
         PartialTransportSpec {
-            source: source_rows,
-            target: target_rows,
-            costs_row_major,
+            source: inputs.source,
+            target: inputs.target,
+            costs_row_major: inputs.costs_row_major,
             transported_mass,
             epsilon,
             timeout_seconds,
@@ -223,9 +144,9 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
         &PartialOutput {
             format: "marklab.partial_ot",
             version: 1,
-            source_sha256: marklab_bayes::sha256_hex(&source_bytes),
-            target_sha256: marklab_bayes::sha256_hex(&target_bytes),
-            cost_sha256: marklab_bayes::sha256_hex(&cost_bytes),
+            source_sha256: marklab_bayes::sha256_hex(&inputs.files.source),
+            target_sha256: marklab_bayes::sha256_hex(&inputs.files.target),
+            cost_sha256: marklab_bayes::sha256_hex(&inputs.files.cost),
             backend: result.backend,
             request_sha256: result.request_sha256,
             optimizer: result.optimizer,
@@ -242,6 +163,70 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
             constraint_status: result.constraint_status,
         },
     )
+}
+
+struct TransportInputs {
+    source: Vec<TransportMass>,
+    target: Vec<TransportMass>,
+    costs_row_major: Vec<f64>,
+    files: TransportFiles,
+}
+
+struct TransportFiles {
+    source: Vec<u8>,
+    target: Vec<u8>,
+    cost: Vec<u8>,
+}
+
+impl TransportInputs {
+    fn read(source: &Path, target: &Path, cost: &Path) -> Result<Self, CliError> {
+        let files = TransportFiles {
+            source: embedding_spatial::read(source)?,
+            target: embedding_spatial::read(target)?,
+            cost: embedding_spatial::read(cost)?,
+        };
+        let source = exact_csv_rows(
+            &mut csv::Reader::from_reader(files.source.as_slice()),
+            &["source_id", "mass"],
+            "transport source header differs",
+            None,
+            |row: SourceRow| TransportMass {
+                id: row.source_id,
+                mass: row.mass,
+            },
+        )?;
+        let target = exact_csv_rows(
+            &mut csv::Reader::from_reader(files.target.as_slice()),
+            &["target_id", "mass"],
+            "transport target header differs",
+            None,
+            |row: TargetRow| TransportMass {
+                id: row.target_id,
+                mass: row.mass,
+            },
+        )?;
+        let costs_row_major = read_costs(&files.cost, &source, &target)?;
+        Ok(Self {
+            source,
+            target,
+            costs_row_major,
+            files,
+        })
+    }
+}
+
+impl TransportFiles {
+    fn publish(&self, out: &Path, result: impl Serialize) -> Result<(), CliError> {
+        publish_json(
+            out,
+            &Output {
+                source_sha256: marklab_bayes::sha256_hex(&self.source),
+                target_sha256: marklab_bayes::sha256_hex(&self.target),
+                cost_sha256: marklab_bayes::sha256_hex(&self.cost),
+                result,
+            },
+        )
+    }
 }
 
 fn read_costs(
@@ -286,71 +271,17 @@ fn read_costs(
     Ok(matrix)
 }
 
-fn read_source(bytes: &[u8]) -> Result<Vec<TransportMass>, CliError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    if !reader.headers()?.iter().eq(["source_id", "mass"]) {
-        return Err(CliError::Input("transport source header differs".into()));
-    }
-    reader
-        .deserialize::<SourceRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(TransportMass {
-                id: row.source_id,
-                mass: row.mass,
-            })
-        })
-        .collect::<Result<Vec<_>, csv::Error>>()
-        .map_err(Into::into)
-}
-
-fn read_target(bytes: &[u8]) -> Result<Vec<TransportMass>, CliError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    if !reader.headers()?.iter().eq(["target_id", "mass"]) {
-        return Err(CliError::Input("transport target header differs".into()));
-    }
-    reader
-        .deserialize::<TargetRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(TransportMass {
-                id: row.target_id,
-                mass: row.mass,
-            })
-        })
-        .collect::<Result<Vec<_>, csv::Error>>()
-        .map_err(Into::into)
-}
-
 fn map(error: TransportError) -> CliError {
     CliError::Input(error.to_string())
 }
 
 #[derive(Serialize)]
-struct Output {
+struct Output<T> {
     source_sha256: String,
     target_sha256: String,
     cost_sha256: String,
     #[serde(flatten)]
-    result: marklab_transport::SinkhornResult,
-}
-
-#[derive(Serialize)]
-struct UnbalancedOutput {
-    source_sha256: String,
-    target_sha256: String,
-    cost_sha256: String,
-    #[serde(flatten)]
-    result: marklab_transport::UnbalancedSinkhornResult,
-}
-
-#[derive(Serialize)]
-struct SoftAssignmentOutput {
-    source_sha256: String,
-    target_sha256: String,
-    cost_sha256: String,
-    #[serde(flatten)]
-    result: marklab_transport::EntropicSoftAssignmentResult,
+    result: T,
 }
 
 #[derive(Serialize)]
