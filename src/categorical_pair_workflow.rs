@@ -2,7 +2,7 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
 use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -10,15 +10,13 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
     categorical_pair::{configuration_digest, CategoricalPairConfig},
-    marked_workflow::pattern_artifact,
     marks::{
         CategoricalPairComponentInference, CategoricalPairGeometrySummary,
         CategoricalPairInferenceSummary, CategoricalPairLimits, CategoricalPairPoint,
-        CategoricalPairPointStatus, CategoricalPairResult, DeclaredScalarPatternInput,
+        CategoricalPairPointStatus, CategoricalPairResult, DeclaredScalarPatternInput, MarkTable,
         ScalarMarkId,
     },
     scalar_mark::COMPARTMENT_MARK_ID,
@@ -34,13 +32,7 @@ const IMPLEMENTATION: &str = "categorical-pair-analysis-node-v4";
 
 /// Exact typed categorical pair workflow node with store-verified MarkTable provenance.
 pub struct CategoricalPairAnalysisNode<'a> {
-    node: TypedNode<CategoricalPairAnalysis<'a>>,
-}
-
-struct CategoricalPairAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a CategoricalPairConfig,
+    node: TypedNode<MarkCurve<'a, CategoricalPairConfig>>,
 }
 
 impl<'a> CategoricalPairAnalysisNode<'a> {
@@ -52,28 +44,12 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a CategoricalPairConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = CategoricalPairAnalysis {
+        let node = MarkCurve {
             input,
             window,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 2, EXECUTION_POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity(IMPLEMENTATION),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -83,36 +59,30 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for CategoricalPairAnalysis<'_> {
-    type Output = CategoricalPairResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, CategoricalPairConfig> {
+    type Curve = CategoricalPairResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 2, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = || config_artifact(self.config);
-        crate::workflow_node::verify_declared_window_inputs(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::categorical_mark_connection_cross_k(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
+    fn encode(output: &Self::Curve) -> Result<Box<[u8]>, NodeError> {
         encode_result(output).map_err(NodeError::encoding)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = CategoricalPairResult::load(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
+    }
+
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let mark_id = ScalarMarkId::new(COMPARTMENT_MARK_ID).map_err(NodeError::decode)?;
         let levels = table
             .categorical_levels(&mark_id)
@@ -183,11 +153,7 @@ impl NodeAnalysis for CategoricalPairAnalysis<'_> {
                 "decoded categorical pair {mismatch} does not match its cache-bound request"
             ))));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -435,11 +401,13 @@ fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
         result.inference.connection.as_ref(),
         connection_eligible,
         result.inference.permutations_requested,
+        "invalid categorical pair component inference",
     )?;
     validate_component(
         result.inference.cross_k.as_ref(),
         cross_k_eligible,
         result.inference.permutations_requested,
+        "invalid categorical pair component inference",
     )?;
     Ok(())
 }
@@ -465,26 +433,5 @@ fn validate_envelope(
         ))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&CategoricalPairComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid categorical pair component inference")),
     }
 }

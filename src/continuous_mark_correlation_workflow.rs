@@ -1,8 +1,8 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
-use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, nearly_equal};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -10,17 +10,15 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
     continuous_mark_correlation::{configuration_digest, mark_statistics},
-    marked_workflow::pattern_artifact,
     marks::{
         ContinuousMarkCorrelationComponentInference, ContinuousMarkCorrelationConfig,
         ContinuousMarkCorrelationGeometrySummary, ContinuousMarkCorrelationInferenceSummary,
         ContinuousMarkCorrelationLimits, ContinuousMarkCorrelationPoint,
         ContinuousMarkCorrelationPointStatus, ContinuousMarkCorrelationResult,
-        DeclaredScalarPatternInput, ScalarMarkId,
+        DeclaredScalarPatternInput, MarkTable, ScalarMarkId,
     },
     spatial::ClassicalWindowSummary,
     ObservationWindow2D,
@@ -36,13 +34,7 @@ const IMPLEMENTATION: &str = "continuous-mark-correlation-analysis-node-v3";
 
 /// Exact typed continuous mark-correlation node with store-verified MarkTable provenance.
 pub struct ContinuousMarkCorrelationAnalysisNode<'a> {
-    node: TypedNode<ContinuousMarkCorrelationAnalysis<'a>>,
-}
-
-struct ContinuousMarkCorrelationAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a ContinuousMarkCorrelationConfig,
+    node: TypedNode<MarkCurve<'a, ContinuousMarkCorrelationConfig>>,
 }
 
 impl<'a> ContinuousMarkCorrelationAnalysisNode<'a> {
@@ -54,28 +46,12 @@ impl<'a> ContinuousMarkCorrelationAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a ContinuousMarkCorrelationConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = ContinuousMarkCorrelationAnalysis {
+        let node = MarkCurve {
             input,
             window,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity(IMPLEMENTATION),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -85,37 +61,26 @@ impl<'a> ContinuousMarkCorrelationAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for ContinuousMarkCorrelationAnalysis<'_> {
-    type Output = ContinuousMarkCorrelationResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, ContinuousMarkCorrelationConfig> {
+    type Curve = ContinuousMarkCorrelationResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = || config_artifact(self.config);
-        crate::workflow_node::verify_declared_window_inputs(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::continuous_mark_correlation(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate_result(output).map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(&output.store())
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = ContinuousMarkCorrelationResult::load(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let marks = table
             .continuous_values(self.config.mark_id())
             .ok_or_else(|| NodeError::decode(invalid("cache-bound continuous mark is absent")))?;
@@ -150,11 +115,7 @@ impl NodeAnalysis for ContinuousMarkCorrelationAnalysis<'_> {
                 "decoded continuous mark-correlation result does not match its cache-bound request",
             )));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -336,6 +297,7 @@ fn validate_result(result: &ContinuousMarkCorrelationResult) -> io::Result<()> {
         result.inference.correlation.as_ref(),
         eligible,
         result.inference.permutations_requested,
+        "invalid continuous mark-correlation inference",
     )
 }
 
@@ -355,27 +317,6 @@ fn validate_envelope(point: &ContinuousMarkCorrelationPoint) -> io::Result<usize
         ))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&ContinuousMarkCorrelationComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid continuous mark-correlation inference")),
     }
 }
 

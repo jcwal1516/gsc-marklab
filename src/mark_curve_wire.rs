@@ -28,7 +28,7 @@ use crate::{
         MultiplicityCorrection, ProbabilityContributionMode, WeightFunction,
     },
     spatial::ClassicalWindowSummary,
-    workflow_codec::{invalid_owned, parse_status},
+    workflow_codec::{invalid, invalid_owned, parse_status, unit_interval},
 };
 
 /// A public result value and the form it takes in a stored artifact.
@@ -276,6 +276,29 @@ mirror! {
         eligible_radius_count: usize,
     } for CategoricalPairComponentInference, ProbabilityPairComponentInference,
         ContinuousMarkCorrelationComponentInference, MarkWeightedKComponentInference
+}
+
+/// Every stored component has one global p-value for its eligible radii.
+pub(crate) fn validate_component<T: Stored<Wire = ComponentWire>>(
+    value: Option<&T>,
+    eligible: usize,
+    permutations: usize,
+    message: &'static str,
+) -> io::Result<()> {
+    match value.map(Stored::store) {
+        Some(value)
+            if eligible > 0
+                && value.eligible_radius_count == eligible
+                && unit_interval(value.p_global)
+                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
+                && unit_interval(value.erl_depth)
+                && unit_interval(value.critical_depth) =>
+        {
+            Ok(())
+        }
+        None if eligible == 0 => Ok(()),
+        _ => Err(invalid(message)),
+    }
 }
 
 mirror! {

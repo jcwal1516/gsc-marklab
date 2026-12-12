@@ -7,9 +7,10 @@ use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNo
 
 use crate::{
     geom::window::ObservationWindow2D,
+    mark_curve_wire::Stored,
     marked_workflow::pattern_artifact,
     observation_window_artifact::{frame_bound_window_artifact, full_window_artifact},
-    scalar_mark::DeclaredScalarPatternInput,
+    scalar_mark::{DeclaredScalarPatternInput, MarkTable},
     Pattern,
 };
 
@@ -200,6 +201,102 @@ pub(crate) fn pretty_json(output: &impl serde::Serialize) -> Result<Box<[u8]>, N
     serde_json::to_vec_pretty(output)
         .map(Vec::into_boxed_slice)
         .map_err(NodeError::encoding)
+}
+
+/// Four random-labeling curves share the same inputs and stored-result protocol.
+/// Each estimator checks its decoded curve against the original marks and controls.
+pub(crate) trait MarkCurveEstimator {
+    type Curve: Stored<Wire: serde::Serialize + serde::de::DeserializeOwned>;
+    const KIND: NodeKind;
+    const IMPLEMENTATION: &'static str;
+    const RESULT_KIND: &'static str;
+
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError>;
+    fn analyze(&self) -> Result<Self::Curve, NodeError>;
+    fn validate(result: &Self::Curve) -> std::io::Result<()>;
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError>;
+
+    fn encode(result: &Self::Curve) -> Result<Box<[u8]>, NodeError> {
+        Self::validate(result).map_err(NodeError::encoding)?;
+        pretty_json(&result.store())
+    }
+}
+
+pub(crate) struct MarkCurve<'a, C> {
+    pub(crate) input: &'a DeclaredScalarPatternInput<'a>,
+    pub(crate) window: &'a ObservationWindow2D,
+    pub(crate) config: &'a C,
+}
+
+impl<C> MarkCurve<'_, C>
+where
+    Self: MarkCurveEstimator,
+{
+    pub(crate) fn register(
+        self,
+        project: &mut MarklabProject,
+        id: NodeId,
+    ) -> Result<TypedNode<Self>, NodeError> {
+        self.input
+            .revalidate_project(project)
+            .map_err(NodeError::input)?;
+        let pattern = pattern_artifact(self.input.pattern())?;
+        let declared = self
+            .input
+            .declared_artifact_ref()
+            .map_err(NodeError::input)?;
+        let window = frame_bound_window_artifact(self.window)?;
+        let config = self.config_artifact()?;
+        let digest = config.digest();
+        TypedNode::register(
+            project,
+            id,
+            Self::KIND,
+            self,
+            [pattern, declared, window, config],
+            digest,
+            adapter_identity(Self::IMPLEMENTATION),
+        )
+    }
+}
+
+impl<C> NodeAnalysis for MarkCurve<'_, C>
+where
+    Self: MarkCurveEstimator,
+{
+    type Output = <Self as MarkCurveEstimator>::Curve;
+    type Inputs = [ArtifactRef; 4];
+
+    fn semantic_input_artifacts(&self) -> &[ArtifactId] {
+        self.input.semantic_artifact_ids()
+    }
+
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
+        verify_declared_window_inputs(inputs, self.input, self.window, || self.config_artifact())
+    }
+
+    fn execute(&self) -> Result<Self::Output, NodeError> {
+        self.analyze()
+    }
+
+    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
+        Self::encode(output)
+    }
+
+    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
+        let wire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
+        let result = Self::Output::load(wire).map_err(NodeError::decode)?;
+        Self::validate(&result).map_err(NodeError::decode)?;
+        let table = self.input.mark_table().ok_or_else(|| {
+            NodeError::decode(crate::workflow_codec::invalid("typed MarkTable is absent"))
+        })?;
+        self.validate_binding(table, &result)?;
+        Ok(result)
+    }
+
+    fn output_kind(&self) -> &'static str {
+        Self::RESULT_KIND
+    }
 }
 
 /// Configuration of an estimator that analyses one pattern in one observation window.

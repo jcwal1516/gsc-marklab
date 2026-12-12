@@ -1,8 +1,8 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection, WeightFunction,
 };
-use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, nearly_equal};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -10,16 +10,15 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
     continuous_mark_correlation::mark_statistics,
     mark_weighted_k::configuration_digest,
-    marked_workflow::pattern_artifact,
     marks::{
-        DeclaredScalarPatternInput, MarkWeightedKComponentInference, MarkWeightedKConfig,
-        MarkWeightedKGeometrySummary, MarkWeightedKInferenceSummary, MarkWeightedKLimits,
-        MarkWeightedKPoint, MarkWeightedKPointStatus, MarkWeightedKResult, ScalarMarkId,
+        DeclaredScalarPatternInput, MarkTable, MarkWeightedKComponentInference,
+        MarkWeightedKConfig, MarkWeightedKGeometrySummary, MarkWeightedKInferenceSummary,
+        MarkWeightedKLimits, MarkWeightedKPoint, MarkWeightedKPointStatus, MarkWeightedKResult,
+        ScalarMarkId,
     },
     spatial::ClassicalWindowSummary,
     ObservationWindow2D,
@@ -33,13 +32,7 @@ const IMPLEMENTATION: &str = "mark-weighted-k-analysis-node-v3";
 
 /// Exact typed mark-weighted K node with store-verified MarkTable provenance.
 pub struct MarkWeightedKAnalysisNode<'a> {
-    node: TypedNode<MarkWeightedKAnalysis<'a>>,
-}
-
-struct MarkWeightedKAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a MarkWeightedKConfig,
+    node: TypedNode<MarkCurve<'a, MarkWeightedKConfig>>,
 }
 
 impl<'a> MarkWeightedKAnalysisNode<'a> {
@@ -51,28 +44,12 @@ impl<'a> MarkWeightedKAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a MarkWeightedKConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = MarkWeightedKAnalysis {
+        let node = MarkCurve {
             input,
             window,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity(IMPLEMENTATION),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -82,37 +59,26 @@ impl<'a> MarkWeightedKAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for MarkWeightedKAnalysis<'_> {
-    type Output = MarkWeightedKResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, MarkWeightedKConfig> {
+    type Curve = MarkWeightedKResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = || config_artifact(self.config);
-        crate::workflow_node::verify_declared_window_inputs(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::continuous_mark_weighted_k(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate_result(output).map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(&output.store())
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = MarkWeightedKResult::load(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let marks = table
             .continuous_values(self.config.mark_id())
             .ok_or_else(|| NodeError::decode(invalid("cache-bound continuous mark is absent")))?;
@@ -147,11 +113,7 @@ impl NodeAnalysis for MarkWeightedKAnalysis<'_> {
                 "decoded mark-weighted K result does not match its cache-bound request",
             )));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -366,6 +328,7 @@ fn validate_result(result: &MarkWeightedKResult) -> io::Result<()> {
         result.inference.weighted_k.as_ref(),
         eligible,
         result.inference.permutations_requested,
+        "invalid mark-weighted K inference",
     )
 }
 
@@ -383,27 +346,6 @@ fn validate_envelope(point: &MarkWeightedKPoint) -> io::Result<usize> {
         Err(invalid("ineligible mark-weighted K contains an envelope"))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&MarkWeightedKComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid mark-weighted K inference")),
     }
 }
 

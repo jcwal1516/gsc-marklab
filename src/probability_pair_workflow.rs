@@ -3,7 +3,7 @@ use crate::result_vocabulary::{
     ProbabilityContributionMode,
 };
 use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -11,14 +11,13 @@ use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::mark_curve_wire::{mirror, stored_names, LimitsWire, Stored};
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{
-        DeclaredScalarPatternInput, ProbabilityPairComponentInference, ProbabilityPairConfig,
-        ProbabilityPairGeometrySummary, ProbabilityPairInferenceSummary, ProbabilityPairLimits,
-        ProbabilityPairPoint, ProbabilityPairPointStatus, ProbabilityPairResult, ScalarMarkId,
+        DeclaredScalarPatternInput, MarkTable, ProbabilityPairComponentInference,
+        ProbabilityPairConfig, ProbabilityPairGeometrySummary, ProbabilityPairInferenceSummary,
+        ProbabilityPairLimits, ProbabilityPairPoint, ProbabilityPairPointStatus,
+        ProbabilityPairResult, ScalarMarkId,
     },
     probability_pair::configuration_digest,
     spatial::ClassicalWindowSummary,
@@ -33,13 +32,7 @@ const IMPLEMENTATION: &str = "probability-pair-analysis-node-v4";
 
 /// Exact typed probability-pair node with store-verified MarkTable provenance.
 pub struct ProbabilityPairAnalysisNode<'a> {
-    node: TypedNode<ProbabilityPairAnalysis<'a>>,
-}
-
-struct ProbabilityPairAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a ProbabilityPairConfig,
+    node: TypedNode<MarkCurve<'a, ProbabilityPairConfig>>,
 }
 
 impl<'a> ProbabilityPairAnalysisNode<'a> {
@@ -51,28 +44,12 @@ impl<'a> ProbabilityPairAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a ProbabilityPairConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = ProbabilityPairAnalysis {
+        let node = MarkCurve {
             input,
             window,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity(IMPLEMENTATION),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -82,37 +59,26 @@ impl<'a> ProbabilityPairAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for ProbabilityPairAnalysis<'_> {
-    type Output = ProbabilityPairResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, ProbabilityPairConfig> {
+    type Curve = ProbabilityPairResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = || config_artifact(self.config);
-        crate::workflow_node::verify_declared_window_inputs(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::probability_mark_connection(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate_result(output).map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(&output.store())
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = ProbabilityPairResult::load(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let probabilities = table
             .probability_values(self.config.mark_id())
             .ok_or_else(|| NodeError::decode(invalid("cache-bound probability mark is absent")))?;
@@ -162,11 +128,7 @@ impl NodeAnalysis for ProbabilityPairAnalysis<'_> {
                 "decoded probability pair result does not match its cache-bound request",
             )));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -338,6 +300,7 @@ fn validate_result(result: &ProbabilityPairResult) -> io::Result<()> {
         result.inference.connection.as_ref(),
         eligible,
         result.inference.permutations_requested,
+        "invalid probability pair component inference",
     )
 }
 
@@ -357,26 +320,5 @@ fn validate_envelope(point: &ProbabilityPairPoint) -> io::Result<usize> {
         ))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&ProbabilityPairComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid probability pair component inference")),
     }
 }
