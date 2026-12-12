@@ -2,17 +2,13 @@ use std::path::PathBuf;
 
 use crate::{
     categorical_pair_workflow,
-    marks::{
-        CategoricalPairAnalysisNode, CategoricalPairConfig, CategoricalPairLimits,
-        DeclaredScalarPatternInput,
-    },
-    workflow::NodeId,
+    marks::{CategoricalPairAnalysisNode, CategoricalPairConfig, CategoricalPairLimits},
     MarklabError, Result,
 };
 
 use super::{
-    categorical_mark_project::{prepare, write_output, CategoricalAnalysis, PrepareRequest},
-    project_runtime::{native_runtime_provenance, run_cached},
+    categorical_mark_project::{prepare, CategoricalAnalysis, PrepareRequest},
+    spatial_project::SpatialCommand,
 };
 
 #[derive(clap::Args, Debug)]
@@ -62,7 +58,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let mut prepared = prepare(PrepareRequest {
+    let (mut project, marks) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
@@ -70,20 +66,13 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         store_id: "categorical-pair-store",
         analysis: CategoricalAnalysis::Pair,
     })?;
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &prepared.project,
-        &prepared.pattern,
-        &prepared.table,
-        prepared.slide_id.clone(),
-        prepared.frame_id.clone(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let input = marks.input(&project.catalog)?;
     let limits = CategoricalPairLimits::new(
-        prepared.pattern.len(),
+        marks.pattern.len(),
         request.radii_um.len(),
         request.maximum_pair_visits,
         request.maximum_null_pair_evaluations,
-        prepared.memory_bytes,
+        project.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = CategoricalPairConfig::new(
@@ -96,27 +85,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = CategoricalPairAnalysisNode::new(
-        &mut prepared.project,
-        NodeId::new("categorical-pair")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        &input,
-        &prepared.window,
-        &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    run_cached(
-        &mut prepared.durable,
-        &mut prepared.project,
-        &node,
-        prepared.memory_bytes,
-        ("marklab.categorical_pair", 2),
-        native_runtime_provenance()?,
-        Some(&prepared.store),
-        |run| {
-            let encoded = categorical_pair_workflow::encode_result(&run.output)
-                .map_err(|error| MarklabError::Compute(error.to_string()))?;
-            write_output(&request.out, &encoded, run.cache_status, "categorical-pair")
+    project.run(
+        SpatialCommand {
+            name: "categorical-pair",
+            schema: ("marklab.categorical_pair", 2),
+            out: &request.out,
         },
+        &input,
+        &marks.window,
+        &config,
+        CategoricalPairAnalysisNode::new,
+        |output, _, _, _| categorical_pair_workflow::encode_result(output),
     )
 }

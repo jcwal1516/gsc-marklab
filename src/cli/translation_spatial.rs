@@ -5,16 +5,10 @@ use crate::{
         TranslationSpatialAnalysisNode, TranslationSpatialConfig, TranslationSpatialLimits,
         TranslationSpatialResultDocument,
     },
-    workflow::NodeId,
     MarklabError, Result,
 };
 
-use super::{
-    project_runtime::{native_runtime_provenance, run_cached, source_artifact},
-    spatial_project::{
-        prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
-    },
-};
+use super::spatial_project::{prepare, PrepareRequest, SpatialAnalysis, SpatialCommand};
 
 #[derive(clap::Args, Debug)]
 pub struct Request {
@@ -72,14 +66,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let PreparedSpatialProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        window,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, window) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
@@ -97,7 +84,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         request.maximum_overlap_candidate_work,
         request.maximum_overlap_output_vertices,
         request.maximum_csr_draws,
-        memory_bytes,
+        project.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = TranslationSpatialConfig::new(
@@ -108,45 +95,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let runtime = native_runtime_provenance()?;
-    let source_artifacts = vec![
-        source_artifact(
-            &request.cells,
-            "application/vnd.marklab.source.point-table;version=1",
-        )?,
-        source_artifact(
-            &request.mask,
-            "application/vnd.marklab.source.observation-window;version=1",
-        )?,
-    ];
-    let node = TranslationSpatialAnalysisNode::new_with_sources(
-        &mut project,
-        NodeId::new("translation-spatial")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        &pattern,
-        &window,
-        &config,
-        source_artifacts,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    run_cached(
-        &mut durable,
-        &mut project,
-        &node,
-        memory_bytes,
-        ("marklab.translation_spatial", 1),
-        runtime,
-        Some(&store),
-        |run| {
-            let encoded = TranslationSpatialResultDocument::new(run.output)
-                .and_then(|document| document.to_json_pretty())?
-                .into_bytes();
-            write_output(
-                &request.out,
-                &encoded,
-                run.cache_status,
-                "translation-spatial",
-            )
+    project.run_with_sources(
+        SpatialCommand {
+            name: "translation-spatial",
+            schema: ("marklab.translation_spatial", 1),
+            out: &request.out,
         },
+        (&pattern, &window),
+        (&request.cells, &request.mask),
+        &config,
+        TranslationSpatialAnalysisNode::new_with_sources,
+        |output| TranslationSpatialResultDocument::new(output)?.to_json_pretty(),
     )
 }

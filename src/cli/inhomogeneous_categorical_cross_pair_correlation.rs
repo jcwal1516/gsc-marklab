@@ -3,19 +3,17 @@ use std::path::PathBuf;
 
 use crate::{
     inhomogeneous_spatial::categorical_cross_g_workflow::encode_result as encode_categorical_cross_g_result,
-    marks::DeclaredScalarPatternInput,
     spatial::{
         InhomogeneousCategoricalCrossPairCorrelationAnalysisNode,
         InhomogeneousCategoricalCrossPairCorrelationConfig, InhomogeneousSpatialConfig,
         InhomogeneousSpatialLimits, IsotropicSpatialLimits, TranslationSpatialLimits,
     },
-    workflow::NodeId,
     MarklabError, Result,
 };
 
 use super::{
-    categorical_mark_project::{prepare, write_output, CategoricalAnalysis, PrepareRequest},
-    project_runtime::{native_runtime_provenance, run_cached},
+    categorical_mark_project::{prepare, CategoricalAnalysis, PrepareRequest},
+    spatial_project::SpatialCommand,
 };
 
 #[derive(clap::Args, Debug)]
@@ -181,7 +179,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
     };
     let integration_grid = [request.grid_x, request.grid_y];
 
-    let mut prepared = prepare(PrepareRequest {
+    let (mut project, marks) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
@@ -189,22 +187,15 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         store_id: "inhomogeneous-categorical-cross-g-store",
         analysis: CategoricalAnalysis::InhomogeneousCrossPairCorrelation,
     })?;
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &prepared.project,
-        &prepared.pattern,
-        &prepared.table,
-        prepared.slide_id.clone(),
-        prepared.frame_id.clone(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let input = marks.input(&project.catalog)?;
     let limits = InhomogeneousSpatialLimits::new(
-        prepared.pattern.len(),
+        marks.pattern.len(),
         request.radii_um.len(),
         request.maximum_probes,
         request.maximum_intensity_evaluations,
         request.maximum_pair_visits,
         request.maximum_null_draws,
-        prepared.memory_bytes,
+        project.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let intensity = if let Some(folds) = request.cross_fit_folds {
@@ -249,14 +240,14 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         } => config
             .with_translation_correction(
                 TranslationSpatialLimits::new(
-                    prepared.pattern.len(),
+                    marks.pattern.len(),
                     radius_count,
                     request.maximum_pair_visits,
                     maximum_overlap_evaluations,
                     maximum_overlap_candidate_work,
                     maximum_overlap_output_vertices,
                     1,
-                    prepared.memory_bytes,
+                    project.memory_bytes,
                 )
                 .map_err(|error| MarklabError::Validation(error.to_string()))?,
             )
@@ -268,49 +259,32 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         } => config
             .with_isotropic_correction(
                 IsotropicSpatialLimits::new(
-                    prepared.pattern.len(),
+                    marks.pattern.len(),
                     radius_count,
                     request.maximum_pair_visits,
                     maximum_visible_arc_evaluations,
                     maximum_arc_segment_tests,
                     maximum_arc_membership_queries,
                     1,
-                    prepared.memory_bytes,
+                    project.memory_bytes,
                 )
                 .map_err(|error| MarklabError::Validation(error.to_string()))?,
             )
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
     };
-    let node = InhomogeneousCategoricalCrossPairCorrelationAnalysisNode::new(
-        &mut prepared.project,
-        NodeId::new("inhomogeneous-categorical-cross-pair-correlation")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        &input,
-        &prepared.window,
-        &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    run_cached(
-        &mut prepared.durable,
-        &mut prepared.project,
-        &node,
-        prepared.memory_bytes,
-        (
-            "marklab.inhomogeneous_categorical_cross_pair_correlation",
-            1,
-        ),
-        native_runtime_provenance()?,
-        Some(&prepared.store),
-        |run| {
-            let encoded =
-                encode_categorical_cross_g_result(&run.output, &input, &prepared.window, &config)
-                    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-            write_output(
-                &request.out,
-                &encoded,
-                run.cache_status,
-                "inhomogeneous-categorical-cross-pair-correlation",
-            )
+    project.run(
+        SpatialCommand {
+            name: "inhomogeneous-categorical-cross-pair-correlation",
+            schema: (
+                "marklab.inhomogeneous_categorical_cross_pair_correlation",
+                1,
+            ),
+            out: &request.out,
         },
+        &input,
+        &marks.window,
+        &config,
+        InhomogeneousCategoricalCrossPairCorrelationAnalysisNode::new,
+        encode_categorical_cross_g_result,
     )
 }

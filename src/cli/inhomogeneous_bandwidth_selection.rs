@@ -6,16 +6,10 @@ use crate::{
         GaussianBandwidthSelectedSpatialAnalysisNode, GaussianBandwidthSelectionConfig,
         GaussianBandwidthSelectionLimits, InhomogeneousSpatialLimits,
     },
-    workflow::NodeId,
     MarklabError, Result,
 };
 
-use super::{
-    project_runtime::{native_runtime_provenance, run_cached},
-    spatial_project::{
-        prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
-    },
-};
+use super::spatial_project::{prepare, PrepareRequest, SpatialAnalysis, SpatialCommand};
 
 #[derive(clap::Args, Debug)]
 pub struct Request {
@@ -90,14 +84,7 @@ pub struct Request {
 pub(super) fn run_project(request: Request) -> Result<()> {
     let integration_grid = [request.grid_x, request.grid_y];
 
-    let PreparedSpatialProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        window,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, window) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
@@ -114,7 +101,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         request.maximum_intensity_evaluations,
         request.maximum_pair_visits,
         request.maximum_null_draws,
-        memory_bytes,
+        project.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let selection_limits = GaussianBandwidthSelectionLimits::new(
@@ -134,32 +121,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         selection_limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = GaussianBandwidthSelectedSpatialAnalysisNode::new(
-        &mut project,
-        NodeId::new("gaussian-bandwidth-selected-spatial")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "gaussian-bandwidth-selected-spatial",
+            schema: ("marklab.gaussian_bandwidth_selected_spatial", 1),
+            out: &request.out,
+        },
         &pattern,
         &window,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    run_cached(
-        &mut durable,
-        &mut project,
-        &node,
-        memory_bytes,
-        ("marklab.gaussian_bandwidth_selected_spatial", 1),
-        native_runtime_provenance()?,
-        Some(&store),
-        |run| {
-            let encoded = encode_selected_spatial_result(&run.output, &pattern, &window, &config)
-                .map_err(|error| MarklabError::Compute(error.to_string()))?;
-            write_output(
-                &request.out,
-                &encoded,
-                run.cache_status,
-                "gaussian-bandwidth-selected-spatial",
-            )
-        },
+        GaussianBandwidthSelectedSpatialAnalysisNode::new,
+        encode_selected_spatial_result,
     )
 }

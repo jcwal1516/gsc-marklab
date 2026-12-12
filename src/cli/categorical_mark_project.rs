@@ -1,28 +1,27 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     geom::window::single_frame_registry,
     marks::{
-        BinaryMarkDeclaration, CategoricalPairError, HistologicCompartmentMarkDeclaration,
-        MarkTable, MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        BinaryMarkDeclaration, CategoricalPairError, DeclaredScalarPatternInput,
+        HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy,
+        NucleusAreaUm2MarkDeclaration, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
+        ScalarMarkUnit,
     },
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::{
         CategoricalCrossPairCorrelationError, InhomogeneousCategoricalCrossPairCorrelationError,
     },
     workflow::{
-        ArtifactDraft, ArtifactId, ArtifactRef, ArtifactSchema, DurableProject,
-        DurableProjectLimits, LocalArtifactStore, MarklabProject, StoreId,
+        ArtifactDraft, ArtifactId, ArtifactRef, ArtifactSchema, LocalArtifactStore, MarklabProject,
     },
     CohortHierarchy, CoordinateFrameId, HierarchyId, HierarchyNode, MarklabError,
     MeasurementStatus, ObservationWindow2D, ObservationWindowLimits, PatientId, Pattern,
     ReplicationRole, Result, SlideId, TumorMask,
 };
 
-pub(super) use super::project_output::write_output;
 use super::project_runtime::{read_bounded_utf8, source_artifact};
-use super::spatial_project::load_cells_within_budget;
+use super::spatial_project::{load_cells_within_budget, memory_budget_bytes, SpatialProject};
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.categorical-cell-table;version=1";
 const SOURCE_WINDOW_KIND: &str = "application/vnd.marklab.source.observation-window;version=1";
@@ -78,43 +77,44 @@ impl CategoricalAnalysis {
     }
 }
 
-pub(super) struct PreparedCategoricalMarkProject {
-    pub durable: DurableProject,
-    pub project: MarklabProject,
-    pub store: LocalArtifactStore,
+pub(super) struct PreparedMarks {
     pub pattern: Pattern,
-    pub table: MarkTable,
+    table: MarkTable,
     pub window: ObservationWindow2D,
-    pub slide_id: SlideId,
-    pub frame_id: CoordinateFrameId,
-    pub memory_bytes: usize,
+    slide_id: SlideId,
+    frame_id: CoordinateFrameId,
 }
 
-pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedCategoricalMarkProject> {
+impl PreparedMarks {
+    pub(super) fn input(&self, project: &MarklabProject) -> Result<DeclaredScalarPatternInput<'_>> {
+        DeclaredScalarPatternInput::from_mark_table(
+            project,
+            &self.pattern,
+            &self.table,
+            self.slide_id.clone(),
+            self.frame_id.clone(),
+        )
+        .map_err(|error| MarklabError::Validation(error.to_string()))
+    }
+}
+
+pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<(SpatialProject, PreparedMarks)> {
     prepare_with_nucleus_area(request, false)
 }
 
 pub(super) fn prepare_nucleus_area(
     request: PrepareRequest<'_>,
-) -> Result<PreparedCategoricalMarkProject> {
+) -> Result<(SpatialProject, PreparedMarks)> {
     prepare_with_nucleus_area(request, true)
 }
 
 fn prepare_with_nucleus_area(
     request: PrepareRequest<'_>,
     include_nucleus_area: bool,
-) -> Result<PreparedCategoricalMarkProject> {
+) -> Result<(SpatialProject, PreparedMarks)> {
     let cells_before = source_artifact(request.cells, SOURCE_CELLS_KIND)?;
     let window_before = source_artifact(request.mask, SOURCE_WINDOW_KIND)?;
-    let memory_bytes = request
-        .memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| MarklabError::Validation("--memory-budget-mib is too large".into()))?;
-    if memory_bytes == 0 {
-        return Err(MarklabError::Validation(
-            "--memory-budget-mib must be positive".into(),
-        ));
-    }
+    let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
     let window_limits = ObservationWindowLimits::default();
     let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&window_text)
@@ -173,20 +173,9 @@ fn prepare_with_nucleus_area(
         ));
     }
 
-    let durable_limits = DurableProjectLimits::for_object_bytes(memory_bytes)
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let durable = DurableProject::open_or_create(request.project, durable_limits)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let store_path = request.project.join(request.store_id);
-    fs::create_dir_all(&store_path).map_err(|source| MarklabError::io(&store_path, source))?;
-    let store = LocalArtifactStore::open(
-        &store_path,
-        StoreId::new(request.store_id)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let mut project = MarklabProject::with_inline_artifact_limit(memory_bytes)
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let mut session = SpatialProject::open(request.project, request.store_id, memory_bytes)?;
+    let project = &mut session.catalog;
+    let store = &session.store;
     project
         .install_hierarchy(hierarchy)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
@@ -198,8 +187,8 @@ fn prepare_with_nucleus_area(
         ("window_sha256".into(), window_before.digest().to_string()),
     ]);
     let binary_provenance = publish_record(
-        &mut project,
-        &store,
+        project,
+        store,
         "categorical-pair-binary-input",
         BTreeMap::from([
             ("mark_id".into(), "binary_mark".into()),
@@ -213,8 +202,8 @@ fn prepare_with_nucleus_area(
     )?;
     let level_refs = levels.iter().map(String::as_str).collect::<Vec<_>>();
     let categorical_provenance = publish_record(
-        &mut project,
-        &store,
+        project,
+        store,
         "categorical-pair-histologic-compartment",
         BTreeMap::from([
             (
@@ -271,8 +260,8 @@ fn prepare_with_nucleus_area(
             )
         })?;
         let area_provenance = publish_record(
-            &mut project,
-            &store,
+            project,
+            store,
             "scalar-variogram-nucleus-area-input",
             BTreeMap::from([
                 ("mark_id".into(), "nucleus_area_um2".into()),
@@ -314,17 +303,16 @@ fn prepare_with_nucleus_area(
             frame_id.clone(),
         )
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    Ok(PreparedCategoricalMarkProject {
-        durable,
-        project,
-        store,
-        pattern,
-        table,
-        window,
-        slide_id,
-        frame_id,
-        memory_bytes,
-    })
+    Ok((
+        session,
+        PreparedMarks {
+            pattern,
+            table,
+            window,
+            slide_id,
+            frame_id,
+        },
+    ))
 }
 
 fn hierarchy(

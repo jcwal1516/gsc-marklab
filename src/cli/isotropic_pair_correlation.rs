@@ -1,15 +1,9 @@
-use super::{
-    project_runtime::{native_runtime_provenance, run_cached, source_artifact},
-    spatial_project::{
-        prepare, write_output, PrepareRequest, PreparedSpatialProject, SpatialAnalysis,
-    },
-};
+use super::spatial_project::{prepare, PrepareRequest, SpatialAnalysis, SpatialCommand};
 use crate::{
     spatial::{
         IsotropicPairCorrelationAnalysisNode, IsotropicPairCorrelationConfig,
         IsotropicPairCorrelationResultDocument, IsotropicSpatialLimits,
     },
-    workflow::NodeId,
     MarklabError, Result,
 };
 use std::path::PathBuf;
@@ -70,14 +64,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let PreparedSpatialProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        window,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, window) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
@@ -95,7 +82,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         request.maximum_arc_segment_tests,
         request.maximum_arc_membership_queries,
         request.maximum_csr_draws,
-        memory_bytes,
+        project.memory_bytes,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = IsotropicPairCorrelationConfig::new(
@@ -107,45 +94,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let runtime = native_runtime_provenance()?;
-    let sources = vec![
-        source_artifact(
-            &request.cells,
-            "application/vnd.marklab.source.point-table;version=1",
-        )?,
-        source_artifact(
-            &request.mask,
-            "application/vnd.marklab.source.observation-window;version=1",
-        )?,
-    ];
-    let node = IsotropicPairCorrelationAnalysisNode::new_with_sources(
-        &mut project,
-        NodeId::new("isotropic-pair-correlation")
-            .map_err(|e| MarklabError::Validation(e.to_string()))?,
-        &pattern,
-        &window,
-        &config,
-        sources,
-    )
-    .map_err(|e| MarklabError::Validation(e.to_string()))?;
-    run_cached(
-        &mut durable,
-        &mut project,
-        &node,
-        memory_bytes,
-        ("marklab.isotropic_pair_correlation", 1),
-        runtime,
-        Some(&store),
-        |run| {
-            let encoded = IsotropicPairCorrelationResultDocument::new(run.output)
-                .and_then(|document| document.to_json_pretty())?
-                .into_bytes();
-            write_output(
-                &request.out,
-                &encoded,
-                run.cache_status,
-                "isotropic-pair-correlation",
-            )
+    project.run_with_sources(
+        SpatialCommand {
+            name: "isotropic-pair-correlation",
+            schema: ("marklab.isotropic_pair_correlation", 1),
+            out: &request.out,
         },
+        (&pattern, &window),
+        (&request.cells, &request.mask),
+        &config,
+        IsotropicPairCorrelationAnalysisNode::new_with_sources,
+        |output| IsotropicPairCorrelationResultDocument::new(output)?.to_json_pretty(),
     )
 }
