@@ -1,18 +1,16 @@
 use marklab_data::RectangularWindow;
 use std::f64::consts::TAU;
 
-use rand::{Rng, SeedableRng};
+use rand::Rng;
 use rand_chacha::ChaCha20Rng;
-use rand_distr::Poisson;
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    thomas::{dilated_rectangle_area, in_window, poisson_count, sample_parent_coordinates},
+    thomas::{NeymanScottError, NeymanScottSpec},
     NeymanScottCounts, NeymanScottOffspring, NeymanScottParent,
 };
 use marklab_core::backend::ClaimStatus;
-use marklab_core::derive_simulation_seed as derive_seed;
 
 #[derive(Clone, Debug)]
 pub struct MaternClusterProcessSpec {
@@ -70,105 +68,36 @@ pub struct MaternClusterProcessResult {
 pub fn simulate_matern_cluster_process(
     spec: MaternClusterProcessSpec,
 ) -> Result<MaternClusterProcessResult, MaternClusterProcessError> {
-    validate(&spec)?;
-    let width = spec.window.xmax_um - spec.window.xmin_um;
-    let height = spec.window.ymax_um - spec.window.ymin_um;
-    let expanded_area = dilated_rectangle_area(width, height, spec.radius_um);
-    let parent_mean = spec.kappa_parent_per_um2 * expanded_area;
-    let offspring_mean = parent_mean * spec.mu_offspring;
-    if !expanded_area.is_finite()
-        || !parent_mean.is_finite()
-        || !offspring_mean.is_finite()
-        || parent_mean <= 0.0
-    {
-        return Err(MaternClusterProcessError::Numerical(
-            "expanded area or process expectation is non-finite".into(),
-        ));
-    }
-    if parent_mean > spec.maximum_parents as f64 {
-        return Err(MaternClusterProcessError::Resource(
-            "expected parent count exceeds the declared parent cap".into(),
-        ));
-    }
-    if offspring_mean > spec.maximum_offspring as f64 {
-        return Err(MaternClusterProcessError::Resource(
-            "expected generated offspring count exceeds the declared offspring cap".into(),
-        ));
-    }
-    let mut rng = ChaCha20Rng::from_seed(derive_seed(b"marklab-matern-cluster-v1\0", spec.seed));
-    let parent_distribution = Poisson::new(parent_mean).map_err(|error| {
-        MaternClusterProcessError::Numerical(format!(
-            "parent Poisson distribution is invalid: {error}"
-        ))
-    })?;
-    let offspring_distribution = Poisson::new(spec.mu_offspring).map_err(|error| {
-        MaternClusterProcessError::Numerical(format!(
-            "offspring Poisson distribution is invalid: {error}"
-        ))
-    })?;
-    let parent_count = poisson_count(&parent_distribution, &mut rng)
-        .map_err(MaternClusterProcessError::Numerical)?;
-    if parent_count > spec.maximum_parents {
-        return Err(MaternClusterProcessError::Resource(
-            "realized parent count exceeds the declared parent cap".into(),
-        ));
-    }
-    let (coordinates, proposals) = sample_parent_coordinates(
-        &spec.window,
-        spec.radius_um,
-        parent_count,
-        spec.maximum_parents,
-        &mut rng,
-    )
-    .map_err(MaternClusterProcessError::Resource)?;
-    let mut parents = Vec::with_capacity(coordinates.len());
-    let mut offspring = Vec::new();
-    let mut generated_offspring = 0_u64;
-    for (parent_index, (parent_x, parent_y)) in coordinates.into_iter().enumerate() {
-        let generated = poisson_count(&offspring_distribution, &mut rng)
-            .map_err(MaternClusterProcessError::Numerical)?;
-        generated_offspring = generated_offspring.checked_add(generated).ok_or_else(|| {
-            MaternClusterProcessError::Resource("generated offspring count overflows".into())
+    let process = NeymanScottSpec {
+        window: &spec.window,
+        kappa_parent_per_um2: spec.kappa_parent_per_um2,
+        mu_offspring: spec.mu_offspring,
+        offspring_scale_um: spec.radius_um,
+        seed: spec.seed,
+        maximum_parents: spec.maximum_parents,
+        maximum_offspring: spec.maximum_offspring,
+    };
+    let sample = process
+        .simulate(
+            b"marklab-matern-cluster-v1\0",
+            spec.radius_um,
+            "expanded area or process expectation is non-finite",
+            || {
+                Ok(move |rng: &mut ChaCha20Rng, parent_x: f64, parent_y: f64| {
+                    let radial = spec.radius_um * rng.gen::<f64>().sqrt();
+                    let angle = TAU * rng.gen::<f64>();
+                    let (sin, cos) = angle.sin_cos();
+                    let x = parent_x + radial * cos;
+                    let y = parent_y + radial * sin;
+                    (x, y)
+                })
+            },
+        )
+        .map_err(|error| match error {
+            NeymanScottError::InvalidSpec(reason) => MaternClusterProcessError::InvalidSpec(reason),
+            NeymanScottError::Resource(reason) => MaternClusterProcessError::Resource(reason),
+            NeymanScottError::Numerical(reason) => MaternClusterProcessError::Numerical(reason),
         })?;
-        if generated_offspring > spec.maximum_offspring {
-            return Err(MaternClusterProcessError::Resource(
-                "realized offspring count exceeds the declared offspring cap".into(),
-            ));
-        }
-        let mut retained = 0_u64;
-        for _ in 0..generated {
-            let radial = spec.radius_um * rng.gen::<f64>().sqrt();
-            let angle = TAU * rng.gen::<f64>();
-            let (sin, cos) = angle.sin_cos();
-            let x = parent_x + radial * cos;
-            let y = parent_y + radial * sin;
-            if !x.is_finite() || !y.is_finite() {
-                return Err(MaternClusterProcessError::Numerical(
-                    "offspring coordinate is non-finite".into(),
-                ));
-            }
-            if in_window(x, y, &spec.window) {
-                let offspring_index = offspring.len();
-                offspring.push(NeymanScottOffspring {
-                    offspring_id: format!("offspring:{offspring_index}"),
-                    parent_id: format!("parent:{parent_index}"),
-                    parent_index: parent_index as u64,
-                    x_um: x,
-                    y_um: y,
-                });
-                retained += 1;
-            }
-        }
-        parents.push(NeymanScottParent {
-            parent_id: format!("parent:{parent_index}"),
-            parent_index: parent_index as u64,
-            x_um: parent_x,
-            y_um: parent_y,
-            generated_offspring: generated,
-            retained_offspring: retained,
-        });
-    }
-    let retained_offspring = offspring.len() as u64;
     Ok(MaternClusterProcessResult {
         format: "marklab.matern_cluster_process_simulation",
         version: 1,
@@ -186,49 +115,16 @@ pub fn simulate_matern_cluster_process(
         boundary: MaternClusterBoundary {
             rule: "exact_rectangle_minkowski_dilation",
             radius_um: spec.radius_um,
-            expanded_area_um2: expanded_area,
+            expanded_area_um2: sample.expanded_area_um2,
             parent_window_sampling: "bounding_rectangle_rejection_to_exact_dilation",
             displacement_rule: "uniform_disc_radius_R_sqrt_U_angle_2pi_V",
             exact_for_bounded_offspring: true,
         },
-        counts: NeymanScottCounts {
-            generated_parents: parents.len() as u64,
-            generated_offspring,
-            retained_offspring,
-            discarded_offspring: generated_offspring - retained_offspring,
-            parent_proposals: proposals,
-        },
-        parents,
-        offspring,
+        counts: sample.counts,
+        parents: sample.parents,
+        offspring: sample.offspring,
         claim_status: ClaimStatus::ExperimentalSimulation,
     })
-}
-
-fn validate(spec: &MaternClusterProcessSpec) -> Result<(), MaternClusterProcessError> {
-    if ![
-        spec.window.xmin_um,
-        spec.window.ymin_um,
-        spec.window.xmax_um,
-        spec.window.ymax_um,
-        spec.kappa_parent_per_um2,
-        spec.mu_offspring,
-        spec.radius_um,
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-        || spec.window.xmin_um >= spec.window.xmax_um
-        || spec.window.ymin_um >= spec.window.ymax_um
-        || spec.kappa_parent_per_um2 <= 0.0
-        || spec.mu_offspring <= 0.0
-        || spec.radius_um <= 0.0
-        || !(1..=100_000).contains(&spec.maximum_parents)
-        || !(1..=100_000).contains(&spec.maximum_offspring)
-    {
-        return Err(MaternClusterProcessError::InvalidSpec(
-            "window, positive parameters, or 1-100000 resource caps are invalid".into(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

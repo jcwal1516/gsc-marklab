@@ -97,104 +97,37 @@ pub struct ThomasProcessResult {
 pub fn simulate_thomas_process(
     spec: ThomasProcessSpec,
 ) -> Result<ThomasProcessResult, ThomasProcessError> {
-    validate(&spec)?;
-    let width = spec.window.xmax_um - spec.window.xmin_um;
-    let height = spec.window.ymax_um - spec.window.ymin_um;
+    let process = NeymanScottSpec {
+        window: &spec.window,
+        kappa_parent_per_um2: spec.kappa_parent_per_um2,
+        mu_offspring: spec.mu_offspring,
+        offspring_scale_um: spec.sigma_um,
+        seed: spec.seed,
+        maximum_parents: spec.maximum_parents,
+        maximum_offspring: spec.maximum_offspring,
+    };
     let radius = TRUNCATION_SIGMA_MULTIPLE * spec.sigma_um;
-    let expanded_area = dilated_rectangle_area(width, height, radius);
-    let parent_mean = spec.kappa_parent_per_um2 * expanded_area;
-    let offspring_mean = parent_mean * spec.mu_offspring;
-    if !expanded_area.is_finite()
-        || !parent_mean.is_finite()
-        || !offspring_mean.is_finite()
-        || parent_mean <= 0.0
-    {
-        return Err(ThomasProcessError::Numerical(
-            "expanded area or parent expectation is non-finite".into(),
-        ));
-    }
-    if parent_mean > spec.maximum_parents as f64 {
-        return Err(ThomasProcessError::Resource(
-            "expected parent count exceeds the declared parent cap".into(),
-        ));
-    }
-    if offspring_mean > spec.maximum_offspring as f64 {
-        return Err(ThomasProcessError::Resource(
-            "expected generated offspring count exceeds the declared offspring cap".into(),
-        ));
-    }
-    let mut rng = ChaCha20Rng::from_seed(derive_seed(b"marklab-thomas-v1\0", spec.seed));
-    let parent_distribution = Poisson::new(parent_mean).map_err(|error| {
-        ThomasProcessError::Numerical(format!("parent Poisson distribution is invalid: {error}"))
-    })?;
-    let offspring_distribution = Poisson::new(spec.mu_offspring).map_err(|error| {
-        ThomasProcessError::Numerical(format!(
-            "offspring Poisson distribution is invalid: {error}"
-        ))
-    })?;
-    let displacement = Normal::new(0.0, spec.sigma_um).map_err(|error| {
-        ThomasProcessError::Numerical(format!("offspring Normal distribution is invalid: {error}"))
-    })?;
-    let parent_count =
-        poisson_count(&parent_distribution, &mut rng).map_err(ThomasProcessError::Numerical)?;
-    if parent_count > spec.maximum_parents {
-        return Err(ThomasProcessError::Resource(
-            "realized parent count exceeds the declared parent cap".into(),
-        ));
-    }
-    let (coordinates, proposals) = sample_parent_coordinates(
-        &spec.window,
-        radius,
-        parent_count,
-        spec.maximum_parents,
-        &mut rng,
-    )
-    .map_err(ThomasProcessError::Resource)?;
-    let mut parents = Vec::with_capacity(coordinates.len());
-    let mut offspring = Vec::new();
-    let mut generated_offspring = 0_u64;
-    for (parent_index, (parent_x, parent_y)) in coordinates.into_iter().enumerate() {
-        let generated = poisson_count(&offspring_distribution, &mut rng)
-            .map_err(ThomasProcessError::Numerical)?;
-        generated_offspring = generated_offspring.checked_add(generated).ok_or_else(|| {
-            ThomasProcessError::Resource("generated offspring count overflows".into())
+    let sample = process
+        .simulate(
+            b"marklab-thomas-v1\0",
+            radius,
+            "expanded area or parent expectation is non-finite",
+            || {
+                let displacement = Normal::new(0.0, spec.sigma_um).map_err(|error| {
+                    format!("offspring Normal distribution is invalid: {error}")
+                })?;
+                Ok(move |rng: &mut ChaCha20Rng, parent_x: f64, parent_y: f64| {
+                    let x = parent_x + displacement.sample(rng);
+                    let y = parent_y + displacement.sample(rng);
+                    (x, y)
+                })
+            },
+        )
+        .map_err(|error| match error {
+            NeymanScottError::InvalidSpec(reason) => ThomasProcessError::InvalidSpec(reason),
+            NeymanScottError::Resource(reason) => ThomasProcessError::Resource(reason),
+            NeymanScottError::Numerical(reason) => ThomasProcessError::Numerical(reason),
         })?;
-        if generated_offspring > spec.maximum_offspring {
-            return Err(ThomasProcessError::Resource(
-                "realized offspring count exceeds the declared offspring cap".into(),
-            ));
-        }
-        let mut retained = 0_u64;
-        for _ in 0..generated {
-            let x = parent_x + displacement.sample(&mut rng);
-            let y = parent_y + displacement.sample(&mut rng);
-            if !x.is_finite() || !y.is_finite() {
-                return Err(ThomasProcessError::Numerical(
-                    "offspring coordinate is non-finite".into(),
-                ));
-            }
-            if in_window(x, y, &spec.window) {
-                let offspring_index = offspring.len();
-                offspring.push(NeymanScottOffspring {
-                    offspring_id: format!("offspring:{offspring_index}"),
-                    parent_id: format!("parent:{parent_index}"),
-                    parent_index: parent_index as u64,
-                    x_um: x,
-                    y_um: y,
-                });
-                retained += 1;
-            }
-        }
-        parents.push(NeymanScottParent {
-            parent_id: format!("parent:{parent_index}"),
-            parent_index: parent_index as u64,
-            x_um: parent_x,
-            y_um: parent_y,
-            generated_offspring: generated,
-            retained_offspring: retained,
-        });
-    }
-    let retained_offspring = offspring.len() as u64;
     Ok(ThomasProcessResult {
         format: "marklab.thomas_process_simulation",
         version: 1,
@@ -213,7 +146,7 @@ pub fn simulate_thomas_process(
             rule: "exact_rectangle_minkowski_dilation",
             sigma_multiple: TRUNCATION_SIGMA_MULTIPLE,
             radius_um: radius,
-            expanded_area_um2: expanded_area,
+            expanded_area_um2: sample.expanded_area_um2,
             radial_tail_probability_bound: (-0.5
                 * TRUNCATION_SIGMA_MULTIPLE
                 * TRUNCATION_SIGMA_MULTIPLE)
@@ -221,15 +154,9 @@ pub fn simulate_thomas_process(
             parent_window_sampling: "bounding_rectangle_rejection_to_exact_dilation",
             exact_infinite_plane: false,
         },
-        counts: NeymanScottCounts {
-            generated_parents: parents.len() as u64,
-            generated_offspring,
-            retained_offspring,
-            discarded_offspring: generated_offspring - retained_offspring,
-            parent_proposals: proposals,
-        },
-        parents,
-        offspring,
+        counts: sample.counts,
+        parents: sample.parents,
+        offspring: sample.offspring,
         claim_status: ClaimStatus::ExperimentalSimulation,
     })
 }
@@ -238,37 +165,177 @@ pub type ThomasParent = NeymanScottParent;
 pub type ThomasOffspring = NeymanScottOffspring;
 pub type ThomasCounts = NeymanScottCounts;
 
-fn validate(spec: &ThomasProcessSpec) -> Result<(), ThomasProcessError> {
-    if ![
-        spec.window.xmin_um,
-        spec.window.ymin_um,
-        spec.window.xmax_um,
-        spec.window.ymax_um,
-        spec.kappa_parent_per_um2,
-        spec.mu_offspring,
-        spec.sigma_um,
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-        || spec.window.xmin_um >= spec.window.xmax_um
-        || spec.window.ymin_um >= spec.window.ymax_um
-        || spec.kappa_parent_per_um2 <= 0.0
-        || spec.mu_offspring <= 0.0
-        || spec.sigma_um <= 0.0
-        || !(1..=100_000).contains(&spec.maximum_parents)
-        || !(1..=100_000).contains(&spec.maximum_offspring)
-    {
-        return Err(ThomasProcessError::InvalidSpec(
-            "window, positive parameters, or 1-100000 resource caps are invalid".into(),
-        ));
-    }
-    Ok(())
+pub(super) struct NeymanScottSpec<'a> {
+    pub(super) window: &'a RectangularWindow,
+    pub(super) kappa_parent_per_um2: f64,
+    pub(super) mu_offspring: f64,
+    pub(super) offspring_scale_um: f64,
+    pub(super) seed: u64,
+    pub(super) maximum_parents: u64,
+    pub(super) maximum_offspring: u64,
 }
 
-pub(crate) fn poisson_count(
-    distribution: &Poisson<f64>,
-    rng: &mut ChaCha20Rng,
-) -> Result<u64, String> {
+pub(super) enum NeymanScottError {
+    InvalidSpec(String),
+    Resource(String),
+    Numerical(String),
+}
+
+pub(super) struct NeymanScottSample {
+    pub(super) expanded_area_um2: f64,
+    pub(super) counts: NeymanScottCounts,
+    pub(super) parents: Vec<NeymanScottParent>,
+    pub(super) offspring: Vec<NeymanScottOffspring>,
+}
+
+impl NeymanScottSpec<'_> {
+    /// Construct the model's displacement sampler after the two Poisson distributions.
+    /// Draw every parent first, then each parent's count followed by its offspring.
+    pub(super) fn simulate<D>(
+        &self,
+        namespace: &[u8],
+        radius: f64,
+        expectation_error: &str,
+        displacement: impl FnOnce() -> Result<D, String>,
+    ) -> Result<NeymanScottSample, NeymanScottError>
+    where
+        D: Fn(&mut ChaCha20Rng, f64, f64) -> (f64, f64),
+    {
+        self.validate()?;
+        let width = self.window.xmax_um - self.window.xmin_um;
+        let height = self.window.ymax_um - self.window.ymin_um;
+        let expanded_area = dilated_rectangle_area(width, height, radius);
+        let parent_mean = self.kappa_parent_per_um2 * expanded_area;
+        let offspring_mean = parent_mean * self.mu_offspring;
+        if !expanded_area.is_finite()
+            || !parent_mean.is_finite()
+            || !offspring_mean.is_finite()
+            || parent_mean <= 0.0
+        {
+            return Err(NeymanScottError::Numerical(expectation_error.into()));
+        }
+        if parent_mean > self.maximum_parents as f64 {
+            return Err(NeymanScottError::Resource(
+                "expected parent count exceeds the declared parent cap".into(),
+            ));
+        }
+        if offspring_mean > self.maximum_offspring as f64 {
+            return Err(NeymanScottError::Resource(
+                "expected generated offspring count exceeds the declared offspring cap".into(),
+            ));
+        }
+        let mut rng = ChaCha20Rng::from_seed(derive_seed(namespace, self.seed));
+        let parent_distribution = Poisson::new(parent_mean).map_err(|error| {
+            NeymanScottError::Numerical(format!("parent Poisson distribution is invalid: {error}"))
+        })?;
+        let offspring_distribution = Poisson::new(self.mu_offspring).map_err(|error| {
+            NeymanScottError::Numerical(format!(
+                "offspring Poisson distribution is invalid: {error}"
+            ))
+        })?;
+        let displace = displacement().map_err(NeymanScottError::Numerical)?;
+        let parent_count =
+            poisson_count(&parent_distribution, &mut rng).map_err(NeymanScottError::Numerical)?;
+        if parent_count > self.maximum_parents {
+            return Err(NeymanScottError::Resource(
+                "realized parent count exceeds the declared parent cap".into(),
+            ));
+        }
+        let (coordinates, proposals) = sample_parent_coordinates(
+            self.window,
+            radius,
+            parent_count,
+            self.maximum_parents,
+            &mut rng,
+        )
+        .map_err(NeymanScottError::Resource)?;
+        let mut parents = Vec::with_capacity(coordinates.len());
+        let mut offspring = Vec::new();
+        let mut generated_offspring = 0_u64;
+        for (parent_index, (parent_x, parent_y)) in coordinates.into_iter().enumerate() {
+            let generated = poisson_count(&offspring_distribution, &mut rng)
+                .map_err(NeymanScottError::Numerical)?;
+            generated_offspring = generated_offspring.checked_add(generated).ok_or_else(|| {
+                NeymanScottError::Resource("generated offspring count overflows".into())
+            })?;
+            if generated_offspring > self.maximum_offspring {
+                return Err(NeymanScottError::Resource(
+                    "realized offspring count exceeds the declared offspring cap".into(),
+                ));
+            }
+            let mut retained = 0_u64;
+            for _ in 0..generated {
+                let (x, y) = displace(&mut rng, parent_x, parent_y);
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(NeymanScottError::Numerical(
+                        "offspring coordinate is non-finite".into(),
+                    ));
+                }
+                if in_window(x, y, self.window) {
+                    let offspring_index = offspring.len();
+                    offspring.push(NeymanScottOffspring {
+                        offspring_id: format!("offspring:{offspring_index}"),
+                        parent_id: format!("parent:{parent_index}"),
+                        parent_index: parent_index as u64,
+                        x_um: x,
+                        y_um: y,
+                    });
+                    retained += 1;
+                }
+            }
+            parents.push(NeymanScottParent {
+                parent_id: format!("parent:{parent_index}"),
+                parent_index: parent_index as u64,
+                x_um: parent_x,
+                y_um: parent_y,
+                generated_offspring: generated,
+                retained_offspring: retained,
+            });
+        }
+        let retained_offspring = offspring.len() as u64;
+        Ok(NeymanScottSample {
+            expanded_area_um2: expanded_area,
+            counts: NeymanScottCounts {
+                generated_parents: parents.len() as u64,
+                generated_offspring,
+                retained_offspring,
+                discarded_offspring: generated_offspring - retained_offspring,
+                parent_proposals: proposals,
+            },
+            parents,
+            offspring,
+        })
+    }
+
+    fn validate(&self) -> Result<(), NeymanScottError> {
+        if ![
+            self.window.xmin_um,
+            self.window.ymin_um,
+            self.window.xmax_um,
+            self.window.ymax_um,
+            self.kappa_parent_per_um2,
+            self.mu_offspring,
+            self.offspring_scale_um,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || self.window.xmin_um >= self.window.xmax_um
+            || self.window.ymin_um >= self.window.ymax_um
+            || self.kappa_parent_per_um2 <= 0.0
+            || self.mu_offspring <= 0.0
+            || self.offspring_scale_um <= 0.0
+            || !(1..=100_000).contains(&self.maximum_parents)
+            || !(1..=100_000).contains(&self.maximum_offspring)
+        {
+            return Err(NeymanScottError::InvalidSpec(
+                "window, positive parameters, or 1-100000 resource caps are invalid".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn poisson_count(distribution: &Poisson<f64>, rng: &mut ChaCha20Rng) -> Result<u64, String> {
     let value = distribution.sample(rng);
     if !value.is_finite() || value < 0.0 || value > u64::MAX as f64 {
         return Err("Poisson sampler returned an invalid count".into());
@@ -276,7 +343,7 @@ pub(crate) fn poisson_count(
     Ok(value as u64)
 }
 
-pub(crate) fn sample_parent_coordinates(
+fn sample_parent_coordinates(
     window: &RectangularWindow,
     radius: f64,
     parent_count: u64,
@@ -303,22 +370,17 @@ pub(crate) fn sample_parent_coordinates(
     Ok((coordinates, proposals))
 }
 
-pub(crate) fn dilated_rectangle_area(width: f64, height: f64, radius: f64) -> f64 {
+fn dilated_rectangle_area(width: f64, height: f64, radius: f64) -> f64 {
     width * height + 2.0 * radius * (width + height) + PI * radius * radius
 }
 
-pub(crate) fn in_dilated_rectangle(
-    x: f64,
-    y: f64,
-    window: &RectangularWindow,
-    radius: f64,
-) -> bool {
+fn in_dilated_rectangle(x: f64, y: f64, window: &RectangularWindow, radius: f64) -> bool {
     let nearest_x = x.clamp(window.xmin_um, window.xmax_um);
     let nearest_y = y.clamp(window.ymin_um, window.ymax_um);
     (x - nearest_x).hypot(y - nearest_y) <= radius
 }
 
-pub(crate) fn in_window(x: f64, y: f64, window: &RectangularWindow) -> bool {
+fn in_window(x: f64, y: f64, window: &RectangularWindow) -> bool {
     (window.xmin_um..window.xmax_um).contains(&x) && (window.ymin_um..window.ymax_um).contains(&y)
 }
 
