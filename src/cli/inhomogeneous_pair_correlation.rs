@@ -85,15 +85,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         source_change_message:
             "inhomogeneous pair-correlation source changed while its durable input was prepared",
     })?;
-    let limits = InhomogeneousSpatialLimits::new(
-        pattern.len(),
-        request.radii_um.len(),
-        request.maximum_probes,
-        request.maximum_intensity_evaluations,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        project.memory_bytes,
-    )
+    let limits = InhomogeneousSpatialLimits {
+        maximum_points: pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_probes: request.maximum_probes,
+        maximum_intensity_evaluations: request.maximum_intensity_evaluations,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let intensity_config = InhomogeneousSpatialConfig::new(
         request.radii_um,

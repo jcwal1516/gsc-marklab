@@ -115,6 +115,7 @@ mod soft_pair_mixing_workflow;
 pub mod space;
 mod spatial_autocorrelation;
 mod spatial_autocorrelation_workflow;
+mod spatial_config;
 mod spectra;
 mod structure_descriptors;
 #[cfg(feature = "cli")]

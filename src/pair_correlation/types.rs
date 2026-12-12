@@ -43,23 +43,12 @@ impl HomogeneousPairCorrelationConfig {
                 "bandwidth must be positive and finite".into(),
             ));
         }
-        if radii_um.iter().any(|radius| {
-            !radius.is_finite()
-                || *radius <= bandwidth_um
-                || !(*radius + bandwidth_um).is_finite()
-                || !(2.0 * std::f64::consts::PI * radius).is_finite()
-        }) || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-        {
+        if !crate::spatial_config::valid_pair_radii(&radii_um, bandwidth_um) {
             return Err(HomogeneousPairCorrelationError::InvalidConfig(
                 "radii must be finite, strictly increasing, greater than bandwidth, and support finite normalization".into(),
             ));
         }
-        if simulations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (simulations.saturating_add(1) as f64) * alpha < 1.0
-        {
+        if !crate::spatial_config::resolvable_inference(simulations, alpha) {
             return Err(HomogeneousPairCorrelationError::InvalidConfig(
                 "simulations/alpha do not support exact Monte Carlo inference".into(),
             ));

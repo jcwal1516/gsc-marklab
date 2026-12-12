@@ -258,6 +258,10 @@ fn invalid_radius_and_null_configurations_are_rejected_before_execution() {
             Err(ClassicalSpatialError::InvalidConfig { .. })
         ));
     }
+    assert!(matches!(
+        ClassicalSpatialConfig::new(vec![1.0], usize::MAX, 61, 0.05, limits),
+        Err(ClassicalSpatialError::SizeOverflow)
+    ));
 }
 
 #[test]

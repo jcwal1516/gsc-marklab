@@ -181,16 +181,17 @@ pub(super) fn run_translation_project(request: TranslationRequest) -> Result<()>
     let (base, out) = request
         .base
         .config_and_output(marks.pattern.len(), project.memory_bytes)?;
-    let translation_limits = TranslationSpatialLimits::new(
-        marks.pattern.len().max(1),
-        base.radii_um().len().max(1),
-        base.limits().maximum_directed_pairs,
-        request.maximum_overlap_evaluations,
-        request.maximum_overlap_candidate_work,
-        request.maximum_overlap_output_vertices,
-        1,
-        project.memory_bytes,
-    )
+    let translation_limits = TranslationSpatialLimits {
+        maximum_points: marks.pattern.len().max(1),
+        maximum_radii: base.radii_um().len().max(1),
+        maximum_pair_visits: base.limits().maximum_directed_pairs,
+        maximum_overlap_evaluations: request.maximum_overlap_evaluations,
+        maximum_overlap_candidate_work: request.maximum_overlap_candidate_work,
+        maximum_overlap_output_vertices: request.maximum_overlap_output_vertices,
+        maximum_csr_draws: 1,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = TranslationCategoricalCrossPairCorrelationConfig::new(base, translation_limits)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
@@ -216,16 +217,17 @@ pub(super) fn run_isotropic_project(request: IsotropicRequest) -> Result<()> {
     let (base, out) = request
         .base
         .config_and_output(marks.pattern.len(), project.memory_bytes)?;
-    let isotropic_limits = IsotropicSpatialLimits::new(
-        marks.pattern.len().max(1),
-        base.radii_um().len().max(1),
-        base.limits().maximum_directed_pairs,
-        request.maximum_visible_arc_evaluations,
-        request.maximum_arc_segment_tests,
-        request.maximum_arc_membership_queries,
-        1,
-        project.memory_bytes,
-    )
+    let isotropic_limits = IsotropicSpatialLimits {
+        maximum_points: marks.pattern.len().max(1),
+        maximum_radii: base.radii_um().len().max(1),
+        maximum_pair_visits: base.limits().maximum_directed_pairs,
+        maximum_visible_arc_evaluations: request.maximum_visible_arc_evaluations,
+        maximum_arc_segment_tests: request.maximum_arc_segment_tests,
+        maximum_arc_membership_queries: request.maximum_arc_membership_queries,
+        maximum_csr_draws: 1,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = IsotropicCategoricalCrossPairCorrelationConfig::new(base, isotropic_limits)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;

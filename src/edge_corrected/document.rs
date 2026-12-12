@@ -7,11 +7,84 @@ use crate::{
     errors::{MarklabError, Result},
     spatial::{
         ClassicalInferenceSummary, ClassicalNullDesign, ClassicalNullModel,
-        ClassicalRandomizationUnit, ClassicalWindowSummary, PairCorrelationPointStatus,
+        ClassicalRandomizationUnit, ClassicalWindowSummary, IsotropicSpatialLimits,
+        PairCorrelationPointStatus, TranslationSpatialLimits,
     },
     workflow_codec::unit_interval,
 };
 pub(crate) use marklab_core::backend::is_sha256 as valid_digest;
+use serde::{de::DeserializeOwned, Serialize};
+
+pub(crate) fn decode<D: DeserializeOwned>(
+    text: &str,
+    name: &str,
+    validate: fn(&D) -> Result<()>,
+) -> Result<D> {
+    let document = serde_json::from_str(text)
+        .map_err(|error| MarklabError::Schema(format!("invalid {name} JSON: {error}")))?;
+    validate(&document)?;
+    Ok(document)
+}
+
+pub(crate) fn pretty_json(document: &impl Serialize, name: &str) -> Result<String> {
+    serde_json::to_string_pretty(document)
+        .map_err(|error| MarklabError::Compute(format!("{name} encoding failed: {error}")))
+}
+
+/// Only the two isotropic formats normalize the JSON to a numeric fixed point.
+pub(crate) fn stable_pretty_json<D: Serialize + DeserializeOwned>(
+    document: &D,
+    name: &str,
+    normalization_name: &str,
+) -> Result<String> {
+    let mut encoded = pretty_json(document, name)?;
+    for _ in 0..3 {
+        let decoded: D = serde_json::from_str(&encoded).map_err(|error| {
+            MarklabError::Compute(format!(
+                "{normalization_name} normalization failed: {error}"
+            ))
+        })?;
+        let next = pretty_json(&decoded, name)?;
+        if next == encoded {
+            return Ok(encoded);
+        }
+        encoded = next;
+    }
+    Err(MarklabError::Compute(format!(
+        "{name} JSON did not reach a stable numeric representation"
+    )))
+}
+
+pub(crate) fn validate_header(
+    (format, version): (&str, &str),
+    (expected_format, supported): (&str, &str),
+    workflow: Option<(&str, &str, u64)>,
+    format_error: &str,
+    workflow_error: &str,
+) -> Result<()> {
+    if format != expected_format {
+        return Err(MarklabError::Schema(format_error.into()));
+    }
+    if version != supported {
+        return Err(MarklabError::UnsupportedFormatVersion {
+            found: version.into(),
+            supported: supported.into(),
+        });
+    }
+    if let Some((cache_key, digest, bytes)) = workflow {
+        if !valid_digest(cache_key) || !valid_digest(digest) || bytes == 0 {
+            return Err(MarklabError::Schema(workflow_error.into()));
+        }
+    }
+    Ok(())
+}
+
+/// The correction selects both the telemetry units and the corresponding resource limits.
+#[derive(Clone, Copy)]
+pub(crate) enum Limits {
+    Isotropic(IsotropicSpatialLimits),
+    Translation(TranslationSpatialLimits),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Statistic {
@@ -20,7 +93,7 @@ pub(crate) enum Statistic {
 }
 
 pub(crate) struct Analysis<'a> {
-    pub(crate) isotropic: bool,
+    pub(crate) limits: Limits,
     pub(crate) statistic: Statistic,
     pub(crate) window: &'a ClassicalWindowSummary,
     pub(crate) null: &'a ClassicalNullDesign,
@@ -37,8 +110,39 @@ pub(crate) struct Analysis<'a> {
     pub(crate) maximum_angles: usize,
     pub(crate) csr_draws: usize,
     pub(crate) curve_count: usize,
-    /// The observed and maximum values for each of the eight declared resource ceilings.
-    pub(crate) resources: [(usize, usize); 8],
+    pub(crate) estimated_storage_bytes: usize,
+}
+
+impl Analysis<'_> {
+    fn exceeds_limits(&self, strict: bool) -> bool {
+        let exceeds =
+            |observed: usize, maximum: usize| observed > maximum || (strict && maximum == 0);
+        match self.limits {
+            Limits::Isotropic(limits) => {
+                exceeds(self.point_count, limits.maximum_points)
+                    || exceeds(self.curve_count, limits.maximum_radii)
+                    || exceeds(self.total_pairs, limits.maximum_pair_visits)
+                    || exceeds(
+                        self.total_evaluations,
+                        limits.maximum_visible_arc_evaluations,
+                    )
+                    || exceeds(self.total_work, limits.maximum_arc_segment_tests)
+                    || exceeds(self.auxiliary_work, limits.maximum_arc_membership_queries)
+                    || exceeds(self.csr_draws, limits.maximum_csr_draws)
+                    || exceeds(self.estimated_storage_bytes, limits.maximum_retained_bytes)
+            }
+            Limits::Translation(limits) => {
+                exceeds(self.point_count, limits.maximum_points)
+                    || exceeds(self.curve_count, limits.maximum_radii)
+                    || exceeds(self.total_pairs, limits.maximum_pair_visits)
+                    || exceeds(self.total_evaluations, limits.maximum_overlap_evaluations)
+                    || exceeds(self.total_work, limits.maximum_overlap_candidate_work)
+                    || exceeds(self.auxiliary_work, limits.maximum_overlap_output_vertices)
+                    || exceeds(self.csr_draws, limits.maximum_csr_draws)
+                    || exceeds(self.estimated_storage_bytes, limits.maximum_retained_bytes)
+            }
+        }
+    }
 }
 
 pub(crate) struct Point {
@@ -63,7 +167,8 @@ pub(crate) fn validate_analysis(
     points: impl Iterator<Item = Point>,
 ) -> Result<()> {
     let a = analysis;
-    let name = if a.isotropic {
+    let isotropic = matches!(a.limits, Limits::Isotropic(_));
+    let name = if isotropic {
         "isotropic"
     } else {
         "translation"
@@ -71,7 +176,7 @@ pub(crate) fn validate_analysis(
     let invalid = |reason: &str| MarklabError::Schema(format!("{name} {reason}"));
     let kernel = matches!(a.statistic, Statistic::PairCorrelation { .. });
     // Preserve the original isotropic g document's less restrictive geometry checks.
-    let strict_geometry = !a.isotropic || !kernel;
+    let strict_geometry = !isotropic || !kernel;
     let window = a.window;
     if window.coordinate_unit != WindowCoordinateUnit::Micrometre
         || window.coordinate_frame != WindowCoordinateFrame::ExistingPatternPhysicalXy
@@ -100,20 +205,16 @@ pub(crate) fn validate_analysis(
         || (strict_geometry && a.maximum_radius <= minimum_radius)
         || a.total_pairs < a.observed_pairs
         || a.total_evaluations < a.observed_evaluations
-        || a.total_evaluations
-            > a.total_pairs
-                .saturating_mul(if a.isotropic { 2 } else { 1 })
+        || a.total_evaluations > a.total_pairs.saturating_mul(if isotropic { 2 } else { 1 })
         || a.curve_count == 0
-        || a.resources
-            .iter()
-            .any(|(observed, maximum)| observed > maximum || (strict_geometry && *maximum == 0))
+        || a.exceeds_limits(strict_geometry)
     {
         return Err(invalid("configuration or telemetry exceeds its limits"));
     }
     let segments = window.vertex_count.saturating_sub(window.ring_count);
-    let expected_work = if a.isotropic && kernel {
+    let expected_work = if isotropic && kernel {
         a.total_evaluations.saturating_mul(segments)
-    } else if a.isotropic {
+    } else if isotropic {
         segments
             .checked_mul(a.total_evaluations)
             .ok_or_else(|| invalid("segment work overflow"))?
@@ -124,7 +225,7 @@ pub(crate) fn validate_analysis(
             .ok_or_else(|| invalid("work count overflow"))?
     };
     if expected_work != a.total_work
-        || (a.isotropic && !kernel && a.maximum_angles > segments.saturating_mul(2))
+        || (isotropic && !kernel && a.maximum_angles > segments.saturating_mul(2))
     {
         return Err(invalid("geometric-work telemetry differs"));
     }
@@ -159,7 +260,7 @@ pub(crate) fn validate_analysis(
             || point.radius <= previous.0
             || point.pairs % 2 != 0
             || point.pairs > denominator
-            || point.evaluations != point.pairs / if a.isotropic { 1 } else { 2 }
+            || point.evaluations != point.pairs / if isotropic { 1 } else { 2 }
             || !point.measure.is_finite()
             || point.measure < 0.0
             || !point.weight.is_finite()
@@ -178,7 +279,7 @@ pub(crate) fn validate_analysis(
                     || point.pairs < previous.1
                     || point.measure < previous.2
                     || point.weight < previous.3
-                    || (a.isotropic
+                    || (isotropic
                         && (point.measure > point.pairs as f64
                             || point.weight < point.pairs as f64))
                 {
@@ -235,7 +336,7 @@ pub(crate) fn validate_analysis(
                     || point
                         .upper
                         .is_some_and(|value| !value.is_finite() || value < 0.0)
-                    || (!a.isotropic
+                    || (!isotropic
                         && point
                             .lower
                             .zip(point.upper)
@@ -307,7 +408,7 @@ pub(crate) fn validate_analysis(
                     || a.total_pairs != 0
                     || a.total_evaluations != 0
                     || a.total_work != 0
-                    || (a.isotropic && a.auxiliary_work != 0))
+                    || (isotropic && a.auxiliary_work != 0))
             {
                 return Err(invalid("insufficient result is inconsistent"));
             }

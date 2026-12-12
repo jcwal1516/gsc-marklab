@@ -1,7 +1,7 @@
 use crate::edge_corrected::{
     estimate_curve,
     inference::{conditional_csr_envelope, CsrError, CsrResult, CurveEvaluation},
-    CurveWork,
+    prepare_geometry, CurveWork,
 };
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
@@ -11,12 +11,9 @@ use marklab_project::ContentDigest;
 use crate::common::finite::canonical_zero;
 
 use crate::{
-    classical::{
-        window_summary, ClassicalNullDesign, ClassicalNullModel, ClassicalRandomizationUnit,
-        ClassicalSpatialLimits, SpatialGeometryPlan2D,
-    },
+    classical::{window_summary, ClassicalNullDesign},
     common::seeds::SeedEndpoint,
-    isotropic_spatial::{edge::IsotropicArcBudget, validate_pattern_shape},
+    isotropic_spatial::edge::IsotropicArcBudget,
     mark_pair_plan::erl_workspace_bytes,
     spatial::{IsotropicSpatialError, PairCorrelationKernel, PairCorrelationPointStatus},
     ObservationWindow2D, Pattern,
@@ -30,39 +27,15 @@ pub fn analyze_isotropic_pair_correlation(
     window: &ObservationWindow2D,
     config: &IsotropicPairCorrelationConfig,
 ) -> Result<IsotropicPairCorrelationResult, IsotropicSpatialError> {
-    validate_pattern_shape(pattern)?;
-    if pattern.len() > config.limits.maximum_points {
-        return Err(IsotropicSpatialError::PointLimitExceeded {
-            observed: pattern.len(),
-            maximum: config.limits.maximum_points,
-        });
-    }
-    let estimated_storage_bytes = retained_byte_estimate(pattern.len(), window, config)?;
-    if estimated_storage_bytes > config.limits.maximum_retained_bytes {
-        return Err(IsotropicSpatialError::RetainedByteLimitExceeded {
-            required: estimated_storage_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-    let classical_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        config.limits.maximum_csr_draws,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(invalid_pattern)?;
-    let observed_plan =
-        SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, classical_limits)
-            .map_err(invalid_pattern)?;
-    let null_design = ClassicalNullDesign {
-        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-        conditioned_point_count: pattern.len(),
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-    };
+    let prepared = prepare_geometry::<IsotropicArcBudget>(pattern, window, config.limits, || {
+        retained_byte_estimate(pattern.len(), window, config)
+    })?;
+    let null_design = ClassicalNullDesign::conditional_csr(
+        pattern,
+        config.simulations,
+        config.seed,
+        config.alpha,
+    );
     let maximum_query_radius_um = config.radii_um[config.radii_um.len() - 1] + config.bandwidth_um;
     let configuration = IsotropicPairCorrelationConfigurationSummary {
         radius_count: config.radii_um.len(),
@@ -79,8 +52,8 @@ pub fn analyze_isotropic_pair_correlation(
         total_arc_segment_tests: 0,
         total_arc_membership_queries: 0,
         maximum_boundary_intersection_angles: 0,
-        estimated_storage_bytes,
-        logical_digest: observed_plan.logical_digest().to_string(),
+        estimated_storage_bytes: prepared.estimated_storage_bytes,
+        logical_digest: prepared.logical_digest,
         execution_mode: SpatialExecutionMode::Exact,
         duplicate_policy: DuplicatePointPolicy::Reject,
         visible_arc_owner: ArcMeasureOwner::ObservationWindow2dSegmentCirclePartition,
@@ -116,7 +89,7 @@ pub fn analyze_isotropic_pair_correlation(
     } = conditional_csr_envelope(
         window,
         &null_design,
-        classical_limits,
+        prepared.limits,
         SeedEndpoint::IsotropicPairCorrelationCsr,
         observed,
         |x, y| evaluate(x, y, window, config, &mut budget),
@@ -332,10 +305,4 @@ pub(crate) fn isotropic_pair_correlation_configuration_digest(
             .to_vec(),
     ]);
     ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
-}
-
-fn invalid_pattern(error: impl std::fmt::Display) -> IsotropicSpatialError {
-    IsotropicSpatialError::InvalidPattern {
-        reason: error.to_string(),
-    }
 }

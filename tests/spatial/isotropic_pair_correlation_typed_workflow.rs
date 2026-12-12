@@ -90,6 +90,14 @@ fn hole_fractions_and_normalized_g_match_the_analytic_oracle() {
 
 #[test]
 fn compact_support_and_exact_arc_work_memory_boundaries_are_explicit() {
+    assert!(matches!(
+        IsotropicPairCorrelationConfig::new(vec![1.0], 0.0, usize::MAX, 7, 0.05, limits()),
+        Err(IsotropicSpatialError::InvalidConfig { reason })
+            if reason == "pair bandwidth must be positive and finite"
+    ));
+    // Pair correlation normalizes by the circumference, which can be finite even if the area overflows.
+    IsotropicPairCorrelationConfig::new(vec![1e160], 0.5, 19, 7, 0.05, limits())
+        .expect("finite pair normalization");
     let window = rectangle();
     let endpoint = analyze_isotropic_pair_correlation(
         &pattern(vec![1.0, 2.5], vec![5.0, 5.0]),

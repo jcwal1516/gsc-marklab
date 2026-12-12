@@ -36,14 +36,12 @@ pub fn analyze_classical_spatial_pattern(
     }
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, config.limits)?;
-    let null_design = ClassicalNullDesign {
-        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-        conditioned_point_count: pattern.len(),
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-    };
+    let null_design = ClassicalNullDesign::conditional_csr(
+        pattern,
+        config.simulations,
+        config.seed,
+        config.alpha,
+    );
     let configuration = ClassicalConfigurationSummary {
         radius_count: config.radii_um.len(),
         logical_digest: classical_configuration_digest(

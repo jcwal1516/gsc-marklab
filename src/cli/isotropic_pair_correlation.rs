@@ -74,16 +74,17 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         source_change_message:
             "isotropic pair-correlation source changed while its durable input was prepared",
     })?;
-    let limits = IsotropicSpatialLimits::new(
-        pattern.len().max(1),
-        request.radii_um.len().max(1),
-        request.maximum_pair_visits,
-        request.maximum_visible_arc_evaluations,
-        request.maximum_arc_segment_tests,
-        request.maximum_arc_membership_queries,
-        request.maximum_csr_draws,
-        project.memory_bytes,
-    )
+    let limits = IsotropicSpatialLimits {
+        maximum_points: pattern.len().max(1),
+        maximum_radii: request.radii_um.len().max(1),
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_visible_arc_evaluations: request.maximum_visible_arc_evaluations,
+        maximum_arc_segment_tests: request.maximum_arc_segment_tests,
+        maximum_arc_membership_queries: request.maximum_arc_membership_queries,
+        maximum_csr_draws: request.maximum_csr_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = IsotropicPairCorrelationConfig::new(
         request.radii_um,

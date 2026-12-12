@@ -29,40 +29,14 @@ impl IsotropicPairCorrelationConfig {
         alpha: f64,
         limits: IsotropicSpatialLimits,
     ) -> Result<Self, IsotropicSpatialError> {
-        if radii_um.is_empty() || radii_um.len() > limits.maximum_radii {
-            return Err(IsotropicSpatialError::InvalidConfig {
-                reason: "radius count must be within the configured positive bound".into(),
-            });
-        }
-        if !bandwidth_um.is_finite() || bandwidth_um <= 0.0 {
-            return Err(IsotropicSpatialError::InvalidConfig {
-                reason: "pair bandwidth must be positive and finite".into(),
-            });
-        }
-        if radii_um.iter().any(|radius| {
-            !radius.is_finite()
-                || *radius <= bandwidth_um
-                || !(*radius + bandwidth_um).is_finite()
-                || !(std::f64::consts::TAU * radius).is_finite()
-        }) || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(IsotropicSpatialError::InvalidConfig {
-                reason: "radii must be finite, strictly increasing, greater than bandwidth, and support finite normalization".into(),
-            });
-        }
-        if simulations == 0 || !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
-            return Err(IsotropicSpatialError::InvalidConfig {
-                reason: "simulations must be positive and alpha must be finite in (0, 1)".into(),
-            });
-        }
-        let curve_count = simulations
-            .checked_add(1)
-            .ok_or(IsotropicSpatialError::SizeOverflow)?;
-        if curve_count as f64 * alpha < 1.0 {
-            return Err(IsotropicSpatialError::InvalidConfig {
-                reason: "(simulations + 1) * alpha must be at least one".into(),
-            });
-        }
+        crate::spatial_config::CsrCurve::PairCorrelation { bandwidth_um }.validate(
+            &radii_um,
+            limits.maximum_radii,
+            simulations,
+            alpha,
+            |reason| IsotropicSpatialError::InvalidConfig { reason },
+            IsotropicSpatialError::SizeOverflow,
+        )?;
         Ok(Self {
             radii_um: radii_um.into_boxed_slice(),
             bandwidth_um,

@@ -8,9 +8,7 @@ use crate::{
     common::seeds::{derive_seed, SeedEndpoint},
     geom::window::ObservationWindow2D,
     permutation::envelopes::GlobalEnvelope,
-    spatial::{
-        ClassicalNullDesign, ClassicalNullModel, ClassicalRandomizationUnit, ClassicalSpatialLimits,
-    },
+    spatial::{ClassicalNullDesign, ClassicalSpatialLimits},
     Pattern,
 };
 
@@ -68,13 +66,14 @@ pub fn analyze_nearest_space_pattern(
             maximum: config.limits.maximum_retained_bytes,
         });
     }
-    let classical_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_nearest_queries,
-        config.limits.maximum_csr_draws,
-        config.limits.maximum_retained_bytes,
-    )
+    let classical_limits = ClassicalSpatialLimits {
+        maximum_points: config.limits.maximum_points,
+        maximum_radii: config.limits.maximum_radii,
+        maximum_pair_visits: config.limits.maximum_nearest_queries,
+        maximum_csr_draws: config.limits.maximum_csr_draws,
+        maximum_retained_bytes: config.limits.maximum_retained_bytes,
+    }
+    .checked()
     .map_err(geometry_error)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, classical_limits)
@@ -193,14 +192,12 @@ pub fn analyze_nearest_space_pattern(
             logical_digest: configuration_digest.to_string(),
             limits: config.limits,
         },
-        null_design: ClassicalNullDesign {
-            null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-            randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-            conditioned_point_count: pattern.len(),
-            simulations: config.simulations,
-            seed: config.seed,
-            alpha: config.alpha,
-        },
+        null_design: ClassicalNullDesign::conditional_csr(
+            pattern,
+            config.simulations,
+            config.seed,
+            config.alpha,
+        ),
         curve: observed.points,
         inference,
         csr_candidate_draws: csr_draws,

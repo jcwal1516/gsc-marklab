@@ -19,40 +19,17 @@ pub struct InhomogeneousSpatialLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl InhomogeneousSpatialLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_probes: usize,
-        maximum_intensity_evaluations: usize,
-        maximum_pair_visits: usize,
-        maximum_null_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, InhomogeneousSpatialError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_probes,
-            maximum_intensity_evaluations,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(InhomogeneousSpatialError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_probes,
-            maximum_intensity_evaluations,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    InhomogeneousSpatialLimits,
+    InhomogeneousSpatialError,
+    maximum_points,
+    maximum_radii,
+    maximum_probes,
+    maximum_intensity_evaluations,
+    maximum_pair_visits,
+    maximum_null_draws,
+    maximum_retained_bytes,
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InhomogeneousSpatialConfig {
@@ -135,22 +112,13 @@ impl InhomogeneousSpatialConfig {
             .ok_or(InhomogeneousSpatialError::SizeOverflow)?;
         if radii_um.is_empty()
             || radii_um.len() > limits.maximum_radii
-            || radii_um.iter().any(|radius| {
-                !radius.is_finite()
-                    || *radius <= 0.0
-                    || !(std::f64::consts::PI * radius * radius).is_finite()
-            })
-            || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
+            || !crate::spatial_config::valid_kl_radii(&radii_um)
             || !bandwidth_um.is_finite()
             || bandwidth_um <= 0.0
             || !(2.0 * std::f64::consts::PI * bandwidth_um * bandwidth_um).is_finite()
             || integration_grid.contains(&0)
             || probe_count > limits.maximum_probes
-            || simulations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (simulations.saturating_add(1) as f64) * alpha < 1.0
+            || !crate::spatial_config::resolvable_inference(simulations, alpha)
             || !minimum_intensity_per_um2.is_finite()
             || minimum_intensity_per_um2 <= 0.0
             || cross_fit_folds.is_some_and(|folds| folds < 2 || folds > limits.maximum_points / 2)

@@ -136,13 +136,14 @@ fn prepare(request: &ClassicalRequest) -> Result<PreparedClassical> {
     let radii = (1..=request.r_steps)
         .map(|index| request.r_max_um * (index as f64 / request.r_steps as f64))
         .collect::<Vec<_>>();
-    let limits = ClassicalSpatialLimits::new(
+    let limits = ClassicalSpatialLimits {
         maximum_points,
-        MAXIMUM_RADII,
-        request.maximum_pair_visits,
-        request.maximum_csr_draws,
-        memory_bytes,
-    )
+        maximum_radii: MAXIMUM_RADII,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_csr_draws: request.maximum_csr_draws,
+        maximum_retained_bytes: memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = ClassicalSpatialConfig::new(
         radii,

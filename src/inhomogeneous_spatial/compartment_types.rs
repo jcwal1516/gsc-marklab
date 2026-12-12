@@ -31,38 +31,16 @@ pub struct PiecewiseCompartmentSpatialLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl PiecewiseCompartmentSpatialLimits {
-    /// Construct positive resource ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_compartment_queries: usize,
-        maximum_pair_visits: usize,
-        maximum_null_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, InhomogeneousSpatialError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_compartment_queries,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(InhomogeneousSpatialError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_compartment_queries,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    PiecewiseCompartmentSpatialLimits,
+    InhomogeneousSpatialError,
+    maximum_points,
+    maximum_radii,
+    maximum_compartment_queries,
+    maximum_pair_visits,
+    maximum_null_draws,
+    maximum_retained_bytes,
+);
 
 #[derive(Clone, Debug, PartialEq)]
 /// Configuration for exact binary-compartment piecewise intensity and border K/L.
@@ -85,17 +63,8 @@ impl PiecewiseCompartmentSpatialConfig {
     ) -> Result<Self, InhomogeneousSpatialError> {
         if radii_um.is_empty()
             || radii_um.len() > limits.maximum_radii
-            || radii_um.iter().any(|radius| {
-                !radius.is_finite()
-                    || *radius <= 0.0
-                    || !(std::f64::consts::PI * radius * radius).is_finite()
-            })
-            || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-            || simulations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (simulations.saturating_add(1) as f64) * alpha < 1.0
+            || !crate::spatial_config::valid_kl_radii(&radii_um)
+            || !crate::spatial_config::resolvable_inference(simulations, alpha)
         {
             return Err(InhomogeneousSpatialError::InvalidConfig(
                 "radii or inference controls are invalid".into(),

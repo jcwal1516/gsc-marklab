@@ -10,7 +10,6 @@ use crate::{
         conditional_csr_envelope_on_plans, CsrError, CsrResult, CurveEvaluation,
     },
     mark_pair_plan::erl_workspace_bytes,
-    spatial::{ClassicalNullModel, ClassicalRandomizationUnit},
     ObservationWindow2D, Pattern,
 };
 
@@ -49,14 +48,12 @@ pub fn homogeneous_pair_correlation(
         &mut used_pair_visits,
     )?;
     let observed_pair_visits = used_pair_visits;
-    let null = ClassicalNullDesign {
-        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-        conditioned_point_count: pattern.len(),
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-    };
+    let null = ClassicalNullDesign::conditional_csr(
+        pattern,
+        config.simulations,
+        config.seed,
+        config.alpha,
+    );
     let CsrResult {
         curve,
         inference,

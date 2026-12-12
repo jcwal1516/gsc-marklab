@@ -707,14 +707,15 @@ fn evaluate(
             d.permutations,
             seed,
             d.alpha,
-            PiecewiseCompartmentSpatialLimits::new(
-                limits.maximum_cells,
-                d.radii_um.len(),
-                share,
-                share,
-                share,
-                memory,
-            )?,
+            PiecewiseCompartmentSpatialLimits {
+                maximum_points: limits.maximum_cells,
+                maximum_radii: d.radii_um.len(),
+                maximum_compartment_queries: share,
+                maximum_pair_visits: share,
+                maximum_null_draws: share,
+                maximum_retained_bytes: memory,
+            }
+            .checked()?,
         )?;
         return match d.statistic {
             Statistic::LMinusR => NativeSummary::try_from(
@@ -743,15 +744,16 @@ fn evaluate(
     if probes > 1_000_000 {
         return Err(Failure::Fatal("probe limit exceeded".into()));
     }
-    let bounds = InhomogeneousSpatialLimits::new(
-        limits.maximum_cells,
-        d.radii_um.len(),
-        probes,
-        share,
-        share,
-        share,
-        memory,
-    )?;
+    let bounds = InhomogeneousSpatialLimits {
+        maximum_points: limits.maximum_cells,
+        maximum_radii: d.radii_um.len(),
+        maximum_probes: probes,
+        maximum_intensity_evaluations: share,
+        maximum_pair_visits: share,
+        maximum_null_draws: share,
+        maximum_retained_bytes: memory,
+    }
+    .checked()?;
     let config = if let Some(folds) = i.cross_fit_folds {
         InhomogeneousSpatialConfig::new_cross_fitted(
             d.radii_um.clone(),

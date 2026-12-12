@@ -101,6 +101,10 @@ fn bandwidth_support_and_finite_output_are_validated_before_geometry() {
             HomogeneousPairCorrelationConfig::new(radii, bandwidth, 19, 7, 0.05, limits).is_err()
         );
     }
+    // Standard-border g uses a saturating count when checking the Monte Carlo resolution.
+    assert!(
+        HomogeneousPairCorrelationConfig::new(vec![1.0], 0.5, usize::MAX, 7, 0.05, limits,).is_ok()
+    );
 }
 
 #[test]

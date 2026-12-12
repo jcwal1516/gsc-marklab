@@ -133,14 +133,15 @@ fn prepare(request: &NearestSpaceRequest) -> Result<PreparedNearestSpace> {
         .probe_grid_x
         .checked_mul(request.probe_grid_y)
         .ok_or_else(|| MarklabError::Validation("probe grid is too large".into()))?;
-    let limits = NearestSpaceLimits::new(
+    let limits = NearestSpaceLimits {
         maximum_points,
-        MAXIMUM_RADII,
+        maximum_radii: MAXIMUM_RADII,
         maximum_probes,
-        request.maximum_nearest_queries,
-        request.maximum_csr_draws,
-        memory_bytes,
-    )
+        maximum_nearest_queries: request.maximum_nearest_queries,
+        maximum_csr_draws: request.maximum_csr_draws,
+        maximum_retained_bytes: memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = NearestSpaceConfig::new(
         radii,

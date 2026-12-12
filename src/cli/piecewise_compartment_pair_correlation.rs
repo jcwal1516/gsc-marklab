@@ -88,14 +88,15 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         maximum_boundary_segments: request.maximum_boundary_segments,
         store_id: "piecewise-compartment-pair-correlation-store",
     })?;
-    let limits = PiecewiseCompartmentSpatialLimits::new(
-        pattern.len(),
-        request.radii_um.len(),
-        request.maximum_compartment_queries,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        project.memory_bytes,
-    )
+    let limits = PiecewiseCompartmentSpatialLimits {
+        maximum_points: pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_compartment_queries: request.maximum_compartment_queries,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let base = PiecewiseCompartmentSpatialConfig::new(
         request.radii_um,

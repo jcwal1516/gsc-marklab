@@ -188,15 +188,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         analysis: CategoricalAnalysis::InhomogeneousCrossPairCorrelation,
     })?;
     let input = marks.input(&project.catalog)?;
-    let limits = InhomogeneousSpatialLimits::new(
-        marks.pattern.len(),
-        request.radii_um.len(),
-        request.maximum_probes,
-        request.maximum_intensity_evaluations,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        project.memory_bytes,
-    )
+    let limits = InhomogeneousSpatialLimits {
+        maximum_points: marks.pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_probes: request.maximum_probes,
+        maximum_intensity_evaluations: request.maximum_intensity_evaluations,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let intensity = if let Some(folds) = request.cross_fit_folds {
         InhomogeneousSpatialConfig::new_cross_fitted(
@@ -239,16 +240,17 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             maximum_overlap_output_vertices,
         } => config
             .with_translation_correction(
-                TranslationSpatialLimits::new(
-                    marks.pattern.len(),
-                    radius_count,
-                    request.maximum_pair_visits,
+                TranslationSpatialLimits {
+                    maximum_points: marks.pattern.len(),
+                    maximum_radii: radius_count,
+                    maximum_pair_visits: request.maximum_pair_visits,
                     maximum_overlap_evaluations,
                     maximum_overlap_candidate_work,
                     maximum_overlap_output_vertices,
-                    1,
-                    project.memory_bytes,
-                )
+                    maximum_csr_draws: 1,
+                    maximum_retained_bytes: project.memory_bytes,
+                }
+                .checked()
                 .map_err(|error| MarklabError::Validation(error.to_string()))?,
             )
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
@@ -258,16 +260,17 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             maximum_arc_membership_queries,
         } => config
             .with_isotropic_correction(
-                IsotropicSpatialLimits::new(
-                    marks.pattern.len(),
-                    radius_count,
-                    request.maximum_pair_visits,
+                IsotropicSpatialLimits {
+                    maximum_points: marks.pattern.len(),
+                    maximum_radii: radius_count,
+                    maximum_pair_visits: request.maximum_pair_visits,
                     maximum_visible_arc_evaluations,
                     maximum_arc_segment_tests,
                     maximum_arc_membership_queries,
-                    1,
-                    project.memory_bytes,
-                )
+                    maximum_csr_draws: 1,
+                    maximum_retained_bytes: project.memory_bytes,
+                }
+                .checked()
                 .map_err(|error| MarklabError::Validation(error.to_string()))?,
             )
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
