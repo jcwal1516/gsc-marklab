@@ -3,8 +3,8 @@ use std::str::FromStr;
 use marklab::{
     embeddings::{
         CellEmbeddingRow, CellEmbeddingTable, CellIdentityMap, CellIdentityMapEntry,
-        EmbeddingSpatialContext, EmbeddingStatus, ExpectedCellSet, PatchBoundaryPolicy,
-        PositiveRational,
+        EmbeddingError, EmbeddingSpatialContext, EmbeddingStatus, ExpectedCellSet,
+        PatchBoundaryPolicy, PositiveRational,
     },
     workflow::{ArtifactId, ContentDigest},
     CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
@@ -383,16 +383,27 @@ fn contiguous_present_values_construct_without_per_row_vectors() {
     let expected_id = artifact_id(b"expected-cells");
     let provenance_id = artifact_id(b"provenance");
     let row_link_digest = ContentDigest::from_bytes(b"row-link");
-    let contiguous = CellEmbeddingTable::from_present_values(
-        2,
-        &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
-        vec![1.0, -0.0, 3.0, 4.0, 0.0, 0.0],
-        1_024,
-    )
-    .expect("contiguous table");
+    let build_contiguous = |budget| {
+        CellEmbeddingTable::from_present_values(
+            2,
+            &expected,
+            expected_id,
+            provenance_id,
+            row_link_digest,
+            vec![1.0, -0.0, 3.0, 4.0, 0.0, 0.0],
+            budget,
+        )
+    };
+    let Err(EmbeddingError::RetainedByteBudgetExceeded { required, .. }) = build_contiguous(0)
+    else {
+        panic!("a zero budget must report the required table size");
+    };
+    assert!(required <= 1_024);
+    assert!(matches!(
+        build_contiguous(required - 1),
+        Err(EmbeddingError::RetainedByteBudgetExceeded { .. })
+    ));
+    let contiguous = build_contiguous(required).expect("contiguous table at the exact budget");
     let rowwise = CellEmbeddingTable::from_rows(
         2,
         &expected,
@@ -404,9 +415,9 @@ fn contiguous_present_values_construct_without_per_row_vectors() {
             CellEmbeddingRow::present(cell("cell-b"), vec![3.0, 4.0]),
             CellEmbeddingRow::present(cell("cell-c"), vec![0.0, 0.0]),
         ],
-        1_024,
+        required,
     )
-    .expect("rowwise table");
+    .expect("rowwise table at the same budget");
     assert_eq!(contiguous, rowwise);
     assert_eq!(contiguous.qc_summary().all_zero_present_count(), 1);
     assert_eq!(
