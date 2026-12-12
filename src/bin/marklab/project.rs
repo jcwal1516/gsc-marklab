@@ -83,6 +83,7 @@ mod embedding_spatial_dependence_envelope;
 mod gaussian_crossed_nested_hierarchy;
 mod graph_dirichlet_energy;
 mod graph_motif_summary;
+mod graph_signal;
 mod graph_smoothness_permutation;
 mod joint_location_embedding;
 mod joint_location_mark;

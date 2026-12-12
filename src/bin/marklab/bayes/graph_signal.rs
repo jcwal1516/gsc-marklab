@@ -1,108 +1,72 @@
-use crate::codecs::graph_signal::{read_edges, read_nodes, read_stratified_nodes};
+use std::path::Path;
 
 use marklab_bayes::sha256_hex;
 use marklab_graph::{
     graph_dirichlet_energy, graph_smoothness_permutation_test, local_embedding_roughness,
-    GraphDirichletEnergyResult, GraphDirichletEnergySpec, GraphEnergyNormalization, GraphLaplacian,
-    GraphSignalError, GraphSmoothnessPermutationResult, GraphSmoothnessPermutationSpec,
-    LocalEmbeddingRoughnessResult, LocalEmbeddingRoughnessSpec,
+    GraphDirichletEnergySpec, GraphEnergyNormalization, GraphLaplacian, GraphSignalError,
+    GraphSmoothnessPermutationSpec, LocalEmbeddingRoughnessSpec,
 };
 use serde::Serialize;
 
-use super::cli_schema::GraphDirichletEnergyArgs;
-use super::cli_schema::GraphSmoothnessPermutationTestArgs;
-use super::cli_schema::LocalEmbeddingRoughnessArgs;
+use crate::codecs::graph_signal::{map_error, GraphInput, SignalNode};
+
+use super::cli_schema::{
+    GraphDirichletEnergyArgs, GraphSmoothnessPermutationTestArgs, LocalEmbeddingRoughnessArgs,
+};
 use super::{embedding_spatial, publish_json, CliError};
 
 pub(super) fn run_energy(args: GraphDirichletEnergyArgs) -> Result<(), CliError> {
-    let GraphDirichletEnergyArgs {
-        nodes,
-        edges,
-        laplacian,
-        normalization,
-        maximum_component_edge_visits,
-        out,
-    } = args;
-    let node_bytes = embedding_spatial::read(&nodes)?;
-    let edge_bytes = embedding_spatial::read(&edges)?;
-    let (node_rows, feature_names) = read_nodes(&node_bytes)?;
-    let edge_rows = read_edges(&edge_bytes)?;
-    let result = graph_dirichlet_energy(GraphDirichletEnergySpec {
-        nodes: node_rows,
-        feature_names,
-        edges: edge_rows,
-        laplacian: GraphLaplacian::parse(&laplacian).map_err(map_error)?,
-        normalization: GraphEnergyNormalization::parse(&normalization).map_err(map_error)?,
-        maximum_component_edge_visits,
+    run(&args.nodes, &args.edges, &args.out, |input| {
+        graph_dirichlet_energy(GraphDirichletEnergySpec {
+            nodes: input.nodes,
+            feature_names: input.feature_names,
+            edges: input.edges,
+            laplacian: GraphLaplacian::parse(&args.laplacian)?,
+            normalization: GraphEnergyNormalization::parse(&args.normalization)?,
+            maximum_component_edge_visits: args.maximum_component_edge_visits,
+        })
     })
-    .map_err(map_error)?;
-    publish_json(
-        &out,
-        &EnergyOutput {
-            nodes_sha256: sha256_hex(&node_bytes),
-            edges_sha256: sha256_hex(&edge_bytes),
-            result,
-        },
-    )
 }
 
 pub(super) fn run_local(args: LocalEmbeddingRoughnessArgs) -> Result<(), CliError> {
-    let LocalEmbeddingRoughnessArgs {
-        nodes,
-        edges,
-        epsilon,
-        maximum_component_edge_visits,
-        out,
-    } = args;
-    let node_bytes = embedding_spatial::read(&nodes)?;
-    let edge_bytes = embedding_spatial::read(&edges)?;
-    let (node_rows, feature_names) = read_nodes(&node_bytes)?;
-    let edge_rows = read_edges(&edge_bytes)?;
-    let result = local_embedding_roughness(LocalEmbeddingRoughnessSpec {
-        nodes: node_rows,
-        feature_names,
-        edges: edge_rows,
-        epsilon,
-        maximum_component_edge_visits,
+    run(&args.nodes, &args.edges, &args.out, |input| {
+        local_embedding_roughness(LocalEmbeddingRoughnessSpec {
+            nodes: input.nodes,
+            feature_names: input.feature_names,
+            edges: input.edges,
+            epsilon: args.epsilon,
+            maximum_component_edge_visits: args.maximum_component_edge_visits,
+        })
     })
-    .map_err(map_error)?;
-    publish_json(
-        &out,
-        &LocalOutput {
-            nodes_sha256: sha256_hex(&node_bytes),
-            edges_sha256: sha256_hex(&edge_bytes),
-            result,
-        },
-    )
 }
 
 pub(super) fn run_smoothness(args: GraphSmoothnessPermutationTestArgs) -> Result<(), CliError> {
-    let GraphSmoothnessPermutationTestArgs {
-        nodes,
-        edges,
-        laplacian,
-        permutations,
-        seed,
-        maximum_component_edge_visits,
-        out,
-    } = args;
-    let node_bytes = embedding_spatial::read(&nodes)?;
-    let edge_bytes = embedding_spatial::read(&edges)?;
-    let (node_rows, feature_names) = read_stratified_nodes(&node_bytes)?;
-    let edge_rows = read_edges(&edge_bytes)?;
-    let result = graph_smoothness_permutation_test(GraphSmoothnessPermutationSpec {
-        nodes: node_rows,
-        feature_names,
-        edges: edge_rows,
-        laplacian: GraphLaplacian::parse(&laplacian).map_err(map_error)?,
-        permutations,
-        seed,
-        maximum_component_edge_visits,
+    run(&args.nodes, &args.edges, &args.out, |input| {
+        graph_smoothness_permutation_test(GraphSmoothnessPermutationSpec {
+            nodes: input.nodes,
+            feature_names: input.feature_names,
+            edges: input.edges,
+            laplacian: GraphLaplacian::parse(&args.laplacian)?,
+            permutations: args.permutations,
+            seed: args.seed,
+            maximum_component_edge_visits: args.maximum_component_edge_visits,
+        })
     })
-    .map_err(map_error)?;
+}
+
+fn run<N: SignalNode, T: Serialize>(
+    nodes: &Path,
+    edges: &Path,
+    out: &Path,
+    analyze: impl FnOnce(GraphInput<N>) -> Result<T, GraphSignalError>,
+) -> Result<(), CliError> {
+    let node_bytes = embedding_spatial::read(nodes)?;
+    let edge_bytes = embedding_spatial::read(edges)?;
+    let input = GraphInput::decode(&node_bytes, &edge_bytes)?;
+    let result = analyze(input).map_err(map_error)?;
     publish_json(
-        &out,
-        &SmoothnessOutput {
+        out,
+        &Output {
             nodes_sha256: sha256_hex(&node_bytes),
             edges_sha256: sha256_hex(&edge_bytes),
             result,
@@ -110,33 +74,10 @@ pub(super) fn run_smoothness(args: GraphSmoothnessPermutationTestArgs) -> Result
     )
 }
 
-fn map_error(error: GraphSignalError) -> CliError {
-    match error {
-        GraphSignalError::Invalid(message) => CliError::Input(message),
-        GraphSignalError::Numeric(message) => CliError::Backend(message),
-    }
-}
-
 #[derive(Serialize)]
-struct EnergyOutput {
+struct Output<T> {
     nodes_sha256: String,
     edges_sha256: String,
     #[serde(flatten)]
-    result: GraphDirichletEnergyResult,
-}
-
-#[derive(Serialize)]
-struct SmoothnessOutput {
-    nodes_sha256: String,
-    edges_sha256: String,
-    #[serde(flatten)]
-    result: GraphSmoothnessPermutationResult,
-}
-
-#[derive(Serialize)]
-struct LocalOutput {
-    nodes_sha256: String,
-    edges_sha256: String,
-    #[serde(flatten)]
-    result: LocalEmbeddingRoughnessResult,
+    result: T,
 }

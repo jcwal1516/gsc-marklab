@@ -81,38 +81,70 @@ fn graph_smoothness_is_bounded_then_replays_exact_direct_bytes() {
     fs::copy(env!("CARGO_BIN_EXE_marklab"), &binary).expect("stable test executable");
     let (nodes, edges) = fixture(directory.path());
 
-    for (name, max_nodes, max_edges, max_dimension, max_work, message) in [
+    let missing_stratum = directory.path().join("missing-stratum.csv");
+    fs::write(&missing_stratum, "node_id,signal_0,signal_1\nn0,0,1\n").expect("missing stratum");
+    let invalid_signal = directory.path().join("invalid-signal.csv");
+    fs::write(
+        &invalid_signal,
+        "node_id,permutation_stratum,signal_0,signal_1\nn0,a,0,bad\n",
+    )
+    .expect("invalid signal");
+    let invalid_edges = directory.path().join("invalid-edges.csv");
+    fs::write(
+        &invalid_edges,
+        "left_node_id,right_node_id,weight\nn0,n1,1\nn1,n0,1\n",
+    )
+    .expect("invalid edges");
+
+    for (name, nodes, edges, [max_nodes, max_edges, max_dimension, max_work], message) in [
         (
             "node-limit",
-            "5",
-            "5",
-            "2",
-            "210",
+            &nodes,
+            &edges,
+            ["5", "5", "2", "210"],
             "graph node count exceeds maximum_nodes 5",
         ),
         (
             "edge-limit",
-            "6",
-            "4",
-            "2",
-            "210",
+            &nodes,
+            &edges,
+            ["6", "4", "2", "210"],
             "graph edge count exceeds maximum_edges 4",
         ),
         (
             "dimension-limit",
-            "6",
-            "5",
-            "1",
-            "210",
+            &nodes,
+            &edges,
+            ["6", "5", "1", "210"],
             "graph signal dimension exceeds maximum_dimension 1",
         ),
         (
             "work-limit",
-            "6",
-            "5",
-            "2",
-            "209",
+            &nodes,
+            &edges,
+            ["6", "5", "2", "209"],
             "210 component-edge visits exceed the declared or fixed resource bound",
+        ),
+        (
+            "missing-stratum",
+            &missing_stratum,
+            &edges,
+            ["6", "5", "2", "210"],
+            "smoothness nodes require node_id,permutation_stratum and signal_* columns",
+        ),
+        (
+            "invalid-signal",
+            &invalid_signal,
+            &edges,
+            ["6", "5", "2", "210"],
+            "smoothness signal value in column signal_1 is invalid",
+        ),
+        (
+            "invalid-edges",
+            &nodes,
+            &invalid_edges,
+            ["6", "2", "2", "84"],
+            "graph edges must be unique unordered positive-weight non-self pairs",
         ),
     ] {
         let project = directory.path().join(format!("{name}-project"));
@@ -120,8 +152,8 @@ fn graph_smoothness_is_bounded_then_replays_exact_direct_bytes() {
         project_command(
             &binary,
             &project,
-            &nodes,
-            &edges,
+            nodes,
+            edges,
             &output,
             max_nodes,
             max_edges,
@@ -134,33 +166,6 @@ fn graph_smoothness_is_bounded_then_replays_exact_direct_bytes() {
         assert!(!project.exists(), "{name} must precede project creation");
         assert!(!output.exists(), "{name} must precede publication");
     }
-
-    let invalid_edges = directory.path().join("invalid-edges.csv");
-    fs::write(
-        &invalid_edges,
-        "left_node_id,right_node_id,weight\nn0,n1,1\nn1,n0,1\n",
-    )
-    .expect("invalid edges");
-    let invalid_project = directory.path().join("invalid-project");
-    let invalid_output = directory.path().join("invalid.json");
-    project_command(
-        &binary,
-        &invalid_project,
-        &nodes,
-        &invalid_edges,
-        &invalid_output,
-        "6",
-        "2",
-        "2",
-        "84",
-    )
-    .assert()
-    .failure()
-    .stderr(predicates::str::contains(
-        "graph edges must be unique unordered positive-weight non-self pairs",
-    ));
-    assert!(!invalid_project.exists());
-    assert!(!invalid_output.exists());
 
     let direct = directory.path().join("direct.json");
     Command::new(&binary)

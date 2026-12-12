@@ -1091,14 +1091,14 @@ pub(crate) struct GraphDirichletEnergyProjectArgs {
     pub(super) normalization: String,
 
     #[command(flatten)]
-    pub(super) limits: GraphDirichletEnergyLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct GraphDirichletEnergyLimits {
+pub(crate) struct GraphSignalLimits {
     /// Upper bound on nodes.
     #[arg(long)]
     pub(super) maximum_nodes: usize,
@@ -1138,29 +1138,10 @@ pub(crate) struct GraphSmoothnessPermutationTestProjectArgs {
     pub(super) seed: u64,
 
     #[command(flatten)]
-    pub(super) limits: GraphSmoothnessPermutationTestLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct GraphSmoothnessPermutationTestLimits {
-    /// Upper bound on nodes.
-    #[arg(long)]
-    pub(super) maximum_nodes: usize,
-    /// Upper bound on edges.
-    #[arg(long)]
-    pub(super) maximum_edges: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on component edge visits.
-    #[arg(long)]
-    pub(super) maximum_component_edge_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1179,29 +1160,10 @@ pub(crate) struct LocalEmbeddingRoughnessProjectArgs {
     pub(super) epsilon: f64,
 
     #[command(flatten)]
-    pub(super) limits: LocalEmbeddingRoughnessLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct LocalEmbeddingRoughnessLimits {
-    /// Upper bound on nodes.
-    #[arg(long)]
-    pub(super) maximum_nodes: usize,
-    /// Upper bound on edges.
-    #[arg(long)]
-    pub(super) maximum_edges: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on component edge visits.
-    #[arg(long)]
-    pub(super) maximum_component_edge_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
 }
 
 #[derive(Debug, clap::Args)]

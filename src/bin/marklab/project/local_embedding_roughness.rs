@@ -1,130 +1,52 @@
-use crate::codecs::graph_signal::{read_edges, read_nodes};
-
 use std::{borrow::Cow, io};
 
 use marklab_graph::{
-    local_embedding_roughness, summarize_graph_signal_input, GraphSignalEdge, GraphSignalNode,
-    LocalEmbeddingRoughnessSpec,
+    local_embedding_roughness, summarize_graph_signal_input, GraphSignalInputSummary,
+    GraphSignalNode, LocalEmbeddingRoughnessSpec,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::{LocalEmbeddingRoughnessLimits, LocalEmbeddingRoughnessProjectArgs};
 use super::{
-    durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    cli_schema::{GraphSignalLimits, LocalEmbeddingRoughnessProjectArgs},
+    durable::{Codec, NodeContract},
+    graph_signal::{invalid, Analysis, GraphProject, Prepared},
+    CliError,
 };
+use crate::codecs::graph_signal::GraphInput;
 use marklab_bayes::ClaimStatus;
-
-const NODES_KIND: &str = "application/vnd.marklab.source.graph-signal-nodes-csv;version=1";
-const EDGES_KIND: &str = "application/vnd.marklab.source.graph-signal-edges-csv;version=1";
 const OUTPUT_KIND: &str = "application/vnd.marklab.local-embedding-roughness+json;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-local-embedding-roughness-node-v1";
 
 pub(super) fn run(args: LocalEmbeddingRoughnessProjectArgs) -> Result<(), CliError> {
     let LocalEmbeddingRoughnessProjectArgs {
-        project: project_path,
-        nodes: nodes_path,
-        edges: edges_path,
+        project,
+        nodes,
+        edges,
         epsilon,
         limits,
-        out: output_path,
+        out,
     } = args;
-    let LocalEmbeddingRoughnessLimits {
-        maximum_nodes,
-        maximum_edges,
-        maximum_dimension,
-        maximum_component_edge_visits,
-        memory_budget_mib,
-    } = limits;
-    const LABEL: &str = "local embedding roughness sources";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
-    if !epsilon.is_finite()
-        || epsilon <= 0.0
-        || maximum_nodes < 2
-        || maximum_edges == 0
-        || maximum_dimension == 0
-        || maximum_component_edge_visits == 0
-        || memory_bytes == 0
-    {
-        return Err(CliError::Input(
-            "local roughness epsilon and resource limits must be positive and admit at least two nodes"
-                .into(),
-        ));
-    }
-
-    let node_bytes = super::read_bounded(&nodes_path, memory_bytes, "graph node source")?;
-    let edge_bytes = super::read_bounded(&edges_path, memory_bytes, "graph edge source")?;
-    let source_bytes = node_bytes
-        .len()
-        .checked_add(edge_bytes.len())
-        .ok_or_else(|| CliError::Input("graph source-byte total overflowed".into()))?;
-    if source_bytes > memory_bytes {
-        return Err(CliError::Input(
-            "graph source files exceed the retained-memory budget".into(),
-        ));
-    }
-    let sources = vec![
-        Source::from_bytes(nodes_path, NODES_KIND, &node_bytes)?,
-        Source::from_bytes(edges_path, EDGES_KIND, &edge_bytes)?,
-    ];
-    let (nodes, feature_names) = read_nodes(&node_bytes)?;
-    let edges = read_edges(&edge_bytes)?;
-    let requirements = preflight(
-        &nodes,
-        &feature_names,
-        &edges,
-        maximum_nodes,
-        maximum_edges,
-        maximum_dimension,
-        maximum_component_edge_visits,
-    )?;
-    let retained = retained_bytes(source_bytes, nodes.len(), feature_names.len(), edges.len())?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "local embedding roughness retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
-    Source::ensure_all_unchanged(&sources, LABEL)?;
-
-    let nodes_sha256 = sources[0].artifact().digest().to_string();
-    let edges_sha256 = sources[1].artifact().digest().to_string();
-    let (analysis, contract) = LocalEmbeddingRoughness::new(
-        LocalEmbeddingRoughnessSpec {
-            nodes,
-            feature_names,
-            edges,
-            epsilon,
-            maximum_component_edge_visits,
-        },
-        requirements,
-        nodes_sha256,
-        edges_sha256,
+    let analysis = Analysis::LocalRoughness { epsilon };
+    let memory_bytes = analysis.memory_bytes(limits)?;
+    GraphProject {
+        project,
+        nodes,
+        edges,
+        out,
         limits,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        LABEL,
-        sources,
         analysis,
+    }
+    .run(
+        memory_bytes,
+        |input: &GraphInput<GraphSignalNode>| {
+            summarize_graph_signal_input(&input.nodes, &input.feature_names, &input.edges)
+                .map_err(|error| CliError::Input(error.to_string()))
+        },
+        |prepared| LocalEmbeddingRoughness::new(prepared, epsilon, limits),
         LocalEmbeddingRoughness::execute,
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
-    )?;
-
-    let run = durable::execute_node(
-        &project_path,
-        &node,
-        ("marklab.local_embedding_roughness", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "local-embedding-roughness",
-        &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -133,70 +55,6 @@ struct Requirements {
     graph_digest: String,
     sorted_node_ids: Vec<String>,
     neighbor_counts: Vec<u32>,
-}
-
-fn preflight(
-    nodes: &[GraphSignalNode],
-    feature_names: &[String],
-    edges: &[GraphSignalEdge],
-    maximum_nodes: usize,
-    maximum_edges: usize,
-    maximum_dimension: usize,
-    maximum_component_edge_visits: u64,
-) -> Result<Requirements, CliError> {
-    if nodes.len() > maximum_nodes {
-        return Err(CliError::Input(format!(
-            "node count exceeds maximum_nodes {maximum_nodes}"
-        )));
-    }
-    if edges.len() > maximum_edges {
-        return Err(CliError::Input(format!(
-            "edge count exceeds maximum_edges {maximum_edges}"
-        )));
-    }
-    if feature_names.len() > maximum_dimension {
-        return Err(CliError::Input(format!(
-            "signal dimension exceeds maximum_dimension {maximum_dimension}"
-        )));
-    }
-    let summary = summarize_graph_signal_input(nodes, feature_names, edges)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-
-    let component_edge_visits = (edges.len() as u64)
-        .checked_mul(feature_names.len() as u64)
-        .ok_or_else(|| CliError::Input("local roughness work overflowed".into()))?;
-    if component_edge_visits > maximum_component_edge_visits
-        || maximum_component_edge_visits > 250_000_000
-    {
-        return Err(CliError::Input(format!(
-            "{component_edge_visits} component-edge visits exceed the declared or fixed resource bound"
-        )));
-    }
-
-    Ok(Requirements {
-        component_edge_visits,
-        graph_digest: summary.graph_digest,
-        sorted_node_ids: summary.sorted_node_ids,
-        neighbor_counts: summary.neighbor_counts,
-    })
-}
-
-fn retained_bytes(
-    source_bytes: usize,
-    nodes: usize,
-    dimension: usize,
-    edges: usize,
-) -> Result<usize, CliError> {
-    let signal_bytes = nodes
-        .checked_mul(dimension)
-        .and_then(|value| value.checked_mul(2 * std::mem::size_of::<f64>()))
-        .ok_or_else(|| CliError::Input("graph signal memory overflowed".into()))?;
-    source_bytes
-        .checked_add(signal_bytes)
-        .and_then(|value| value.checked_add(nodes.saturating_mul(768)))
-        .and_then(|value| value.checked_add(edges.saturating_mul(256)))
-        .and_then(|value| value.checked_add(dimension.saturating_mul(128)))
-        .ok_or_else(|| CliError::Input("local roughness memory estimate overflowed".into()))
 }
 
 struct LocalEmbeddingRoughness {
@@ -208,13 +66,29 @@ struct LocalEmbeddingRoughness {
 
 impl LocalEmbeddingRoughness {
     fn new(
-        analysis: LocalEmbeddingRoughnessSpec,
-        requirements: Requirements,
-        nodes_sha256: String,
-        edges_sha256: String,
-        limits: LocalEmbeddingRoughnessLimits,
-    ) -> Result<(Self, NodeContract), CliError> {
-        let LocalEmbeddingRoughnessLimits {
+        prepared: Prepared<GraphSignalNode, GraphSignalInputSummary>,
+        epsilon: f64,
+        limits: GraphSignalLimits,
+    ) -> (Self, NodeContract) {
+        let requirements = Requirements {
+            component_edge_visits: prepared.component_edge_visits,
+            graph_digest: prepared.summary.graph_digest,
+            sorted_node_ids: prepared.summary.sorted_node_ids,
+            neighbor_counts: prepared.summary.neighbor_counts,
+        };
+        let GraphInput {
+            nodes,
+            feature_names,
+            edges,
+        } = prepared.input;
+        let analysis = LocalEmbeddingRoughnessSpec {
+            nodes,
+            feature_names,
+            edges,
+            epsilon,
+            maximum_component_edge_visits: limits.maximum_component_edge_visits,
+        };
+        let GraphSignalLimits {
             maximum_nodes,
             maximum_edges,
             maximum_dimension,
@@ -239,12 +113,12 @@ impl LocalEmbeddingRoughness {
             analysis.maximum_component_edge_visits
         )
         .into_bytes();
-        Ok((
+        (
             Self {
                 analysis,
                 requirements,
-                nodes_sha256,
-                edges_sha256,
+                nodes_sha256: prepared.nodes_sha256,
+                edges_sha256: prepared.edges_sha256,
             },
             NodeContract {
                 id: "local-embedding-roughness",
@@ -256,7 +130,7 @@ impl LocalEmbeddingRoughness {
                 output_kind: OUTPUT_KIND,
                 codec: Codec::ExactFloatJson,
             },
-        ))
+        )
     }
 
     fn validate(&self, output: &Output) -> io::Result<()> {
@@ -373,8 +247,4 @@ struct Row {
     denominator: f64,
     local_roughness: f64,
     status: String,
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }
