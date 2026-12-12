@@ -3,8 +3,9 @@ use marklab_project::ContentDigest;
 use crate::{
     classical::SpatialGeometryPlan2D,
     marks::{
-        CategoricalPairLimits, ContinuousMarkCorrelationLimits, DeclaredScalarPatternInput,
-        MarkWeightedKLimits, ProbabilityPairLimits,
+        CategoricalPairError, CategoricalPairLimits, ContinuousMarkCorrelationError,
+        ContinuousMarkCorrelationLimits, DeclaredScalarPatternInput, MarkWeightedKError,
+        MarkWeightedKLimits, ProbabilityPairError, ProbabilityPairLimits,
     },
     spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
     ObservationWindow2D, Pattern,
@@ -27,11 +28,40 @@ pub(crate) struct MarkPairPlan {
 #[derive(Debug)]
 pub(crate) enum MarkPairPlanError {
     DirectedPairLimitExceeded { maximum: usize },
+    PermutationPairLimitExceeded { required: usize, maximum: usize },
     RetainedByteLimitExceeded { required: usize, maximum: usize },
     AllocationFailed,
     SizeOverflow,
     Dependency(String),
 }
+
+// These analyses expose the same planning failures in their own public error types.
+macro_rules! pair_plan_errors {
+    ($($error:ident),+) => {$(
+        impl From<MarkPairPlanError> for $error {
+            fn from(error: MarkPairPlanError) -> Self {
+                match error {
+                    MarkPairPlanError::DirectedPairLimitExceeded { maximum } =>
+                        Self::DirectedPairLimitExceeded { maximum },
+                    MarkPairPlanError::PermutationPairLimitExceeded { required, maximum } =>
+                        Self::PermutationPairLimitExceeded { required, maximum },
+                    MarkPairPlanError::RetainedByteLimitExceeded { required, maximum } =>
+                        Self::RetainedByteLimitExceeded { required, maximum },
+                    MarkPairPlanError::AllocationFailed => Self::AllocationFailed,
+                    MarkPairPlanError::SizeOverflow => Self::SizeOverflow,
+                    MarkPairPlanError::Dependency(reason) => Self::Dependency { reason },
+                }
+            }
+        }
+    )+};
+}
+
+pair_plan_errors!(
+    CategoricalPairError,
+    ContinuousMarkCorrelationError,
+    MarkWeightedKError,
+    ProbabilityPairError
+);
 
 /// Geometry consumes only the observed pair budget. Each analysis accounts
 /// for permutations and any class-specific working storage separately.
@@ -158,6 +188,81 @@ pub(crate) fn build_mark_pair_plan(
         digest,
         retained_bytes,
     })
+}
+
+pub(crate) struct PermutationBudget {
+    pub(crate) permutations: usize,
+    pub(crate) curves_per_permutation: usize,
+    pub(crate) bytes_per_radius: usize,
+    pub(crate) maximum_pair_evaluations: usize,
+    pub(crate) maximum_retained_bytes: usize,
+}
+
+pub(crate) struct PermutationWork {
+    pub(crate) pair_evaluations: usize,
+    pub(crate) retained_bytes: usize,
+}
+
+impl MarkPairPlan {
+    /// All curves share one traversal per labeling. Their simulation matrices
+    /// coexist, while the ERL workspace is needed for only one curve at a time.
+    pub(crate) fn permutation_work<T>(
+        &self,
+        marks: &[T],
+        radii: &[f64],
+        budget: PermutationBudget,
+    ) -> Result<PermutationWork, MarkPairPlanError> {
+        use MarkPairPlanError::SizeOverflow;
+        let pair_evaluations = self
+            .pairs
+            .len()
+            .checked_mul(budget.permutations)
+            .ok_or(SizeOverflow)?;
+        if pair_evaluations > budget.maximum_pair_evaluations {
+            return Err(MarkPairPlanError::PermutationPairLimitExceeded {
+                required: pair_evaluations,
+                maximum: budget.maximum_pair_evaluations,
+            });
+        }
+        let curves = budget
+            .permutations
+            .checked_mul(budget.curves_per_permutation)
+            .ok_or(SizeOverflow)?;
+        let matrix_values = curves
+            .checked_mul(radii.len())
+            .and_then(|count| count.checked_mul(size_of::<f64>()))
+            .ok_or(SizeOverflow)?;
+        let matrix_descriptors = curves
+            .checked_mul(size_of::<Vec<f64>>())
+            .ok_or(SizeOverflow)?;
+        let radius_work = radii
+            .len()
+            .checked_mul(budget.bytes_per_radius)
+            .ok_or(SizeOverflow)?;
+        let permutation_work = marks
+            .len()
+            .checked_mul(4 * size_of::<usize>() + size_of::<T>() + size_of::<bool>())
+            .ok_or(SizeOverflow)?;
+        let erl = erl_workspace_bytes(budget.permutations, radii.len()).ok_or(SizeOverflow)?;
+        let retained_bytes = self
+            .retained_bytes
+            .checked_add(matrix_values)
+            .and_then(|value| value.checked_add(matrix_descriptors))
+            .and_then(|value| value.checked_add(radius_work))
+            .and_then(|value| value.checked_add(permutation_work))
+            .and_then(|value| value.checked_add(erl))
+            .ok_or(SizeOverflow)?;
+        if retained_bytes > budget.maximum_retained_bytes {
+            return Err(MarkPairPlanError::RetainedByteLimitExceeded {
+                required: retained_bytes,
+                maximum: budget.maximum_retained_bytes,
+            });
+        }
+        Ok(PermutationWork {
+            pair_evaluations,
+            retained_bytes,
+        })
+    }
 }
 
 /// Conservative additional peak bytes allocated by the current ERL implementation.

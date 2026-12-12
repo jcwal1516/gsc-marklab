@@ -1,7 +1,6 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
-use marklab_cohort::{InferenceAlternative, InferenceDesign};
 use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
 use marklab_project::ContentDigest;
 
@@ -9,19 +8,13 @@ use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::window_summary,
-    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan, MarkPairPlanError},
+    mark_pair_plan::{build_mark_pair_plan, MarkPairPlan, PermutationBudget},
     marks::DeclaredScalarPatternInput,
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::CurveEvaluation, labels::RandomLabeling},
     ObservationWindow2D,
 };
 
 use super::types::*;
-
-struct Evaluation {
-    points: Vec<ContinuousMarkCorrelationPoint>,
-    values: Vec<f64>,
-    eligible: Vec<bool>,
-}
 
 /// Estimate global-mean normalized continuous mark correlation with random labeling.
 pub fn continuous_mark_correlation(
@@ -53,93 +46,44 @@ pub fn continuous_mark_correlation(
     let (global_mean, global_variance, expected_random) = mark_statistics(marks)?;
     let normalization = global_mean * global_mean;
 
-    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)
-        .map_err(pair_plan_error)?;
-    let required_evaluations = plan
-        .pairs
-        .len()
-        .checked_mul(config.permutations)
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    if required_evaluations > config.limits.maximum_permutation_pair_evaluations {
-        return Err(
-            ContinuousMarkCorrelationError::PermutationPairLimitExceeded {
-                required: required_evaluations,
-                maximum: config.limits.maximum_permutation_pair_evaluations,
-            },
-        );
-    }
-    let matrix_value_bytes = config
-        .permutations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    let matrix_descriptor_bytes = config
-        .permutations
-        .checked_mul(std::mem::size_of::<Vec<f64>>())
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    let radius_work_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(
-            2 * std::mem::size_of::<ContinuousMarkCorrelationPoint>()
-                + 5 * std::mem::size_of::<f64>()
-                + 2 * std::mem::size_of::<usize>()
-                + 2 * std::mem::size_of::<bool>(),
-        )
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    let permutation_work_bytes = marks
-        .len()
-        .checked_mul(
-            4 * std::mem::size_of::<usize>()
-                + std::mem::size_of::<f32>()
-                + std::mem::size_of::<bool>(),
-        )
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    let erl_bytes = erl_workspace_bytes(config.permutations, config.radii_um.len())
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    let retained_bytes = plan
-        .retained_bytes
-        .checked_add(matrix_value_bytes)
-        .and_then(|value| value.checked_add(matrix_descriptor_bytes))
-        .and_then(|value| value.checked_add(radius_work_bytes))
-        .and_then(|value| value.checked_add(permutation_work_bytes))
-        .and_then(|value| value.checked_add(erl_bytes))
-        .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
-    if retained_bytes > config.limits.maximum_retained_bytes {
-        return Err(ContinuousMarkCorrelationError::RetainedByteLimitExceeded {
-            required: retained_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-
-    let mut observed = evaluate(marks, normalization, &plan, &config.radii_um)?;
-    let design = InferenceDesign::random_labeling(
-        marks.len(),
-        config.permutations,
-        config.seed,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(dependency)?;
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.permutations)
-        .map_err(|_| ContinuousMarkCorrelationError::AllocationFailed)?;
-    for replicate in 0..config.permutations {
-        let indices = design.permuted_indices(replicate).map_err(dependency)?;
-        let mut permuted = Vec::new();
-        permuted
-            .try_reserve_exact(indices.len())
-            .map_err(|_| ContinuousMarkCorrelationError::AllocationFailed)?;
-        permuted.extend(indices.iter().map(|index| marks[*index]));
-        simulated.push(evaluate(&permuted, normalization, &plan, &config.radii_um)?.values);
-    }
-    let correlation = attach_envelope(
-        &mut observed.points,
-        &observed.values,
-        &simulated,
-        &observed.eligible,
-        config.alpha,
+    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)?;
+    let work = plan.permutation_work(
+        marks,
+        &config.radii_um,
+        PermutationBudget {
+            permutations: config.permutations,
+            curves_per_permutation: 1,
+            bytes_per_radius: 2 * size_of::<ContinuousMarkCorrelationPoint>()
+                + 5 * size_of::<f64>()
+                + 2 * size_of::<usize>()
+                + 2 * size_of::<bool>(),
+            maximum_pair_evaluations: config.limits.maximum_permutation_pair_evaluations,
+            maximum_retained_bytes: config.limits.maximum_retained_bytes,
+        },
     )?;
+
+    let (curve, summary) = RandomLabeling {
+        permutations: config.permutations,
+        seed: config.seed,
+        alpha: config.alpha,
+    }
+    .infer(
+        marks,
+        |marks| evaluate(marks, normalization, &plan, &config.radii_um),
+        |point, lower, upper| {
+            point.inference_eligible = true;
+            point.lower_correlation = Some(canonical_zero(lower));
+            point.upper_correlation = Some(canonical_zero(upper));
+        },
+        || ContinuousMarkCorrelationError::AllocationFailed,
+        |reason| ContinuousMarkCorrelationError::Dependency { reason },
+    )?;
+    let correlation = summary.map(|s| ContinuousMarkCorrelationComponentInference {
+        p_global: canonical_zero(s.p_global),
+        erl_depth: canonical_zero(s.erl_depth),
+        critical_depth: canonical_zero(s.critical_depth),
+        eligible_radius_count: s.eligible_radius_count,
+    });
     Ok(ContinuousMarkCorrelationResult {
         mark_id: config.mark_id.clone(),
         measurement_status,
@@ -156,11 +100,11 @@ pub fn continuous_mark_correlation(
             geometry_digest: plan.geometry.logical_digest(),
             pair_plan_digest: plan.digest,
             edge_correction: EdgeCorrection::StandardBorderReducedSample,
-            estimated_storage_bytes: retained_bytes,
+            estimated_storage_bytes: work.retained_bytes,
         },
         configuration_digest: configuration_digest(config),
         limits: config.limits,
-        curve: observed.points,
+        curve,
         inference: ContinuousMarkCorrelationInferenceSummary {
             null_model: MarkNullModel::RandomLabeling,
             permutation_unit: MarkPermutationUnit::CompleteContinuousMarkRow,
@@ -170,7 +114,7 @@ pub fn continuous_mark_correlation(
             permutations_requested: config.permutations,
             seed: config.seed,
             alpha: config.alpha,
-            permutation_pair_evaluations: required_evaluations,
+            permutation_pair_evaluations: work.pair_evaluations,
         },
     })
 }
@@ -213,7 +157,7 @@ fn evaluate(
     normalization: f64,
     plan: &MarkPairPlan,
     radii_um: &[f64],
-) -> Result<Evaluation, ContinuousMarkCorrelationError> {
+) -> Result<CurveEvaluation<ContinuousMarkCorrelationPoint>, ContinuousMarkCorrelationError> {
     let mut shell_counts = vec![0_usize; radii_um.len()];
     let mut shell_sums = vec![NeumaierSum::new(); radii_um.len()];
     for pair in &plan.pairs {
@@ -228,21 +172,15 @@ fn evaluate(
             .ok_or(ContinuousMarkCorrelationError::SizeOverflow)?;
         shell_sums[shell].add(f64::from(marks[pair.source]) * f64::from(marks[pair.target]));
     }
-    let mut points = Vec::new();
-    let mut values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(radii_um.len())
-        .and_then(|()| values.try_reserve_exact(radii_um.len()))
-        .and_then(|()| eligible.try_reserve_exact(radii_um.len()))
+    let mut curve = CurveEvaluation::try_with_capacity(radii_um.len())
         .map_err(|_| ContinuousMarkCorrelationError::AllocationFailed)?;
     for (index, radius_um) in radii_um.iter().copied().enumerate() {
         let product_sum = canonical_zero(shell_sums[index].total());
         let correlation = (shell_counts[index] > 0)
             .then(|| canonical_zero(product_sum / shell_counts[index] as f64 / normalization));
-        values.push(correlation.unwrap_or(0.0));
-        eligible.push(correlation.is_some());
-        points.push(ContinuousMarkCorrelationPoint {
+        curve.values.push(correlation.unwrap_or(0.0));
+        curve.eligible.push(correlation.is_some());
+        curve.points.push(ContinuousMarkCorrelationPoint {
             radius_um,
             shell_lower_um: if index == 0 { 0.0 } else { radii_um[index - 1] },
             status: if correlation.is_some() {
@@ -258,39 +196,7 @@ fn evaluate(
             upper_correlation: None,
         });
     }
-    Ok(Evaluation {
-        points,
-        values,
-        eligible,
-    })
-}
-
-fn attach_envelope(
-    points: &mut [ContinuousMarkCorrelationPoint],
-    observed: &[f64],
-    simulations: &[Vec<f64>],
-    eligible: &[bool],
-    alpha: f64,
-) -> Result<Option<ContinuousMarkCorrelationComponentInference>, ContinuousMarkCorrelationError> {
-    if !eligible.iter().any(|value| *value) {
-        return Ok(None);
-    }
-    let envelope =
-        GlobalEnvelope::from_curves_with_eligibility(observed, simulations, alpha, eligible)
-            .map_err(dependency)?;
-    for (index, point) in points.iter_mut().enumerate() {
-        if eligible[index] {
-            point.inference_eligible = true;
-            point.lower_correlation = Some(canonical_zero(envelope.lower[index]));
-            point.upper_correlation = Some(canonical_zero(envelope.upper[index]));
-        }
-    }
-    Ok(Some(ContinuousMarkCorrelationComponentInference {
-        p_global: canonical_zero(envelope.p_global),
-        erl_depth: canonical_zero(envelope.erl_depth),
-        critical_depth: canonical_zero(envelope.critical_depth),
-        eligible_radius_count: eligible.iter().filter(|value| **value).count(),
-    }))
+    Ok(curve)
 }
 
 pub(crate) fn configuration_digest(config: &ContinuousMarkCorrelationConfig) -> ContentDigest {
@@ -321,26 +227,4 @@ pub(crate) fn configuration_digest(config: &ContinuousMarkCorrelationConfig) -> 
             .to_vec(),
     ]);
     ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
-}
-
-fn pair_plan_error(error: MarkPairPlanError) -> ContinuousMarkCorrelationError {
-    match error {
-        MarkPairPlanError::DirectedPairLimitExceeded { maximum } => {
-            ContinuousMarkCorrelationError::DirectedPairLimitExceeded { maximum }
-        }
-        MarkPairPlanError::RetainedByteLimitExceeded { required, maximum } => {
-            ContinuousMarkCorrelationError::RetainedByteLimitExceeded { required, maximum }
-        }
-        MarkPairPlanError::AllocationFailed => ContinuousMarkCorrelationError::AllocationFailed,
-        MarkPairPlanError::SizeOverflow => ContinuousMarkCorrelationError::SizeOverflow,
-        MarkPairPlanError::Dependency(reason) => {
-            ContinuousMarkCorrelationError::Dependency { reason }
-        }
-    }
-}
-
-fn dependency(error: impl std::fmt::Display) -> ContinuousMarkCorrelationError {
-    ContinuousMarkCorrelationError::Dependency {
-        reason: error.to_string(),
-    }
 }

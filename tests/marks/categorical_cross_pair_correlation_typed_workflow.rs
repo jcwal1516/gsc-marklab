@@ -198,6 +198,35 @@ fn empty_cross_kernel_is_zero_for_each_edge_correction() {
 }
 
 #[test]
+fn border_inference_requires_centers_in_every_labeling() {
+    let (fixture, pattern, table, _) = input_fixture([0, 0, 1, 1]);
+    let input = DeclaredScalarPatternInput::from_mark_table(
+        &fixture.project,
+        &pattern,
+        &table,
+        fixture.slide_id.clone(),
+        fixture.frame_id.clone(),
+    )
+    .expect("declared input");
+    // The two inner cells are exactly 1.5 µm from the boundary. The observed
+    // labels have one eligible source, but a shuffle can put both sources outside it.
+    let window = ObservationWindow2D::from_geojson_str(
+        r#"{"type":"MultiPolygon","coordinates":[[[[-0.5,-2],[3.5,-2],[3.5,2],[-0.5,2],[-0.5,-2]]]]}"#,
+        ObservationWindowLimits::default(),
+    )
+    .unwrap()
+    .with_coordinate_frame(fixture.project.coordinate_registry().unwrap(), fixture.frame_id.clone())
+    .unwrap();
+    let result = categorical_cross_pair_correlation(&input, &window, &config(7)).unwrap();
+    let point = &result.curve[0];
+    assert_eq!(point.eligible_source_centers, 1);
+    assert!(point.cross_g.is_some());
+    assert!(!point.inference_eligible);
+    assert_eq!(result.inference.eligible_radius_count, 0);
+    assert_eq!(result.inference.p_global, None);
+}
+
+#[test]
 fn directed_epanechnikov_cross_g_matches_the_hand_oracle() {
     let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
     let input = DeclaredScalarPatternInput::from_mark_table(

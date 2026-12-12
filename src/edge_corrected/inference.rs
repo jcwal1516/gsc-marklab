@@ -13,11 +13,7 @@ use crate::{
     ObservationWindow2D,
 };
 
-pub(crate) struct CurveEvaluation<P> {
-    pub(crate) points: Vec<P>,
-    pub(crate) values: Vec<f64>,
-    pub(crate) eligible: Vec<bool>,
-}
+pub(crate) use crate::permutation::envelopes::CurveEvaluation;
 
 pub(crate) struct CsrResult<P> {
     pub(crate) curve: Vec<P>,

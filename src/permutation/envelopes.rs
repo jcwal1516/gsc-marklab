@@ -13,6 +13,30 @@ use crate::{
     errors::{MarklabError, Result},
 };
 
+pub(crate) struct CurveEvaluation<P> {
+    pub(crate) points: Vec<P>,
+    pub(crate) values: Vec<f64>,
+    pub(crate) eligible: Vec<bool>,
+}
+
+impl<P> CurveEvaluation<P> {
+    pub(crate) fn try_with_capacity(
+        radii: usize,
+    ) -> std::result::Result<Self, std::collections::TryReserveError> {
+        let mut points = Vec::new();
+        let mut values = Vec::new();
+        let mut eligible = Vec::new();
+        points.try_reserve_exact(radii)?;
+        values.try_reserve_exact(radii)?;
+        eligible.try_reserve_exact(radii)?;
+        Ok(Self {
+            points,
+            values,
+            eligible,
+        })
+    }
+}
+
 impl GlobalEnvelope {
     #[cfg(test)]
     pub fn from_curves(observed: &[f64], permutations: &[Vec<f64>], alpha: f64) -> Result<Self> {

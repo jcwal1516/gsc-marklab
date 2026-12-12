@@ -1,26 +1,19 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection, WeightFunction,
 };
-use marklab_cohort::{InferenceAlternative, InferenceDesign};
 use marklab_numerics::summation::NeumaierSum;
 use marklab_project::ContentDigest;
 
 use crate::{
     classical::window_summary,
     continuous_mark_correlation::mark_statistics,
-    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan, MarkPairPlanError},
+    mark_pair_plan::{build_mark_pair_plan, MarkPairPlan, PermutationBudget},
     marks::DeclaredScalarPatternInput,
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::CurveEvaluation, labels::RandomLabeling},
     ObservationWindow2D,
 };
 
 use super::types::*;
-
-struct Evaluation {
-    points: Vec<MarkWeightedKPoint>,
-    weighted_values: Vec<f64>,
-    eligible: Vec<bool>,
-}
 
 /// Estimate cumulative product-weighted K with an explicit unweighted K baseline.
 pub fn continuous_mark_weighted_k(
@@ -52,108 +45,53 @@ pub fn continuous_mark_weighted_k(
     let (global_mean, global_variance, expected_weight) =
         mark_statistics(marks).map_err(mark_statistics_error)?;
     let normalization = global_mean * global_mean;
-    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)
-        .map_err(pair_plan_error)?;
-    let required_evaluations = plan
-        .pairs
-        .len()
-        .checked_mul(config.permutations)
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    if required_evaluations > config.limits.maximum_permutation_pair_evaluations {
-        return Err(MarkWeightedKError::PermutationPairLimitExceeded {
-            required: required_evaluations,
-            maximum: config.limits.maximum_permutation_pair_evaluations,
-        });
-    }
-    let matrix_value_bytes = config
-        .permutations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    let matrix_descriptor_bytes = config
-        .permutations
-        .checked_mul(std::mem::size_of::<Vec<f64>>())
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    let radius_work_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(
-            2 * std::mem::size_of::<MarkWeightedKPoint>()
-                + 8 * std::mem::size_of::<f64>()
-                + 10 * std::mem::size_of::<usize>()
-                + 2 * std::mem::size_of::<bool>(),
-        )
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    let permutation_work_bytes = marks
-        .len()
-        .checked_mul(
-            4 * std::mem::size_of::<usize>()
-                + std::mem::size_of::<f32>()
-                + std::mem::size_of::<bool>(),
-        )
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    let erl_bytes = erl_workspace_bytes(config.permutations, config.radii_um.len())
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    let retained_bytes = plan
-        .retained_bytes
-        .checked_add(matrix_value_bytes)
-        .and_then(|value| value.checked_add(matrix_descriptor_bytes))
-        .and_then(|value| value.checked_add(radius_work_bytes))
-        .and_then(|value| value.checked_add(permutation_work_bytes))
-        .and_then(|value| value.checked_add(erl_bytes))
-        .ok_or(MarkWeightedKError::SizeOverflow)?;
-    if retained_bytes > config.limits.maximum_retained_bytes {
-        return Err(MarkWeightedKError::RetainedByteLimitExceeded {
-            required: retained_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-
-    let mut observed = evaluate(
+    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)?;
+    let work = plan.permutation_work(
         marks,
-        normalization,
-        expected_weight,
-        window.area_um2(),
-        &plan,
         &config.radii_um,
+        PermutationBudget {
+            permutations: config.permutations,
+            curves_per_permutation: 1,
+            bytes_per_radius: 2 * size_of::<MarkWeightedKPoint>()
+                + 8 * size_of::<f64>()
+                + 10 * size_of::<usize>()
+                + 2 * size_of::<bool>(),
+            maximum_pair_evaluations: config.limits.maximum_permutation_pair_evaluations,
+            maximum_retained_bytes: config.limits.maximum_retained_bytes,
+        },
     )?;
-    let design = InferenceDesign::random_labeling(
-        marks.len(),
-        config.permutations,
-        config.seed,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(dependency)?;
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.permutations)
-        .map_err(|_| MarkWeightedKError::AllocationFailed)?;
-    for replicate in 0..config.permutations {
-        let indices = design.permuted_indices(replicate).map_err(dependency)?;
-        let mut permuted = Vec::new();
-        permuted
-            .try_reserve_exact(indices.len())
-            .map_err(|_| MarkWeightedKError::AllocationFailed)?;
-        permuted.extend(indices.iter().map(|index| marks[*index]));
-        simulated.push(
+
+    let (curve, summary) = RandomLabeling {
+        permutations: config.permutations,
+        seed: config.seed,
+        alpha: config.alpha,
+    }
+    .infer(
+        marks,
+        |marks| {
             evaluate(
-                &permuted,
+                marks,
                 normalization,
                 expected_weight,
                 window.area_um2(),
                 &plan,
                 &config.radii_um,
-            )?
-            .weighted_values,
-        );
-    }
-    let weighted_k = attach_envelope(
-        &mut observed.points,
-        &observed.weighted_values,
-        &simulated,
-        &observed.eligible,
-        config.alpha,
+            )
+        },
+        |point, lower, upper| {
+            point.inference_eligible = true;
+            point.lower_weighted_k = Some(lower);
+            point.upper_weighted_k = Some(upper);
+        },
+        || MarkWeightedKError::AllocationFailed,
+        |reason| MarkWeightedKError::Dependency { reason },
     )?;
+    let weighted_k = summary.map(|s| MarkWeightedKComponentInference {
+        p_global: s.p_global,
+        erl_depth: s.erl_depth,
+        critical_depth: s.critical_depth,
+        eligible_radius_count: s.eligible_radius_count,
+    });
     Ok(MarkWeightedKResult {
         mark_id: config.mark_id.clone(),
         measurement_status,
@@ -170,11 +108,11 @@ pub fn continuous_mark_weighted_k(
             directed_pair_count: plan.pairs.len(),
             geometry_digest: plan.geometry.logical_digest(),
             pair_plan_digest: plan.digest,
-            estimated_storage_bytes: retained_bytes,
+            estimated_storage_bytes: work.retained_bytes,
         },
         configuration_digest: configuration_digest(config),
         limits: config.limits,
-        curve: observed.points,
+        curve,
         inference: MarkWeightedKInferenceSummary {
             null_model: MarkNullModel::RandomLabeling,
             permutation_unit: MarkPermutationUnit::CompleteContinuousMarkRow,
@@ -184,7 +122,7 @@ pub fn continuous_mark_weighted_k(
             permutations_requested: config.permutations,
             seed: config.seed,
             alpha: config.alpha,
-            permutation_pair_evaluations: required_evaluations,
+            permutation_pair_evaluations: work.pair_evaluations,
         },
     })
 }
@@ -196,7 +134,7 @@ fn evaluate(
     area_um2: f64,
     plan: &MarkPairPlan,
     radii_um: &[f64],
-) -> Result<Evaluation, MarkWeightedKError> {
+) -> Result<CurveEvaluation<MarkWeightedKPoint>, MarkWeightedKError> {
     let width = radii_um
         .len()
         .checked_add(1)
@@ -233,13 +171,7 @@ fn evaluate(
     let mut eligible_centers = marks.len();
     let mut active_pairs = 0_usize;
     let mut active_product_sum = NeumaierSum::new();
-    let mut points = Vec::new();
-    let mut weighted_values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(radii_um.len())
-        .and_then(|()| weighted_values.try_reserve_exact(radii_um.len()))
-        .and_then(|()| eligible.try_reserve_exact(radii_um.len()))
+    let mut curve = CurveEvaluation::try_with_capacity(radii_um.len())
         .map_err(|_| MarkWeightedKError::AllocationFailed)?;
     for (index, radius_um) in radii_um.iter().copied().enumerate() {
         eligible_centers = eligible_centers
@@ -271,9 +203,9 @@ fn evaluate(
                 Some(unweighted * expected_weight),
             )
         };
-        weighted_values.push(weighted_k.unwrap_or(0.0));
-        eligible.push(weighted_k.is_some());
-        points.push(MarkWeightedKPoint {
+        curve.values.push(weighted_k.unwrap_or(0.0));
+        curve.eligible.push(weighted_k.is_some());
+        curve.points.push(MarkWeightedKPoint {
             radius_um,
             status: if weighted_k.is_some() {
                 MarkWeightedKPointStatus::Available
@@ -293,39 +225,7 @@ fn evaluate(
             upper_weighted_k: None,
         });
     }
-    Ok(Evaluation {
-        points,
-        weighted_values,
-        eligible,
-    })
-}
-
-fn attach_envelope(
-    points: &mut [MarkWeightedKPoint],
-    observed: &[f64],
-    simulations: &[Vec<f64>],
-    eligible: &[bool],
-    alpha: f64,
-) -> Result<Option<MarkWeightedKComponentInference>, MarkWeightedKError> {
-    if !eligible.iter().any(|value| *value) {
-        return Ok(None);
-    }
-    let envelope =
-        GlobalEnvelope::from_curves_with_eligibility(observed, simulations, alpha, eligible)
-            .map_err(dependency)?;
-    for (index, point) in points.iter_mut().enumerate() {
-        if eligible[index] {
-            point.inference_eligible = true;
-            point.lower_weighted_k = Some(envelope.lower[index]);
-            point.upper_weighted_k = Some(envelope.upper[index]);
-        }
-    }
-    Ok(Some(MarkWeightedKComponentInference {
-        p_global: envelope.p_global,
-        erl_depth: envelope.erl_depth,
-        critical_depth: envelope.critical_depth,
-        eligible_radius_count: eligible.iter().filter(|value| **value).count(),
-    }))
+    Ok(curve)
 }
 
 pub(crate) fn configuration_digest(config: &MarkWeightedKConfig) -> ContentDigest {
@@ -372,25 +272,5 @@ fn mark_statistics_error(
         other => MarkWeightedKError::Dependency {
             reason: other.to_string(),
         },
-    }
-}
-
-fn pair_plan_error(error: MarkPairPlanError) -> MarkWeightedKError {
-    match error {
-        MarkPairPlanError::DirectedPairLimitExceeded { maximum } => {
-            MarkWeightedKError::DirectedPairLimitExceeded { maximum }
-        }
-        MarkPairPlanError::RetainedByteLimitExceeded { required, maximum } => {
-            MarkWeightedKError::RetainedByteLimitExceeded { required, maximum }
-        }
-        MarkPairPlanError::AllocationFailed => MarkWeightedKError::AllocationFailed,
-        MarkPairPlanError::SizeOverflow => MarkWeightedKError::SizeOverflow,
-        MarkPairPlanError::Dependency(reason) => MarkWeightedKError::Dependency { reason },
-    }
-}
-
-fn dependency(error: impl std::fmt::Display) -> MarkWeightedKError {
-    MarkWeightedKError::Dependency {
-        reason: error.to_string(),
     }
 }
