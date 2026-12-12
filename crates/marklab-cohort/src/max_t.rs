@@ -298,21 +298,15 @@ fn complete_family(
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
     let groups = IndependentGroups::new(patients, spec)?;
     let design = match assignments {
-        Some(assignments) => {
-            let ids = patients
-                .iter()
-                .map(|p| p.patient_id.clone())
-                .collect::<Vec<_>>();
-            compile_blocked_population_independence(
-                &ids,
-                &groups.labels,
-                assignments,
-                spec.permutations,
-                spec.seed,
-                MAX_T_NAMESPACE,
-                InferenceAlternative::TwoSided,
-            )?
-        }
+        Some(assignments) => compile_blocked_population_independence(
+            patients.iter().map(|p| p.patient_id.as_str()),
+            &groups.labels,
+            assignments,
+            spec.permutations,
+            spec.seed,
+            MAX_T_NAMESPACE,
+            InferenceAlternative::TwoSided,
+        )?,
         None => InferenceDesign::population_independence_with_alternative(
             patients.len(),
             spec.permutations,
@@ -437,12 +431,7 @@ impl<'a> IndependentGroups<'a> {
         let mut labels = vec![false; self.patients.len()];
         let (adjusted, critical_value) =
             adjust_max_t(&statistics, design, alpha, correction, |replicate, null| {
-                let indices = design
-                    .permuted_indices(replicate)
-                    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-                for (label, &source) in labels.iter_mut().zip(indices.iter()) {
-                    *label = self.labels[source];
-                }
+                design.permute_labels_into(&self.labels, replicate, &mut labels)?;
                 for (statistic, endpoint) in null.iter_mut().zip(family.clone()) {
                     *statistic = contrast(endpoint, &labels)?.studentized;
                 }

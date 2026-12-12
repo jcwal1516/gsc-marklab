@@ -43,7 +43,9 @@ pub use declarations::{
     PatientExchangeabilityBlock,
 };
 pub(super) use patient_blocks::PatientPermutationDesign;
-pub(crate) use patient_blocks::{align_patient_blocks, compile_blocked_population_independence};
+pub(crate) use patient_blocks::{
+    align_patient_blocks, compile_blocked_population_independence, LabelPermutation,
+};
 
 #[cfg(test)]
 mod tests;

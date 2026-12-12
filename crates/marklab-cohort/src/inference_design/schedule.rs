@@ -1,5 +1,17 @@
 use super::*;
 
+/// Blocks are traversed in label order, with patients in their original order within each block.
+fn patient_blocks(blocks: &[&str]) -> Result<Vec<Vec<usize>>, InferenceDesignError> {
+    let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, &block) in blocks.iter().enumerate() {
+        if !marklab_core::is_valid_identifier(block) {
+            return Err(InferenceDesignError::InvalidBlockLabel);
+        }
+        by_block.entry(block).or_default().push(index);
+    }
+    Ok(by_block.into_values().collect())
+}
+
 impl InferenceDesign {
     pub(crate) fn declare_complete_endpoint_family_max_t(mut self) -> Self {
         self.multiplicity = InferenceMultiplicity::CompleteEndpointFamilyMaxT;
@@ -155,24 +167,17 @@ impl InferenceDesign {
     }
 
     pub(crate) fn blocked_population_independence(
-        blocks: &[String],
+        blocks: &[&str],
         permutations: usize,
         seed: u64,
         seed_namespace: u64,
         alternative: InferenceAlternative,
     ) -> Result<Self, InferenceDesignError> {
-        let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
-        for (index, block) in blocks.iter().enumerate() {
-            if !marklab_core::is_valid_identifier(block) {
-                return Err(InferenceDesignError::InvalidBlockLabel);
-            }
-            by_block.entry(block).or_default().push(index);
-        }
         Self::build(
             InferenceAnalysisLevel::Patient,
             InferenceNullFamily::PopulationIndependence,
             InferencePermutationUnit::PatientLabel,
-            by_block.into_values().collect(),
+            patient_blocks(blocks)?,
             blocks.len(),
             permutations,
             seed,
@@ -222,24 +227,17 @@ impl InferenceDesign {
     }
 
     pub(crate) fn blocked_covariate_conditional_residual_permutation(
-        blocks: &[String],
+        blocks: &[&str],
         permutations: usize,
         seed: u64,
         seed_namespace: u64,
         alternative: InferenceAlternative,
     ) -> Result<Self, InferenceDesignError> {
-        let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
-        for (index, block) in blocks.iter().enumerate() {
-            if !marklab_core::is_valid_identifier(block) {
-                return Err(InferenceDesignError::InvalidBlockLabel);
-            }
-            by_block.entry(block).or_default().push(index);
-        }
         Self::build(
             InferenceAnalysisLevel::Patient,
             InferenceNullFamily::CovariateConditionalResidualPermutation,
             InferencePermutationUnit::CompletePatientResidual,
-            by_block.into_values().collect(),
+            patient_blocks(blocks)?,
             blocks.len(),
             permutations,
             seed,

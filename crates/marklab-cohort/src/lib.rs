@@ -30,6 +30,7 @@ mod numeric;
 mod ols;
 mod paired;
 mod paired_max_t;
+mod pairwise;
 mod repeated;
 
 use inference_design::{

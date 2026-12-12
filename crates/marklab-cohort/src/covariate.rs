@@ -267,11 +267,7 @@ pub(super) fn fit_covariates(
         .collect::<Vec<_>>();
     let blocks = assignments
         .map(|assignments| {
-            let ids = rows
-                .iter()
-                .map(|row| row.patient_id.to_owned())
-                .collect::<Vec<_>>();
-            align_patient_blocks(&ids, assignments, context)
+            align_patient_blocks(rows.iter().map(|row| row.patient_id), assignments, context)
         })
         .transpose()?;
 
@@ -359,15 +355,16 @@ struct BlockMeans {
 }
 
 impl BlockMeans {
-    fn new(blocks: &[String], group_a: &[bool]) -> Result<Self, CohortInferenceError> {
+    fn new(blocks: &[&str], group_a: &[bool]) -> Result<Self, CohortInferenceError> {
         let index = blocks
             .iter()
+            .copied()
             .collect::<BTreeSet<_>>()
             .into_iter()
             .enumerate()
             .map(|(position, label)| (label, position))
             .collect::<BTreeMap<_, _>>();
-        let block_of = blocks.iter().map(|label| index[label]).collect::<Vec<_>>();
+        let block_of = blocks.iter().map(|&label| index[label]).collect::<Vec<_>>();
         let mut groups_seen = vec![[false; 2]; index.len()];
         for (block, is_a) in block_of.iter().zip(group_a) {
             groups_seen[*block][usize::from(*is_a)] = true;

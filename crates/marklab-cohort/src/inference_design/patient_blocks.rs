@@ -1,7 +1,7 @@
 use super::*;
 
-pub(crate) fn compile_blocked_population_independence(
-    patient_ids: &[String],
+pub(crate) fn compile_blocked_population_independence<'id>(
+    patient_ids: impl ExactSizeIterator<Item = &'id str>,
     observed_labels: &[bool],
     assignments: &[PatientExchangeabilityBlock],
     permutations: usize,
@@ -34,11 +34,11 @@ pub(crate) fn compile_blocked_population_independence(
     Ok(design)
 }
 
-pub(crate) fn align_patient_blocks(
-    patient_ids: &[String],
-    assignments: &[PatientExchangeabilityBlock],
+pub(crate) fn align_patient_blocks<'id, 'block>(
+    patient_ids: impl ExactSizeIterator<Item = &'id str>,
+    assignments: &'block [PatientExchangeabilityBlock],
     context: &str,
-) -> Result<Vec<String>, CohortInferenceError> {
+) -> Result<Vec<&'block str>, CohortInferenceError> {
     if assignments.len() != patient_ids.len() {
         return Err(CohortInferenceError::InvalidInput(format!(
             "blocked {context} design requires exactly one assignment per patient"
@@ -61,12 +61,12 @@ pub(crate) fn align_patient_blocks(
         .try_reserve_exact(patient_ids.len())
         .map_err(|_| CohortInferenceError::InvalidInput("block allocation failed".into()))?;
     for patient_id in patient_ids {
-        let block = by_patient.remove(patient_id.as_str()).ok_or_else(|| {
+        let block = by_patient.remove(patient_id).ok_or_else(|| {
             CohortInferenceError::InvalidInput(format!(
                 "missing {context} block assignment for patient {patient_id}"
             ))
         })?;
-        blocks.push(block.to_owned());
+        blocks.push(block);
     }
     if let Some(patient_id) = by_patient.keys().next() {
         return Err(CohortInferenceError::InvalidInput(format!(
@@ -74,6 +74,75 @@ pub(crate) fn align_patient_blocks(
         )));
     }
     Ok(blocks)
+}
+
+impl InferenceDesign {
+    pub(crate) fn permute_labels_into(
+        &self,
+        observed: &[bool],
+        replicate: usize,
+        labels: &mut [bool],
+    ) -> Result<(), CohortInferenceError> {
+        let indices = self
+            .permuted_indices(replicate)
+            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+        for (label, &source) in labels.iter_mut().zip(indices.iter()) {
+            *label = observed[source];
+        }
+        Ok(())
+    }
+}
+
+/// Whole-patient label permutations for upper-tail two-sample statistics.
+pub(crate) struct LabelPermutation {
+    pub(crate) design: InferenceDesign,
+    pub(crate) observed: Vec<bool>,
+}
+
+impl LabelPermutation {
+    pub(crate) fn new<'id>(
+        patient_ids: impl ExactSizeIterator<Item = &'id str>,
+        observed: Vec<bool>,
+        assignments: Option<&[PatientExchangeabilityBlock]>,
+        permutations: usize,
+        seed: u64,
+        namespace: u64,
+    ) -> Result<Self, CohortInferenceError> {
+        let design = match assignments {
+            Some(assignments) => compile_blocked_population_independence(
+                patient_ids,
+                &observed,
+                assignments,
+                permutations,
+                seed,
+                namespace,
+                InferenceAlternative::Greater,
+            )?,
+            None => InferenceDesign::population_independence(
+                observed.len(),
+                permutations,
+                seed,
+                namespace,
+            )
+            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?,
+        };
+        Ok(Self { design, observed })
+    }
+
+    pub(crate) fn upper_tail(
+        &self,
+        observed_statistic: f64,
+        mut statistic: impl FnMut(&[bool]) -> Result<f64, CohortInferenceError>,
+    ) -> Result<f64, CohortInferenceError> {
+        let mut labels = vec![false; self.observed.len()];
+        let mut exceedances = 0usize;
+        for replicate in 0..self.design.permutations() {
+            self.design
+                .permute_labels_into(&self.observed, replicate, &mut labels)?;
+            exceedances += usize::from(statistic(&labels)? >= observed_statistic);
+        }
+        Ok((exceedances as f64 + 1.0) / (self.design.permutations() + 1) as f64)
+    }
 }
 
 /// Validated patient hierarchy plus one shared typed permutation schedule.
