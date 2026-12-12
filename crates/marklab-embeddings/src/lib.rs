@@ -5,6 +5,7 @@
 pub mod analysis;
 
 mod artifact;
+mod canonical_reader;
 mod canonical_token;
 #[cfg(feature = "parquet")]
 mod columnar;

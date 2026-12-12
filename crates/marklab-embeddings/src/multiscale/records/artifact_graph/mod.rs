@@ -23,6 +23,7 @@ mod patch_region;
 mod record;
 #[cfg(feature = "parquet")]
 mod region_support;
+mod role;
 #[cfg(feature = "parquet")]
 mod slide_support;
 

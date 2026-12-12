@@ -1,27 +1,30 @@
-use std::{convert::Infallible, fmt};
+use std::fmt;
 
-use marklab_project::{
-    ArtifactCatalog, ArtifactId, ArtifactRecord, LocalArtifactStore, VerifiedReaderError,
-};
+use marklab_project::{ArtifactCatalog, ArtifactId, LocalArtifactStore};
 use thiserror::Error;
 
 use crate::{
-    columnar::{
-        validate_patch_footprint_set_arrow_from_store,
-        validate_patch_footprint_set_parquet_from_store, ColumnarError, EmbeddingColumnarBudgets,
-    },
-    expected::ExpectedCellReaderError,
+    columnar::{ColumnarError, EmbeddingColumnarBudgets},
     multiscale::{
         cell_patch::{CellPatchAssignmentMode, CellPatchLink},
         context::PatchEmbeddingContext,
         expected::ExpectedPatchSet,
         footprint::PatchFootprintSet,
-        json::CanonicalJsonReaderError,
-        physical::{record_matches, SpatialArtifactRole},
         records::CellPatchLinkProducer,
     },
-    provenance::artifact_availability_failure as availability_failure,
     ArtifactAvailabilityFailure, ExpectedCellSet,
+};
+
+use super::{
+    managed::{
+        require_available_for, require_canonical_payload, require_canonical_payload_for,
+        validate_physical_footprints,
+    },
+    record::{
+        self, require_dependencies, require_distinct_roles, require_footprint_dependencies,
+        require_record_profile, required_record, Profile,
+    },
+    MultiscaleEmbeddingArtifactRole as Shared,
 };
 
 /// Artifact roles accepted by independent cell-patch input validation.
@@ -220,13 +223,14 @@ impl CellPatchLinkProducer {
             link,
         )?;
         let ids = role_ids(self, producer_artifact_id, link);
-        validate_distinct_roles(&ids)?;
+        require_distinct_roles(&ids)?;
+        let footprint_rows = u64::try_from(footprints.row_count())
+            .map_err(|_| CellPatchInputArtifactGraphError::TableManifestMismatch)?;
         for (role, id) in ids {
-            require_profile(
+            require_record_profile(
                 required_record(catalog, role, id)?,
                 role,
-                u64::try_from(footprints.row_count())
-                    .map_err(|_| CellPatchInputArtifactGraphError::TableManifestMismatch)?,
+                Some(footprint_rows),
             )?;
         }
         let producer_record = required_record(
@@ -238,42 +242,30 @@ impl CellPatchLinkProducer {
             return binding_mismatch(CellPatchInputArtifactRole::Producer);
         }
         validate_dependencies(self, link, catalog)?;
-        require_expected_cells_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                CellPatchInputArtifactRole::ExpectedCells,
-                link.expected_cells_artifact_id(),
-            )?,
-            expected_cells,
+            catalog,
+            CellPatchInputArtifactRole::ExpectedCells,
+            link.expected_cells_artifact_id(),
+            |reader| expected_cells.compare_canonical_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                CellPatchInputArtifactRole::ExpectedPatches,
-                link.expected_patches_artifact_id(),
-            )?,
+            catalog,
             CellPatchInputArtifactRole::ExpectedPatches,
+            link.expected_patches_artifact_id(),
             |reader| expected_patches.compare_canonical_json_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                CellPatchInputArtifactRole::PatchContext,
-                link.patch_context_artifact_id(),
-            )?,
+            catalog,
             CellPatchInputArtifactRole::PatchContext,
+            link.patch_context_artifact_id(),
             |reader| context.compare_canonical_json_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload(
             store,
-            required_record(
-                catalog,
-                CellPatchInputArtifactRole::Producer,
-                producer_artifact_id,
-            )?,
+            producer_record,
             CellPatchInputArtifactRole::Producer,
             |reader| self.compare_canonical_json_reader(reader),
         )?;
@@ -295,20 +287,18 @@ impl CellPatchLinkProducer {
                 self.converter_artifact_id(),
             ),
         ] {
-            require_available(store, required_record(catalog, role, id)?, role)?;
+            require_available_for(store, catalog, role, id)?;
         }
-        let footprint_record = required_record(
-            catalog,
-            CellPatchInputArtifactRole::PatchFootprints,
-            link.patch_footprints_artifact_id(),
-        )?;
+        let role = CellPatchInputArtifactRole::PatchFootprints;
+        let footprint_record = required_record(catalog, role, link.patch_footprints_artifact_id())?;
         validate_physical_footprints(
             store,
-            footprint_record,
+            (role, footprint_record),
             expected_patches,
             context,
             footprints,
             budgets,
+            |reason| CellPatchInputArtifactGraphError::FootprintPhysical { reason },
         )?;
         Ok(VerifiedCellPatchInputArtifactGraph {
             mode: link.mode(),
@@ -418,95 +408,27 @@ fn role_ids(
     ]
 }
 
-fn validate_distinct_roles(
-    roles: &[(CellPatchInputArtifactRole, ArtifactId); 9],
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    let mut ids = roles.map(|(_, id)| id);
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(CellPatchInputArtifactGraphError::RoleAlias);
-    }
-    Ok(())
-}
-
-fn required_record(
-    catalog: &ArtifactCatalog,
-    role: CellPatchInputArtifactRole,
-    id: ArtifactId,
-) -> Result<&ArtifactRecord, CellPatchInputArtifactGraphError> {
-    catalog
-        .get(id)
-        .ok_or(CellPatchInputArtifactGraphError::MissingRecord { role })
-}
-
-fn require_profile(
-    record: &ArtifactRecord,
-    role: CellPatchInputArtifactRole,
-    footprint_rows: u64,
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    if record.schema().id() != schema_id(role) || record.schema().version() != 1 {
-        return Err(CellPatchInputArtifactGraphError::SchemaMismatch { role });
-    }
-    if !record.semantic_metadata().is_empty() {
-        return Err(CellPatchInputArtifactGraphError::SemanticMetadataMismatch { role });
-    }
-    if role == CellPatchInputArtifactRole::PatchFootprints {
-        if !matches!(
-            record.content().kind(),
-            "application/vnd.marklab.patch-footprint-table.v1+arrow"
-                | "application/vnd.marklab.patch-footprint-table.v1+parquet"
-        ) {
-            return Err(CellPatchInputArtifactGraphError::ContentKindMismatch { role });
-        }
-        if !record_matches(record, SpatialArtifactRole::Footprint, footprint_rows) {
-            return Err(CellPatchInputArtifactGraphError::TableManifestMismatch);
-        }
-    } else {
-        if record.content().kind() != content_kind(role) {
-            return Err(CellPatchInputArtifactGraphError::ContentKindMismatch { role });
-        }
-        if record.table().is_some() {
-            return Err(CellPatchInputArtifactGraphError::UnexpectedTableManifest { role });
-        }
-    }
-    Ok(())
-}
-
-fn schema_id(role: CellPatchInputArtifactRole) -> &'static str {
+pub(super) fn profile(role: CellPatchInputArtifactRole) -> Profile {
+    use CellPatchInputArtifactRole::*;
     match role {
-        CellPatchInputArtifactRole::ExpectedCells => "marklab.cell_embedding_expected_cells",
-        CellPatchInputArtifactRole::ExpectedPatches => "marklab.expected_patch_set",
-        CellPatchInputArtifactRole::PatchContext => "marklab.patch_embedding_context",
-        CellPatchInputArtifactRole::PatchFootprints => "marklab.patch_footprint_table",
-        CellPatchInputArtifactRole::Producer => "marklab.cell_patch_link_producer",
-        CellPatchInputArtifactRole::SourceCoordinates => "marklab.cell_anchor_source_coordinates",
-        CellPatchInputArtifactRole::RunConfig => "marklab.embedding_run_config",
-        CellPatchInputArtifactRole::Environment => "marklab.execution_environment",
-        CellPatchInputArtifactRole::Converter => "marklab.converter_manifest",
-    }
-}
-
-fn content_kind(role: CellPatchInputArtifactRole) -> &'static str {
-    match role {
-        CellPatchInputArtifactRole::ExpectedCells => {
-            "application/vnd.marklab.embedding-expected-cells.v1"
-        }
-        CellPatchInputArtifactRole::ExpectedPatches => {
-            "application/vnd.marklab.expected-patch-set.v1+json"
-        }
-        CellPatchInputArtifactRole::PatchContext => {
-            "application/vnd.marklab.patch-embedding-context.v1+json"
-        }
-        CellPatchInputArtifactRole::Producer => {
-            "application/vnd.marklab.cell-patch-link-producer.v1+json"
-        }
-        CellPatchInputArtifactRole::SourceCoordinates => {
-            "application/vnd.marklab.cell-anchor-source-coordinates.v1+binary"
-        }
-        CellPatchInputArtifactRole::RunConfig
-        | CellPatchInputArtifactRole::Environment
-        | CellPatchInputArtifactRole::Converter => "application/json",
-        CellPatchInputArtifactRole::PatchFootprints => "",
+        ExpectedPatches => record::profile(Shared::ExpectedPatches),
+        PatchContext => record::profile(Shared::PatchContext),
+        PatchFootprints => record::profile(Shared::PatchFootprints),
+        Converter => record::profile(Shared::Converter),
+        ExpectedCells => Profile::Payload(
+            "marklab.cell_embedding_expected_cells",
+            "application/vnd.marklab.embedding-expected-cells.v1",
+        ),
+        Producer => Profile::Payload(
+            "marklab.cell_patch_link_producer",
+            "application/vnd.marklab.cell-patch-link-producer.v1+json",
+        ),
+        SourceCoordinates => Profile::Payload(
+            "marklab.cell_anchor_source_coordinates",
+            "application/vnd.marklab.cell-anchor-source-coordinates.v1+binary",
+        ),
+        RunConfig => record::profile(Shared::RunConfig),
+        Environment => record::profile(Shared::Environment),
     }
 }
 
@@ -547,19 +469,12 @@ fn validate_dependencies(
     ] {
         require_dependencies(required_record(catalog, role, id)?, role, &[])?;
     }
-    let mut footprint_dependencies = [
+    require_footprint_dependencies(
+        catalog,
+        CellPatchInputArtifactRole::PatchFootprints,
+        link.patch_footprints_artifact_id(),
         link.expected_patches_artifact_id(),
         link.patch_context_artifact_id(),
-    ];
-    footprint_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            CellPatchInputArtifactRole::PatchFootprints,
-            link.patch_footprints_artifact_id(),
-        )?,
-        CellPatchInputArtifactRole::PatchFootprints,
-        &footprint_dependencies,
     )?;
     let mut producer_dependencies = [
         producer.source_coordinates_artifact_id(),
@@ -577,125 +492,6 @@ fn validate_dependencies(
         CellPatchInputArtifactRole::Producer,
         &producer_dependencies,
     )
-}
-
-fn require_dependencies(
-    record: &ArtifactRecord,
-    role: CellPatchInputArtifactRole,
-    expected: &[ArtifactId],
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    if record.dependencies() != expected {
-        return Err(CellPatchInputArtifactGraphError::DependencyMismatch { role });
-    }
-    Ok(())
-}
-
-fn require_expected_cells_payload(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    expected: &ExpectedCellSet,
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    store
-        .with_verified_reader(record, |reader| expected.compare_canonical_reader(reader))
-        .map_err(|error| match error {
-            VerifiedReaderError::Store(error) => CellPatchInputArtifactGraphError::Unavailable {
-                role: CellPatchInputArtifactRole::ExpectedCells,
-                reason: availability_failure(&error),
-            },
-            VerifiedReaderError::Callback(ExpectedCellReaderError::Mismatch) => {
-                CellPatchInputArtifactGraphError::PayloadIdentityMismatch {
-                    role: CellPatchInputArtifactRole::ExpectedCells,
-                }
-            }
-            VerifiedReaderError::Callback(ExpectedCellReaderError::Read) => {
-                CellPatchInputArtifactGraphError::Unavailable {
-                    role: CellPatchInputArtifactRole::ExpectedCells,
-                    reason: ArtifactAvailabilityFailure::StoreAccess,
-                }
-            }
-        })
-}
-
-fn require_json_payload<F>(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    role: CellPatchInputArtifactRole,
-    compare: F,
-) -> Result<(), CellPatchInputArtifactGraphError>
-where
-    F: FnOnce(&mut dyn marklab_project::ArtifactReadSeek) -> Result<(), CanonicalJsonReaderError>,
-{
-    store
-        .with_verified_reader(record, compare)
-        .map_err(|error| match error {
-            VerifiedReaderError::Store(error) => CellPatchInputArtifactGraphError::Unavailable {
-                role,
-                reason: availability_failure(&error),
-            },
-            VerifiedReaderError::Callback(CanonicalJsonReaderError::Mismatch) => {
-                CellPatchInputArtifactGraphError::PayloadIdentityMismatch { role }
-            }
-            VerifiedReaderError::Callback(CanonicalJsonReaderError::Read) => {
-                CellPatchInputArtifactGraphError::Unavailable {
-                    role,
-                    reason: ArtifactAvailabilityFailure::StoreAccess,
-                }
-            }
-        })
-}
-
-fn require_available(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    role: CellPatchInputArtifactRole,
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    store
-        .with_verified_reader(record, |_reader| Ok::<(), Infallible>(()))
-        .map_err(|error| match error {
-            VerifiedReaderError::Store(error) => CellPatchInputArtifactGraphError::Unavailable {
-                role,
-                reason: availability_failure(&error),
-            },
-            VerifiedReaderError::Callback(error) => match error {},
-        })
-}
-
-fn validate_physical_footprints(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    expected: &ExpectedPatchSet,
-    context: &PatchEmbeddingContext,
-    footprints: &PatchFootprintSet,
-    budgets: EmbeddingColumnarBudgets,
-) -> Result<(), CellPatchInputArtifactGraphError> {
-    let result = match record.content().kind() {
-        "application/vnd.marklab.patch-footprint-table.v1+arrow" => {
-            validate_patch_footprint_set_arrow_from_store(
-                store, record, expected, context, footprints, budgets,
-            )
-            .map(|_| ())
-        }
-        "application/vnd.marklab.patch-footprint-table.v1+parquet" => {
-            validate_patch_footprint_set_parquet_from_store(
-                store, record, expected, context, footprints, budgets,
-            )
-            .map(|_| ())
-        }
-        _ => {
-            return Err(CellPatchInputArtifactGraphError::ContentKindMismatch {
-                role: CellPatchInputArtifactRole::PatchFootprints,
-            })
-        }
-    };
-    result.map_err(|error| match error {
-        VerifiedReaderError::Store(error) => CellPatchInputArtifactGraphError::Unavailable {
-            role: CellPatchInputArtifactRole::PatchFootprints,
-            reason: availability_failure(&error),
-        },
-        VerifiedReaderError::Callback(reason) => {
-            CellPatchInputArtifactGraphError::FootprintPhysical { reason }
-        }
-    })
 }
 
 fn binding_mismatch<T>(

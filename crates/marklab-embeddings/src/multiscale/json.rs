@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 use serde::{de::DeserializeSeed, Serialize};
 
 use super::error::MultiscaleEmbeddingError;
+use crate::canonical_reader::CanonicalComparator;
+pub(super) use crate::canonical_reader::CanonicalReaderError as CanonicalJsonReaderError;
 
 pub(super) fn canonical_json_len<T: Serialize>(
     wire: &T,
@@ -69,12 +71,6 @@ pub(super) fn matches_canonical_json<T: Serialize>(wire: &T, expected: &[u8]) ->
     writer.matches && writer.offset == expected.len()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum CanonicalJsonReaderError {
-    Mismatch,
-    Read,
-}
-
 pub(super) fn compare_canonical_json_reader<T, R>(
     wire: &T,
     encoded_len: usize,
@@ -89,16 +85,13 @@ where
         return Err(CanonicalJsonReaderError::Mismatch);
     }
     let mut writer = ReaderComparingWriter {
-        reader,
-        emitted: 0,
-        encoded_len,
+        comparator: CanonicalComparator::new(reader, encoded_len),
         failure: None,
-        scratch: [0; 8_192],
     };
     if serde_json::to_writer(&mut writer, wire).is_err() || writer.write_all(b"\n").is_err() {
         return Err(writer.failure.unwrap_or(CanonicalJsonReaderError::Mismatch));
     }
-    writer.finish()
+    writer.comparator.finish()
 }
 
 struct CountingWriter {
@@ -126,58 +119,16 @@ struct ComparingWriter<'a> {
 }
 
 struct ReaderComparingWriter<'a, R: ?Sized> {
-    reader: &'a mut R,
-    emitted: usize,
-    encoded_len: usize,
+    comparator: CanonicalComparator<'a, R>,
     failure: Option<CanonicalJsonReaderError>,
-    scratch: [u8; 8_192],
-}
-
-impl<R: Read + ?Sized> ReaderComparingWriter<'_, R> {
-    fn fail(&mut self, failure: CanonicalJsonReaderError) -> io::Error {
-        self.failure = Some(failure);
-        io::Error::other("canonical JSON comparison failed")
-    }
-
-    fn finish(mut self) -> Result<(), CanonicalJsonReaderError> {
-        if self.emitted != self.encoded_len {
-            return Err(CanonicalJsonReaderError::Mismatch);
-        }
-        loop {
-            match self.reader.read(&mut self.scratch[..1]) {
-                Ok(0) => return Ok(()),
-                Ok(_) => return Err(CanonicalJsonReaderError::Mismatch),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(CanonicalJsonReaderError::Read),
-            }
-        }
-    }
 }
 
 impl<R: Read + ?Sized> Write for ReaderComparingWriter<'_, R> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let Some(next_emitted) = self.emitted.checked_add(bytes.len()) else {
-            return Err(self.fail(CanonicalJsonReaderError::Mismatch));
-        };
-        if next_emitted > self.encoded_len {
-            return Err(self.fail(CanonicalJsonReaderError::Mismatch));
-        }
-        let mut remaining = bytes;
-        while !remaining.is_empty() {
-            let chunk_len = remaining.len().min(self.scratch.len());
-            match self.reader.read_exact(&mut self.scratch[..chunk_len]) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Err(self.fail(CanonicalJsonReaderError::Mismatch));
-                }
-                Err(_) => return Err(self.fail(CanonicalJsonReaderError::Read)),
-            }
-            if self.scratch[..chunk_len] != remaining[..chunk_len] {
-                return Err(self.fail(CanonicalJsonReaderError::Mismatch));
-            }
-            remaining = &remaining[chunk_len..];
-        }
-        self.emitted = next_emitted;
+        self.comparator.compare(bytes).map_err(|failure| {
+            self.failure = Some(failure);
+            io::Error::other("canonical JSON comparison failed")
+        })?;
         Ok(bytes.len())
     }
 

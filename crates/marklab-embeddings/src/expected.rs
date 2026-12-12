@@ -1,5 +1,8 @@
 #[cfg(any(feature = "parquet", test))]
-use std::io::{self, Read};
+use std::io::Read;
+
+#[cfg(any(feature = "parquet", test))]
+use crate::canonical_reader::{CanonicalComparator, CanonicalReaderError};
 
 use marklab_data::CellId;
 use marklab_project::ContentDigest;
@@ -99,28 +102,21 @@ impl ExpectedCellSet {
     pub(crate) fn compare_canonical_reader<R: Read + ?Sized>(
         &self,
         reader: &mut R,
-    ) -> Result<(), ExpectedCellReaderError> {
+    ) -> Result<(), CanonicalReaderError> {
         let encoded_len = self
             .encoded_byte_len()
-            .map_err(|_| ExpectedCellReaderError::Mismatch)?;
-        let count =
-            u64::try_from(self.cells.len()).map_err(|_| ExpectedCellReaderError::Mismatch)?;
-        let rule_length = u16::try_from(self.selection_rule.len())
-            .map_err(|_| ExpectedCellReaderError::Mismatch)?;
-        let mut comparator = ExpectedCellReaderComparator {
-            reader,
-            emitted: 0,
-            encoded_len,
-            scratch: [0; 8_192],
-        };
+            .map_err(|_| CanonicalReaderError::Mismatch)?;
+        let count = u64::try_from(self.cells.len()).map_err(|_| CanonicalReaderError::Mismatch)?;
+        let rule_length =
+            u16::try_from(self.selection_rule.len()).map_err(|_| CanonicalReaderError::Mismatch)?;
+        let mut comparator = CanonicalComparator::new(reader, encoded_len);
         comparator.compare(MAGIC)?;
         comparator.compare(&count.to_be_bytes())?;
         comparator.compare(&rule_length.to_be_bytes())?;
         comparator.compare(self.selection_rule.as_bytes())?;
         for cell in &self.cells {
             let value = cell.as_str().as_bytes();
-            let length =
-                u16::try_from(value.len()).map_err(|_| ExpectedCellReaderError::Mismatch)?;
+            let length = u16::try_from(value.len()).map_err(|_| CanonicalReaderError::Mismatch)?;
             comparator.compare(&length.to_be_bytes())?;
             comparator.compare(value)?;
         }
@@ -168,65 +164,6 @@ impl ExpectedCellSet {
             return Err(EmbeddingError::InvalidBinaryEncoding);
         }
         Ok(decoded)
-    }
-}
-
-#[cfg(any(feature = "parquet", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ExpectedCellReaderError {
-    Mismatch,
-    Read,
-}
-
-#[cfg(any(feature = "parquet", test))]
-struct ExpectedCellReaderComparator<'a, R: ?Sized> {
-    reader: &'a mut R,
-    emitted: usize,
-    encoded_len: usize,
-    scratch: [u8; 8_192],
-}
-
-#[cfg(any(feature = "parquet", test))]
-impl<R: Read + ?Sized> ExpectedCellReaderComparator<'_, R> {
-    fn compare(&mut self, expected: &[u8]) -> Result<(), ExpectedCellReaderError> {
-        let next = self
-            .emitted
-            .checked_add(expected.len())
-            .ok_or(ExpectedCellReaderError::Mismatch)?;
-        if next > self.encoded_len {
-            return Err(ExpectedCellReaderError::Mismatch);
-        }
-        let mut remaining = expected;
-        while !remaining.is_empty() {
-            let length = remaining.len().min(self.scratch.len());
-            match self.reader.read_exact(&mut self.scratch[..length]) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Err(ExpectedCellReaderError::Mismatch);
-                }
-                Err(_) => return Err(ExpectedCellReaderError::Read),
-            }
-            if self.scratch[..length] != remaining[..length] {
-                return Err(ExpectedCellReaderError::Mismatch);
-            }
-            remaining = &remaining[length..];
-        }
-        self.emitted = next;
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<(), ExpectedCellReaderError> {
-        if self.emitted != self.encoded_len {
-            return Err(ExpectedCellReaderError::Mismatch);
-        }
-        loop {
-            match self.reader.read(&mut self.scratch[..1]) {
-                Ok(0) => return Ok(()),
-                Ok(_) => return Err(ExpectedCellReaderError::Mismatch),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(ExpectedCellReaderError::Read),
-            }
-        }
     }
 }
 
@@ -293,7 +230,7 @@ fn digest(selection_rule: &str, count: u64, cells: &[CellId]) -> ContentDigest {
 mod tests {
     use std::io::{self, Read};
 
-    use super::{ExpectedCellReaderError, ExpectedCellSet};
+    use super::{CanonicalReaderError, ExpectedCellSet};
     use marklab_data::CellId;
 
     struct ChunkedReader<'a> {
@@ -370,7 +307,7 @@ mod tests {
             let mut reader = &bytes[..truncated_at];
             assert_eq!(
                 expected.compare_canonical_reader(&mut reader),
-                Err(ExpectedCellReaderError::Mismatch)
+                Err(CanonicalReaderError::Mismatch)
             );
         }
 
@@ -378,7 +315,7 @@ mod tests {
         suffixed.push(0);
         assert_eq!(
             expected.compare_canonical_reader(&mut suffixed.as_slice()),
-            Err(ExpectedCellReaderError::Mismatch)
+            Err(CanonicalReaderError::Mismatch)
         );
 
         let mut drifted = bytes.clone();
@@ -386,7 +323,7 @@ mod tests {
         *final_byte ^= 1;
         assert_eq!(
             expected.compare_canonical_reader(&mut drifted.as_slice()),
-            Err(ExpectedCellReaderError::Mismatch)
+            Err(CanonicalReaderError::Mismatch)
         );
     }
 
@@ -403,7 +340,7 @@ mod tests {
             };
             assert_eq!(
                 expected.compare_canonical_reader(&mut reader),
-                Err(ExpectedCellReaderError::Read)
+                Err(CanonicalReaderError::Read)
             );
         }
     }
