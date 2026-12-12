@@ -115,6 +115,16 @@ fn pymc_and_numpyro_agree_on_the_same_typed_gridded_lgcp() {
     assert_eq!(result["comparison"]["latent_effect"]["passes"], true);
     assert_eq!(result["comparison"]["expected_count"]["passes"], true);
     assert_eq!(result["comparison"]["cell_count"], 4);
+    for backend in ["pymc", "numpyro"] {
+        assert_eq!(
+            result[backend]["cells"]
+                .as_array()
+                .expect("cell summaries")
+                .len(),
+            4
+        );
+        assert!(result[backend].get("patterns").is_none());
+    }
     assert_eq!(
         result["claim_status"],
         "experimental_cross_backend_validation"

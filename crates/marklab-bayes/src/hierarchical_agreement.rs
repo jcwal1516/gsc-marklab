@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{compare_parameter, ParameterAgreement};
+use crate::agreement_refit::refit_request;
 pub use crate::backend_versions::JAX_VERSION;
-use crate::model::numpyro_refit;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
@@ -13,43 +13,17 @@ use crate::{
         GaussianHierarchyWorkerRequest, HierarchicalPosteriorPredictive, HierarchicalWorkerResult,
         PartialPoolingSummary,
     },
-    BackendContract, BayesError, FitState, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
+    BayesError, FitState, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_hierarchical_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_hierarchical_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroHierarchyWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: GaussianHierarchyWorkerRequest,
-}
-
-impl NumpyroHierarchyWorkerRequest {
-    pub fn new(
-        source_request: GaussianHierarchyWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        let (backend, source_request_sha256) = numpyro_refit(
-            "NumPyro environment and worker identities must be SHA-256 digests",
-            environment_lock_sha256,
-            worker_sha256,
-            &source_request,
-        )?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend,
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroHierarchyWorkerRequest,
+    source: GaussianHierarchyWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro environment and worker identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]

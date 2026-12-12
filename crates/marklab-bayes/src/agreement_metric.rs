@@ -36,6 +36,62 @@ pub struct PatientAgreement {
     pub agreement: ElementwiseAgreement,
 }
 
+/// Corresponding rows from two fits of the same patient-level observations.
+/// More than one posterior quantity can be compared after checking alignment once.
+pub(crate) struct MatchedPatients<'a, T> {
+    pymc: &'a [T],
+    numpyro: &'a [T],
+    maximum_standardized_difference: f64,
+}
+
+impl<'a, T> MatchedPatients<'a, T> {
+    pub(crate) fn new(
+        model: &str,
+        pymc: &'a [T],
+        numpyro: &'a [T],
+        maximum_standardized_difference: f64,
+        same_patient: impl Fn(&T, &T) -> bool,
+    ) -> Result<Self, BayesError> {
+        if pymc.len() != numpyro.len() {
+            return Err(BayesError::WorkerContract(format!(
+                "{model} backend patient dimensions differ"
+            )));
+        }
+        if !pymc
+            .iter()
+            .zip(numpyro)
+            .all(|(left, right)| same_patient(left, right))
+        {
+            return Err(BayesError::WorkerContract(format!(
+                "{model} backend patient identities differ"
+            )));
+        }
+        Ok(Self {
+            pymc,
+            numpyro,
+            maximum_standardized_difference,
+        })
+    }
+
+    pub(crate) fn compare(
+        &self,
+        select: fn(&T) -> McseScalarSummary,
+        minimum_tolerance: f64,
+    ) -> PatientAgreement {
+        PatientAgreement {
+            patient_count: self.pymc.len(),
+            agreement: compare_elements(
+                self.pymc
+                    .iter()
+                    .zip(self.numpyro)
+                    .map(|(left, right)| (select(left), select(right))),
+                self.maximum_standardized_difference,
+                minimum_tolerance,
+            ),
+        }
+    }
+}
+
 /// `difference / mcse`; `f64::MAX` stands in for an infinite ratio so results stay finite.
 pub(crate) fn standardized_mcse_difference(difference: f64, mcse: f64) -> f64 {
     if mcse > 0.0 {

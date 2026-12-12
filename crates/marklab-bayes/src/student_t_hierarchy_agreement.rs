@@ -4,51 +4,24 @@ use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{
     compare_elements, compare_parameter, ParameterAgreement, PatientAgreement,
 };
-use crate::model::numpyro_refit;
+use crate::agreement_refit::{refit_payload, refit_request};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
     hierarchical::{GaussianHierarchyInputIdentity, PartialPoolingSummary},
-    hierarchical_agreement::JAX_VERSION,
-    BackendContract, BayesError, FitState, PosteriorDiagnostics, SamplingSummary,
-    StudentTHierarchyModelIr, StudentTHierarchyPosterior, StudentTHierarchyPosteriorPredictive,
+    BayesError, FitState, PosteriorDiagnostics, SamplingSummary, StudentTHierarchyModelIr,
+    StudentTHierarchyPosterior, StudentTHierarchyPosteriorPredictive,
     StudentTHierarchyWorkerRequest, StudentTHierarchyWorkerResult, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_student_t_hierarchy_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_student_t_hierarchy_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroStudentTHierarchyWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: StudentTHierarchyWorkerRequest,
-}
-
-impl NumpyroStudentTHierarchyWorkerRequest {
-    pub fn new(
-        source_request: StudentTHierarchyWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        let (backend, source_request_sha256) = numpyro_refit(
-            "NumPyro Student-t identities must be SHA-256 digests",
-            environment_lock_sha256,
-            worker_sha256,
-            &source_request,
-        )?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend,
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroStudentTHierarchyWorkerRequest,
+    source: StudentTHierarchyWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro Student-t identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,40 +41,17 @@ pub struct NumpyroStudentTHierarchyWorkerResult {
     posterior_predictive: StudentTHierarchyPosteriorPredictive,
 }
 
-impl NumpyroStudentTHierarchyWorkerResult {
-    pub fn into_validated_payload(
-        self,
-        request: &NumpyroStudentTHierarchyWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<StudentTHierarchyWorkerResult, BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || self.jax_version != JAX_VERSION
-            || self.source_request_sha256 != request.source_request_sha256
-        {
-            return Err(BayesError::WorkerContract(
-                "NumPyro Student-t result identity mismatch".into(),
-            ));
-        }
-        let payload = StudentTHierarchyWorkerResult {
-            format: self.format,
-            version: self.version,
-            backend: self.backend,
-            request_sha256: self.request_sha256,
-            fit_state: self.fit_state,
-            sampling: self.sampling,
-            posterior: self.posterior,
-            partial_pooling: self.partial_pooling,
-            diagnostics: self.diagnostics,
-            posterior_predictive: self.posterior_predictive,
-        };
-        payload.validate_for_backend(
-            &request.source_request,
-            request_sha256,
-            RESULT_FORMAT,
-            &request.backend,
-        )?;
-        Ok(payload)
+refit_payload! {
+    reply: NumpyroStudentTHierarchyWorkerResult,
+    request: NumpyroStudentTHierarchyWorkerRequest,
+    fit: StudentTHierarchyWorkerResult,
+    format: RESULT_FORMAT,
+    mismatch: "NumPyro Student-t result identity mismatch",
+    summary: StudentTHierarchyBackendSummary {
+        posterior: StudentTHierarchyPosterior,
+        partial_pooling: Vec<PartialPoolingSummary>,
+        diagnostics: PosteriorDiagnostics,
+        posterior_predictive: StudentTHierarchyPosteriorPredictive,
     }
 }
 
@@ -144,18 +94,6 @@ pub struct StudentTHierarchyAgreementComparison {
     pub minimum_location_scale_tolerance: f64,
     pub minimum_degrees_of_freedom_tolerance: f64,
     pub minimum_patient_tolerance: f64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct StudentTHierarchyBackendSummary {
-    pub backend: WorkerBackend,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub sampling: SamplingSummary,
-    pub posterior: StudentTHierarchyPosterior,
-    pub partial_pooling: Vec<PartialPoolingSummary>,
-    pub diagnostics: PosteriorDiagnostics,
-    pub posterior_predictive: StudentTHierarchyPosteriorPredictive,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,24 +175,11 @@ impl StudentTHierarchyAgreementResult {
                 minimum_degrees_of_freedom_tolerance: policy.minimum_degrees_of_freedom_tolerance,
                 minimum_patient_tolerance: policy.minimum_patient_tolerance,
             },
-            pymc: summarize(pymc),
-            numpyro: summarize(numpyro),
+            pymc: StudentTHierarchyBackendSummary::from_fit(pymc),
+            numpyro: StudentTHierarchyBackendSummary::from_fit(numpyro),
             seed: source_request.sampling.seed,
             claim_status: verdict.claim_status,
         })
-    }
-}
-
-fn summarize(result: StudentTHierarchyWorkerResult) -> StudentTHierarchyBackendSummary {
-    StudentTHierarchyBackendSummary {
-        backend: result.backend,
-        request_sha256: result.request_sha256,
-        fit_state: result.fit_state,
-        sampling: result.sampling,
-        posterior: result.posterior,
-        partial_pooling: result.partial_pooling,
-        diagnostics: result.diagnostics,
-        posterior_predictive: result.posterior_predictive,
     }
 }
 

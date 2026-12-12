@@ -91,6 +91,14 @@ fn pymc_and_numpyro_agree_on_repeated_slide_hierarchy() {
     );
     assert_eq!(result["fit_state"], "complete", "{result}");
     assert_eq!(result["agreement_status"], "agree_within_monte_carlo_error");
+    for backend in ["pymc", "numpyro"] {
+        let patients = result[backend]["patients"]
+            .as_array()
+            .expect("patient summaries");
+        assert_eq!(patients.len(), 16);
+        assert!(patients.iter().all(|patient| patient["slide_count"] == 2));
+        assert!(result[backend].get("slides").is_none());
+    }
     for parameter in [
         "group_log_odds_effect",
         "gender_log_odds_effect",

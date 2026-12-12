@@ -2,12 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{compare_parameter, ParameterAgreement};
-use crate::model::numpyro_refit;
+use crate::agreement_refit::{refit_payload, refit_request};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError,
-    DirichletMultinomialClassPosterior, DirichletMultinomialGroupInputIdentity,
+    BayesError, DirichletMultinomialClassPosterior, DirichletMultinomialGroupInputIdentity,
     DirichletMultinomialGroupModelIr, DirichletMultinomialGroupPosterior,
     DirichletMultinomialGroupPosteriorPredictive, DirichletMultinomialGroupWorkerRequest,
     DirichletMultinomialGroupWorkerResult, FitState, McseScalarSummary, PosteriorDiagnostics,
@@ -17,37 +16,11 @@ use crate::{
 const REQUEST_FORMAT: &str = "marklab.numpyro_dirichlet_multinomial_group_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_dirichlet_multinomial_group_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroDirichletMultinomialGroupWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: DirichletMultinomialGroupWorkerRequest,
-}
-
-impl NumpyroDirichletMultinomialGroupWorkerRequest {
-    pub fn new(
-        source_request: DirichletMultinomialGroupWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        let (backend, source_request_sha256) = numpyro_refit(
-            "NumPyro Dirichlet-multinomial identities must be SHA-256 digests",
-            environment_lock_sha256,
-            worker_sha256,
-            &source_request,
-        )?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend,
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroDirichletMultinomialGroupWorkerRequest,
+    source: DirichletMultinomialGroupWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro Dirichlet-multinomial identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,39 +39,16 @@ pub struct NumpyroDirichletMultinomialGroupWorkerResult {
     posterior_predictive: DirichletMultinomialGroupPosteriorPredictive,
 }
 
-impl NumpyroDirichletMultinomialGroupWorkerResult {
-    pub fn into_validated_payload(
-        self,
-        request: &NumpyroDirichletMultinomialGroupWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<DirichletMultinomialGroupWorkerResult, BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || self.jax_version != JAX_VERSION
-            || self.source_request_sha256 != request.source_request_sha256
-        {
-            return Err(BayesError::WorkerContract(
-                "NumPyro Dirichlet-multinomial result identity mismatch".into(),
-            ));
-        }
-        let payload = DirichletMultinomialGroupWorkerResult {
-            format: self.format,
-            version: self.version,
-            backend: self.backend,
-            request_sha256: self.request_sha256,
-            fit_state: self.fit_state,
-            sampling: self.sampling,
-            posterior: self.posterior,
-            diagnostics: self.diagnostics,
-            posterior_predictive: self.posterior_predictive,
-        };
-        payload.validate_for_backend(
-            &request.source_request,
-            request_sha256,
-            RESULT_FORMAT,
-            &request.backend,
-        )?;
-        Ok(payload)
+refit_payload! {
+    reply: NumpyroDirichletMultinomialGroupWorkerResult,
+    request: NumpyroDirichletMultinomialGroupWorkerRequest,
+    fit: DirichletMultinomialGroupWorkerResult,
+    format: RESULT_FORMAT,
+    mismatch: "NumPyro Dirichlet-multinomial result identity mismatch",
+    summary: DirichletMultinomialGroupBackendSummary {
+        posterior: DirichletMultinomialGroupPosterior,
+        diagnostics: PosteriorDiagnostics,
+        posterior_predictive: DirichletMultinomialGroupPosteriorPredictive,
     }
 }
 
@@ -141,17 +91,6 @@ pub struct DirichletMultinomialGroupAgreementComparison {
     pub maximum_standardized_difference: f64,
     pub minimum_probability_tolerance: f64,
     pub minimum_concentration_tolerance: f64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DirichletMultinomialGroupBackendSummary {
-    pub backend: WorkerBackend,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub sampling: SamplingSummary,
-    pub posterior: DirichletMultinomialGroupPosterior,
-    pub diagnostics: PosteriorDiagnostics,
-    pub posterior_predictive: DirichletMultinomialGroupPosteriorPredictive,
 }
 
 #[derive(Debug, Serialize)]
@@ -210,8 +149,8 @@ impl DirichletMultinomialGroupAgreementResult {
             input,
             fit_state: verdict.fit_state,
             agreement_status: verdict.agreement_status,
-            pymc: summarize(pymc),
-            numpyro: summarize(numpyro),
+            pymc: DirichletMultinomialGroupBackendSummary::from_fit(pymc),
+            numpyro: DirichletMultinomialGroupBackendSummary::from_fit(numpyro),
             comparison: DirichletMultinomialGroupAgreementComparison {
                 classes,
                 concentration,
@@ -255,18 +194,4 @@ fn compare_class(
             &numpyro.difference_comparison_minus_reference,
         ),
     })
-}
-
-fn summarize(
-    result: DirichletMultinomialGroupWorkerResult,
-) -> DirichletMultinomialGroupBackendSummary {
-    DirichletMultinomialGroupBackendSummary {
-        backend: result.backend,
-        request_sha256: result.request_sha256,
-        fit_state: result.fit_state,
-        sampling: result.sampling,
-        posterior: result.posterior,
-        diagnostics: result.diagnostics,
-        posterior_predictive: result.posterior_predictive,
-    }
 }
