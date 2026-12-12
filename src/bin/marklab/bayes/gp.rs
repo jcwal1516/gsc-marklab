@@ -1,12 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, ExactGpInputIdentity, ExactGpSpec, ExactGpWorkerRequest,
-    ExactGpWorkerResult, GpObservation, GpPredictionCoordinate,
+    json_sha256, ExactGpInputIdentity, ExactGpSpec, ExactGpWorkerRequest, ExactGpWorkerResult,
+    GpObservation, GpPredictionCoordinate,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::cli_schema::GpRegressionArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_gp_worker.py";
 
@@ -27,8 +27,8 @@ struct PredictionRow {
 
 pub(super) fn run(args: GpRegressionArgs) -> Result<(), CliError> {
     let GpRegressionArgs {
-        input,
-        predict,
+        input: input_path,
+        predict: prediction_path,
         mean_prior_mean,
         mean_prior_sd,
         amplitude_prior_sd,
@@ -39,12 +39,19 @@ pub(super) fn run(args: GpRegressionArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let input_path = input;
-    let prediction_path = predict;
     let sampling = nuts.spec();
-    let output_path = out;
-    let observations = read_observations(&input_path)?;
-    let predictions = read_predictions(&prediction_path)?;
+    let observations = read_observations(
+        &input_path,
+        INPUT_FILE_MESSAGE,
+        "GP observation headers must be exactly: observation_id,x_um,value",
+        (128, "exact GP observation count exceeds 128"),
+    )?;
+    let predictions = read_predictions(
+        &prediction_path,
+        INPUT_FILE_MESSAGE,
+        "GP prediction headers must be exactly: prediction_id,x_um",
+        (2_048, "exact GP prediction count exceeds 2048"),
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = ExactGpWorkerRequest::new(
@@ -63,32 +70,34 @@ pub(super) fn run(args: GpRegressionArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let data_sha256 = json_sha256(&serde_json::json!({
-        "observations": &request.observations,
-        "predictions": &request.predictions,
-    }))?;
     let input = ExactGpInputIdentity {
         observation_path: input_path.display().to_string(),
         prediction_path: prediction_path.display().to_string(),
         observations: request.observations.len(),
         predictions: request.predictions.len(),
-        data_sha256,
+        data_sha256: data_digest(&request.observations, &request.predictions)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: ExactGpWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        ExactGpWorkerResult::validate,
+        ExactGpWorkerResult::into_fit,
+    )
 }
 
-fn read_observations(path: &std::path::Path) -> Result<Vec<GpObservation>, CliError> {
+pub(super) fn read_observations(
+    path: &std::path::Path,
+    file_error: &str,
+    header_error: &str,
+    limit: (usize, &str),
+) -> Result<Vec<GpObservation>, CliError> {
     super::read_exact_csv(
         path,
-        Some(INPUT_FILE_MESSAGE),
+        Some(file_error),
         &["observation_id", "x_um", "value"],
-        "GP observation headers must be exactly: observation_id,x_um,value",
-        Some((128, "exact GP observation count exceeds 128")),
+        header_error,
+        Some(limit),
         |row: ObservationRow| GpObservation {
             observation_id: row.observation_id,
             x_um: row.x_um,
@@ -97,13 +106,18 @@ fn read_observations(path: &std::path::Path) -> Result<Vec<GpObservation>, CliEr
     )
 }
 
-fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
+pub(super) fn read_predictions(
+    path: &std::path::Path,
+    file_error: &str,
+    header_error: &str,
+    limit: (usize, &str),
+) -> Result<Vec<GpPredictionCoordinate>, CliError> {
     super::read_exact_csv(
         path,
-        Some(INPUT_FILE_MESSAGE),
+        Some(file_error),
         &["prediction_id", "x_um"],
-        "GP prediction headers must be exactly: prediction_id,x_um",
-        Some((2_048, "exact GP prediction count exceeds 2048")),
+        header_error,
+        Some(limit),
         |row: PredictionRow| GpPredictionCoordinate {
             prediction_id: row.prediction_id,
             x_um: row.x_um,
@@ -112,3 +126,13 @@ fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate
 }
 
 const INPUT_FILE_MESSAGE: &str = "GP input must be a regular file within the 16 MiB limit";
+
+pub(super) fn data_digest<O: Serialize, P: Serialize>(
+    observations: &[O],
+    predictions: &[P],
+) -> Result<String, marklab_bayes::BayesError> {
+    json_sha256(&serde_json::json!({
+        "observations": observations,
+        "predictions": predictions,
+    }))
+}

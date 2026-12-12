@@ -1,13 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, GpPredictionCoordinate, MultiOutputGpInputIdentity,
-    MultiOutputGpObservation, MultiOutputGpSpec, MultiOutputGpWorkerRequest,
-    MultiOutputGpWorkerResult,
+    MultiOutputGpInputIdentity, MultiOutputGpObservation, MultiOutputGpSpec,
+    MultiOutputGpWorkerRequest, MultiOutputGpWorkerResult,
 };
 use serde::Deserialize;
 
 use super::cli_schema::MultiOutputGpArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_multi_output_gp_worker.py";
 
@@ -20,17 +19,10 @@ struct ObservationRow {
     output_b: f64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PredictionRow {
-    prediction_id: String,
-    x_um: f64,
-}
-
 pub(super) fn run(args: MultiOutputGpArgs) -> Result<(), CliError> {
     let MultiOutputGpArgs {
-        input,
-        predict,
+        input: input_path,
+        predict: prediction_path,
         output_a_name,
         output_b_name,
         mean_prior_sd,
@@ -44,12 +36,14 @@ pub(super) fn run(args: MultiOutputGpArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let input_path = input;
-    let prediction_path = predict;
     let sampling = nuts.spec();
-    let output_path = out;
     let observations = read_observations(&input_path)?;
-    let predictions = read_predictions(&prediction_path)?;
+    let predictions = super::gp::read_predictions(
+        &prediction_path,
+        INPUT_FILE_MESSAGE,
+        "multi-output GP prediction headers must be exactly: prediction_id,x_um",
+        (1_024, "multi-output GP prediction count exceeds 1024"),
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = MultiOutputGpWorkerRequest::new(
@@ -71,23 +65,20 @@ pub(super) fn run(args: MultiOutputGpArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let data_sha256 = json_sha256(&serde_json::json!({
-        "observations": &request.observations,
-        "predictions": &request.predictions,
-    }))?;
     let input = MultiOutputGpInputIdentity {
         observation_path: input_path.display().to_string(),
         prediction_path: prediction_path.display().to_string(),
         observations: request.observations.len(),
         predictions: request.predictions.len(),
-        data_sha256,
+        data_sha256: super::gp::data_digest(&request.observations, &request.predictions)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: MultiOutputGpWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        MultiOutputGpWorkerResult::validate,
+        MultiOutputGpWorkerResult::into_fit,
+    )
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<MultiOutputGpObservation>, CliError> {
@@ -102,20 +93,6 @@ fn read_observations(path: &std::path::Path) -> Result<Vec<MultiOutputGpObservat
             x_um: row.x_um,
             output_a: row.output_a,
             output_b: row.output_b,
-        },
-    )
-}
-
-fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["prediction_id", "x_um"],
-        "multi-output GP prediction headers must be exactly: prediction_id,x_um",
-        Some((1_024, "multi-output GP prediction count exceeds 1024")),
-        |row: PredictionRow| GpPredictionCoordinate {
-            prediction_id: row.prediction_id,
-            x_um: row.x_um,
         },
     )
 }

@@ -1,13 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, AnisotropicGp3dInputIdentity, AnisotropicGp3dObservation,
-    AnisotropicGp3dPredictionCoordinate, AnisotropicGp3dSpec, AnisotropicGp3dWorkerRequest,
-    AnisotropicGp3dWorkerResult,
+    AnisotropicGp3dInputIdentity, AnisotropicGp3dObservation, AnisotropicGp3dPredictionCoordinate,
+    AnisotropicGp3dSpec, AnisotropicGp3dWorkerRequest, AnisotropicGp3dWorkerResult,
 };
 use serde::Deserialize;
 
 use super::cli_schema::AnisotropicGp3dArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_anisotropic_gp3d_worker.py";
 
@@ -32,8 +31,8 @@ struct PredictionRow {
 
 pub(super) fn run(args: AnisotropicGp3dArgs) -> Result<(), CliError> {
     let AnisotropicGp3dArgs {
-        input,
-        predict,
+        input: input_path,
+        predict: prediction_path,
         mean_prior_mean,
         mean_prior_sd,
         amplitude_prior_sd,
@@ -46,15 +45,12 @@ pub(super) fn run(args: AnisotropicGp3dArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let input_path = input;
-    let prediction_path = predict;
     let length_scale_prior_sd_um = [
         length_scale_x_prior_sd_um,
         length_scale_y_prior_sd_um,
         length_scale_z_prior_sd_um,
     ];
     let sampling = nuts.spec();
-    let output_path = out;
     let observations = read_observations(&input_path)?;
     let predictions = read_predictions(&prediction_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
@@ -75,23 +71,20 @@ pub(super) fn run(args: AnisotropicGp3dArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let data_sha256 = json_sha256(&serde_json::json!({
-        "observations": &request.observations,
-        "predictions": &request.predictions,
-    }))?;
     let input = AnisotropicGp3dInputIdentity {
         observation_path: input_path.display().to_string(),
         prediction_path: prediction_path.display().to_string(),
         observations: request.observations.len(),
         predictions: request.predictions.len(),
-        data_sha256,
+        data_sha256: super::gp::data_digest(&request.observations, &request.predictions)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: AnisotropicGp3dWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        AnisotropicGp3dWorkerResult::validate,
+        AnisotropicGp3dWorkerResult::into_fit,
+    )
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<AnisotropicGp3dObservation>, CliError> {

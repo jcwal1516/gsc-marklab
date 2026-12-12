@@ -1,12 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, PoissonExposureObservation, PoissonLaplaceInputIdentity,
-    PoissonLaplaceSpec, PoissonLaplaceWorkerRequest, PoissonLaplaceWorkerResult,
+    json_sha256, PoissonExposureObservation, PoissonLaplaceInputIdentity, PoissonLaplaceSpec,
+    PoissonLaplaceWorkerRequest, PoissonLaplaceWorkerResult,
 };
 use serde::Deserialize;
 
 use super::cli_schema::PoissonLogRateLaplaceArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_scipy_pytensor_laplace_worker.py";
 
@@ -20,7 +20,7 @@ struct ObservationRow {
 
 pub(super) fn run(args: PoissonLogRateLaplaceArgs) -> Result<(), CliError> {
     let PoissonLogRateLaplaceArgs {
-        input,
+        input: input_path,
         prior_mean,
         prior_sd,
         initial_log_rate,
@@ -30,8 +30,6 @@ pub(super) fn run(args: PoissonLogRateLaplaceArgs) -> Result<(), CliError> {
         timeout_seconds,
         out,
     } = args;
-    let input_path = input;
-    let output_path = out;
     let observations = read_observations(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
@@ -54,12 +52,13 @@ pub(super) fn run(args: PoissonLogRateLaplaceArgs) -> Result<(), CliError> {
         observation_count: request.observations.len(),
         observations_sha256: json_sha256(&request.observations)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: PoissonLaplaceWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, identity))
+    Prepared::new(request, identity, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        PoissonLaplaceWorkerResult::validate,
+        PoissonLaplaceWorkerResult::into_fit,
+    )
 }
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<PoissonExposureObservation>, CliError> {

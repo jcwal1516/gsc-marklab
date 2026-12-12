@@ -1,12 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, MetaAnalysisInputIdentity, MetaAnalysisSpec,
-    MetaAnalysisWorkerRequest, MetaAnalysisWorkerResult, SiteEstimate,
+    json_sha256, MetaAnalysisInputIdentity, MetaAnalysisSpec, MetaAnalysisWorkerRequest,
+    MetaAnalysisWorkerResult, SiteEstimate,
 };
 use serde::Deserialize;
 
 use super::cli_schema::MetaAnalysisArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_meta_analysis_worker.py";
 
@@ -21,7 +21,7 @@ struct SiteRow {
 
 pub(super) fn run(args: MetaAnalysisArgs) -> Result<(), CliError> {
     let MetaAnalysisArgs {
-        input,
+        input: input_path,
         covariate_name,
         new_site_covariate,
         global_prior_mean,
@@ -32,9 +32,7 @@ pub(super) fn run(args: MetaAnalysisArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let input_path = input;
     let sampling = nuts.spec();
-    let output_path = out;
     let sites = read_sites(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
@@ -58,12 +56,13 @@ pub(super) fn run(args: MetaAnalysisArgs) -> Result<(), CliError> {
         sites: request.sites.len(),
         site_data_sha256: json_sha256(&request.sites)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: MetaAnalysisWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        MetaAnalysisWorkerResult::validate,
+        MetaAnalysisWorkerResult::into_fit,
+    )
 }
 
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEstimate>, CliError> {

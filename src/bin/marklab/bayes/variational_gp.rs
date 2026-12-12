@@ -1,34 +1,18 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, GpObservation, GpPredictionCoordinate, VariationalGpInputIdentity,
-    VariationalGpSpec, VariationalGpWorkerRequest, VariationalGpWorkerResult,
+    VariationalGpInputIdentity, VariationalGpSpec, VariationalGpWorkerRequest,
+    VariationalGpWorkerResult,
 };
-use serde::Deserialize;
 
 use super::cli_schema::VariationalGpArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_variational_gp_worker.py";
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ObservationRow {
-    observation_id: String,
-    x_um: f64,
-    value: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PredictionRow {
-    prediction_id: String,
-    x_um: f64,
-}
-
 pub(super) fn run(args: VariationalGpArgs) -> Result<(), CliError> {
     let VariationalGpArgs {
-        input,
-        predict,
+        input: observation_path,
+        predict: prediction_path,
         mean_prior_mean,
         mean_prior_sd,
         amplitude_prior_sd,
@@ -44,11 +28,18 @@ pub(super) fn run(args: VariationalGpArgs) -> Result<(), CliError> {
         timeout_seconds,
         out,
     } = args;
-    let observation_path = input;
-    let prediction_path = predict;
-    let output_path = out;
-    let observations = read_observations(&observation_path)?;
-    let predictions = read_predictions(&prediction_path)?;
+    let observations = super::gp::read_observations(
+        &observation_path,
+        INPUT_FILE_MESSAGE,
+        "variational GP headers must be exactly: observation_id,x_um,value",
+        (2_000, "variational GP observation count exceeds 2000"),
+    )?;
+    let predictions = super::gp::read_predictions(
+        &prediction_path,
+        INPUT_FILE_MESSAGE,
+        "variational GP prediction headers must be exactly: prediction_id,x_um",
+        (2_048, "variational GP prediction count exceeds 2048"),
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = VariationalGpWorkerRequest::new(
@@ -72,51 +63,19 @@ pub(super) fn run(args: VariationalGpArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let data_sha256 = json_sha256(&serde_json::json!({
-        "observations": &request.observations,
-        "predictions": &request.predictions,
-    }))?;
     let input = VariationalGpInputIdentity {
         observation_path: observation_path.display().to_string(),
         prediction_path: prediction_path.display().to_string(),
         observations: request.observations.len(),
         predictions: request.predictions.len(),
-        data_sha256,
+        data_sha256: super::gp::data_digest(&request.observations, &request.predictions)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: VariationalGpWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
-}
-
-fn read_observations(path: &std::path::Path) -> Result<Vec<GpObservation>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["observation_id", "x_um", "value"],
-        "variational GP headers must be exactly: observation_id,x_um,value",
-        Some((2_000, "variational GP observation count exceeds 2000")),
-        |row: ObservationRow| GpObservation {
-            observation_id: row.observation_id,
-            x_um: row.x_um,
-            value: row.value,
-        },
-    )
-}
-
-fn read_predictions(path: &std::path::Path) -> Result<Vec<GpPredictionCoordinate>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["prediction_id", "x_um"],
-        "variational GP prediction headers must be exactly: prediction_id,x_um",
-        Some((2_048, "variational GP prediction count exceeds 2048")),
-        |row: PredictionRow| GpPredictionCoordinate {
-            prediction_id: row.prediction_id,
-            x_um: row.x_um,
-        },
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        VariationalGpWorkerResult::validate,
+        VariationalGpWorkerResult::into_fit,
     )
 }
 

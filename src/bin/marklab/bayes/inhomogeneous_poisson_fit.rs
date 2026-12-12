@@ -1,5 +1,5 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, InhomogeneousPoissonFitInputIdentity, InhomogeneousPoissonFitSpec,
+    json_sha256, InhomogeneousPoissonFitInputIdentity, InhomogeneousPoissonFitSpec,
     InhomogeneousPoissonFitWorkerRequest, InhomogeneousPoissonFitWorkerResult, RectangularWindow,
 };
 
@@ -7,15 +7,15 @@ use super::cli_schema::FitInhomogeneousPoissonArgs;
 use super::worker_identity;
 use super::{
     inhomogeneous_poisson::{read_events, read_quadrature},
-    publish_json, run_worker, CliError,
+    CliError, Prepared,
 };
 
 const WORKER: &str = "marklab_pymc_inhomogeneous_poisson_worker.py";
 
 pub(super) fn run(args: FitInhomogeneousPoissonArgs) -> Result<(), CliError> {
     let FitInhomogeneousPoissonArgs {
-        events,
-        quadrature,
+        events: events_path,
+        quadrature: quadrature_path,
         xmin_um,
         ymin_um,
         xmax_um,
@@ -30,10 +30,7 @@ pub(super) fn run(args: FitInhomogeneousPoissonArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let events_path = events;
-    let quadrature_path = quadrature;
     let sampling = nuts.spec();
-    let output_path = out;
     let events = read_events(&events_path)?;
     let quadrature = read_quadrature(&quadrature_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
@@ -66,10 +63,11 @@ pub(super) fn run(args: FitInhomogeneousPoissonArgs) -> Result<(), CliError> {
         events_sha256: json_sha256(&request.events)?,
         quadrature_sha256: json_sha256(&request.quadrature)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: InhomogeneousPoissonFitWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        InhomogeneousPoissonFitWorkerResult::validate,
+        InhomogeneousPoissonFitWorkerResult::into_fit,
+    )
 }
