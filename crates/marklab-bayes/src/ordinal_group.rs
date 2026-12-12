@@ -262,6 +262,138 @@ pub struct OrdinalGroupWorkerResult {
     pub posterior_predictive: OrdinalGroupPosteriorPredictive,
 }
 
+/// The three ordinal workers share the same category summaries. Their error messages
+/// identify which worker contract failed.
+pub(crate) struct OrdinalChecks {
+    pub summary_error: &'static str,
+    pub cutpoint_error: &'static str,
+    pub level_error: &'static str,
+    pub observed_error: &'static str,
+    pub predictive_error: &'static str,
+    pub total_error: &'static str,
+}
+
+impl OrdinalChecks {
+    pub(crate) fn summary(
+        &self,
+        value: &ScalarSummary,
+        support: SummarySupport,
+    ) -> Result<(), BayesError> {
+        validate_scalar_summary(value, support, self.summary_error)
+    }
+
+    pub(crate) fn expected_codes(
+        &self,
+        levels: &[String],
+        reference: &ScalarSummary,
+        comparison: &ScalarSummary,
+    ) -> Result<(), BayesError> {
+        for code in [reference, comparison] {
+            self.summary(
+                code,
+                SummarySupport::Nonnegative {
+                    maximum: (levels.len() - 1) as f64,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cutpoint(
+        &self,
+        levels: &[String],
+        cutpoints: &[OrdinalCutpointPosterior],
+        index: usize,
+    ) -> Result<(), BayesError> {
+        let point = &cutpoints[index];
+        if point.lower_level != levels[index]
+            || point.upper_level != levels[index + 1]
+            || (index > 0 && point.summary.mean <= cutpoints[index - 1].summary.mean)
+        {
+            return Err(BayesError::WorkerContract(self.cutpoint_error.into()));
+        }
+        self.summary(&point.summary, SummarySupport::Real)
+    }
+
+    /// The caller has checked both result lengths against the ordered levels.
+    pub(crate) fn levels<'a>(
+        &self,
+        levels: &[String],
+        groups: [&str; 2],
+        patients: impl Iterator<Item = (&'a str, u32)>,
+        posterior: &[OrdinalLevelPosterior],
+        predictive: &[OrdinalLevelPredictive],
+    ) -> Result<(), BayesError> {
+        // Both the plain and site models compare observed proportions over patients.
+        let mut counts = vec![[0usize; 2]; levels.len()];
+        let mut totals = [0usize; 2];
+        for (group, code) in patients {
+            let Some(column) = groups.iter().position(|&label| label == group) else {
+                return Err(BayesError::WorkerContract(self.observed_error.into()));
+            };
+            let Some(count) = counts.get_mut(code as usize) else {
+                return Err(BayesError::WorkerContract(self.observed_error.into()));
+            };
+            count[column] += 1;
+            totals[column] += 1;
+        }
+        if totals.contains(&0) {
+            return Err(BayesError::WorkerContract(self.observed_error.into()));
+        }
+
+        let mut sums = [0.0; 2];
+        for (index, level) in levels.iter().enumerate() {
+            let estimate = &posterior[index];
+            let check = &predictive[index];
+            if estimate.level != *level || check.level != *level {
+                return Err(BayesError::WorkerContract(self.level_error.into()));
+            }
+            self.summary(&estimate.reference_probability, SummarySupport::Unit)?;
+            self.summary(&estimate.comparison_probability, SummarySupport::Unit)?;
+            self.summary(
+                &estimate.difference_comparison_minus_reference,
+                SummarySupport::Difference,
+            )?;
+            sums[0] += estimate.reference_probability.mean;
+            sums[1] += estimate.comparison_probability.mean;
+
+            let observed = [
+                check.observed_reference_proportion,
+                check.observed_comparison_proportion,
+            ];
+            for (column, value) in observed.into_iter().enumerate() {
+                let expected = counts[index][column] as f64 / totals[column] as f64;
+                if !(0.0..=1.0).contains(&value) || (value - expected).abs() > 1e-12 {
+                    return Err(BayesError::WorkerContract(self.observed_error.into()));
+                }
+            }
+            if [
+                check.replicated_reference_proportion_mean,
+                check.replicated_comparison_proportion_mean,
+                check.probability_absolute_replication_error_at_least_observed,
+            ]
+            .iter()
+            .any(|value| !(0.0..=1.0).contains(value))
+            {
+                return Err(BayesError::WorkerContract(self.predictive_error.into()));
+            }
+        }
+        if sums.into_iter().any(|sum| (sum - 1.0).abs() > 1e-6) {
+            return Err(BayesError::WorkerContract(self.total_error.into()));
+        }
+        Ok(())
+    }
+}
+
+const CHECKS: OrdinalChecks = OrdinalChecks {
+    summary_error: "ordinal-group posterior summary is invalid",
+    cutpoint_error: "ordinal-group cutpoint order mismatch",
+    level_error: "ordinal-group level order mismatch",
+    observed_error: "ordinal-group predictive summaries are invalid",
+    predictive_error: "ordinal-group predictive summaries are invalid",
+    total_error: "ordinal-group category probabilities do not sum to one",
+};
+
 impl OrdinalGroupWorkerResult {
     pub fn validate(
         &self,
@@ -286,99 +418,28 @@ impl OrdinalGroupWorkerResult {
                 "ordinal-group sampling counts mismatch".into(),
             ));
         }
-        validate_summary(&self.posterior.group_log_odds_effect, SummarySupport::Real)?;
-        validate_summary(
+        CHECKS.summary(&self.posterior.group_log_odds_effect, SummarySupport::Real)?;
+        CHECKS.expected_codes(
+            levels,
             &self.posterior.reference_expected_code,
-            SummarySupport::Nonnegative {
-                maximum: (levels.len() - 1) as f64,
-            },
-        )?;
-        validate_summary(
             &self.posterior.comparison_expected_code,
-            SummarySupport::Nonnegative {
-                maximum: (levels.len() - 1) as f64,
-            },
         )?;
-        let mut previous = f64::NEG_INFINITY;
-        for (index, cutpoint) in self.posterior.cutpoints.iter().enumerate() {
-            if cutpoint.lower_level != levels[index]
-                || cutpoint.upper_level != levels[index + 1]
-                || cutpoint.summary.mean <= previous
-            {
-                return Err(BayesError::WorkerContract(
-                    "ordinal-group cutpoint order mismatch".into(),
-                ));
-            }
-            validate_summary(&cutpoint.summary, SummarySupport::Real)?;
-            previous = cutpoint.summary.mean;
+        for index in 0..self.posterior.cutpoints.len() {
+            CHECKS.cutpoint(levels, &self.posterior.cutpoints, index)?;
         }
-        let reference_count = request
-            .patients
-            .iter()
-            .filter(|patient| patient.group == request.model.reference_group)
-            .count() as f64;
-        let comparison_count = request.patients.len() as f64 - reference_count;
-        let mut reference_sum = 0.0;
-        let mut comparison_sum = 0.0;
-        for (index, ((posterior, predictive), level)) in self
-            .posterior
-            .levels
-            .iter()
-            .zip(&self.posterior_predictive.levels)
-            .zip(levels)
-            .enumerate()
-        {
-            if posterior.level != *level || predictive.level != *level {
-                return Err(BayesError::WorkerContract(
-                    "ordinal-group level order mismatch".into(),
-                ));
-            }
-            validate_summary(&posterior.reference_probability, SummarySupport::Unit)?;
-            validate_summary(&posterior.comparison_probability, SummarySupport::Unit)?;
-            validate_summary(
-                &posterior.difference_comparison_minus_reference,
-                SummarySupport::Difference,
-            )?;
-            reference_sum += posterior.reference_probability.mean;
-            comparison_sum += posterior.comparison_probability.mean;
-            let observed_reference = request
+        CHECKS.levels(
+            levels,
+            [
+                &request.model.reference_group,
+                &request.model.comparison_group,
+            ],
+            request
                 .patients
                 .iter()
-                .filter(|patient| {
-                    patient.group == request.model.reference_group
-                        && patient.outcome_code as usize == index
-                })
-                .count() as f64
-                / reference_count;
-            let observed_comparison = request
-                .patients
-                .iter()
-                .filter(|patient| {
-                    patient.group == request.model.comparison_group
-                        && patient.outcome_code as usize == index
-                })
-                .count() as f64
-                / comparison_count;
-            if (predictive.observed_reference_proportion - observed_reference).abs() > 1e-12
-                || (predictive.observed_comparison_proportion - observed_comparison).abs() > 1e-12
-                || [
-                    predictive.replicated_reference_proportion_mean,
-                    predictive.replicated_comparison_proportion_mean,
-                    predictive.probability_absolute_replication_error_at_least_observed,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
-            {
-                return Err(BayesError::WorkerContract(
-                    "ordinal-group predictive summaries are invalid".into(),
-                ));
-            }
-        }
-        if (reference_sum - 1.0).abs() > 1e-6 || (comparison_sum - 1.0).abs() > 1e-6 {
-            return Err(BayesError::WorkerContract(
-                "ordinal-group category probabilities do not sum to one".into(),
-            ));
-        }
+                .map(|patient| (patient.group.as_str(), patient.outcome_code)),
+            &self.posterior.levels,
+            &self.posterior_predictive.levels,
+        )?;
         let diagnostics_pass =
             diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
         if (self.fit_state == FitState::Complete) != diagnostics_pass {
@@ -414,14 +475,6 @@ impl OrdinalGroupWorkerResult {
             request_sha256: self.request_sha256,
         }
     }
-}
-
-fn validate_summary(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
-    validate_scalar_summary(
-        summary,
-        support,
-        "ordinal-group posterior summary is invalid",
-    )
 }
 
 #[derive(Clone, Debug, Serialize)]

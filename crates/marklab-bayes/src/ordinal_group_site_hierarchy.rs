@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
-    ordinal_group::{OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive},
-    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
+    ordinal_group::{
+        OrdinalChecks, OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive,
+    },
+    validation::{diagnostics_satisfy_policy, is_sha256, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -272,6 +274,15 @@ pub struct OrdinalGroupSiteHierarchyWorkerResult {
     pub posterior_predictive: OrdinalGroupSiteHierarchyPosteriorPredictive,
 }
 
+const CHECKS: OrdinalChecks = OrdinalChecks {
+    summary_error: "ordinal site hierarchy posterior summary is invalid",
+    cutpoint_error: "ordinal site hierarchy cutpoint order mismatch",
+    level_error: "ordinal site hierarchy level order mismatch",
+    observed_error: "ordinal site hierarchy predictive summary is invalid",
+    predictive_error: "ordinal site hierarchy predictive summary is invalid",
+    total_error: "ordinal site hierarchy probabilities do not sum to one",
+};
+
 impl OrdinalGroupSiteHierarchyWorkerResult {
     pub fn validate(
         &self,
@@ -297,7 +308,7 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
                 "ordinal site hierarchy sampling counts mismatch".into(),
             ));
         }
-        validate_summary(
+        CHECKS.summary(
             &self.posterior.global_group_log_odds_effect,
             SummarySupport::Real,
         )?;
@@ -305,7 +316,7 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
             &self.posterior.site_intercept_sd,
             &self.posterior.site_group_slope_sd,
         ] {
-            validate_summary(
+            CHECKS.summary(
                 summary,
                 SummarySupport::Nonnegative {
                     maximum: f64::INFINITY,
@@ -317,30 +328,13 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
                 ));
             }
         }
-        validate_summary(
+        CHECKS.expected_codes(
+            levels,
             &self.posterior.reference_expected_code,
-            SummarySupport::Nonnegative {
-                maximum: (levels.len() - 1) as f64,
-            },
-        )?;
-        validate_summary(
             &self.posterior.comparison_expected_code,
-            SummarySupport::Nonnegative {
-                maximum: (levels.len() - 1) as f64,
-            },
         )?;
-        let mut previous = f64::NEG_INFINITY;
-        for (index, cutpoint) in self.posterior.cutpoints.iter().enumerate() {
-            if cutpoint.lower_level != levels[index]
-                || cutpoint.upper_level != levels[index + 1]
-                || cutpoint.summary.mean <= previous
-            {
-                return Err(BayesError::WorkerContract(
-                    "ordinal site hierarchy cutpoint order mismatch".into(),
-                ));
-            }
-            validate_summary(&cutpoint.summary, SummarySupport::Real)?;
-            previous = cutpoint.summary.mean;
+        for index in 0..self.posterior.cutpoints.len() {
+            CHECKS.cutpoint(levels, &self.posterior.cutpoints, index)?;
         }
         for (site, site_id) in self.posterior.sites.iter().zip(&request.site_ids) {
             if site.site_id != *site_id {
@@ -348,76 +342,22 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
                     "ordinal site hierarchy site order mismatch".into(),
                 ));
             }
-            validate_summary(&site.intercept, SummarySupport::Real)?;
-            validate_summary(&site.group_slope_deviation, SummarySupport::Real)?;
+            CHECKS.summary(&site.intercept, SummarySupport::Real)?;
+            CHECKS.summary(&site.group_slope_deviation, SummarySupport::Real)?;
         }
-        let reference_count = request
-            .patients
-            .iter()
-            .filter(|patient| patient.group == request.model.reference_group)
-            .count() as f64;
-        let comparison_count = request.patients.len() as f64 - reference_count;
-        let mut reference_sum = 0.0;
-        let mut comparison_sum = 0.0;
-        for (index, ((posterior, predictive), level)) in self
-            .posterior
-            .levels
-            .iter()
-            .zip(&self.posterior_predictive.levels)
-            .zip(levels)
-            .enumerate()
-        {
-            if posterior.level != *level || predictive.level != *level {
-                return Err(BayesError::WorkerContract(
-                    "ordinal site hierarchy level order mismatch".into(),
-                ));
-            }
-            validate_summary(&posterior.reference_probability, SummarySupport::Unit)?;
-            validate_summary(&posterior.comparison_probability, SummarySupport::Unit)?;
-            validate_summary(
-                &posterior.difference_comparison_minus_reference,
-                SummarySupport::Difference,
-            )?;
-            reference_sum += posterior.reference_probability.mean;
-            comparison_sum += posterior.comparison_probability.mean;
-            let observed_reference = request
+        CHECKS.levels(
+            levels,
+            [
+                &request.model.reference_group,
+                &request.model.comparison_group,
+            ],
+            request
                 .patients
                 .iter()
-                .filter(|patient| {
-                    patient.group == request.model.reference_group
-                        && patient.outcome_code as usize == index
-                })
-                .count() as f64
-                / reference_count;
-            let observed_comparison = request
-                .patients
-                .iter()
-                .filter(|patient| {
-                    patient.group == request.model.comparison_group
-                        && patient.outcome_code as usize == index
-                })
-                .count() as f64
-                / comparison_count;
-            if (predictive.observed_reference_proportion - observed_reference).abs() > 1e-12
-                || (predictive.observed_comparison_proportion - observed_comparison).abs() > 1e-12
-                || [
-                    predictive.replicated_reference_proportion_mean,
-                    predictive.replicated_comparison_proportion_mean,
-                    predictive.probability_absolute_replication_error_at_least_observed,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
-            {
-                return Err(BayesError::WorkerContract(
-                    "ordinal site hierarchy predictive summary is invalid".into(),
-                ));
-            }
-        }
-        if (reference_sum - 1.0).abs() > 1e-6 || (comparison_sum - 1.0).abs() > 1e-6 {
-            return Err(BayesError::WorkerContract(
-                "ordinal site hierarchy probabilities do not sum to one".into(),
-            ));
-        }
+                .map(|patient| (patient.group.as_str(), patient.outcome_code)),
+            &self.posterior.levels,
+            &self.posterior_predictive.levels,
+        )?;
         let diagnostics_pass =
             diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
         if (self.fit_state == FitState::Complete) != diagnostics_pass {
@@ -453,14 +393,6 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
             request_sha256: self.request_sha256,
         }
     }
-}
-
-fn validate_summary(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
-    validate_scalar_summary(
-        summary,
-        support,
-        "ordinal site hierarchy posterior summary is invalid",
-    )
 }
 
 #[derive(Clone, Debug, Serialize)]
