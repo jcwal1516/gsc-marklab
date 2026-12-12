@@ -722,96 +722,64 @@ pub fn validate_serial_stack(spec: &SerialStackSpec) -> Result<(), String> {
     Ok(())
 }
 
-impl AdvancedValidationResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ValidationBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.advanced_3d_longitudinal_validation_suite"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status
-                != ClaimStatus::Synthetic3dLongitudinalValidationWithExplicitRealGap
-        {
-            return Err("advanced 3-D validation result identity mismatch");
+/// Each worker result binds one backend type, format, and scientific claim.
+macro_rules! result_identity {
+    ($result:ident, $backend:ident, $format:literal, $claim:ident, $message:literal $(,)?) => {
+        impl $result {
+            pub fn validate_identity(
+                &self,
+                backend: &$backend,
+                request_sha256: &str,
+            ) -> Result<(), &'static str> {
+                if self.format != $format
+                    || self.version != 1
+                    || &self.backend != backend
+                    || self.request_sha256 != request_sha256
+                    || self.claim_status != ClaimStatus::$claim
+                {
+                    return Err($message);
+                }
+                Ok(())
+            }
         }
-        Ok(())
-    }
+    };
 }
 
-impl CloneModelsResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.clone_phylogeography_and_niche_models"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticCloneModelsNoIdentifiedHistory
-        {
-            return Err("clone model result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl DeformationBiologyResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.deformation_biology_model"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticDeformationBiologySeparation
-        {
-            return Err("deformation-biology result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl AlphaComplexResult {
-    pub fn validate_identity(
-        &self,
-        backend: &AlphaBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.alpha_complex_3d"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticExact3dAlphaComplex
-        {
-            return Err("3-D alpha result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl SerialStackResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.bayesian_serial_section_stack"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticSerialStackReconstruction
-        {
-            return Err("serial stack result identity mismatch");
-        }
-        Ok(())
-    }
-}
+result_identity!(
+    AdvancedValidationResult,
+    ValidationBackend,
+    "marklab.advanced_3d_longitudinal_validation_suite",
+    Synthetic3dLongitudinalValidationWithExplicitRealGap,
+    "advanced 3-D validation result identity mismatch",
+);
+result_identity!(
+    CloneModelsResult,
+    ScipyBackend,
+    "marklab.clone_phylogeography_and_niche_models",
+    ExperimentalSyntheticCloneModelsNoIdentifiedHistory,
+    "clone model result identity mismatch",
+);
+result_identity!(
+    DeformationBiologyResult,
+    ScipyBackend,
+    "marklab.deformation_biology_model",
+    ExperimentalSyntheticDeformationBiologySeparation,
+    "deformation-biology result identity mismatch",
+);
+result_identity!(
+    AlphaComplexResult,
+    AlphaBackend,
+    "marklab.alpha_complex_3d",
+    ExperimentalSyntheticExact3dAlphaComplex,
+    "3-D alpha result identity mismatch",
+);
+result_identity!(
+    SerialStackResult,
+    ScipyBackend,
+    "marklab.bayesian_serial_section_stack",
+    ExperimentalSyntheticSerialStackReconstruction,
+    "serial stack result identity mismatch",
+);
 
 #[cfg(test)]
 mod tests {
@@ -838,6 +806,9 @@ mod tests {
         result
             .validate_identity(&result.backend, "request")
             .unwrap();
+        assert!(result
+            .validate_identity(&result.backend, "different-request")
+            .is_err());
         assert_eq!(serde_json::to_value(result).unwrap(), response);
 
         response["entries"][0]["value"] = serde_json::json!([1.0, 2.0, 3.0]);
