@@ -5,9 +5,8 @@ use thiserror::Error;
 use marklab_numerics::summation::NeumaierSum;
 
 use crate::{
-    classical::SpatialGeometryPlan2D,
+    mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
-    spatial::ClassicalSpatialLimits,
     ObservationWindow2D,
 };
 
@@ -154,21 +153,9 @@ pub fn soft_neighborhood_composition(
             maximum: config.limits.maximum_values,
         });
     }
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        1,
-        config.limits.maximum_pair_visits,
-        1,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(geometry)?;
-    let plan = SpatialGeometryPlan2D::new(
-        &input.pattern().x_um,
-        &input.pattern().y_um,
-        window,
-        geometry_limits,
-    )
-    .map_err(geometry)?;
+    let plan = PairPlanLimits::from(config.limits)
+        .geometry(input.pattern(), window)
+        .map_err(geometry)?;
     let row_vectors = points
         .checked_mul(classes)
         .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))

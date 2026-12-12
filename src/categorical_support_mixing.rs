@@ -3,10 +3,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    classical::SpatialGeometryPlan2D,
+    mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     measurement_status_wire::name as measurement_status_name,
-    spatial::ClassicalSpatialLimits,
     ObservationWindow2D,
 };
 use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
@@ -173,21 +172,9 @@ pub fn categorical_support_mixing(
     let matrix_cells = classes
         .checked_mul(classes)
         .ok_or(CategoricalSupportMixingError::SizeOverflow)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        1,
-        config.limits.maximum_pair_visits,
-        1,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(geometry)?;
-    let plan = SpatialGeometryPlan2D::new(
-        &input.pattern().x_um,
-        &input.pattern().y_um,
-        window,
-        geometry_limits,
-    )
-    .map_err(geometry)?;
+    let plan = PairPlanLimits::from(config.limits)
+        .geometry(input.pattern(), window)
+        .map_err(geometry)?;
     let matrix_bytes = matrix_cells
         .checked_mul(
             std::mem::size_of::<usize>()

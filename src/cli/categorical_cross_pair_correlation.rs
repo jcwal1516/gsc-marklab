@@ -132,13 +132,14 @@ impl Request {
         points: usize,
         memory_bytes: usize,
     ) -> Result<(CategoricalCrossPairCorrelationConfig, PathBuf)> {
-        let limits = CategoricalPairLimits::new(
-            points,
-            self.radii_um.len(),
-            self.maximum_pair_visits,
-            self.maximum_null_pair_evaluations,
-            memory_bytes,
-        )
+        let limits = CategoricalPairLimits {
+            maximum_points: points,
+            maximum_radii: self.radii_um.len(),
+            maximum_directed_pairs: self.maximum_pair_visits,
+            maximum_permutation_pair_evaluations: self.maximum_null_pair_evaluations,
+            maximum_retained_bytes: memory_bytes,
+        }
+        .checked()
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
         let config = CategoricalCrossPairCorrelationConfig::new(
             self.radii_um,

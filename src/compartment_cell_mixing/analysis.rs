@@ -1,13 +1,12 @@
 use marklab_project::ContentDigest;
 
 use crate::{
-    classical::SpatialGeometryPlan2D,
     compartments::{
         analyze_compartment_interface_profile, BinaryCompartmentPartition2D,
         CompartmentInterfaceLimits,
     },
+    mark_pair_plan::PairPlanLimits,
     marks::DeclaredScalarPatternInput,
-    spatial::ClassicalSpatialLimits,
 };
 
 use super::types::*;
@@ -25,22 +24,10 @@ pub fn analyze_compartment_cell_mixing(
     .map_err(interface)?;
     let profile = analyze_compartment_interface_profile(input, partition, &profile_limits)
         .map_err(interface)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        1,
-        config.limits.maximum_pair_visits,
-        1,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(geometry)?;
     let pattern = input.pattern();
-    let plan = SpatialGeometryPlan2D::new(
-        &pattern.x_um,
-        &pattern.y_um,
-        partition.observation_window(),
-        geometry_limits,
-    )
-    .map_err(geometry)?;
+    let plan = PairPlanLimits::from(config.limits)
+        .geometry(pattern, partition.observation_window())
+        .map_err(geometry)?;
     let result_bytes = pattern
         .len()
         .checked_mul(2 * std::mem::size_of::<bool>() + 3 * std::mem::size_of::<usize>())

@@ -74,7 +74,7 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
     let config = &selected;
     let fitted = fit_intensity(pattern, window, config, &mut counters)?;
 
-    let geometry_limits = geometry_limits(config)?;
+    let geometry_limits = geometry_limits(config.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;

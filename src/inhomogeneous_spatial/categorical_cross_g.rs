@@ -137,7 +137,7 @@ pub(crate) fn analyze_category_rows(
     };
     let source_fitted = fit_intensity(&source_pattern, window, base, &mut counters)?;
     let target_fitted = fit_intensity(&target_pattern, window, base, &mut counters)?;
-    let geometry_limits = geometry_limits(base)?;
+    let geometry_limits = geometry_limits(base.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;

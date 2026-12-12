@@ -10,6 +10,7 @@ use crate::{
         ClassicalRandomizationUnit, ClassicalWindowSummary, IsotropicSpatialLimits,
         PairCorrelationPointStatus, TranslationSpatialLimits,
     },
+    spatial_config::GeometryLimits,
     workflow_codec::unit_interval,
 };
 pub(crate) use marklab_core::backend::is_sha256 as valid_digest;
@@ -117,31 +118,28 @@ impl Analysis<'_> {
     fn exceeds_limits(&self, strict: bool) -> bool {
         let exceeds =
             |observed: usize, maximum: usize| observed > maximum || (strict && maximum == 0);
-        match self.limits {
-            Limits::Isotropic(limits) => {
-                exceeds(self.point_count, limits.maximum_points)
-                    || exceeds(self.curve_count, limits.maximum_radii)
-                    || exceeds(self.total_pairs, limits.maximum_pair_visits)
-                    || exceeds(
-                        self.total_evaluations,
-                        limits.maximum_visible_arc_evaluations,
-                    )
-                    || exceeds(self.total_work, limits.maximum_arc_segment_tests)
-                    || exceeds(self.auxiliary_work, limits.maximum_arc_membership_queries)
-                    || exceeds(self.csr_draws, limits.maximum_csr_draws)
-                    || exceeds(self.estimated_storage_bytes, limits.maximum_retained_bytes)
-            }
-            Limits::Translation(limits) => {
-                exceeds(self.point_count, limits.maximum_points)
-                    || exceeds(self.curve_count, limits.maximum_radii)
-                    || exceeds(self.total_pairs, limits.maximum_pair_visits)
-                    || exceeds(self.total_evaluations, limits.maximum_overlap_evaluations)
-                    || exceeds(self.total_work, limits.maximum_overlap_candidate_work)
-                    || exceeds(self.auxiliary_work, limits.maximum_overlap_output_vertices)
-                    || exceeds(self.csr_draws, limits.maximum_csr_draws)
-                    || exceeds(self.estimated_storage_bytes, limits.maximum_retained_bytes)
-            }
-        }
+        let (common, evaluations, work, auxiliary) = match self.limits {
+            Limits::Isotropic(limits) => (
+                limits.geometry_limits(),
+                limits.maximum_visible_arc_evaluations,
+                limits.maximum_arc_segment_tests,
+                limits.maximum_arc_membership_queries,
+            ),
+            Limits::Translation(limits) => (
+                limits.geometry_limits(),
+                limits.maximum_overlap_evaluations,
+                limits.maximum_overlap_candidate_work,
+                limits.maximum_overlap_output_vertices,
+            ),
+        };
+        exceeds(self.point_count, common.maximum_points)
+            || exceeds(self.curve_count, common.maximum_radii)
+            || exceeds(self.total_pairs, common.maximum_pair_visits)
+            || exceeds(self.total_evaluations, evaluations)
+            || exceeds(self.total_work, work)
+            || exceeds(self.auxiliary_work, auxiliary)
+            || exceeds(self.csr_draws, common.maximum_csr_draws)
+            || exceeds(self.estimated_storage_bytes, common.maximum_retained_bytes)
     }
 }
 

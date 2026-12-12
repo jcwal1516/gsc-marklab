@@ -8,9 +8,8 @@ use marklab_numerics::summation::NeumaierSum;
 use crate::common::finite::canonical_zero;
 
 use crate::{
-    classical::SpatialGeometryPlan2D,
+    mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
-    spatial::ClassicalSpatialLimits,
     ObservationWindow2D,
 };
 
@@ -166,21 +165,9 @@ pub fn soft_pair_mixing(
     let matrix_cells = classes
         .checked_mul(classes)
         .ok_or(SoftPairMixingError::SizeOverflow)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        1,
-        config.limits.maximum_pair_visits,
-        1,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(geometry)?;
-    let plan = SpatialGeometryPlan2D::new(
-        &input.pattern().x_um,
-        &input.pattern().y_um,
-        window,
-        geometry_limits,
-    )
-    .map_err(geometry)?;
+    let plan = PairPlanLimits::from(config.limits)
+        .geometry(input.pattern(), window)
+        .map_err(geometry)?;
     let matrix_bytes = matrix_cells
         .checked_mul(4 * std::mem::size_of::<f64>() + std::mem::size_of::<SoftPairMixingCell>())
         .ok_or(SoftPairMixingError::SizeOverflow)?;

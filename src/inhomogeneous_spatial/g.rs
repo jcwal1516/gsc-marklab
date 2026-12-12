@@ -77,7 +77,7 @@ pub(crate) fn analyze_inhomogeneous_pair_correlation_with_policy(
         null_draws: 0,
     };
     let fitted = fit_intensity(pattern, window, base, &mut counters)?;
-    let geometry_limits = geometry_limits(base)?;
+    let geometry_limits = geometry_limits(base.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;

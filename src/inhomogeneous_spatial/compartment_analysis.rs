@@ -6,7 +6,7 @@ use crate::{
     classical::{sample_conditional_csr, window_summary, SpatialGeometryPlan2D},
     common::seeds::{derive_seed, SeedEndpoint},
     compartments::BinaryCompartmentPartition2D,
-    spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
+    spatial::ClassicalSpatialError,
     Pattern,
 };
 
@@ -20,7 +20,7 @@ use super::{
         PiecewiseCompartmentIntensitySummary, PiecewiseCompartmentRole,
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialResult,
     },
-    pair::evaluate_curve,
+    pair::{evaluate_curve, geometry_limits},
     InhomogeneousSpatialError, InhomogeneousSpatialInference,
 };
 
@@ -87,14 +87,7 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
         null_draws: 0,
     };
     let fitted = fit_piecewise_intensity(pattern, partition, config, &mut counters)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        config.limits.maximum_null_draws,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(dependency)?;
+    let geometry_limits = geometry_limits(config.limits)?;
     let observed_plan = SpatialGeometryPlan2D::new(
         &pattern.x_um,
         &pattern.y_um,

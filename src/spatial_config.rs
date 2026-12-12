@@ -1,5 +1,10 @@
 //! Shared resource and inference rules for spatial estimators.
 
+use crate::spatial::{
+    ClassicalSpatialLimits, InhomogeneousSpatialLimits, IsotropicSpatialLimits,
+    PiecewiseCompartmentSpatialLimits, TranslationSpatialLimits,
+};
+
 /// Keep the positional constructor for existing callers. Internal callers can name
 /// every ceiling in a struct literal and apply the same check with `checked`.
 macro_rules! impl_spatial_limits {
@@ -22,6 +27,33 @@ macro_rules! impl_spatial_limits {
 }
 
 pub(crate) use impl_spatial_limits;
+
+/// Project an estimator's ceilings onto the common geometry and sampling work.
+/// Callers validate the projection in their original error order.
+pub(crate) trait GeometryLimits: Copy {
+    fn geometry_limits(self) -> ClassicalSpatialLimits;
+}
+
+macro_rules! geometry_limits {
+    ($limits:ty, $draws:ident) => {
+        impl GeometryLimits for $limits {
+            fn geometry_limits(self) -> ClassicalSpatialLimits {
+                ClassicalSpatialLimits {
+                    maximum_points: self.maximum_points,
+                    maximum_radii: self.maximum_radii,
+                    maximum_pair_visits: self.maximum_pair_visits,
+                    maximum_csr_draws: self.$draws,
+                    maximum_retained_bytes: self.maximum_retained_bytes,
+                }
+            }
+        }
+    };
+}
+
+geometry_limits!(IsotropicSpatialLimits, maximum_csr_draws);
+geometry_limits!(TranslationSpatialLimits, maximum_csr_draws);
+geometry_limits!(InhomogeneousSpatialLimits, maximum_null_draws);
+geometry_limits!(PiecewiseCompartmentSpatialLimits, maximum_null_draws);
 
 pub(crate) fn valid_kl_radii(radii: &[f64]) -> bool {
     radii

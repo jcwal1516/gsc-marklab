@@ -153,16 +153,8 @@ pub fn translation_categorical_cross_pair_correlation(
         ));
     }
     let support_radius = base.radii_um[base.radii_um.len() - 1] + base.bandwidth_um;
-    let plan = build_mark_pair_plan(
-        input,
-        window,
-        &[support_radius],
-        base.limits.maximum_points,
-        base.limits.maximum_radii,
-        base.limits.maximum_directed_pairs,
-        base.limits.maximum_retained_bytes,
-    )
-    .map_err(|error| dependency(format!("{error:?}")))?;
+    let plan = build_mark_pair_plan(input, window, &[support_radius], base.limits)
+        .map_err(|error| dependency(format!("{error:?}")))?;
     let permutation_pair_evaluations = plan
         .pairs
         .len()

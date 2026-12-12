@@ -2,7 +2,7 @@ use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRa
 use crate::{
     classical::{window_summary, SpatialGeometryPlan2D},
     compartments::BinaryCompartmentPartition2D,
-    spatial::{ClassicalSpatialLimits, PairCorrelationKernel},
+    spatial::PairCorrelationKernel,
     Pattern,
 };
 
@@ -13,6 +13,7 @@ use super::{
     },
     compartment_identity::{piecewise_g_configuration_digest, piecewise_g_retained_bytes},
     g::evaluate_g,
+    pair::geometry_limits,
     InhomogeneousSpatialError, InhomogeneousSpatialInference,
     PiecewiseCompartmentPairCorrelationConfig, PiecewiseCompartmentPairCorrelationResult,
 };
@@ -63,14 +64,7 @@ pub(crate) fn analyze_piecewise_compartment_pair_correlation_capturing(
         null_draws: 0,
     };
     let fitted = fit_piecewise_intensity(pattern, partition, base, &mut counters)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        base.limits.maximum_points,
-        base.limits.maximum_radii,
-        base.limits.maximum_pair_visits,
-        base.limits.maximum_null_draws,
-        base.limits.maximum_retained_bytes,
-    )
-    .map_err(dependency)?;
+    let geometry_limits = geometry_limits(base.limits)?;
     let observed_plan = SpatialGeometryPlan2D::new(
         &pattern.x_um,
         &pattern.y_um,

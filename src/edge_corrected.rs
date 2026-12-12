@@ -21,6 +21,7 @@ use crate::{
         IsotropicSpatialError, IsotropicSpatialLimits, TranslationSpatialError,
         TranslationSpatialLimits,
     },
+    spatial_config::GeometryLimits,
     translation_spatial::edge::{preflight_overlap_complexity, TranslationOverlapBudget},
     ObservationWindow2D, Pattern,
 };
@@ -35,8 +36,7 @@ pub(crate) struct PairGeometry {
 
 pub(crate) trait EdgeWeighting {
     type Error: std::fmt::Display;
-    type Limits: Copy;
-    fn classical_limits(limits: Self::Limits) -> ClassicalSpatialLimits;
+    type Limits: GeometryLimits;
     fn check_window(window: &ObservationWindow2D, limits: Self::Limits) -> Result<(), Self::Error>;
     fn point_limit(observed: usize, maximum: usize) -> Self::Error;
     fn storage_limit(required: usize, maximum: usize) -> Self::Error;
@@ -58,15 +58,6 @@ pub(crate) trait EdgeWeighting {
 impl EdgeWeighting for IsotropicArcBudget {
     type Error = IsotropicSpatialError;
     type Limits = IsotropicSpatialLimits;
-    fn classical_limits(limits: Self::Limits) -> ClassicalSpatialLimits {
-        ClassicalSpatialLimits {
-            maximum_points: limits.maximum_points,
-            maximum_radii: limits.maximum_radii,
-            maximum_pair_visits: limits.maximum_pair_visits,
-            maximum_csr_draws: limits.maximum_csr_draws,
-            maximum_retained_bytes: limits.maximum_retained_bytes,
-        }
-    }
     fn check_window(_: &ObservationWindow2D, _: Self::Limits) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -125,15 +116,6 @@ impl EdgeWeighting for IsotropicArcBudget {
 impl EdgeWeighting for TranslationOverlapBudget {
     type Error = TranslationSpatialError;
     type Limits = TranslationSpatialLimits;
-    fn classical_limits(limits: Self::Limits) -> ClassicalSpatialLimits {
-        ClassicalSpatialLimits {
-            maximum_points: limits.maximum_points,
-            maximum_radii: limits.maximum_radii,
-            maximum_pair_visits: limits.maximum_pair_visits,
-            maximum_csr_draws: limits.maximum_csr_draws,
-            maximum_retained_bytes: limits.maximum_retained_bytes,
-        }
-    }
     fn check_window(window: &ObservationWindow2D, limits: Self::Limits) -> Result<(), Self::Error> {
         preflight_overlap_complexity(window, limits)
     }
@@ -205,7 +187,7 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
             "coordinate and validity arrays must match complete rows".into(),
         ));
     }
-    let classical = C::classical_limits(limits);
+    let classical = limits.geometry_limits();
     if points > classical.maximum_points {
         return Err(C::point_limit(points, classical.maximum_points));
     }

@@ -67,13 +67,14 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         analysis: CategoricalAnalysis::Pair,
     })?;
     let input = marks.input(&project.catalog)?;
-    let limits = CategoricalPairLimits::new(
-        marks.pattern.len(),
-        request.radii_um.len(),
-        request.maximum_pair_visits,
-        request.maximum_null_pair_evaluations,
-        project.memory_bytes,
-    )
+    let limits = CategoricalPairLimits {
+        maximum_points: marks.pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_directed_pairs: request.maximum_pair_visits,
+        maximum_permutation_pair_evaluations: request.maximum_null_pair_evaluations,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = CategoricalPairConfig::new(
         request.radii_um,

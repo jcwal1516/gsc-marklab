@@ -6,8 +6,8 @@ use marklab_numerics::summation::NeumaierSum;
 
 use crate::{
     classical::SpatialGeometryPlan2D,
+    mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId, SoftNeighborhoodCompositionRow},
-    spatial::ClassicalSpatialLimits,
     ObservationWindow2D,
 };
 
@@ -197,21 +197,9 @@ pub fn soft_multiscale_neighborhood_composition(
     if values.len() != expected_values || values.len() > config.limits.maximum_values {
         return Err(SoftMultiscaleNeighborhoodError::ValueLimitExceeded);
     }
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        1,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(geometry)?;
-    let plan = SpatialGeometryPlan2D::new(
-        &input.pattern().x_um,
-        &input.pattern().y_um,
-        window,
-        geometry_limits,
-    )
-    .map_err(geometry)?;
+    let plan = PairPlanLimits::from(config.limits)
+        .geometry(input.pattern(), window)
+        .map_err(geometry)?;
     let scale_values = config
         .radii_um
         .len()

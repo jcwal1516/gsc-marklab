@@ -52,16 +52,8 @@ pub fn continuous_mark_weighted_k(
     let (global_mean, global_variance, expected_weight) =
         mark_statistics(marks).map_err(mark_statistics_error)?;
     let normalization = global_mean * global_mean;
-    let plan = build_mark_pair_plan(
-        input,
-        window,
-        &config.radii_um,
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_directed_pairs,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(pair_plan_error)?;
+    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)
+        .map_err(pair_plan_error)?;
     let required_evaluations = plan
         .pairs
         .len()

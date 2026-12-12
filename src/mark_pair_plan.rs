@@ -1,8 +1,13 @@
 use marklab_project::ContentDigest;
 
 use crate::{
-    classical::SpatialGeometryPlan2D, marks::DeclaredScalarPatternInput,
-    spatial::ClassicalSpatialLimits, ObservationWindow2D,
+    classical::SpatialGeometryPlan2D,
+    marks::{
+        CategoricalPairLimits, ContinuousMarkCorrelationLimits, DeclaredScalarPatternInput,
+        MarkWeightedKLimits, ProbabilityPairLimits,
+    },
+    spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
+    ObservationWindow2D, Pattern,
 };
 
 #[derive(Clone, Copy)]
@@ -28,27 +33,82 @@ pub(crate) enum MarkPairPlanError {
     Dependency(String),
 }
 
+/// Geometry consumes only the observed pair budget. Each analysis accounts
+/// for permutations and any class-specific working storage separately.
+pub(crate) struct PairPlanLimits {
+    maximum_points: usize,
+    maximum_radii: usize,
+    maximum_pairs: usize,
+    maximum_retained_bytes: usize,
+}
+
+macro_rules! pair_plan_limits {
+    ($pairs:ident, |$limits:ident| $radii:expr, $($type:ty),+ $(,)?) => {$(
+        impl From<$type> for PairPlanLimits {
+            fn from($limits: $type) -> Self {
+                Self {
+                    maximum_points: $limits.maximum_points,
+                    maximum_radii: $radii,
+                    maximum_pairs: $limits.$pairs,
+                    maximum_retained_bytes: $limits.maximum_retained_bytes,
+                }
+            }
+        }
+    )+};
+}
+
+pair_plan_limits!(
+    maximum_directed_pairs,
+    |limits| limits.maximum_radii,
+    CategoricalPairLimits,
+    ProbabilityPairLimits,
+    ContinuousMarkCorrelationLimits,
+    MarkWeightedKLimits,
+);
+pair_plan_limits!(
+    maximum_pair_visits,
+    |limits| limits.maximum_radii,
+    crate::marks::SoftMultiscaleNeighborhoodLimits,
+);
+pair_plan_limits!(
+    maximum_pair_visits,
+    |limits| 1,
+    crate::marks::CategoricalNeighborhoodMixingLimits,
+    crate::marks::CategoricalSupportMixingLimits,
+    crate::marks::SoftPairMixingLimits,
+    crate::marks::SoftNeighborhoodCompositionLimits,
+    crate::marks::Top1PairMixingBoundsLimits,
+    crate::compartments::CompartmentCellMixingLimits,
+);
+
+impl PairPlanLimits {
+    pub(crate) fn geometry(
+        &self,
+        pattern: &Pattern,
+        window: &ObservationWindow2D,
+    ) -> Result<SpatialGeometryPlan2D, ClassicalSpatialError> {
+        let limits = ClassicalSpatialLimits {
+            maximum_points: self.maximum_points,
+            maximum_radii: self.maximum_radii,
+            maximum_pair_visits: self.maximum_pairs,
+            // Mark analyses keep the observed locations fixed.
+            maximum_csr_draws: 1,
+            maximum_retained_bytes: self.maximum_retained_bytes,
+        }
+        .checked()?;
+        SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, limits)
+    }
+}
+
 pub(crate) fn build_mark_pair_plan(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
     radii_um: &[f64],
-    maximum_points: usize,
-    maximum_radii: usize,
-    maximum_directed_pairs: usize,
-    maximum_retained_bytes: usize,
+    limits: impl Into<PairPlanLimits>,
 ) -> Result<MarkPairPlan, MarkPairPlanError> {
-    let classical_limits = ClassicalSpatialLimits::new(
-        maximum_points,
-        maximum_radii,
-        maximum_directed_pairs,
-        1,
-        maximum_retained_bytes,
-    )
-    .map_err(dependency)?;
+    let limits = limits.into();
     let pattern = input.pattern();
-    let geometry =
-        SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, classical_limits)
-            .map_err(dependency)?;
+    let geometry = limits.geometry(pattern, window).map_err(dependency)?;
     let maximum_radius = *radii_um.last().expect("validated nonempty radii");
     let mut pairs = Vec::new();
     for source in 0..pattern.len() {
@@ -63,8 +123,7 @@ pub(crate) fn build_mark_pair_plan(
                     source,
                     neighbor.index,
                     neighbor.distance_um,
-                    maximum_directed_pairs,
-                    maximum_retained_bytes,
+                    &limits,
                 );
             })
             .map_err(dependency)?;
@@ -87,10 +146,10 @@ pub(crate) fn build_mark_pair_plan(
                 .ok_or(MarkPairPlanError::SizeOverflow)?,
         )
         .ok_or(MarkPairPlanError::SizeOverflow)?;
-    if retained_bytes > maximum_retained_bytes {
+    if retained_bytes > limits.maximum_retained_bytes {
         return Err(MarkPairPlanError::RetainedByteLimitExceeded {
             required: retained_bytes,
-            maximum: maximum_retained_bytes,
+            maximum: limits.maximum_retained_bytes,
         });
     }
     Ok(MarkPairPlan {
@@ -122,7 +181,6 @@ pub(crate) fn erl_workspace_bytes(permutations: usize, radii: usize) -> Option<u
         .checked_add(radius_scratch_bytes)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn retain_pair(
     geometry: &SpatialGeometryPlan2D,
     pairs: &mut Vec<DirectedPair>,
@@ -130,15 +188,14 @@ fn retain_pair(
     source: usize,
     target: usize,
     distance_um: f64,
-    maximum_directed_pairs: usize,
-    maximum_retained_bytes: usize,
+    limits: &PairPlanLimits,
 ) {
     if failure.is_some() {
         return;
     }
-    if pairs.len() >= maximum_directed_pairs {
+    if pairs.len() >= limits.maximum_pairs {
         *failure = Some(MarkPairPlanError::DirectedPairLimitExceeded {
-            maximum: maximum_directed_pairs,
+            maximum: limits.maximum_pairs,
         });
         return;
     }
@@ -148,10 +205,10 @@ fn retain_pair(
             .saturating_add(1)
             .saturating_mul(std::mem::size_of::<DirectedPair>()),
     );
-    if required > maximum_retained_bytes {
+    if required > limits.maximum_retained_bytes {
         *failure = Some(MarkPairPlanError::RetainedByteLimitExceeded {
             required,
-            maximum: maximum_retained_bytes,
+            maximum: limits.maximum_retained_bytes,
         });
         return;
     }
@@ -164,10 +221,10 @@ fn retain_pair(
             .capacity()
             .saturating_mul(std::mem::size_of::<DirectedPair>()),
     );
-    if allocated_required > maximum_retained_bytes {
+    if allocated_required > limits.maximum_retained_bytes {
         *failure = Some(MarkPairPlanError::RetainedByteLimitExceeded {
             required: allocated_required,
-            maximum: maximum_retained_bytes,
+            maximum: limits.maximum_retained_bytes,
         });
         return;
     }

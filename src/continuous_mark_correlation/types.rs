@@ -22,35 +22,15 @@ pub struct ContinuousMarkCorrelationLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl ContinuousMarkCorrelationLimits {
-    /// Validate positive point, radius, pair, null-work, and memory ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_directed_pairs: usize,
-        maximum_permutation_pair_evaluations: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, ContinuousMarkCorrelationError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_directed_pairs,
-            maximum_permutation_pair_evaluations,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(ContinuousMarkCorrelationError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_directed_pairs,
-            maximum_permutation_pair_evaluations,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    ContinuousMarkCorrelationLimits,
+    ContinuousMarkCorrelationError,
+    maximum_points,
+    maximum_radii,
+    maximum_directed_pairs,
+    maximum_permutation_pair_evaluations,
+    maximum_retained_bytes,
+);
 
 /// Frozen continuous mark, radius axis, random-labeling controls, and resource policy.
 #[derive(Clone, Debug, PartialEq)]

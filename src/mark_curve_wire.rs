@@ -247,13 +247,14 @@ macro_rules! stored_limits {
             }
 
             fn load(wire: LimitsWire) -> io::Result<Self> {
-                Self::new(
-                    wire.maximum_points,
-                    wire.maximum_radii,
-                    wire.maximum_directed_pairs,
-                    wire.maximum_permutation_pair_evaluations,
-                    wire.maximum_retained_bytes,
-                )
+                Self {
+                    maximum_points: wire.maximum_points,
+                    maximum_radii: wire.maximum_radii,
+                    maximum_directed_pairs: wire.maximum_directed_pairs,
+                    maximum_permutation_pair_evaluations: wire.maximum_permutation_pair_evaluations,
+                    maximum_retained_bytes: wire.maximum_retained_bytes,
+                }
+                .checked()
                 .map_err(invalid_owned)
             }
         }
