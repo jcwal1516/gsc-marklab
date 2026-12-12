@@ -21,9 +21,11 @@ fn bym_fit_recovers_positive_effect_and_separate_ring_fields() {
     }
     fs::write(&edges, edge_csv).expect("edges");
     let data = directory.path().join("data.csv");
+    // Data rows may arrive in a different order from the region list.
     fs::write(
         &data,
         "region_id,count,expected,x\n\
+r11,194,100,1\n\
 r00,93,100,-1\n\
 r01,93,100,-0.8181818181818181\n\
 r02,96,100,-0.6363636363636364\n\
@@ -34,8 +36,7 @@ r06,95,100,0.09090909090909083\n\
 r07,102,100,0.2727272727272727\n\
 r08,124,100,0.4545454545454546\n\
 r09,141,100,0.6363636363636365\n\
-r10,169,100,0.8181818181818183\n\
-r11,194,100,1\n",
+r10,169,100,0.8181818181818183\n",
     )
     .expect("data");
     let output = directory.path().join("fit.json");
@@ -96,6 +97,9 @@ r11,194,100,1\n",
         serde_json::json!(["sum_to_zero:r00,r01,r02,r03,r04,r05,r06,r07,r08,r09,r10,r11"])
     );
     assert_eq!(result["regions"].as_array().unwrap().len(), 12);
+    assert_eq!(result["regions"][0]["region_id"], "r00");
+    assert_eq!(result["regions"][0]["observed_count"], 93);
+    assert_eq!(result["regions"][11]["observed_count"], 194);
     assert!(result["regions"].as_array().unwrap().iter().all(|region| {
         region["relative_risk"]["mean"]
             .as_f64()

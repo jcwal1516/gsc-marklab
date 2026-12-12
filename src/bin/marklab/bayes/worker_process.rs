@@ -55,6 +55,28 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
         validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
     ) -> Result<Response, CliError> {
         let repository = &marklab::backend::python_backend_assets_root()?;
+        self.execute_at(repository, worker_file_name, validate)
+    }
+
+    /// A direct fit keeps the same repository used to identify the worker for its request.
+    pub(super) fn publish_fit<Response: DeserializeOwned, Fit: Serialize>(
+        self,
+        repository: &Path,
+        worker_file_name: &str,
+        out: &Path,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+        into_fit: impl FnOnce(Response, Request, InputIdentity) -> Fit,
+    ) -> Result<(), CliError> {
+        let response = self.execute_at(repository, worker_file_name, validate)?;
+        publish_json(out, &into_fit(response, self.request, self.input_identity))
+    }
+
+    fn execute_at<Response: DeserializeOwned>(
+        &self,
+        repository: &Path,
+        worker_file_name: &str,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+    ) -> Result<Response, CliError> {
         let result_bytes = run_worker(
             repository,
             worker_file_name,

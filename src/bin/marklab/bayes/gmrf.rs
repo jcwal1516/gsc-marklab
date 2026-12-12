@@ -14,12 +14,6 @@ use super::{publish_json, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegionRow {
-    region_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PrecisionRow {
     source_region: String,
     target_region: String,
@@ -82,36 +76,26 @@ pub(super) fn run(args: GmrfDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    super::read_csv_input(path, Some(INPUT_FILE_MESSAGE), |reader| {
-        if !reader.headers()?.iter().eq(["region_id"]) {
-            return Err(CliError::Input(
-                "GMRF region headers must be exactly: region_id".into(),
-            ));
-        }
-        let mut region_ids = reader
-            .deserialize::<RegionRow>()
-            .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
-            .collect::<Result<Vec<_>, _>>()?;
-        if !region_ids
+    let mut region_ids = super::weights::read_regions(path, INPUT_FILE_MESSAGE, "GMRF ", None)?;
+    if !region_ids
+        .iter()
+        .all(|region_id| marklab_core::is_valid_identifier(region_id))
+    {
+        return Err(CliError::Input(format!("GMRF region_id {IDENTIFIER_RULE}")));
+    }
+    region_ids.sort();
+    if region_ids.len() < 2
+        || region_ids.len() > 256
+        || region_ids
             .iter()
-            .all(|region_id| marklab_core::is_valid_identifier(region_id))
-        {
-            return Err(CliError::Input(format!("GMRF region_id {IDENTIFIER_RULE}")));
-        }
-        region_ids.sort();
-        if region_ids.len() < 2
-            || region_ids.len() > 256
-            || region_ids
-                .iter()
-                .enumerate()
-                .any(|(index, region_id)| index > 0 && region_ids[index - 1] == *region_id)
-        {
-            return Err(CliError::Input(
-                "GMRF requires 2-256 exact unique region IDs".into(),
-            ));
-        }
-        Ok(region_ids)
-    })
+            .enumerate()
+            .any(|(index, region_id)| index > 0 && region_ids[index - 1] == *region_id)
+    {
+        return Err(CliError::Input(
+            "GMRF requires 2-256 exact unique region IDs".into(),
+        ));
+    }
+    Ok(region_ids)
 }
 
 fn region_index(region_ids: &[String]) -> BTreeMap<&str, usize> {

@@ -1,8 +1,7 @@
+use super::weights::WeightSource;
 use clap::ValueEnum;
 use marklab_bayes::{
-    car_density, validate_spatial_weights, CarDensityError, CarMode, CarSpec, DiagonalPolicy,
-    IslandPolicy, NormalizationPolicy, RegionFieldValue, SpatialEdge, SpatialWeightsPolicy,
-    SymmetryPolicy,
+    car_density, CarDensityError, CarMode, CarSpec, IslandPolicy, RegionFieldValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,20 +18,6 @@ pub(super) enum CliCarMode {
 pub(super) enum CliIslandPolicy {
     Reject,
     Exclude,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RegionRow {
-    region_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EdgeRow {
-    source_region: String,
-    target_region: String,
-    weight: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,20 +39,7 @@ pub(super) fn run(args: CarDensityArgs) -> Result<(), CliError> {
         island_policy,
         out,
     } = args;
-    let region_path = regions;
-    let edge_path = edges;
-    let field_path = field;
-    let output_path = out;
-    let weights = validate_spatial_weights(
-        read_regions(&region_path)?,
-        read_edges(&edge_path)?,
-        SpatialWeightsPolicy {
-            symmetry: SymmetryPolicy::Required,
-            diagonal: DiagonalPolicy::Zero,
-            normalization: NormalizationPolicy::Preserve,
-        },
-    )
-    .map_err(|error| CliError::Input(error.to_string()))?;
+    let weights = WeightSource::Car.read(&regions, &edges)?;
     let weights_digest = weights.digest_sha256.clone();
     let region_ids = weights.region_ids.clone();
     let result = car_density(CarSpec {
@@ -83,7 +55,7 @@ pub(super) fn run(args: CarDensityArgs) -> Result<(), CliError> {
             CliIslandPolicy::Exclude => IslandPolicy::Exclude,
         },
         weights,
-        field: read_field(&field_path)?,
+        field: read_field(&field)?,
     })
     .map_err(map_error)?;
     let constraints = result
@@ -125,39 +97,13 @@ pub(super) fn run(args: CarDensityArgs) -> Result<(), CliError> {
             .collect(),
         claim_status: "experimental_field_density_diagnostic",
     };
-    publish_json(&output_path, &output)
-}
-
-fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["region_id"],
-        "CAR region headers must be exactly: region_id",
-        None,
-        |row: RegionRow| row.region_id,
-    )
-}
-
-fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["source_region", "target_region", "weight"],
-        "CAR edge headers must be exactly: source_region,target_region,weight",
-        None,
-        |row: EdgeRow| SpatialEdge {
-            source_region: row.source_region,
-            target_region: row.target_region,
-            weight: row.weight,
-        },
-    )
+    publish_json(&out, &output)
 }
 
 fn read_field(path: &std::path::Path) -> Result<Vec<RegionFieldValue>, CliError> {
     super::read_exact_csv(
         path,
-        Some(INPUT_FILE_MESSAGE),
+        Some(WeightSource::Car.file_error()),
         &["region_id", "value"],
         "CAR field headers must be exactly: region_id,value",
         None,
@@ -167,8 +113,6 @@ fn read_field(path: &std::path::Path) -> Result<Vec<RegionFieldValue>, CliError>
         },
     )
 }
-
-const INPUT_FILE_MESSAGE: &str = "CAR input must be a regular file within the 16 MiB limit";
 
 fn map_error(error: CarDensityError) -> CliError {
     match error {

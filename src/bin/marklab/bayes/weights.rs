@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use clap::ValueEnum;
 use marklab_bayes::{
     validate_spatial_weights, DiagonalPolicy, NormalizationPolicy, SpatialEdge,
-    SpatialWeightsError, SpatialWeightsPolicy, SymmetryPolicy,
+    SpatialWeightsError, SpatialWeightsPolicy, SymmetryPolicy, ValidatedSpatialWeights,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,12 +34,94 @@ struct RegionRow {
     region_id: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EdgeRow {
-    source_region: String,
-    target_region: String,
-    weight: f64,
+#[derive(Clone, Copy)]
+pub(super) enum WeightSource {
+    Validation(SpatialWeightsPolicy),
+    Car,
+    Bym,
+    Sar,
+}
+
+impl WeightSource {
+    pub(super) fn file_error(self) -> &'static str {
+        match self {
+            Self::Validation(_) => {
+                "spatial-weights input must be a regular file within the 16 MiB limit"
+            }
+            Self::Car => "CAR input must be a regular file within the 16 MiB limit",
+            Self::Bym => "BYM input must be a regular file within the 16 MiB limit",
+            Self::Sar => "SAR input must be a regular file within the 16 MiB limit",
+        }
+    }
+
+    fn policy(self) -> SpatialWeightsPolicy {
+        match self {
+            Self::Validation(policy) => policy,
+            Self::Car | Self::Bym => SpatialWeightsPolicy {
+                symmetry: SymmetryPolicy::Required,
+                diagonal: DiagonalPolicy::Zero,
+                normalization: NormalizationPolicy::Preserve,
+            },
+            Self::Sar => SpatialWeightsPolicy {
+                symmetry: SymmetryPolicy::NotRequired,
+                diagonal: DiagonalPolicy::Zero,
+                normalization: NormalizationPolicy::RowStandardize,
+            },
+        }
+    }
+
+    pub(super) fn read(
+        self,
+        regions: &Path,
+        edges: &Path,
+    ) -> Result<ValidatedSpatialWeights, CliError> {
+        let prefix = match self {
+            Self::Validation(_) => "",
+            Self::Car => "CAR ",
+            Self::Bym => "BYM ",
+            Self::Sar => "SAR ",
+        };
+        // Only validate-weights enforces row limits while reading each file.
+        let capped = matches!(self, Self::Validation(_));
+        let region_ids = read_regions(
+            regions,
+            self.file_error(),
+            prefix,
+            capped.then_some((100_000, "region count exceeds 100000")),
+        )?;
+        let edges = super::read_exact_csv(
+            edges,
+            Some(self.file_error()),
+            &["source_region", "target_region", "weight"],
+            &format!("{prefix}edge headers must be exactly: source_region,target_region,weight"),
+            capped.then_some((2_000_000, "edge count exceeds 2000000")),
+            std::convert::identity::<SpatialEdge>,
+        )?;
+        validate_spatial_weights(region_ids, edges, self.policy()).map_err(|error| {
+            match (self, error) {
+                (Self::Validation(_), SpatialWeightsError::InvalidInput(message)) => {
+                    CliError::Input(message)
+                }
+                (_, error) => CliError::Input(error.to_string()),
+            }
+        })
+    }
+}
+
+pub(super) fn read_regions(
+    path: &Path,
+    file_error: &str,
+    prefix: &str,
+    limit: Option<(usize, &str)>,
+) -> Result<Vec<String>, CliError> {
+    super::read_exact_csv(
+        path,
+        Some(file_error),
+        &["region_id"],
+        &format!("{prefix}region headers must be exactly: region_id"),
+        limit,
+        |row: RegionRow| row.region_id,
+    )
 }
 
 pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
@@ -51,11 +133,6 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
         normalization,
         out,
     } = args;
-    let region_path = regions;
-    let edge_path = edges;
-    let output_path = out;
-    let region_ids = read_regions(&region_path)?;
-    let edges = read_edges(&edge_path)?;
     let policy = SpatialWeightsPolicy {
         symmetry: match symmetry {
             CliSymmetry::Required => SymmetryPolicy::Required,
@@ -70,7 +147,7 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
             CliNormalization::RowStandardize => NormalizationPolicy::RowStandardize,
         },
     };
-    let validated = validate_spatial_weights(region_ids, edges, policy).map_err(map_error)?;
+    let validated = WeightSource::Validation(policy).read(&regions, &edges)?;
     let row_sums = validated
         .region_ids
         .iter()
@@ -80,8 +157,8 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
     let result = WeightsOutput {
         format: "marklab.validated_spatial_weights",
         version: 1,
-        region_path: region_path.display().to_string(),
-        edge_path: edge_path.display().to_string(),
+        region_path: regions.display().to_string(),
+        edge_path: edges.display().to_string(),
         regions: validated.region_ids.len(),
         edges: validated.weights.len(),
         symmetry: validated.policy.symmetry,
@@ -97,42 +174,7 @@ pub(super) fn run(args: ValidateWeightsArgs) -> Result<(), CliError> {
         digest_sha256: validated.digest_sha256,
         claim_status: "foundational_graph_contract",
     };
-    publish_json(&output_path, &result)
-}
-
-fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["region_id"],
-        "region headers must be exactly: region_id",
-        Some((100_000, "region count exceeds 100000")),
-        |row: RegionRow| row.region_id,
-    )
-}
-
-fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    super::read_exact_csv(
-        path,
-        Some(INPUT_FILE_MESSAGE),
-        &["source_region", "target_region", "weight"],
-        "edge headers must be exactly: source_region,target_region,weight",
-        Some((2_000_000, "edge count exceeds 2000000")),
-        |row: EdgeRow| SpatialEdge {
-            source_region: row.source_region,
-            target_region: row.target_region,
-            weight: row.weight,
-        },
-    )
-}
-
-const INPUT_FILE_MESSAGE: &str =
-    "spatial-weights input must be a regular file within the 16 MiB limit";
-
-fn map_error(error: SpatialWeightsError) -> CliError {
-    match error {
-        SpatialWeightsError::InvalidInput(message) => CliError::Input(message),
-    }
+    publish_json(&out, &result)
 }
 
 #[derive(Debug, Serialize)]

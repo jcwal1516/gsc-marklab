@@ -201,6 +201,7 @@ pub(super) use replicated_arbitrary_window_multitype_lgcp::{
     Output as ReplicatedArbitraryWindowMultitypeLgcpResult,
 };
 pub(crate) mod negative_binomial_hierarchy;
+mod regional;
 pub(crate) mod retrieval;
 mod sar;
 mod sar_fit;

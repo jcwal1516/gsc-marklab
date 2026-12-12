@@ -1,19 +1,18 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, SarFitInputIdentity, SarFitSpec, SarFitWorkerRequest,
-    SarFitWorkerResult, SarModelType,
+    json_sha256, SarFitInputIdentity, SarFitSpec, SarFitWorkerRequest, SarFitWorkerResult,
 };
 
 use super::cli_schema::SarFitArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, sar, CliError};
+use super::{sar, CliError, Prepared};
 
 const WORKER: &str = "marklab_pymc_sar_worker.py";
 
 pub(super) fn run(args: SarFitArgs) -> Result<(), CliError> {
     let SarFitArgs {
-        regions,
-        edges,
-        data,
+        regions: region_path,
+        edges: edge_path,
+        data: data_path,
         model,
         interpretation,
         intercept_prior_mean,
@@ -25,11 +24,7 @@ pub(super) fn run(args: SarFitArgs) -> Result<(), CliError> {
         out,
         nuts,
     } = args;
-    let region_path = regions;
-    let edge_path = edges;
-    let data_path = data;
     let sampling = nuts.spec();
-    let output_path = out;
     let _interpretation = match interpretation {
         sar::CliSarInterpretation::Descriptive => "descriptive",
     };
@@ -49,13 +44,10 @@ pub(super) fn run(args: SarFitArgs) -> Result<(), CliError> {
     }))?;
     let request = SarFitWorkerRequest::new(
         SarFitSpec {
-            model_type: match model {
-                sar::CliSarModel::Lag => SarModelType::Lag,
-                sar::CliSarModel::Error => SarModelType::Error,
-            },
+            model_type: model.into(),
             region_ids: input.weights.region_ids,
             weights: dense_weights,
-            weights_digest_sha256: input.weights.digest_sha256.clone(),
+            weights_digest_sha256: input.weights.digest_sha256,
             response: input.response,
             design: input.design,
             predictor_names: input.predictor_names,
@@ -77,10 +69,11 @@ pub(super) fn run(args: SarFitArgs) -> Result<(), CliError> {
         weights_digest_sha256: request.weights_digest_sha256.clone(),
         data_sha256,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: SarFitWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_fit(request, identity))
+    Prepared::new(request, identity, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &out,
+        SarFitWorkerResult::validate,
+        SarFitWorkerResult::into_fit,
+    )
 }
