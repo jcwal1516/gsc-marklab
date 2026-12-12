@@ -2,638 +2,231 @@ use super::durable;
 
 use super::{
     bayes, cache_status_name, BetaBinomialGroupGenderRegressionProjectArgs,
-    BetaBinomialGroupGenderRegressionWorkerResult,
-    BetaBinomialGroupGenderSlideHierarchyProjectArgs,
-    BetaBinomialGroupGenderSlideHierarchyWorkerResult, BetaBinomialGroupRegressionProjectArgs,
-    BetaBinomialGroupRegressionWorkerResult, BetaBinomialHierarchyProjectArgs,
-    BetaBinomialHierarchyWorkerResult, CliError, Codec, DirichletMultinomialGroupProjectArgs,
-    DirichletMultinomialGroupWorkerResult, FusedGromovWassersteinProjectArgs,
-    FusedGromovWassersteinWorkerResult, GriddedLgcpFitWorkerResult, GriddedLgcpModelArgs,
-    GriddedLgcpProjectArgs, HierarchicalNormalProjectArgs, HierarchicalWorkerResult,
-    HurdleBetaBinomialGroupProjectArgs, HurdleBetaBinomialGroupWorkerResult, NodeError,
-    NonproportionalOrdinalGroupSiteProjectArgs, NonproportionalOrdinalGroupSiteWorkerResult,
-    NormalMeanProjectArgs, OrdinalGroupProjectArgs, OrdinalGroupSiteHierarchyProjectArgs,
-    OrdinalGroupSiteHierarchyWorkerResult, OrdinalGroupWorkerResult, Source, SourceNode,
-    StaticBackendWorkflow, StudentTHierarchyProjectArgs, StudentTHierarchyWorkerResult,
-    WorkerResult, MAXIMUM_RESULT_BYTES,
+    BetaBinomialGroupGenderSlideHierarchyProjectArgs, BetaBinomialGroupRegressionProjectArgs,
+    BetaBinomialHierarchyProjectArgs, CliError, Codec, DirichletMultinomialGroupProjectArgs,
+    FusedGromovWassersteinProjectArgs, FusedGromovWassersteinWorkerResult, GriddedLgcpProjectArgs,
+    HierarchicalNormalProjectArgs, HurdleBetaBinomialGroupProjectArgs, NodeError,
+    NonproportionalOrdinalGroupSiteProjectArgs, NormalMeanProjectArgs, OrdinalGroupProjectArgs,
+    OrdinalGroupSiteHierarchyProjectArgs, Source, SourceNode, StaticBackendWorkflow,
+    StudentTHierarchyProjectArgs, MAXIMUM_RESULT_BYTES,
 };
 
+// The PyMC workers have distinct request and result types, but validate a replay against
+// the same request and digest as a fresh fit. Identify the inputs before preparing either.
+macro_rules! run_pymc_fit {
+    ($args:ident, $workflow:ident, $name:literal, $prepare:path, $execute:path $(,)?) => {
+        run_pymc_fit!(
+            $args,
+            $workflow,
+            $name,
+            concat!($name, " input"),
+            [$args.model.input.clone()],
+            $prepare($args.model),
+            $execute,
+            into_result,
+        )
+    };
+    (
+        $args:ident, $workflow:ident, $name:literal, $label:expr,
+        $paths:expr, $prepare:expr, $execute:path, $finish:ident $(,)?
+    ) => {{
+        let backend = StaticBackendWorkflow::$workflow.descriptor();
+        let sources = Source::identify_all($paths, backend.input_kinds)?;
+        let prepared = $prepare?;
+        Source::ensure_all_unchanged(&sources, $label)?;
+        let contract = backend.contract(
+            &prepared.request.backend,
+            &prepared.request_bytes,
+            Codec::Json,
+        )?;
+        let node = SourceNode::new(
+            contract,
+            $label,
+            sources,
+            &prepared,
+            |prepared| $execute(prepared).map_err(NodeError::execution),
+            |prepared, output| {
+                output
+                    .validate(&prepared.request, &prepared.request_sha256)
+                    .map_err(NodeError::decode)
+            },
+        )?;
+        let run = durable::execute_python_node(
+            &$args.project,
+            &node,
+            backend.result_schema(),
+            MAXIMUM_RESULT_BYTES,
+        )?;
+        let fit = run
+            .output
+            .$finish(prepared.request, prepared.input_identity);
+        durable::publish($name, &$args.out, &fit, run.cache_status)
+    }};
+}
+
 pub(super) fn run_normal_mean(args: NormalMeanProjectArgs) -> Result<(), CliError> {
-    let NormalMeanProjectArgs {
-        project: project_path,
-        input: input_path,
-        prior_mean,
-        prior_sd,
-        known_sigma,
-        nuts,
-        timeout_seconds,
-        out: output_path,
-    } = args;
-    let sampling = nuts.spec();
-    let backend = StaticBackendWorkflow::PymcNormalMean.descriptor();
-    let source = Source::identify(input_path.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_normal_mean(
-        input_path,
-        prior_mean,
-        prior_sd,
-        known_sigma,
-        sampling,
-        timeout_seconds,
-    )?;
-    source.ensure_unchanged("normal-mean input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
+    run_pymc_fit!(
+        args,
+        PymcNormalMean,
+        "normal-mean",
         "normal-mean input",
-        vec![source],
-        prepared,
-        |prepared| bayes::execute_normal_mean(prepared).map_err(NodeError::execution),
-        |prepared, output: &WorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_fit(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish("normal-mean", &output_path, &fit, run.cache_status)
+        [args.input.clone()],
+        bayes::prepare_normal_mean(
+            args.input,
+            args.prior_mean,
+            args.prior_sd,
+            args.known_sigma,
+            args.nuts.spec(),
+            args.timeout_seconds,
+        ),
+        bayes::execute_normal_mean,
+        into_fit,
+    )
 }
 
 pub(super) fn run_hierarchical_normal(args: HierarchicalNormalProjectArgs) -> Result<(), CliError> {
-    let HierarchicalNormalProjectArgs {
-        model,
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcHierarchicalNormal.descriptor();
-    let source = Source::identify(input_path.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_hierarchical(input_path, model)?;
-    source.ensure_unchanged("hierarchical-normal input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
+    run_pymc_fit!(
+        args,
+        PymcHierarchicalNormal,
+        "hierarchical-normal",
         "hierarchical-normal input",
-        vec![source],
-        prepared,
-        |prepared| bayes::execute_hierarchical(prepared).map_err(NodeError::execution),
-        |prepared, output: &HierarchicalWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_fit(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish("hierarchical-normal", &output_path, &fit, run.cache_status)
+        [args.input.clone()],
+        bayes::prepare_hierarchical(args.input, args.model),
+        bayes::execute_hierarchical,
+        into_fit,
+    )
 }
 
 pub(super) fn run_beta_binomial_hierarchy(
     args: BetaBinomialHierarchyProjectArgs,
 ) -> Result<(), CliError> {
-    let BetaBinomialHierarchyProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcBetaBinomialHierarchy.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_beta_binomial_hierarchy(model)?;
-    source.ensure_unchanged("beta-binomial-hierarchy input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "beta-binomial-hierarchy input",
-        vec![source],
-        prepared,
-        |prepared| bayes::execute_beta_binomial_hierarchy(prepared).map_err(NodeError::execution),
-        |prepared, output: &BetaBinomialHierarchyWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcBetaBinomialHierarchy,
         "beta-binomial-hierarchy",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_beta_binomial_hierarchy,
+        bayes::execute_beta_binomial_hierarchy,
     )
 }
 
 pub(super) fn run_beta_binomial_group_regression(
     args: BetaBinomialGroupRegressionProjectArgs,
 ) -> Result<(), CliError> {
-    let BetaBinomialGroupRegressionProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcBetaBinomialGroupRegression.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_beta_binomial_group_regression(model)?;
-    source.ensure_unchanged("beta-binomial-group-regression input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "beta-binomial-group-regression input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_beta_binomial_group_regression(prepared).map_err(NodeError::execution)
-        },
-        |prepared, output: &BetaBinomialGroupRegressionWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcBetaBinomialGroupRegression,
         "beta-binomial-group-regression",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_beta_binomial_group_regression,
+        bayes::execute_beta_binomial_group_regression,
     )
 }
 
 pub(super) fn run_dirichlet_multinomial_group(
     args: DirichletMultinomialGroupProjectArgs,
 ) -> Result<(), CliError> {
-    let DirichletMultinomialGroupProjectArgs {
-        project: project_path,
-        model,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcDirichletMultinomialGroup.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_dirichlet_multinomial_group(model)?;
-    source.ensure_unchanged("dirichlet-multinomial-group input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "dirichlet-multinomial-group input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_dirichlet_multinomial_group(prepared).map_err(NodeError::execution)
-        },
-        |prepared, output: &DirichletMultinomialGroupWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcDirichletMultinomialGroup,
         "dirichlet-multinomial-group",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_dirichlet_multinomial_group,
+        bayes::execute_dirichlet_multinomial_group,
     )
 }
 
 pub(super) fn run_ordinal_group(args: OrdinalGroupProjectArgs) -> Result<(), CliError> {
-    let OrdinalGroupProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcOrdinalGroup.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_ordinal_group(model)?;
-    source.ensure_unchanged("ordinal-group input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "ordinal-group input",
-        vec![source],
-        prepared,
-        |prepared| bayes::execute_ordinal_group(prepared).map_err(NodeError::execution),
-        |prepared, output: &OrdinalGroupWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish("ordinal-group", &output_path, &fit, run.cache_status)
+    run_pymc_fit!(
+        args,
+        PymcOrdinalGroup,
+        "ordinal-group",
+        bayes::prepare_ordinal_group,
+        bayes::execute_ordinal_group,
+    )
 }
 
 pub(super) fn run_ordinal_group_site_hierarchy(
     args: OrdinalGroupSiteHierarchyProjectArgs,
 ) -> Result<(), CliError> {
-    let OrdinalGroupSiteHierarchyProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcOrdinalGroupSiteHierarchy.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_ordinal_group_site_hierarchy(model)?;
-    source.ensure_unchanged("ordinal-group-site-hierarchy input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "ordinal-group-site-hierarchy input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_ordinal_group_site_hierarchy(prepared).map_err(NodeError::execution)
-        },
-        |prepared, output: &OrdinalGroupSiteHierarchyWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcOrdinalGroupSiteHierarchy,
         "ordinal-group-site-hierarchy",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_ordinal_group_site_hierarchy,
+        bayes::execute_ordinal_group_site_hierarchy,
     )
 }
 
 pub(super) fn run_nonproportional_ordinal_group_site(
     args: NonproportionalOrdinalGroupSiteProjectArgs,
 ) -> Result<(), CliError> {
-    let NonproportionalOrdinalGroupSiteProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcNonproportionalOrdinalGroupSite.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_nonproportional_ordinal_group_site(model)?;
-    source.ensure_unchanged("nonproportional ordinal input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "nonproportional ordinal input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_nonproportional_ordinal_group_site(prepared)
-                .map_err(NodeError::execution)
-        },
-        |prepared, output: &NonproportionalOrdinalGroupSiteWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcNonproportionalOrdinalGroupSite,
         "nonproportional-ordinal-group-site",
-        &output_path,
-        &fit,
-        run.cache_status,
+        "nonproportional ordinal input",
+        [args.model.input.clone()],
+        bayes::prepare_nonproportional_ordinal_group_site(args.model),
+        bayes::execute_nonproportional_ordinal_group_site,
+        into_result,
     )
 }
 
 pub(super) fn run_hurdle_beta_binomial_group(
     args: HurdleBetaBinomialGroupProjectArgs,
 ) -> Result<(), CliError> {
-    let HurdleBetaBinomialGroupProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcHurdleBetaBinomialGroup.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_hurdle_beta_binomial_group(model)?;
-    source.ensure_unchanged("hurdle-beta-binomial-group input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "hurdle-beta-binomial-group input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_hurdle_beta_binomial_group(prepared).map_err(NodeError::execution)
-        },
-        |prepared, output: &HurdleBetaBinomialGroupWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcHurdleBetaBinomialGroup,
         "hurdle-beta-binomial-group",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_hurdle_beta_binomial_group,
+        bayes::execute_hurdle_beta_binomial_group,
     )
 }
 
 pub(super) fn run_beta_binomial_group_gender_regression(
     args: BetaBinomialGroupGenderRegressionProjectArgs,
 ) -> Result<(), CliError> {
-    let BetaBinomialGroupGenderRegressionProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcBetaBinomialGroupGenderRegression.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_beta_binomial_group_gender_regression(model)?;
-    source.ensure_unchanged("beta-binomial-group-gender-regression input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "beta-binomial-group-gender-regression input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_beta_binomial_group_gender_regression(prepared)
-                .map_err(NodeError::execution)
-        },
-        |prepared, output: &BetaBinomialGroupGenderRegressionWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcBetaBinomialGroupGenderRegression,
         "beta-binomial-group-gender-regression",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_beta_binomial_group_gender_regression,
+        bayes::execute_beta_binomial_group_gender_regression,
     )
 }
 
 pub(super) fn run_beta_binomial_group_gender_slide_hierarchy(
     args: BetaBinomialGroupGenderSlideHierarchyProjectArgs,
 ) -> Result<(), CliError> {
-    let BetaBinomialGroupGenderSlideHierarchyProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcBetaBinomialGroupGenderSlideHierarchy.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_beta_binomial_group_gender_slide_hierarchy(model)?;
-    source.ensure_unchanged("beta-binomial-group-gender-slide-hierarchy input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "beta-binomial-group-gender-slide-hierarchy input",
-        vec![source],
-        prepared,
-        |prepared| {
-            bayes::execute_beta_binomial_group_gender_slide_hierarchy(prepared)
-                .map_err(NodeError::execution)
-        },
-        |prepared, output: &BetaBinomialGroupGenderSlideHierarchyWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish(
+    run_pymc_fit!(
+        args,
+        PymcBetaBinomialGroupGenderSlideHierarchy,
         "beta-binomial-group-gender-slide-hierarchy",
-        &output_path,
-        &fit,
-        run.cache_status,
+        bayes::prepare_beta_binomial_group_gender_slide_hierarchy,
+        bayes::execute_beta_binomial_group_gender_slide_hierarchy,
     )
 }
 
 pub(super) fn run_student_t_hierarchy(args: StudentTHierarchyProjectArgs) -> Result<(), CliError> {
-    let StudentTHierarchyProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    let backend = StaticBackendWorkflow::PymcStudentTHierarchy.descriptor();
-    let source = Source::identify(model.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_student_t_hierarchy(model)?;
-    source.ensure_unchanged("student-t-hierarchy input")?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        "student-t-hierarchy input",
-        vec![source],
-        prepared,
-        |prepared| bayes::execute_student_t_hierarchy(prepared).map_err(NodeError::execution),
-        |prepared, output: &StudentTHierarchyWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_result(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish("student-t-hierarchy", &output_path, &fit, run.cache_status)
+    run_pymc_fit!(
+        args,
+        PymcStudentTHierarchy,
+        "student-t-hierarchy",
+        bayes::prepare_student_t_hierarchy,
+        bayes::execute_student_t_hierarchy,
+    )
 }
 
 pub(super) fn run_gridded_lgcp(args: GriddedLgcpProjectArgs) -> Result<(), CliError> {
-    let GriddedLgcpProjectArgs {
-        model,
-        project: project_path,
-        out: output_path,
-    } = args;
-    const LABEL: &str = "gridded-LGCP input";
-    let backend = StaticBackendWorkflow::PymcGriddedLgcp.descriptor();
-    let sources = Source::identify_all(
-        [model.events.clone(), model.grid.clone()],
-        backend.input_kinds,
-    )?;
-    let prepared = bayes::prepare_gridded_lgcp(
-        None,
-        GriddedLgcpModelArgs {
-            events: sources[0].path().to_owned(),
-            grid: sources[1].path().to_owned(),
-            ..model
-        },
-    )?;
-    Source::ensure_all_unchanged(&sources, LABEL)?;
-    let contract = backend.contract(
-        &prepared.request.backend,
-        &prepared.request_bytes,
-        Codec::Json,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        LABEL,
-        sources,
-        prepared,
-        |prepared| bayes::execute_gridded_lgcp(prepared).map_err(NodeError::execution),
-        |prepared, output: &GriddedLgcpFitWorkerResult| {
-            output
-                .validate(&prepared.request, &prepared.request_sha256)
-                .map_err(NodeError::decode)
-        },
-    )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    let prepared = node.payload();
-    let fit = run
-        .output
-        .into_fit(prepared.request.clone(), prepared.input_identity.clone());
-    durable::publish("gridded-lgcp", &output_path, &fit, run.cache_status)
+    run_pymc_fit!(
+        args,
+        PymcGriddedLgcp,
+        "gridded-lgcp",
+        "gridded-LGCP input",
+        [args.model.events.clone(), args.model.grid.clone()],
+        bayes::prepare_gridded_lgcp(None, args.model),
+        bayes::execute_gridded_lgcp,
+        into_fit,
+    )
 }
 
 pub(super) fn run_fused_gromov_wasserstein(

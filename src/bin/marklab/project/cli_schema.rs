@@ -1618,148 +1618,39 @@ pub(crate) struct HierarchicalNormalProjectArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialHierarchyProjectArgs {
+pub(crate) struct ModelProjectArgs<M: clap::Args> {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
     #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialHierarchyModelArgs,
+    pub(super) model: M,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupRegressionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupRegressionModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct DirichletMultinomialGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::DirichletMultinomialGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalGroupSiteHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalGroupSiteHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct NonproportionalOrdinalGroupSiteProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::NonproportionalOrdinalGroupSiteModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalSiteHeldoutComparisonProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalSiteHeldoutComparisonModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct HurdleBetaBinomialGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::HurdleBetaBinomialGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupGenderRegressionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupGenderRegressionModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupGenderSlideHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupGenderSlideHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct StudentTHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::StudentTHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct GriddedLgcpProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::GriddedLgcpModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
+pub(crate) type BetaBinomialHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialHierarchyModelArgs>;
+pub(crate) type BetaBinomialGroupRegressionProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupRegressionModelArgs>;
+pub(crate) type DirichletMultinomialGroupProjectArgs =
+    ModelProjectArgs<crate::bayes::DirichletMultinomialGroupModelArgs>;
+pub(crate) type OrdinalGroupProjectArgs = ModelProjectArgs<crate::bayes::OrdinalGroupModelArgs>;
+pub(crate) type OrdinalGroupSiteHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::OrdinalGroupSiteHierarchyModelArgs>;
+pub(crate) type NonproportionalOrdinalGroupSiteProjectArgs =
+    ModelProjectArgs<crate::bayes::NonproportionalOrdinalGroupSiteModelArgs>;
+pub(crate) type OrdinalSiteHeldoutComparisonProjectArgs =
+    ModelProjectArgs<crate::bayes::OrdinalSiteHeldoutComparisonModelArgs>;
+pub(crate) type HurdleBetaBinomialGroupProjectArgs =
+    ModelProjectArgs<crate::bayes::HurdleBetaBinomialGroupModelArgs>;
+pub(crate) type BetaBinomialGroupGenderRegressionProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderRegressionModelArgs>;
+pub(crate) type BetaBinomialGroupGenderSlideHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderSlideHierarchyModelArgs>;
+pub(crate) type StudentTHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::StudentTHierarchyModelArgs>;
+pub(crate) type GriddedLgcpProjectArgs = ModelProjectArgs<crate::bayes::GriddedLgcpModelArgs>;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct FusedGromovWassersteinProjectArgs {

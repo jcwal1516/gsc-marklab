@@ -7,14 +7,7 @@ use marklab::{
     spatial::ArbitraryWindowIppLikelihoodResult, workflow::MarkedPrePostNode, MarkedPatternResult,
     ResultDocument,
 };
-use marklab_bayes::{
-    BackendContract, BetaBinomialGroupGenderRegressionWorkerResult,
-    BetaBinomialGroupGenderSlideHierarchyWorkerResult, BetaBinomialGroupRegressionWorkerResult,
-    BetaBinomialHierarchyWorkerResult, DirichletMultinomialGroupWorkerResult,
-    GriddedLgcpFitWorkerResult, HierarchicalWorkerResult, HurdleBetaBinomialGroupWorkerResult,
-    NonproportionalOrdinalGroupSiteWorkerResult, OrdinalGroupSiteHierarchyWorkerResult,
-    OrdinalGroupWorkerResult, StudentTHierarchyWorkerResult, WorkerResult,
-};
+use marklab_bayes::BackendContract;
 use marklab_graph::{
     graph_sparse_radius_basis_workflow, graph_sparse_radius_diffusion_wavelet_workflow,
     graph_sparse_radius_fourier_energy_workflow, graph_sparse_radius_heat_stability_workflow,
@@ -37,7 +30,7 @@ use marklab_workflow::{
 };
 
 use super::{
-    bayes::{self, ArbitraryWindowIppFitResult, CliError, GriddedLgcpModelArgs},
+    bayes::{self, ArbitraryWindowIppFitResult, CliError},
     topology,
 };
 
