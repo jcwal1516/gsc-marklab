@@ -71,6 +71,7 @@ mod causal_workflows;
 mod cell_patch_complementarity;
 mod cohort_cluster_covariate;
 mod cohort_energy;
+mod cohort_fingerprints;
 mod cohort_hierarchical_bootstrap;
 mod cohort_hierarchical_max_t;
 mod cohort_margin_inference;

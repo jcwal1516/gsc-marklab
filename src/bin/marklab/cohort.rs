@@ -35,6 +35,7 @@ pub(crate) mod patient_nested_fields;
 mod publication;
 mod repeated;
 
+use crate::codecs::fingerprints::FingerprintInput;
 use input::{
     input_error, open_input_file, read_fingerprints, read_functional_curves, read_input_file,
     read_max_t_patients, read_paired_max_t_records, read_paired_records, read_records, MaxTInput,
@@ -820,17 +821,25 @@ fn run_mmd(args: MmdArgs) -> Result<(), CohortError> {
         permutations,
         seed,
     };
-    let output = match fingerprint_input.blocks {
+    let output = mmd_output(input, &fingerprint_input, &spec)?;
+    publish_json(&out, &output)
+}
+
+pub(crate) fn mmd_output(
+    input: PathBuf,
+    fingerprint_input: &FingerprintInput,
+    spec: &MmdPermutationSpec,
+) -> Result<MmdOutput, CohortInferenceError> {
+    Ok(match &fingerprint_input.blocks {
         Some(blocks) => MmdOutput::from_blocked_result(
             input,
-            patient_level_blocked_mmd(&fingerprint_input.fingerprints, &blocks, &spec)?,
+            patient_level_blocked_mmd(&fingerprint_input.fingerprints, blocks, spec)?,
         ),
         None => MmdOutput::from_result(
             input,
-            patient_level_mmd(&fingerprint_input.fingerprints, &spec)?,
+            patient_level_mmd(&fingerprint_input.fingerprints, spec)?,
         ),
-    };
-    publish_json(&out, &output)
+    })
 }
 
 fn run_energy(args: EnergyArgs) -> Result<(), CohortError> {
@@ -851,17 +860,25 @@ fn run_energy(args: EnergyArgs) -> Result<(), CohortError> {
         permutations,
         seed,
     };
-    let output = match fingerprint_input.blocks {
+    let output = energy_output(input, &fingerprint_input, &spec)?;
+    publish_json(&out, &output)
+}
+
+pub(crate) fn energy_output(
+    input: PathBuf,
+    fingerprint_input: &FingerprintInput,
+    spec: &EnergyDistanceSpec,
+) -> Result<EnergyOutput, CohortInferenceError> {
+    Ok(match &fingerprint_input.blocks {
         Some(blocks) => EnergyOutput::from_blocked_result(
             input,
-            patient_level_blocked_energy_distance(&fingerprint_input.fingerprints, &blocks, &spec)?,
+            patient_level_blocked_energy_distance(&fingerprint_input.fingerprints, blocks, spec)?,
         ),
         None => EnergyOutput::from_result(
             input,
-            patient_level_energy_distance(&fingerprint_input.fingerprints, &spec)?,
+            patient_level_energy_distance(&fingerprint_input.fingerprints, spec)?,
         ),
-    };
-    publish_json(&out, &output)
+    })
 }
 
 fn run_functional_permutation(args: FunctionalPermutationArgs) -> Result<(), CohortError> {
