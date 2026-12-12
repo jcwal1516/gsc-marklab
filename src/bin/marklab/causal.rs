@@ -1,137 +1,48 @@
-use std::path::{Path, PathBuf};
-
 use clap::Subcommand;
 use marklab_causal::{
     binary_confounder_bias_sensitivity, compute_spatial_exposure_mapping,
     estimate_gaussian_expected_information_gain, manski_bounded_outcome_ate,
-    randomized_binary_interference, rosenbaum_sign_sensitivity, BiasSensitivitySpec,
-    ExposureMappingSpec, GaussianEigSpec, ManskiBoundedOutcomeSpec, RandomizedInterferenceSpec,
-    RosenbaumSignSensitivitySpec,
+    randomized_binary_interference, rosenbaum_sign_sensitivity,
 };
-use serde::Serialize;
 
-use super::{exclusive_json_output, input_file::read_specification};
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::spec_files::SpecFiles;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CausalCommand {
     /// Estimate randomized treatment effects under declared spatial interference.
-    RandomizedInterference {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    RandomizedInterference(SpecFiles),
     /// Compute neighborhood exposure under a declared interference graph.
-    ExposureMapping {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ExposureMapping(SpecFiles),
     /// Estimate expected information gain for a Gaussian observation design.
-    GaussianEig {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    GaussianEig(SpecFiles),
     /// Evaluate effect sensitivity to a declared unmeasured confounder.
-    BiasSensitivity {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    BiasSensitivity(SpecFiles),
     /// Compute treatment-effect bounds from bounded outcomes.
-    ManskiBounds {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ManskiBounds(SpecFiles),
     /// Bound matched-pair sign-test evidence under hidden assignment bias.
-    RosenbaumSignSensitivity {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    RosenbaumSignSensitivity(SpecFiles),
 }
 
 pub(crate) fn run_cli(command: CausalCommand) -> Result<(), CliError> {
     match command {
-        CausalCommand::RandomizedInterference { input, out } => run(input, out),
-        CausalCommand::ExposureMapping { input, out } => run_exposure_mapping(input, out),
-        CausalCommand::GaussianEig { input, out } => run_gaussian_eig(input, out),
-        CausalCommand::BiasSensitivity { input, out } => run_bias_sensitivity(input, out),
-        CausalCommand::ManskiBounds { input, out } => run_manski_bounds(input, out),
-        CausalCommand::RosenbaumSignSensitivity { input, out } => run_rosenbaum(input, out),
+        CausalCommand::RandomizedInterference(files) => {
+            files.run("causal", randomized_binary_interference)
+        }
+        CausalCommand::ExposureMapping(files) => {
+            files.run("causal", compute_spatial_exposure_mapping)
+        }
+        CausalCommand::GaussianEig(files) => {
+            files.run("causal", estimate_gaussian_expected_information_gain)
+        }
+        CausalCommand::BiasSensitivity(files) => {
+            files.run("causal", binary_confounder_bias_sensitivity)
+        }
+        CausalCommand::ManskiBounds(files) => files.run("causal", manski_bounded_outcome_ate),
+        CausalCommand::RosenbaumSignSensitivity(files) => {
+            files.run("causal", rosenbaum_sign_sensitivity)
+        }
     }
-}
-
-fn run_rosenbaum(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: RosenbaumSignSensitivitySpec = serde_json::from_slice(&bytes)?;
-    let result =
-        rosenbaum_sign_sensitivity(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_manski_bounds(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: ManskiBoundedOutcomeSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        manski_bounded_outcome_ate(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_bias_sensitivity(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: BiasSensitivitySpec = serde_json::from_slice(&bytes)?;
-    let result = binary_confounder_bias_sensitivity(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_gaussian_eig(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: GaussianEigSpec = serde_json::from_slice(&bytes)?;
-    let result = estimate_gaussian_expected_information_gain(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run_exposure_mapping(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: ExposureMappingSpec = serde_json::from_slice(&bytes)?;
-    let result = compute_spatial_exposure_mapping(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = read_specification(&input)?;
-    let spec: RandomizedInterferenceSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        randomized_binary_interference(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    exclusive_json_output::publish_json(path, result, "causal")
 }
 
 pub(crate) fn execute(command: CausalCommand) -> marklab::Result<()> {

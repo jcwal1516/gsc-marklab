@@ -27,82 +27,27 @@ pub(crate) use witness_stability::{
 };
 
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::spec_files::SpecFiles;
 use witness_bottleneck::run_witness_persistence_bottleneck_stability;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum TopologyCommand {
     /// Compute alpha-complex persistence for spatial points.
-    AlphaPersistence {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    AlphaPersistence(SpecFiles),
     /// Compute witness-complex persistence from selected landmarks.
-    WitnessPersistence {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    WitnessPersistence(SpecFiles),
     /// Assess witness persistence across landmark perturbations.
-    WitnessPersistenceStability {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    WitnessPersistenceStability(SpecFiles),
     /// Measure bottleneck stability of witness persistence diagrams.
-    WitnessPersistenceBottleneckStability {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    WitnessPersistenceBottleneckStability(SpecFiles),
     /// Measure morphology and topology of a binary raster mask.
-    RasterMorphology {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    RasterMorphology(SpecFiles),
     /// Measure connectivity across declared spatial thresholds.
-    Connectivity {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Connectivity(SpecFiles),
     /// Compare persistence diagrams between samples.
-    ComparePersistence {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ComparePersistence(SpecFiles),
     /// Assess persistence-diagram stability under declared perturbations.
-    Stability {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Stability(SpecFiles),
     /// Run topological oracles and report the available validation evidence.
     Validate {
         /// Destination for the analysis output.
@@ -113,18 +58,26 @@ pub(crate) enum TopologyCommand {
 
 pub(crate) fn run_cli(command: TopologyCommand) -> Result<(), CliError> {
     match command {
-        TopologyCommand::AlphaPersistence { input, out } => run_alpha_persistence(input, out),
-        TopologyCommand::WitnessPersistence { input, out } => run_witness_persistence(input, out),
-        TopologyCommand::WitnessPersistenceStability { input, out } => {
+        TopologyCommand::AlphaPersistence(SpecFiles { input, out }) => {
+            run_alpha_persistence(input, out)
+        }
+        TopologyCommand::WitnessPersistence(SpecFiles { input, out }) => {
+            run_witness_persistence(input, out)
+        }
+        TopologyCommand::WitnessPersistenceStability(SpecFiles { input, out }) => {
             run_witness_persistence_stability(input, out)
         }
-        TopologyCommand::WitnessPersistenceBottleneckStability { input, out } => {
+        TopologyCommand::WitnessPersistenceBottleneckStability(SpecFiles { input, out }) => {
             run_witness_persistence_bottleneck_stability(input, out)
         }
-        TopologyCommand::RasterMorphology { input, out } => run_raster_morphology(input, out),
-        TopologyCommand::Connectivity { input, out } => run_connectivity(input, out),
-        TopologyCommand::ComparePersistence { input, out } => run_compare_persistence(input, out),
-        TopologyCommand::Stability { input, out } => run_stability(input, out),
+        TopologyCommand::RasterMorphology(SpecFiles { input, out }) => {
+            run_raster_morphology(input, out)
+        }
+        TopologyCommand::Connectivity(SpecFiles { input, out }) => run_connectivity(input, out),
+        TopologyCommand::ComparePersistence(SpecFiles { input, out }) => {
+            run_compare_persistence(input, out)
+        }
+        TopologyCommand::Stability(SpecFiles { input, out }) => run_stability(input, out),
         TopologyCommand::Validate { out } => run_validation(out),
     }
 }

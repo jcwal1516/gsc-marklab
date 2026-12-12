@@ -4,11 +4,12 @@ use std::{
 };
 
 use clap::Subcommand;
-use marklab_numerics::{evaluate_stable_primitives, StablePrimitivesSpec};
+use marklab_numerics::evaluate_stable_primitives;
 use serde::Serialize;
 
 use super::exclusive_json_output;
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::spec_files::SpecFiles;
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -44,14 +45,7 @@ pub(crate) enum NumericsCommand {
         out: PathBuf,
     },
     /// Evaluate numerically stable probability and matrix primitives.
-    StablePrimitives {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    StablePrimitives(SpecFiles),
     /// Measure local spatial association in multivariate observations.
     LocalMultivariateMoran(super::local_multivariate::Arguments),
     /// Measure bond-orientational (k-atic) order of cell positions.
@@ -149,7 +143,9 @@ pub(crate) fn run_cli(command: NumericsCommand) -> Result<(), CliError> {
             "categorical enrichment input must be a regular file within 16 MiB",
             marklab::marks::categorical_enrichment_from_json,
         ),
-        NumericsCommand::StablePrimitives { input, out } => run(input, out),
+        NumericsCommand::StablePrimitives(files) => {
+            files.run("numerics", evaluate_stable_primitives)
+        }
         NumericsCommand::LocalMultivariateMoran(args) => {
             super::local_multivariate::run_direct(args)
         }
@@ -215,14 +211,6 @@ fn run_request<R: Serialize, E: Display>(
     let result = analyze(&bytes).map_err(|error| CliError::Input(error.to_string()))?;
     drop(bytes);
     publish_json(out, &result)
-}
-
-fn run(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = super::input_file::read_specification(&input)?;
-    let spec: StablePrimitivesSpec = serde_json::from_slice(&bytes)?;
-    let result =
-        evaluate_stable_primitives(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
 }
 
 fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {

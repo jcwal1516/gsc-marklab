@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
+use crate::spec_files::SpecFiles;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -18,32 +19,11 @@ use marklab_bayes::backend_versions::TORCH_VERSION;
 #[derive(Debug, Subcommand)]
 pub(crate) enum NeuralCommand {
     /// Fit a neural model of spatial point intensity and marks.
-    PointProcess {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    PointProcess(SpecFiles),
     /// Fit and sample declared neural point-set generators.
-    PointSetGenerators {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    PointSetGenerators(SpecFiles),
     /// Fit neural simulation-based inference on declared simulations.
-    Sbi {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Sbi(SpecFiles),
     /// Compare generated point sets with reference and repeated model outputs.
     ValidateGenerative {
         /// Reference data used to assess the point-set generator.
@@ -186,9 +166,11 @@ struct NeuralSbiSpec {
 
 pub(crate) fn run_cli(command: NeuralCommand) -> Result<(), CliError> {
     match command {
-        NeuralCommand::PointProcess { input, out } => run_point_process(input, out),
-        NeuralCommand::PointSetGenerators { input, out } => run_point_set_generators(input, out),
-        NeuralCommand::Sbi { input, out } => run_neural_sbi(input, out),
+        NeuralCommand::PointProcess(SpecFiles { input, out }) => run_point_process(input, out),
+        NeuralCommand::PointSetGenerators(SpecFiles { input, out }) => {
+            run_point_set_generators(input, out)
+        }
+        NeuralCommand::Sbi(SpecFiles { input, out }) => run_neural_sbi(input, out),
         NeuralCommand::ValidateGenerative {
             data,
             model,

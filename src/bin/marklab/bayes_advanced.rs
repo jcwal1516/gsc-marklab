@@ -10,6 +10,7 @@ use marklab_core::backend::sha256_hex;
 
 use super::topology::{publish_json, read_input, read_required};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
+use crate::spec_files::SpecFiles;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
@@ -30,14 +31,7 @@ pub(crate) struct PreparedAdvancedBayes {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AdvancedBayesCommand {
     /// Sample a normal-mean posterior with fixed-step Hamiltonian Monte Carlo.
-    HmcNormal {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    HmcNormal(SpecFiles),
     /// Fit a Bayesian Thomas cluster process (birth-death MCMC, pooled across patients).
     AdvancedCluster {
         /// JSON specification containing patterns, priors, sampler and resource limits.
@@ -57,54 +51,31 @@ pub(crate) enum AdvancedBayesCommand {
         out: PathBuf,
     },
     /// Fit rectangular-mesh SPDE intensity and spatial-factor models.
-    SpdeSuite {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SpdeSuite(SpecFiles),
     /// Fit a spatial factor on an adaptive mesh inside a polygonal window.
-    AdaptiveWindowSpde {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    AdaptiveWindowSpde(SpecFiles),
     /// Fit an adaptive SPDE with declared local scale and anisotropy.
-    NonstationaryAdaptiveWindowSpde {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    NonstationaryAdaptiveWindowSpde(SpecFiles),
 }
 
 pub(crate) fn run_cli(command: AdvancedBayesCommand) -> Result<(), CliError> {
     match command {
-        AdvancedBayesCommand::HmcNormal { input, out } => run("hmc_normal", input, out),
+        AdvancedBayesCommand::HmcNormal(files) => run("hmc_normal", files),
         AdvancedBayesCommand::AdvancedCluster { input, out } => {
             crate::bayes_thomas_cluster::run_fit(&input, &out)
         }
         AdvancedBayesCommand::AdvancedClusterSbc { input, out } => {
             crate::bayes_thomas_cluster::run_sbc(&input, &out)
         }
-        AdvancedBayesCommand::SpdeSuite { input, out } => run("spde_suite", input, out),
-        AdvancedBayesCommand::AdaptiveWindowSpde { input, out } => {
-            run("adaptive_window_spde", input, out)
-        }
-        AdvancedBayesCommand::NonstationaryAdaptiveWindowSpde { input, out } => {
-            run("nonstationary_adaptive_window_spde", input, out)
+        AdvancedBayesCommand::SpdeSuite(files) => run("spde_suite", files),
+        AdvancedBayesCommand::AdaptiveWindowSpde(files) => run("adaptive_window_spde", files),
+        AdvancedBayesCommand::NonstationaryAdaptiveWindowSpde(files) => {
+            run("nonstationary_adaptive_window_spde", files)
         }
     }
 }
 
-fn run(mode: &str, input: PathBuf, out: PathBuf) -> Result<(), CliError> {
+fn run(mode: &str, SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let prepared = prepare(mode, &input)?;
     let result = execute(&prepared)?;
     publish_json(&out, &serde_json::to_value(&result)?)

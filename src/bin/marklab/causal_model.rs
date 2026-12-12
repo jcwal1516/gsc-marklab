@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
+use crate::spec_files::SpecFiles;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
@@ -16,32 +17,11 @@ use marklab_core::backend::versions::SCIPY_VERSION;
 #[derive(Debug, Subcommand)]
 pub(crate) enum CausalModelCommand {
     /// Fit synthetic observational causal estimators with cluster cross-fitting.
-    Observational {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Observational(SpecFiles),
     /// Analyze direct, spillover and mediation effects in a randomized perturbation.
-    Perturbation {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Perturbation(SpecFiles),
     /// Select budgeted acquisitions and compare replication and power designs.
-    ActiveDesign {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ActiveDesign(SpecFiles),
     /// Run causal and active-design checks with explicit unverified evidence.
     ValidateActive {
         /// Random seed for reproducible simulation or inference.
@@ -58,9 +38,9 @@ pub(crate) enum CausalModelCommand {
 
 pub(crate) fn run_cli(command: CausalModelCommand) -> Result<(), CliError> {
     match command {
-        CausalModelCommand::Observational { input, out } => run_model("observational", input, out),
-        CausalModelCommand::Perturbation { input, out } => run_model("perturbation", input, out),
-        CausalModelCommand::ActiveDesign { input, out } => run_model("active_design", input, out),
+        CausalModelCommand::Observational(files) => run_model("observational", files),
+        CausalModelCommand::Perturbation(files) => run_model("perturbation", files),
+        CausalModelCommand::ActiveDesign(files) => run_model("active_design", files),
         CausalModelCommand::ValidateActive {
             seed,
             timeout_seconds,
@@ -83,7 +63,7 @@ fn backend(assets: &WorkerAssets) -> Backend {
     }
 }
 
-fn run_model(mode: &str, input: PathBuf, out: PathBuf) -> Result<(), CliError> {
+fn run_model(mode: &str, SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let bytes = read_input(&input)?;
     let spec = match mode {
         "observational" => serde_json::from_slice(&bytes).map(ModelSpec::Observational),

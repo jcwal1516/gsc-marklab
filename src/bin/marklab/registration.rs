@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +7,7 @@ use self::{
     probabilistic_svf::run_probabilistic_svf, svf::run_svf,
 };
 use crate::cli_error::{into_marklab_error, CliError};
+use crate::spec_files::SpecFiles;
 
 mod atlas;
 mod landmark_uncertainty;
@@ -20,59 +19,17 @@ mod svf;
 #[derive(Debug, Subcommand)]
 pub(crate) enum RegistrationCommand {
     /// Register images with a nonrigid displacement model.
-    Nonrigid {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Nonrigid(SpecFiles),
     /// Register images through a stationary velocity field.
-    Svf {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Svf(SpecFiles),
     /// Register landmarks through a diffeomorphic deformation model.
-    LddmmLandmarks {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    LddmmLandmarks(SpecFiles),
     /// Estimate uncertainty in stationary-velocity-field registration.
-    ProbabilisticSvf {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ProbabilisticSvf(SpecFiles),
     /// Propagate declared landmark uncertainty through registration.
-    LandmarkUncertainty {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    LandmarkUncertainty(SpecFiles),
     /// Build a registration atlas from multiple specimens.
-    Atlas {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Atlas(SpecFiles),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -85,14 +42,18 @@ struct RegistrationImage {
 
 pub(crate) fn run_cli(command: RegistrationCommand) -> Result<(), CliError> {
     match command {
-        RegistrationCommand::Nonrigid { input, out } => run_nonrigid(input, out),
-        RegistrationCommand::Svf { input, out } => run_svf(input, out),
-        RegistrationCommand::LddmmLandmarks { input, out } => run_lddmm_landmarks(input, out),
-        RegistrationCommand::ProbabilisticSvf { input, out } => run_probabilistic_svf(input, out),
-        RegistrationCommand::LandmarkUncertainty { input, out } => {
+        RegistrationCommand::Nonrigid(SpecFiles { input, out }) => run_nonrigid(input, out),
+        RegistrationCommand::Svf(SpecFiles { input, out }) => run_svf(input, out),
+        RegistrationCommand::LddmmLandmarks(SpecFiles { input, out }) => {
+            run_lddmm_landmarks(input, out)
+        }
+        RegistrationCommand::ProbabilisticSvf(SpecFiles { input, out }) => {
+            run_probabilistic_svf(input, out)
+        }
+        RegistrationCommand::LandmarkUncertainty(SpecFiles { input, out }) => {
             run_landmark_uncertainty(input, out)
         }
-        RegistrationCommand::Atlas { input, out } => run_atlas(input, out),
+        RegistrationCommand::Atlas(SpecFiles { input, out }) => run_atlas(input, out),
     }
 }
 

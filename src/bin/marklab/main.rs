@@ -38,6 +38,7 @@ mod space;
 mod spatial3d;
 mod spatial3d_model;
 mod spatial3d_registered;
+mod spec_files;
 mod study;
 mod topology;
 mod worker_process;

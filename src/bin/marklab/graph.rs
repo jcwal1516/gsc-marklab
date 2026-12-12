@@ -1,11 +1,8 @@
-use std::{
-    fmt::Display,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
 use crate::cli_error::{into_marklab_error, CliError};
 use crate::exclusive_json_output;
-use crate::input_file::read_specification;
+use crate::spec_files::SpecFiles;
 use clap::Subcommand;
 use marklab_graph::{
     cellular_complex_workflow, graph_chebyshev_heat_workflow, graph_diffusion_wavelet_workflow,
@@ -18,109 +15,31 @@ use marklab_graph::{
     typed_triangle_motif_summary_workflow, typed_triangle_motif_workflow,
     validate_graph_mathematics_suite,
 };
-use serde::{de::DeserializeOwned, Serialize};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum GraphCommand {
     /// Compute graph eigenmodes and spectral summaries of a signal.
-    Spectral {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Spectral(SpecFiles),
     /// Diffuse a signal over a graph with the heat operator.
-    Heat {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Heat(SpecFiles),
     /// Analyze graph signals across spectral wavelet scales.
-    Wavelet {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Wavelet(SpecFiles),
     /// Compare graph-spectrum summaries with a declared null model.
-    SpectrumNull {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SpectrumNull(SpecFiles),
     /// Approximate graph heat diffusion with Chebyshev polynomials.
-    ChebyshevHeat {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    ChebyshevHeat(SpecFiles),
     /// Diffuse a signal on a sparse radius-neighbor graph.
-    SparseRadiusHeat {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusHeat(SpecFiles),
     /// Construct a spectral basis on a sparse radius-neighbor graph.
-    SparseRadiusBasis {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusBasis(SpecFiles),
     /// Measure signal energy in a sparse radius-graph spectral basis.
-    SparseRadiusFourierEnergy {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusFourierEnergy(SpecFiles),
     /// Assess heat-diffusion sensitivity to graph perturbations.
-    SparseRadiusHeatStability {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusHeatStability(SpecFiles),
     /// Compute diffusion-wavelet features on a sparse radius graph.
-    SparseRadiusDiffusionWavelet {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusDiffusionWavelet(SpecFiles),
     /// Compute multiscale scattering features on a sparse radius graph.
-    SparseRadiusScattering {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SparseRadiusScattering(SpecFiles),
     /// Compute categorical group centralities on a sparse physical-radius graph.
     GroupCentrality {
         /// JSON specification containing grouped nodes and resource limits.
@@ -131,77 +50,21 @@ pub(crate) enum GraphCommand {
         out: PathBuf,
     },
     /// Compute multiscale graph features with diffusion wavelets.
-    DiffusionWavelet {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    DiffusionWavelet(SpecFiles),
     /// Compute graph scattering features from cascaded wavelet transforms.
-    Scattering {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Scattering(SpecFiles),
     /// Propagate signals across a graph with heterogeneous edge types.
-    HeterogeneousMessage {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    HeterogeneousMessage(SpecFiles),
     /// Analyze signals using multi-node hypergraph relations.
-    Hypergraph {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Hypergraph(SpecFiles),
     /// Analyze typed triangle motifs in a graph.
-    MotifTriangle {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    MotifTriangle(SpecFiles),
     /// Summarize typed triangle motifs in a graph.
-    MotifTriangleSummary {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    MotifTriangleSummary(SpecFiles),
     /// Decompose simplicial edge signals into gradient, curl and harmonic parts.
-    Hodge {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Hodge(SpecFiles),
     /// Analyze signals on a declared cellular complex.
-    CellularComplex {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    CellularComplex(SpecFiles),
     /// Run graph mathematical oracles and report the available validation evidence.
     Validate {
         /// Destination for the analysis output.
@@ -212,58 +75,46 @@ pub(crate) enum GraphCommand {
 
 pub(crate) fn run_cli(command: GraphCommand) -> Result<(), CliError> {
     match command {
-        GraphCommand::Spectral { input, out } => run_spec(&input, &out, graph_spectral_workflow),
-        GraphCommand::Heat { input, out } => run_spec(&input, &out, graph_heat_workflow),
-        GraphCommand::Wavelet { input, out } => run_spec(&input, &out, graph_wavelet_workflow),
-        GraphCommand::SpectrumNull { input, out } => {
-            run_spec(&input, &out, graph_spectrum_null_test)
+        GraphCommand::Spectral(files) => files.run("graph", graph_spectral_workflow),
+        GraphCommand::Heat(files) => files.run("graph", graph_heat_workflow),
+        GraphCommand::Wavelet(files) => files.run("graph", graph_wavelet_workflow),
+        GraphCommand::SpectrumNull(files) => files.run("graph", graph_spectrum_null_test),
+        GraphCommand::ChebyshevHeat(files) => files.run("graph", graph_chebyshev_heat_workflow),
+        GraphCommand::SparseRadiusHeat(files) => {
+            files.run("graph", graph_sparse_radius_heat_workflow)
         }
-        GraphCommand::ChebyshevHeat { input, out } => {
-            run_spec(&input, &out, graph_chebyshev_heat_workflow)
+        GraphCommand::SparseRadiusBasis(files) => {
+            files.run("graph", graph_sparse_radius_basis_workflow)
         }
-        GraphCommand::SparseRadiusHeat { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_heat_workflow)
+        GraphCommand::SparseRadiusFourierEnergy(files) => {
+            files.run("graph", graph_sparse_radius_fourier_energy_workflow)
         }
-        GraphCommand::SparseRadiusBasis { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_basis_workflow)
+        GraphCommand::SparseRadiusHeatStability(files) => {
+            files.run("graph", graph_sparse_radius_heat_stability_workflow)
         }
-        GraphCommand::SparseRadiusFourierEnergy { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_fourier_energy_workflow)
+        GraphCommand::SparseRadiusDiffusionWavelet(files) => {
+            files.run("graph", graph_sparse_radius_diffusion_wavelet_workflow)
         }
-        GraphCommand::SparseRadiusHeatStability { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_heat_stability_workflow)
-        }
-        GraphCommand::SparseRadiusDiffusionWavelet { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_diffusion_wavelet_workflow)
-        }
-        GraphCommand::SparseRadiusScattering { input, out } => {
-            run_spec(&input, &out, graph_sparse_radius_scattering_workflow)
+        GraphCommand::SparseRadiusScattering(files) => {
+            files.run("graph", graph_sparse_radius_scattering_workflow)
         }
         GraphCommand::GroupCentrality { input, out } => {
-            run_spec(&input, &out, graph_group_centrality_workflow)
+            SpecFiles { input, out }.run("graph", graph_group_centrality_workflow)
         }
-        GraphCommand::DiffusionWavelet { input, out } => {
-            run_spec(&input, &out, graph_diffusion_wavelet_workflow)
+        GraphCommand::DiffusionWavelet(files) => {
+            files.run("graph", graph_diffusion_wavelet_workflow)
         }
-        GraphCommand::Scattering { input, out } => {
-            run_spec(&input, &out, graph_scattering_workflow)
+        GraphCommand::Scattering(files) => files.run("graph", graph_scattering_workflow),
+        GraphCommand::HeterogeneousMessage(files) => {
+            files.run("graph", heterogeneous_graph_message_workflow)
         }
-        GraphCommand::HeterogeneousMessage { input, out } => {
-            run_spec(&input, &out, heterogeneous_graph_message_workflow)
+        GraphCommand::Hypergraph(files) => files.run("graph", hypergraph_signal_workflow),
+        GraphCommand::MotifTriangle(files) => files.run("graph", typed_triangle_motif_workflow),
+        GraphCommand::MotifTriangleSummary(files) => {
+            files.run("graph", typed_triangle_motif_summary_workflow)
         }
-        GraphCommand::Hypergraph { input, out } => {
-            run_spec(&input, &out, hypergraph_signal_workflow)
-        }
-        GraphCommand::MotifTriangle { input, out } => {
-            run_spec(&input, &out, typed_triangle_motif_workflow)
-        }
-        GraphCommand::MotifTriangleSummary { input, out } => {
-            run_spec(&input, &out, typed_triangle_motif_summary_workflow)
-        }
-        GraphCommand::Hodge { input, out } => run_spec(&input, &out, simplicial_hodge_workflow),
-        GraphCommand::CellularComplex { input, out } => {
-            run_spec(&input, &out, cellular_complex_workflow)
-        }
+        GraphCommand::Hodge(files) => files.run("graph", simplicial_hodge_workflow),
+        GraphCommand::CellularComplex(files) => files.run("graph", cellular_complex_workflow),
         GraphCommand::Validate { out } => run_validation(out),
     }
 }
@@ -271,23 +122,7 @@ pub(crate) fn run_cli(command: GraphCommand) -> Result<(), CliError> {
 fn run_validation(out: PathBuf) -> Result<(), CliError> {
     let result =
         validate_graph_mathematics_suite().map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(&out, &result)
-}
-
-/// Parse the JSON specification at `input`, analyze it and publish the result to `out`.
-fn run_spec<S: DeserializeOwned, R: Serialize, E: Display>(
-    input: &Path,
-    out: &Path,
-    analyze: impl FnOnce(S) -> Result<R, E>,
-) -> Result<(), CliError> {
-    let bytes = read_specification(input)?;
-    let spec: S = serde_json::from_slice(&bytes)?;
-    let result = analyze(spec).map_err(|error| CliError::Input(error.to_string()))?;
-    publish_json(out, &result)
-}
-
-fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    exclusive_json_output::publish_json(path, result, "graph")
+    exclusive_json_output::publish_json(&out, &result, "graph")
 }
 
 pub(crate) fn execute(command: GraphCommand) -> marklab::Result<()> {

@@ -15,6 +15,7 @@ mod validation;
 mod worker_assets;
 
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
+use crate::spec_files::SpecFiles;
 use matrix::{run_hierarchical_factor, run_matrix_factor, run_mofa};
 use multiresolution::run_multiresolution_factor;
 use paired::{run_bayesian_pcca, run_pcca};
@@ -41,104 +42,27 @@ pub(crate) enum MultimodalModelCommand {
         out: PathBuf,
     },
     /// Estimate shared structure with probabilistic canonical correlation analysis.
-    Pcca {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Pcca(SpecFiles),
     /// Fit a Bayesian model of shared variation between modalities.
-    BayesianPcca {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    BayesianPcca(SpecFiles),
     /// Fit shared latent factors across multiple data modalities.
-    Mofa {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Mofa(SpecFiles),
     /// Fit a low-rank factor model to a measurement matrix.
-    MatrixFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    MatrixFactor(SpecFiles),
     /// Fit latent factors while accounting for hierarchical sampling.
-    HierarchicalFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    HierarchicalFactor(SpecFiles),
     /// Fit matrix factors with spatial structure.
-    SpatialMatrixFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SpatialMatrixFactor(SpecFiles),
     /// Factor a tensor of multiaxis measurements.
-    TensorFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    TensorFactor(SpecFiles),
     /// Fit shared latent factors with spatial dependence.
-    SpatialLatentFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    SpatialLatentFactor(SpecFiles),
     /// Fit factors shared across declared measurement resolutions.
-    MultiresolutionFactor {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    MultiresolutionFactor(SpecFiles),
     /// Fit multimodal factors while accounting for missing measurements.
-    DropoutRobust {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    DropoutRobust(SpecFiles),
     /// Fit a joint model of declared pathology measurements.
-    JointPathology {
-        /// JSON specification containing observations and settings for this analysis.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    JointPathology(SpecFiles),
     /// Compare nested ridge models that add cell, patch, neighbor and measured features to
     /// a baseline, with patient-level nested cross-validation.
     CompareModels(crate::bayes::TestCellPatchComplementarityArgs),
@@ -160,25 +84,35 @@ pub(crate) fn run_cli(command: MultimodalModelCommand) -> Result<(), CliError> {
     match command {
         MultimodalModelCommand::JointEmbedding { command } => joint_embedding::run(command),
         MultimodalModelCommand::KernelFusion { input, out } => run_kernel_fusion(input, out),
-        MultimodalModelCommand::Pcca { input, out } => run_pcca(input, out),
-        MultimodalModelCommand::BayesianPcca { input, out } => run_bayesian_pcca(input, out),
-        MultimodalModelCommand::Mofa { input, out } => run_mofa(input, out),
-        MultimodalModelCommand::MatrixFactor { input, out } => run_matrix_factor(input, out),
-        MultimodalModelCommand::HierarchicalFactor { input, out } => {
+        MultimodalModelCommand::Pcca(SpecFiles { input, out }) => run_pcca(input, out),
+        MultimodalModelCommand::BayesianPcca(SpecFiles { input, out }) => {
+            run_bayesian_pcca(input, out)
+        }
+        MultimodalModelCommand::Mofa(SpecFiles { input, out }) => run_mofa(input, out),
+        MultimodalModelCommand::MatrixFactor(SpecFiles { input, out }) => {
+            run_matrix_factor(input, out)
+        }
+        MultimodalModelCommand::HierarchicalFactor(SpecFiles { input, out }) => {
             run_hierarchical_factor(input, out)
         }
-        MultimodalModelCommand::SpatialMatrixFactor { input, out } => {
+        MultimodalModelCommand::SpatialMatrixFactor(SpecFiles { input, out }) => {
             run_spatial_matrix_factor(input, out)
         }
-        MultimodalModelCommand::TensorFactor { input, out } => run_tensor_factor(input, out),
-        MultimodalModelCommand::SpatialLatentFactor { input, out } => {
+        MultimodalModelCommand::TensorFactor(SpecFiles { input, out }) => {
+            run_tensor_factor(input, out)
+        }
+        MultimodalModelCommand::SpatialLatentFactor(SpecFiles { input, out }) => {
             run_spatial_latent_factor(input, out)
         }
-        MultimodalModelCommand::MultiresolutionFactor { input, out } => {
+        MultimodalModelCommand::MultiresolutionFactor(SpecFiles { input, out }) => {
             run_multiresolution_factor(input, out)
         }
-        MultimodalModelCommand::DropoutRobust { input, out } => run_dropout_robust(input, out),
-        MultimodalModelCommand::JointPathology { input, out } => run_joint_pathology(input, out),
+        MultimodalModelCommand::DropoutRobust(SpecFiles { input, out }) => {
+            run_dropout_robust(input, out)
+        }
+        MultimodalModelCommand::JointPathology(SpecFiles { input, out }) => {
+            run_joint_pathology(input, out)
+        }
         MultimodalModelCommand::CompareModels(args) => {
             super::bayes::complementarity::run_multimodal_comparison(args)
                 .map_err(|error| CliError::Backend(error.to_string()))

@@ -16,6 +16,7 @@ use marklab_core::backend::sha256_hex;
 
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
+use crate::spec_files::SpecFiles;
 use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::GUDHI_BACKEND;
 use marklab_core::backend::versions::GUDHI_VERSION;
@@ -23,26 +24,16 @@ use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct ModelArgs {
-    /// JSON specification containing observations and settings for this analysis.
-    #[arg(long)]
-    input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    out: PathBuf,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum Spatial3dModelCommand {
     /// Reconstruct a serial-section stack with landmark registration uncertainty.
-    SerialStack(ModelArgs),
+    SerialStack(SpecFiles),
     /// Compute an exact 3-D alpha complex and its persistence diagrams.
-    AlphaComplex(ModelArgs),
+    AlphaComplex(SpecFiles),
     /// Separate registration deformation from declared biological change.
-    DeformationBiology(ModelArgs),
+    DeformationBiology(SpecFiles),
     /// Fit uncertain clone-location diffusion and clone-niche contrasts.
-    CloneModels(ModelArgs),
+    CloneModels(SpecFiles),
     /// Run synthetic 3-D, serial-section and clone-model checks.
     ValidateAdvanced {
         /// Random seed for reproducible simulation or inference.
@@ -150,7 +141,7 @@ fn run_validate_advanced(seed: u64, timeout_seconds: u64, out: PathBuf) -> Resul
     )
 }
 
-fn run_clone_models(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError> {
+fn run_clone_models(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let mut spec: CloneModelsSpec = read_spec(&input, "clone model input")?;
     spec.cells
         .sort_by(|left, right| left.cell_id.cmp(&right.cell_id));
@@ -184,7 +175,7 @@ fn run_clone_models(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError>
     )
 }
 
-fn run_deformation_biology(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError> {
+fn run_deformation_biology(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let mut spec: DeformationBiologySpec = read_spec(&input, "deformation-biology input")?;
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
@@ -216,7 +207,7 @@ fn run_deformation_biology(ModelArgs { input, out }: ModelArgs) -> Result<(), Cl
     )
 }
 
-fn run_alpha_complex(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError> {
+fn run_alpha_complex(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let mut spec: AlphaComplex3dSpec = read_spec(&input, "3-D alpha input")?;
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
@@ -253,7 +244,7 @@ fn run_alpha_complex(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError
     )
 }
 
-fn run_serial_stack(ModelArgs { input, out }: ModelArgs) -> Result<(), CliError> {
+fn run_serial_stack(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> {
     let mut spec: SerialStackSpec = read_spec(&input, "serial stack input")?;
     spec.sections
         .sort_by(|left, right| left.z_um.total_cmp(&right.z_um));
