@@ -267,6 +267,11 @@ fn validate_soft_assignment_spec(spec: &EntropicSoftAssignmentSpec) -> Result<()
                 .into(),
         ));
     }
+    if spec.source.len().checked_mul(spec.target.len()) != Some(spec.costs_row_major.len()) {
+        return Err(TransportError::Invalid(
+            "soft assignment cost matrix dimensions are invalid".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -787,6 +792,28 @@ fn log_sum_exp(values: impl Iterator<Item = f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_assignment_rejects_incomplete_or_surplus_costs_before_adding_dustbins() {
+        for costs_row_major in [vec![], vec![0.0, 1.0]] {
+            let result = entropic_soft_assignment(EntropicSoftAssignmentSpec {
+                source: vec![TransportMass {
+                    id: "s".into(),
+                    mass: 1.0,
+                }],
+                target: vec![TransportMass {
+                    id: "t".into(),
+                    mass: 1.0,
+                }],
+                costs_row_major,
+                epsilon: 1.0,
+                dustbin_cost: 0.0,
+                tolerance: 1e-9,
+                maximum_iterations: 100,
+            });
+            assert!(matches!(result, Err(TransportError::Invalid(_))));
+        }
+    }
 
     #[test]
     fn support_ids_follow_the_identifier_rule() {
