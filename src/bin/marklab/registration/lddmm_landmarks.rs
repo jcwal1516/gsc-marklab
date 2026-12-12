@@ -1,13 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
 use super::super::topology::{publish_json, read_input};
 pub(super) use crate::cli_error::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -58,24 +57,17 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
         "time_steps": spec.time_steps,
         "maximum_iterations": spec.maximum_iterations
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "LDDMM landmark result identity mismatch",
+        |result| {
+            result["format"] == "marklab.lddmm_landmark_registration"
+                && result["claim_status"] == "experimental_synthetic_landmark_lddmm"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.lddmm_landmark_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_landmark_lddmm"
-    {
-        return Err(CliError::Backend(
-            "LDDMM landmark result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 

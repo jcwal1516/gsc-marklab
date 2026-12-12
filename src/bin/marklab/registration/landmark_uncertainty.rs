@@ -1,13 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::super::topology::{publish_json, read_input};
 use super::lddmm_landmarks::{require_identifiers, unique_points};
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -86,24 +85,17 @@ pub(super) fn run_landmark_uncertainty(input: PathBuf, out: PathBuf) -> Result<(
         "dustbin_cost": spec.dustbin_cost,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("SciPy worker"),
+        "landmark uncertainty result identity mismatch",
+        |result| {
+            result["format"] == "marklab.landmark_uncertainty_and_correspondence"
+                && result["claim_status"] == "probabilistic_compatibility_not_cell_identity"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.landmark_uncertainty_and_correspondence"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "probabilistic_compatibility_not_cell_identity"
-    {
-        return Err(CliError::Backend(
-            "landmark uncertainty result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 

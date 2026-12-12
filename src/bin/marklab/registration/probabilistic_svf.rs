@@ -1,12 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::path::PathBuf;
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 
 use super::{
     super::topology::{publish_json, read_input},
@@ -62,25 +61,18 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "probabilistic SVF result identity mismatch",
+        |result| {
+            result["format"] == "marklab.probabilistic_diffeomorphic_registration"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_probabilistic_diffeomorphism"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.probabilistic_diffeomorphic_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_probabilistic_diffeomorphism"
-    {
-        return Err(CliError::Backend(
-            "probabilistic SVF result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 

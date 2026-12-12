@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
 use crate::spec_files::SpecFiles;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -231,24 +231,18 @@ fn run_validate_generative(
         "model_repeat": repeat_value,
         "model_repeat_sha256": sha256_hex(&repeat_bytes)
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         timeout_seconds,
         WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+        "generative validation result identity mismatch",
+        |result| {
+            result["format"] == "marklab.generative_tissue_model_card"
+                && result["claim_status"]
+                    == "synthetic_generative_model_validation_no_real_promotion"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.generative_tissue_model_card"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "synthetic_generative_model_validation_no_real_promotion"
-    {
-        return Err(CliError::Backend(
-            "generative validation result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -285,24 +279,17 @@ fn run_neural_sbi(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "posterior_grid_points": spec.posterior_grid_points,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("sbi/PyTorch worker"),
+        "neural SBI result identity mismatch",
+        |result| {
+            result["format"] == "marklab.neural_simulation_based_inference"
+                && result["claim_status"] == "experimental_synthetic_amortized_and_sequential_sbi"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.neural_simulation_based_inference"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_amortized_and_sequential_sbi"
-    {
-        return Err(CliError::Backend(
-            "neural SBI result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -366,24 +353,17 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
         "generated_patterns_per_context": spec.generated_patterns_per_context,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+        "point-set generator result identity mismatch",
+        |result| {
+            result["format"] == "marklab.point_set_flow_and_diffusion"
+                && result["claim_status"] == "experimental_synthetic_point_set_generators"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.point_set_flow_and_diffusion"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_point_set_generators"
-    {
-        return Err(CliError::Backend(
-            "point-set generator result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -494,24 +474,17 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "neural point-process result identity mismatch",
+        |result| {
+            result["format"] == "marklab.neural_marked_cox_process"
+                && result["claim_status"] == "experimental_synthetic_neural_marked_cox_process"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.neural_marked_cox_process"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_neural_marked_cox_process"
-    {
-        return Err(CliError::Backend(
-            "neural point-process result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 

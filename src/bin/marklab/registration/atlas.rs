@@ -1,13 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::super::topology::{publish_json, read_input};
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -101,23 +100,18 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "covariance_ridge": spec.covariance_ridge,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("SciPy worker"),
+        "atlas result identity mismatch",
+        |result| {
+            result["format"] == "marklab.spatial_atlas_mapping_and_validation"
+                && result["atlas"]["format"] == "marklab.spatial_atlas"
+                && result["claim_status"] == "experimental_synthetic_biological_similarity_atlas"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.spatial_atlas_mapping_and_validation"
-        || result["atlas"]["format"] != "marklab.spatial_atlas"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_biological_similarity_atlas"
-    {
-        return Err(CliError::Backend("atlas result identity mismatch".into()));
-    }
     publish_json(&out, &result)
 }
 

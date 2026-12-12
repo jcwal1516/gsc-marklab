@@ -1,12 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 
 use super::{
     super::topology::{publish_json, read_input},
@@ -60,24 +59,17 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
         "smoothing_sigmas_um": spec.smoothing_sigmas_um,
         "maximum_iterations": spec.maximum_iterations
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_python_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
         WorkerBackend::jax_cpu("SimpleITK worker"),
+        "nonrigid registration result identity mismatch",
+        |result| {
+            result["format"] == "marklab.multiresolution_nonrigid_registration"
+                && result["claim_status"] == "experimental_synthetic_nonrigid_registration"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.multiresolution_nonrigid_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_nonrigid_registration"
-    {
-        return Err(CliError::Backend(
-            "nonrigid registration result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
