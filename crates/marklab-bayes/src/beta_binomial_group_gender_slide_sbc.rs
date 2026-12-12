@@ -1,14 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sbc::{
-    numpyro_sbc_reply, nuts_sampler_row, sbc_claim_status, NumpyroSbc, SbcCalibrationPolicy,
-    SbcControls, SbcReplicateRow,
+    nuts_sampler_row, scalar_sbc_diagnostics, source_sbc_request, source_sbc_result, NumpyroSbc,
+    SbcReplicateRow,
 };
 use crate::{
-    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError,
     BetaBinomialGroupGenderSlideHierarchyModelIr,
-    BetaBinomialGroupGenderSlideHierarchyWorkerRequest, ClaimStatus, FitState,
-    HierarchicalSbcFailure, NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
+    BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
 };
 
 const SBC: NumpyroSbc = NumpyroSbc {
@@ -21,61 +19,12 @@ const SBC: NumpyroSbc = NumpyroSbc {
     over_limit: "beta-binomial group/gender slide SBC exceeds trial or iteration limits",
 };
 
-#[derive(Clone, Debug, Serialize)]
-pub struct BetaBinomialGroupGenderSlideSbcResourceLimits {
-    pub maximum_replicates: u32,
-    pub maximum_simulated_trials: u64,
-    pub maximum_total_iterations: u64,
-    pub maximum_output_bytes: u64,
-    pub timeout_seconds: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
-    pub calibration: SbcCalibrationPolicy,
-    pub resources: BetaBinomialGroupGenderSlideSbcResourceLimits,
-}
-
-impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest {
-    pub fn new(
-        source_request: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
-        controls: SbcControls,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-        timeout_seconds: u64,
-    ) -> Result<Self, BayesError> {
-        let parts = SBC.request(
-            &source_request,
-            &source_request.sampling,
-            controls,
-            environment_lock_sha256,
-            worker_sha256,
-            timeout_seconds,
-            || Ok(source_request.slides.iter().map(|row| row.trials).sum()),
-        )?;
-        Ok(Self {
-            format: SBC.request_format,
-            version: 1,
-            backend: parts.backend,
-            jax_version: JAX_VERSION,
-            source_request_sha256: parts.source_request_sha256,
-            source_request,
-            calibration: parts.calibration,
-            resources: BetaBinomialGroupGenderSlideSbcResourceLimits {
-                maximum_replicates: 100,
-                maximum_simulated_trials: SBC.maximum_simulated,
-                maximum_total_iterations: parts.maximum_total_iterations,
-                maximum_output_bytes: 2 * 1_048_576,
-                timeout_seconds,
-            },
-        })
-    }
+source_sbc_request! {
+    spec: SBC,
+    request: NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
+    source: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
+    resources: BetaBinomialGroupGenderSlideSbcResourceLimits,
+    maximum_simulated_trials: |source| Ok(source.slides.iter().map(|row| row.trials).sum()),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -178,101 +127,29 @@ impl SbcReplicateRow for BetaBinomialGroupGenderSlideSbcReplicate {
     nuts_sampler_row!();
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct BetaBinomialGroupGenderSlideSbcDiagnostics {
-    pub intercept_log_odds: SbcParameterDiagnostics,
-    pub group_log_odds_effect: SbcParameterDiagnostics,
-    pub gender_log_odds_effect: SbcParameterDiagnostics,
-    pub patient_log_odds_sd: SbcParameterDiagnostics,
-    pub slide_concentration: SbcParameterDiagnostics,
-    pub marginal_probability_difference: SbcParameterDiagnostics,
-    pub patient_probability_0: SbcParameterDiagnostics,
-    pub patient_random_effect_0: SbcParameterDiagnostics,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult {
-    format: String,
-    version: u32,
-    pub backend: WorkerBackend,
-    pub jax_version: String,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub replicates: Vec<BetaBinomialGroupGenderSlideSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
-    pub diagnostics: BetaBinomialGroupGenderSlideSbcDiagnostics,
-}
-
-impl NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult {
-    pub fn validate(
-        &self,
-        request: &NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<(), BayesError> {
-        let reply = numpyro_sbc_reply!(self);
-        SBC.check_identity(
-            &reply,
-            &request.backend,
-            request_sha256,
-            request.calibration.replicates,
-        )?;
-        SBC.check_rows(
-            &reply,
-            &[
-                &self.diagnostics.intercept_log_odds,
-                &self.diagnostics.group_log_odds_effect,
-                &self.diagnostics.gender_log_odds_effect,
-                &self.diagnostics.patient_log_odds_sd,
-                &self.diagnostics.slide_concentration,
-                &self.diagnostics.marginal_probability_difference,
-                &self.diagnostics.patient_probability_0,
-                &self.diagnostics.patient_random_effect_0,
-            ],
-            &request.calibration,
-            &request.source_request.sampling,
-            &request.source_request.diagnostic_policy,
-        )
-    }
-
-    pub fn into_result(
-        self,
-        request: NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
-    ) -> BetaBinomialGroupGenderSlideSbcResult {
-        BetaBinomialGroupGenderSlideSbcResult {
-            format: "marklab.bayesian_beta_binomial_group_gender_slide_hierarchy_sbc",
-            version: 1,
-            backend: self.backend,
-            jax_version: self.jax_version,
-            model: request.source_request.model,
-            sampling: request.source_request.sampling,
-            calibration: request.calibration,
-            resources: request.resources,
-            fit_state: self.fit_state,
-            replicates: self.replicates,
-            failures: self.failures,
-            diagnostics: self.diagnostics,
-            claim_status: sbc_claim_status(self.fit_state),
-            request_sha256: self.request_sha256,
-        }
+scalar_sbc_diagnostics! {
+    spec: SBC,
+    request: NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
+    reply: NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult,
+    diagnostics: BetaBinomialGroupGenderSlideSbcDiagnostics {
+        intercept_log_odds,
+        group_log_odds_effect,
+        gender_log_odds_effect,
+        patient_log_odds_sd,
+        slide_concentration,
+        marginal_probability_difference,
+        patient_probability_0,
+        patient_random_effect_0,
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct BetaBinomialGroupGenderSlideSbcResult {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: WorkerBackend,
-    pub jax_version: String,
-    pub model: BetaBinomialGroupGenderSlideHierarchyModelIr,
-    pub sampling: NutsSamplingSpec,
-    pub calibration: SbcCalibrationPolicy,
-    pub resources: BetaBinomialGroupGenderSlideSbcResourceLimits,
-    pub fit_state: FitState,
-    pub replicates: Vec<BetaBinomialGroupGenderSlideSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
-    pub diagnostics: BetaBinomialGroupGenderSlideSbcDiagnostics,
-    pub claim_status: ClaimStatus,
-    pub request_sha256: String,
+source_sbc_result! {
+    request: NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
+    reply: NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult,
+    result: BetaBinomialGroupGenderSlideSbcResult,
+    format: "marklab.bayesian_beta_binomial_group_gender_slide_hierarchy_sbc",
+    model: BetaBinomialGroupGenderSlideHierarchyModelIr,
+    resources: BetaBinomialGroupGenderSlideSbcResourceLimits,
+    replicate: BetaBinomialGroupGenderSlideSbcReplicate,
+    diagnostics: BetaBinomialGroupGenderSlideSbcDiagnostics,
 }

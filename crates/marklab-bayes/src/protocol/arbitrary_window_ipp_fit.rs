@@ -115,8 +115,6 @@ pub struct ArbitraryWindowIppFitResult {
 
 impl ArbitraryWindowIppFitResult {
     pub fn validate(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
-        let expected_draws = u64::from(expected.request.sampling.chains)
-            * u64::from(expected.request.sampling.draws_per_chain);
         let node_identity_matches =
             self.nodes
                 .iter()
@@ -145,10 +143,7 @@ impl ArbitraryWindowIppFitResult {
             || self.quadrature_node_count != expected.quadrature.len()
             || self.nodes.len() != expected.quadrature.len()
             || !equal(self.quadrature_weight_um2, expected.window_area_um2)
-            || self.sampling.chains != expected.request.sampling.chains
-            || self.sampling.tune_per_chain != expected.request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != expected.request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+            || !self.sampling.matches(&expected.request.sampling)
             || self.seed != expected.request.sampling.seed
             || self.maximum_draw_node_work != expected.maximum_draw_node_work
             || !scalar_valid(&self.posterior.intercept, false)

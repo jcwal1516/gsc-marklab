@@ -341,13 +341,7 @@ impl BetaBinomialGroupGenderRegressionWorkerResult {
                 "beta-binomial group/gender result identity or dimensions mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "beta-binomial group/gender sampling counts mismatch".into(),
             ));

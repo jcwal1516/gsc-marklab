@@ -347,11 +347,7 @@ pub fn validate_result(
         || !result.backend.matches(backend)
         || result.input_sha256 != request.input_sha256
         || result.request_sha256 != request_sha256
-        || result.sampling.chains != request.sampling.chains
-        || result.sampling.tune_per_chain != request.sampling.tune_per_chain
-        || result.sampling.draws_per_chain != request.sampling.draws_per_chain
-        || result.sampling.completed_draws
-            != u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain)
+        || !result.sampling.matches(&request.sampling)
         || result.baseline_affinities.len() != expected_pairs
         || result.group_affinity_shifts.len() != expected_pairs
         || result.patient_affinities.len() != request.patients.len() * expected_pairs

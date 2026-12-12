@@ -113,6 +113,35 @@ fn repeated_slide_hierarchy_reports_eleven_fit_prior_sensitivity() {
         .iter()
         .find(|scenario| scenario["scenario_id"] == "slide_concentration_sd_upper")
         .expect("declared prior scenario");
+    let baseline = result["scenarios"][0]["patients"].as_array().unwrap();
+    let changed = changed_prior["patients"].as_array().unwrap();
+    assert_eq!(baseline.len(), changed.len());
+    for (quantity, reported) in [
+        (
+            "posterior_probability",
+            "patient_probability_rms_standardized_shift",
+        ),
+        (
+            "random_log_odds_effect",
+            "patient_random_effect_rms_standardized_shift",
+        ),
+    ] {
+        let squared = baseline
+            .iter()
+            .zip(changed)
+            .map(|(before, after)| {
+                assert_eq!(before["patient_id"], after["patient_id"]);
+                let delta = after[quantity]["mean"].as_f64().unwrap()
+                    - before[quantity]["mean"].as_f64().unwrap();
+                (delta / before[quantity]["sd"].as_f64().unwrap()).powi(2)
+            })
+            .sum::<f64>();
+        let expected = (squared / baseline.len() as f64).sqrt();
+        assert!(
+            (changed_prior[reported].as_f64().unwrap() - expected).abs() < 1e-12,
+            "{reported}"
+        );
+    }
     let shift = changed_prior["parameter_standardized_shifts"]["slide_concentration"]
         .as_f64()
         .unwrap();

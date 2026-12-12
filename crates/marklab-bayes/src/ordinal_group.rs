@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
-    validation::{diagnostics_satisfy_policy, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -281,25 +281,23 @@ impl OrdinalGroupWorkerResult {
                 "ordinal-group result identity or dimensions mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "ordinal-group sampling counts mismatch".into(),
             ));
         }
-        validate_summary(&self.posterior.group_log_odds_effect, None)?;
+        validate_summary(&self.posterior.group_log_odds_effect, SummarySupport::Real)?;
         validate_summary(
             &self.posterior.reference_expected_code,
-            Some((0.0, (levels.len() - 1) as f64)),
+            SummarySupport::Nonnegative {
+                maximum: (levels.len() - 1) as f64,
+            },
         )?;
         validate_summary(
             &self.posterior.comparison_expected_code,
-            Some((0.0, (levels.len() - 1) as f64)),
+            SummarySupport::Nonnegative {
+                maximum: (levels.len() - 1) as f64,
+            },
         )?;
         let mut previous = f64::NEG_INFINITY;
         for (index, cutpoint) in self.posterior.cutpoints.iter().enumerate() {
@@ -311,7 +309,7 @@ impl OrdinalGroupWorkerResult {
                     "ordinal-group cutpoint order mismatch".into(),
                 ));
             }
-            validate_summary(&cutpoint.summary, None)?;
+            validate_summary(&cutpoint.summary, SummarySupport::Real)?;
             previous = cutpoint.summary.mean;
         }
         let reference_count = request
@@ -335,11 +333,11 @@ impl OrdinalGroupWorkerResult {
                     "ordinal-group level order mismatch".into(),
                 ));
             }
-            validate_summary(&posterior.reference_probability, Some((0.0, 1.0)))?;
-            validate_summary(&posterior.comparison_probability, Some((0.0, 1.0)))?;
+            validate_summary(&posterior.reference_probability, SummarySupport::Unit)?;
+            validate_summary(&posterior.comparison_probability, SummarySupport::Unit)?;
             validate_summary(
                 &posterior.difference_comparison_minus_reference,
-                Some((-1.0, 1.0)),
+                SummarySupport::Difference,
             )?;
             reference_sum += posterior.reference_probability.mean;
             comparison_sum += posterior.comparison_probability.mean;
@@ -418,32 +416,12 @@ impl OrdinalGroupWorkerResult {
     }
 }
 
-fn validate_summary(
-    summary: &ScalarSummary,
-    support: Option<(f64, f64)>,
-) -> Result<(), BayesError> {
-    if ![
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]
-    .iter()
-    .all(|value| value.is_finite())
-        || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || support.is_some_and(|(lower, upper)| {
-            summary.mean < lower
-                || summary.mean > upper
-                || summary.interval_lower < lower
-                || summary.interval_upper > upper
-        })
-    {
-        return Err(BayesError::WorkerContract(
-            "ordinal-group posterior summary is invalid".into(),
-        ));
-    }
-    Ok(())
+fn validate_summary(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
+    validate_scalar_summary(
+        summary,
+        support,
+        "ordinal-group posterior summary is invalid",
+    )
 }
 
 #[derive(Clone, Debug, Serialize)]

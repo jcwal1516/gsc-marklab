@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -242,6 +242,60 @@ pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
         }
     }
     Ok(())
+}
+
+/// RMS shifts in baseline standard deviations, retaining each model's row
+/// identity rule and accumulating the different outcomes in patient order.
+pub(crate) fn patient_rms_shifts<P, const N: usize>(
+    model: &str,
+    baseline: &[P],
+    current: &[P],
+    same_patient: impl Fn(&P, &P) -> bool,
+    summaries: fn(&P) -> [McseScalarSummary; N],
+) -> Result<[f64; N], BayesError> {
+    // Each caller checks dimensions before comparing the population parameters.
+    debug_assert_eq!(baseline.len(), current.len());
+    let mut squared = [0.0; N];
+    for (base, patient) in baseline.iter().zip(current) {
+        if !same_patient(base, patient) {
+            return Err(BayesError::WorkerContract(format!(
+                "{model} sensitivity patient identities differ"
+            )));
+        }
+        for ((sum, before), after) in squared
+            .iter_mut()
+            .zip(summaries(base))
+            .zip(summaries(patient))
+        {
+            *sum += ((after.mean - before.mean) / before.sd).powi(2);
+        }
+    }
+    Ok(squared.map(|sum| (sum / baseline.len() as f64).sqrt()))
+}
+
+/// The published shift names are the names of the selected posterior fields.
+macro_rules! named_parameters {
+    ($posterior:ident, $($field:ident),+ $(,)?) => {
+        std::collections::BTreeMap::from([
+            $((stringify!($field), ($posterior.$field.mean, $posterior.$field.sd))),+
+        ])
+    };
+}
+pub(crate) use named_parameters;
+
+pub(crate) fn parameter_shifts(
+    model: &str,
+    baseline: &BTreeMap<&str, (f64, f64)>,
+    current: &BTreeMap<&str, (f64, f64)>,
+) -> Result<BTreeMap<String, f64>, BayesError> {
+    let mut shifts = BTreeMap::new();
+    for (&name, &(mean, sd)) in baseline {
+        let &(current_mean, _) = current.get(name).ok_or_else(|| {
+            BayesError::WorkerContract(format!("{model} sensitivity parameter identities differ"))
+        })?;
+        shifts.insert(name.to_owned(), (current_mean - mean) / sd);
+    }
+    Ok(shifts)
 }
 
 /// The existing result vocabulary differs for hierarchy, kernel, and tail sensitivity.

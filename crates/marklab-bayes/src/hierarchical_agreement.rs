@@ -61,12 +61,7 @@ impl NumpyroHierarchyWorkerResult {
             ));
         }
         let source = &request.source_request;
-        let expected_draws =
-            u64::from(source.sampling.chains) * u64::from(source.sampling.draws_per_chain);
-        if self.sampling.chains != source.sampling.chains
-            || self.sampling.tune_per_chain != source.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != source.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&source.sampling)
             || self.partial_pooling.len() != source.patients.len()
         {
             return Err(BayesError::WorkerContract(

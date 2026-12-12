@@ -676,6 +676,189 @@ macro_rules! nuts_sampler_row {
 }
 pub(crate) use nuts_sampler_row;
 
+/// Source-backed calibrations have the same request layout. Each model names its
+/// simulated unit and counts those units only after the controls pass validation.
+macro_rules! source_sbc_request {
+    (
+        spec: $spec:ident,
+        request: $request:ident,
+        source: $source:ty,
+        resources: $resources:ident,
+        $ceiling:ident: |$input:ident| $units:expr $(,)?
+    ) => {
+        #[derive(Clone, Debug, serde::Serialize)]
+        pub struct $resources {
+            pub maximum_replicates: u32,
+            pub $ceiling: u64,
+            pub maximum_total_iterations: u64,
+            pub maximum_output_bytes: u64,
+            pub timeout_seconds: u64,
+        }
+
+        #[derive(Clone, Debug, serde::Serialize)]
+        pub struct $request {
+            pub format: &'static str,
+            pub version: u32,
+            pub backend: $crate::BackendContract,
+            pub jax_version: &'static str,
+            pub source_request_sha256: String,
+            pub source_request: $source,
+            pub calibration: $crate::SbcCalibrationPolicy,
+            pub resources: $resources,
+        }
+
+        impl $request {
+            pub fn new(
+                source_request: $source,
+                controls: $crate::SbcControls,
+                environment_lock_sha256: String,
+                worker_sha256: String,
+                timeout_seconds: u64,
+            ) -> Result<Self, $crate::BayesError> {
+                let parts = $spec.request(
+                    &source_request,
+                    &source_request.sampling,
+                    controls,
+                    environment_lock_sha256,
+                    worker_sha256,
+                    timeout_seconds,
+                    || {
+                        let $input = &source_request;
+                        $units
+                    },
+                )?;
+                Ok(Self {
+                    format: $spec.request_format,
+                    version: 1,
+                    backend: parts.backend,
+                    jax_version: $crate::backend_versions::JAX_VERSION,
+                    source_request_sha256: parts.source_request_sha256,
+                    source_request,
+                    calibration: parts.calibration,
+                    resources: $resources {
+                        maximum_replicates: 100,
+                        $ceiling: $spec.maximum_simulated,
+                        maximum_total_iterations: parts.maximum_total_iterations,
+                        maximum_output_bytes: 2 * 1_048_576,
+                        timeout_seconds,
+                    },
+                })
+            }
+        }
+    };
+}
+pub(crate) use source_sbc_request;
+
+/// The fixed scalar diagnostics are declared in the same order used to check
+/// replicate ranks. Vector-valued models keep their own dimension checks.
+macro_rules! scalar_sbc_diagnostics {
+    (
+        spec: $spec:ident,
+        request: $request:ty,
+        reply: $reply:ident,
+        diagnostics: $diagnostics:ident { $($field:ident,)+ }
+    ) => {
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $diagnostics {
+            $(pub $field: $crate::SbcParameterDiagnostics,)+
+        }
+
+        impl $reply {
+            pub fn validate(
+                &self,
+                request: &$request,
+                request_sha256: &str,
+            ) -> Result<(), $crate::BayesError> {
+                let reply = $crate::sbc::numpyro_sbc_reply!(self);
+                $spec.check_identity(
+                    &reply,
+                    &request.backend,
+                    request_sha256,
+                    request.calibration.replicates,
+                )?;
+                $spec.check_rows(
+                    &reply,
+                    &[$(&self.diagnostics.$field,)+],
+                    &request.calibration,
+                    &request.source_request.sampling,
+                    &request.source_request.diagnostic_policy,
+                )
+            }
+        }
+    };
+}
+pub(crate) use scalar_sbc_diagnostics;
+
+/// Keep each model's concrete public types and field order while moving the
+/// worker's rows and the source model into the published calibration result.
+macro_rules! source_sbc_result {
+    (
+        request: $request:ty,
+        reply: $reply:ident,
+        result: $result:ident,
+        format: $format:literal,
+        model: $model:ty,
+        resources: $resources:ty,
+        replicate: $row:ty,
+        diagnostics: $diagnostics:ty $(,)?
+    ) => {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $reply {
+            format: String,
+            version: u32,
+            pub backend: $crate::WorkerBackend,
+            pub jax_version: String,
+            pub request_sha256: String,
+            pub fit_state: $crate::FitState,
+            pub replicates: Vec<$row>,
+            pub failures: Vec<$crate::HierarchicalSbcFailure>,
+            pub diagnostics: $diagnostics,
+        }
+
+        #[derive(Debug, serde::Serialize)]
+        pub struct $result {
+            pub format: &'static str,
+            pub version: u32,
+            pub backend: $crate::WorkerBackend,
+            pub jax_version: String,
+            pub model: $model,
+            pub sampling: $crate::NutsSamplingSpec,
+            pub calibration: $crate::SbcCalibrationPolicy,
+            pub resources: $resources,
+            pub fit_state: $crate::FitState,
+            pub replicates: Vec<$row>,
+            pub failures: Vec<$crate::HierarchicalSbcFailure>,
+            pub diagnostics: $diagnostics,
+            pub claim_status: $crate::ClaimStatus,
+            pub request_sha256: String,
+        }
+
+        impl $reply {
+            pub fn into_result(self, request: $request) -> $result {
+                $result {
+                    format: $format,
+                    version: 1,
+                    backend: self.backend,
+                    jax_version: self.jax_version,
+                    model: request.source_request.model,
+                    sampling: request.source_request.sampling,
+                    calibration: request.calibration,
+                    resources: request.resources,
+                    fit_state: self.fit_state,
+                    replicates: self.replicates,
+                    failures: self.failures,
+                    diagnostics: self.diagnostics,
+                    claim_status: $crate::sbc::sbc_claim_status(self.fit_state),
+                    request_sha256: self.request_sha256,
+                }
+            }
+        }
+    };
+}
+pub(crate) use source_sbc_result;
+
 /// The claim an SBC result supports: calibration only when every replicate passed.
 pub(crate) fn sbc_claim_status(fit_state: FitState) -> ClaimStatus {
     if fit_state == FitState::Complete {

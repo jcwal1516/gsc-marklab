@@ -6,6 +6,7 @@ pub(crate) enum SummarySupport {
     Unit,
     Difference,
     Positive,
+    Nonnegative { maximum: f64 },
 }
 
 pub(crate) use marklab_core::backend::is_sha256;
@@ -59,6 +60,13 @@ pub(crate) fn validate_scalar_summary(
     support: SummarySupport,
     invalid_message: &str,
 ) -> Result<(), BayesError> {
+    let in_support = match support {
+        SummarySupport::Real => true,
+        SummarySupport::Positive => summary.mean > 0.0 && summary.interval_lower >= 0.0,
+        SummarySupport::Unit => within(summary, 0.0, 1.0),
+        SummarySupport::Difference => within(summary, -1.0, 1.0),
+        SummarySupport::Nonnegative { maximum } => within(summary, 0.0, maximum),
+    };
     if !all_finite(&[
         summary.mean,
         summary.sd,
@@ -66,20 +74,18 @@ pub(crate) fn validate_scalar_summary(
         summary.interval_upper,
     ]) || summary.sd <= 0.0
         || summary.interval_lower > summary.interval_upper
-        || matches!(support, SummarySupport::Unit)
-            && (!(0.0..=1.0).contains(&summary.mean)
-                || !(0.0..=1.0).contains(&summary.interval_lower)
-                || !(0.0..=1.0).contains(&summary.interval_upper))
-        || matches!(support, SummarySupport::Difference)
-            && (!(-1.0..=1.0).contains(&summary.mean)
-                || !(-1.0..=1.0).contains(&summary.interval_lower)
-                || !(-1.0..=1.0).contains(&summary.interval_upper))
-        || matches!(support, SummarySupport::Positive)
-            && (summary.mean <= 0.0 || summary.interval_lower < 0.0)
+        || !in_support
     {
         return Err(BayesError::WorkerContract(invalid_message.into()));
     }
     Ok(())
+}
+
+fn within(summary: &ScalarSummary, lower: f64, upper: f64) -> bool {
+    let range = lower..=upper;
+    range.contains(&summary.mean)
+        && range.contains(&summary.interval_lower)
+        && range.contains(&summary.interval_upper)
 }
 
 /// Validates a summary as [`validate_scalar_summary`] does and requires a finite, non-negative
@@ -143,6 +149,21 @@ mod tests {
             (0.5, 0.0, 1.0, SummarySupport::Unit, true),
             (0.0, -1.0, 1.0, SummarySupport::Difference, true),
             (1.0, 0.0, 2.0, SummarySupport::Positive, true),
+            (
+                0.0,
+                0.0,
+                2.0,
+                SummarySupport::Nonnegative { maximum: 2.0 },
+                true,
+            ),
+            (0.0, 0.0, 2.0, SummarySupport::Positive, false),
+            (
+                1.5,
+                0.0,
+                2.1,
+                SummarySupport::Nonnegative { maximum: 2.0 },
+                false,
+            ),
             (1.1, 0.0, 1.1, SummarySupport::Unit, false),
             (0.0, -1.0, 1.1, SummarySupport::Difference, false),
             (1.0, -f64::EPSILON, 2.0, SummarySupport::Positive, false),

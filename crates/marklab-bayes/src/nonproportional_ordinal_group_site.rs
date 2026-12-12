@@ -9,7 +9,7 @@ use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     ordinal_group::{OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive},
     ordinal_group_site_hierarchy::OrdinalGroupSitePatientData,
-    validation::{diagnostics_satisfy_policy, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -278,13 +278,7 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
                 "nonproportional ordinal identity or dimensions mismatch".into(),
             ));
         }
-        let expected =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "nonproportional ordinal sampling mismatch".into(),
             ));
@@ -306,7 +300,7 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
                         "nonproportional cutpoint order mismatch".into(),
                     ));
                 }
-                validate_summary(&cutpoint.summary, None)?;
+                validate_summary(&cutpoint.summary, SummarySupport::Real)?;
                 previous[which] = cutpoint.summary.mean;
             }
             let effect = &self.posterior.threshold_group_log_odds_effects[index];
@@ -315,17 +309,19 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
                     "threshold effect order mismatch".into(),
                 ));
             }
-            validate_summary(&effect.summary, None)?;
+            validate_summary(&effect.summary, SummarySupport::Real)?;
         }
         validate_summary(
             &self.posterior.site_intercept_sd,
-            Some((0.0, f64::INFINITY)),
+            SummarySupport::Nonnegative {
+                maximum: f64::INFINITY,
+            },
         )?;
         for (site, id) in self.posterior.sites.iter().zip(&request.site_ids) {
             if site.site_id != *id {
                 return Err(BayesError::WorkerContract("site order mismatch".into()));
             }
-            validate_summary(&site.intercept, None)?;
+            validate_summary(&site.intercept, SummarySupport::Real)?;
         }
         let reference_count = request
             .patients
@@ -345,11 +341,11 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
             if posterior.level != *level || predictive.level != *level {
                 return Err(BayesError::WorkerContract("level order mismatch".into()));
             }
-            validate_summary(&posterior.reference_probability, Some((0.0, 1.0)))?;
-            validate_summary(&posterior.comparison_probability, Some((0.0, 1.0)))?;
+            validate_summary(&posterior.reference_probability, SummarySupport::Unit)?;
+            validate_summary(&posterior.comparison_probability, SummarySupport::Unit)?;
             validate_summary(
                 &posterior.difference_comparison_minus_reference,
-                Some((-1.0, 1.0)),
+                SummarySupport::Difference,
             )?;
             sums[0] += posterior.reference_probability.mean;
             sums[1] += posterior.comparison_probability.mean;
@@ -385,11 +381,15 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
         }
         validate_summary(
             &self.posterior.reference_expected_code,
-            Some((0.0, (levels.len() - 1) as f64)),
+            SummarySupport::Nonnegative {
+                maximum: (levels.len() - 1) as f64,
+            },
         )?;
         validate_summary(
             &self.posterior.comparison_expected_code,
-            Some((0.0, (levels.len() - 1) as f64)),
+            SummarySupport::Nonnegative {
+                maximum: (levels.len() - 1) as f64,
+            },
         )?;
         let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
         if (self.fit_state == FitState::Complete) != pass {
@@ -426,32 +426,12 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
     }
 }
 
-fn validate_summary(
-    summary: &ScalarSummary,
-    support: Option<(f64, f64)>,
-) -> Result<(), BayesError> {
-    if ![
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]
-    .iter()
-    .all(|v| v.is_finite())
-        || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || support.is_some_and(|(l, u)| {
-            summary.mean < l
-                || summary.mean > u
-                || summary.interval_lower < l
-                || summary.interval_upper > u
-        })
-    {
-        return Err(BayesError::WorkerContract(
-            "nonproportional ordinal posterior summary invalid".into(),
-        ));
-    }
-    Ok(())
+fn validate_summary(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
+    validate_scalar_summary(
+        summary,
+        support,
+        "nonproportional ordinal posterior summary invalid",
+    )
 }
 
 #[derive(Clone, Debug, Serialize)]

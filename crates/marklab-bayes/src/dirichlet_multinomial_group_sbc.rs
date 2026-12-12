@@ -1,13 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sbc::{
-    numpyro_sbc_reply, nuts_sampler_row, sbc_claim_status, NumpyroSbc, SbcCalibrationPolicy,
-    SbcControls, SbcReplicateRow,
+    numpyro_sbc_reply, nuts_sampler_row, source_sbc_request, source_sbc_result, NumpyroSbc,
+    SbcReplicateRow,
 };
 use crate::{
-    hierarchical_agreement::JAX_VERSION, BackendContract, BayesError, ClaimStatus,
-    DirichletMultinomialGroupModelIr, DirichletMultinomialGroupWorkerRequest, FitState,
-    HierarchicalSbcFailure, NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
+    BayesError, DirichletMultinomialGroupModelIr, DirichletMultinomialGroupWorkerRequest,
+    SbcParameterDiagnostics,
 };
 
 const SBC: NumpyroSbc = NumpyroSbc {
@@ -20,68 +19,19 @@ const SBC: NumpyroSbc = NumpyroSbc {
     over_limit: "Dirichlet-multinomial SBC exceeds cell or iteration limits",
 };
 
-#[derive(Clone, Debug, Serialize)]
-pub struct DirichletMultinomialGroupSbcResourceLimits {
-    pub maximum_replicates: u32,
-    pub maximum_simulated_cells: u64,
-    pub maximum_total_iterations: u64,
-    pub maximum_output_bytes: u64,
-    pub timeout_seconds: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroDirichletMultinomialGroupSbcWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: DirichletMultinomialGroupWorkerRequest,
-    pub calibration: SbcCalibrationPolicy,
-    pub resources: DirichletMultinomialGroupSbcResourceLimits,
-}
-
-impl NumpyroDirichletMultinomialGroupSbcWorkerRequest {
-    pub fn new(
-        source_request: DirichletMultinomialGroupWorkerRequest,
-        controls: SbcControls,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-        timeout_seconds: u64,
-    ) -> Result<Self, BayesError> {
-        let parts = SBC.request(
-            &source_request,
-            &source_request.sampling,
-            controls,
-            environment_lock_sha256,
-            worker_sha256,
-            timeout_seconds,
-            || {
-                source_request
-                    .patients
-                    .iter()
-                    .flat_map(|patient| &patient.counts)
-                    .try_fold(0_u64, |total, count| total.checked_add(*count))
-                    .ok_or_else(|| BayesError::InvalidSpec("SBC cell count overflow".into()))
-            },
-        )?;
-        Ok(Self {
-            format: SBC.request_format,
-            version: 1,
-            backend: parts.backend,
-            jax_version: JAX_VERSION,
-            source_request_sha256: parts.source_request_sha256,
-            source_request,
-            calibration: parts.calibration,
-            resources: DirichletMultinomialGroupSbcResourceLimits {
-                maximum_replicates: 100,
-                maximum_simulated_cells: SBC.maximum_simulated,
-                maximum_total_iterations: parts.maximum_total_iterations,
-                maximum_output_bytes: 2 * 1_048_576,
-                timeout_seconds,
-            },
-        })
-    }
+source_sbc_request! {
+    spec: SBC,
+    request: NumpyroDirichletMultinomialGroupSbcWorkerRequest,
+    source: DirichletMultinomialGroupWorkerRequest,
+    resources: DirichletMultinomialGroupSbcResourceLimits,
+    maximum_simulated_cells: |source| {
+        source
+            .patients
+            .iter()
+            .flat_map(|patient| &patient.counts)
+            .try_fold(0_u64, |total, count| total.checked_add(*count))
+            .ok_or_else(|| BayesError::InvalidSpec("SBC cell count overflow".into()))
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -158,18 +108,15 @@ pub struct DirichletMultinomialGroupSbcDiagnostics {
     pub class_probability_differences: Vec<SbcParameterDiagnostics>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NumpyroDirichletMultinomialGroupSbcWorkerResult {
-    format: String,
-    version: u32,
-    pub backend: WorkerBackend,
-    pub jax_version: String,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub replicates: Vec<DirichletMultinomialGroupSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
-    pub diagnostics: DirichletMultinomialGroupSbcDiagnostics,
+source_sbc_result! {
+    request: NumpyroDirichletMultinomialGroupSbcWorkerRequest,
+    reply: NumpyroDirichletMultinomialGroupSbcWorkerResult,
+    result: DirichletMultinomialGroupSbcResult,
+    format: "marklab.bayesian_dirichlet_multinomial_group_sbc",
+    model: DirichletMultinomialGroupModelIr,
+    resources: DirichletMultinomialGroupSbcResourceLimits,
+    replicate: DirichletMultinomialGroupSbcReplicate,
+    diagnostics: DirichletMultinomialGroupSbcDiagnostics,
 }
 
 impl NumpyroDirichletMultinomialGroupSbcWorkerResult {
@@ -227,44 +174,4 @@ impl NumpyroDirichletMultinomialGroupSbcWorkerResult {
             &request.source_request.diagnostic_policy,
         )
     }
-
-    pub fn into_result(
-        self,
-        request: NumpyroDirichletMultinomialGroupSbcWorkerRequest,
-    ) -> DirichletMultinomialGroupSbcResult {
-        DirichletMultinomialGroupSbcResult {
-            format: "marklab.bayesian_dirichlet_multinomial_group_sbc",
-            version: 1,
-            backend: self.backend,
-            jax_version: self.jax_version,
-            model: request.source_request.model,
-            sampling: request.source_request.sampling,
-            calibration: request.calibration,
-            resources: request.resources,
-            fit_state: self.fit_state,
-            replicates: self.replicates,
-            failures: self.failures,
-            diagnostics: self.diagnostics,
-            claim_status: sbc_claim_status(self.fit_state),
-            request_sha256: self.request_sha256,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub struct DirichletMultinomialGroupSbcResult {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: WorkerBackend,
-    pub jax_version: String,
-    pub model: DirichletMultinomialGroupModelIr,
-    pub sampling: NutsSamplingSpec,
-    pub calibration: SbcCalibrationPolicy,
-    pub resources: DirichletMultinomialGroupSbcResourceLimits,
-    pub fit_state: FitState,
-    pub replicates: Vec<DirichletMultinomialGroupSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
-    pub diagnostics: DirichletMultinomialGroupSbcDiagnostics,
-    pub claim_status: ClaimStatus,
-    pub request_sha256: String,
 }

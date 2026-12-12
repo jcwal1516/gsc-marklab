@@ -301,12 +301,7 @@ impl SpatialVaryingCoefficientWorkerResult {
                 "spatial coefficient result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.sampling)
             || self.coefficient_field.len() != request.observations.len()
         {
             return Err(BayesError::WorkerContract(

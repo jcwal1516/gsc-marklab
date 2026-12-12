@@ -497,12 +497,7 @@ impl NegativeBinomialHierarchyResult {
                 "negative-binomial hierarchy result identity mismatch".into(),
             ));
         }
-        let expected_draws = u64::from(request.spec.sampling.chains)
-            * u64::from(request.spec.sampling.draws_per_chain);
-        if self.sampling.chains != request.spec.sampling.chains
-            || self.sampling.tune_per_chain != request.spec.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.spec.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.spec.sampling)
             || self.patients.len() != request.design.patient_ids.len()
             || self.slides.len() != request.design.slide_ids.len()
             || self.rois.len() != request.spec.observations.len()
