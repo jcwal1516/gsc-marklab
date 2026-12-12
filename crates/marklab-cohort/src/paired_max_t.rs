@@ -1,13 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
-
 use super::{
-    max_t::{accumulate_step_down_exceedances, max_t_observed_order},
+    max_t::{adjust_max_t, validate_alpha, validate_endpoint_names, validate_work},
     numeric::{mean_standard_error, sign_flip_replicate_statistic},
-    CohortInferenceError, InferenceDesign, MaxTCorrection, MAXIMUM_PATIENTS, MAXIMUM_PERMUTATIONS,
+    paired::{pair_by_patient, validate_conditions, PairMember},
+    CohortInferenceError, InferenceDesign, MaxTCorrection, MAXIMUM_PATIENTS,
 };
 
 const PAIRED_MAX_T_NAMESPACE: u64 = 0x7061_6972_6d61_7874;
-const MAXIMUM_PAIRED_MAX_T_EVALUATIONS: usize = 100_000_000;
 
 /// One complete condition-specific endpoint vector belonging to one patient pair.
 #[derive(Clone, Debug)]
@@ -86,23 +84,30 @@ pub fn paired_max_t_permutation(
     records: &[PairedPatientEndpointVector],
     spec: &PairedMaxTPermutationSpec,
 ) -> Result<PairedMaxTPermutationResult, CohortInferenceError> {
-    validate_spec(spec)?;
-    let pairs = build_pairs(records, spec)?;
-    let endpoint_count = records[0].endpoints.len();
-    let work = pairs
-        .len()
-        .checked_mul(endpoint_count)
-        .and_then(|value| value.checked_mul(spec.permutations + 1))
-        .ok_or_else(work_limit_error)?;
-    if work > MAXIMUM_PAIRED_MAX_T_EVALUATIONS {
-        return Err(work_limit_error());
+    validate_conditions(&spec.condition_a, &spec.condition_b, spec.permutations)?;
+    validate_alpha(spec.alpha, "paired Max-T")?;
+    if records.is_empty() || records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "paired Max-T requires 1 to {} condition vectors",
+            MAXIMUM_PATIENTS * 2
+        )));
     }
+    let endpoints = &records[0].endpoints;
+    validate_endpoint_names(endpoints, "paired Max-T")?;
+    let pairs = pair_by_patient(records, &spec.condition_a, &spec.condition_b)?;
+    let endpoint_count = endpoints.len();
+    validate_work(
+        pairs.len(),
+        endpoint_count,
+        spec.permutations,
+        "paired Max-T pair",
+    )?;
 
     let differences = (0..endpoint_count)
         .map(|endpoint| {
             pairs
                 .iter()
-                .map(|pair| pair.condition_b[endpoint] - pair.condition_a[endpoint])
+                .map(|pair| pair.condition_b.values[endpoint] - pair.condition_a.values[endpoint])
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -119,7 +124,6 @@ pub fn paired_max_t_permutation(
         .iter()
         .map(|summary| summary.mean / summary.standard_error)
         .collect::<Vec<_>>();
-    let observed_order = max_t_observed_order(&observed_statistics);
     let design = InferenceDesign::paired_vector_sign_flip(
         pairs.len(),
         spec.permutations,
@@ -129,65 +133,30 @@ pub fn paired_max_t_permutation(
     .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
     .declare_complete_endpoint_family_max_t();
 
-    let mut exceedances = vec![0usize; endpoint_count];
-    let mut null_maxima = Vec::with_capacity(spec.permutations);
     let mut signed = vec![0.0; pairs.len()];
-    for replicate in 0..spec.permutations {
-        let signs = design
-            .paired_difference_vector_signs(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-        let mut null_statistics = Vec::with_capacity(endpoint_count);
-        for endpoint_differences in &differences {
-            for ((target, difference), sign) in signed
-                .iter_mut()
-                .zip(endpoint_differences)
-                .zip(signs.iter())
-            {
-                *target = *difference * f64::from(*sign);
-            }
-            null_statistics.push(sign_flip_replicate_statistic(&signed)?.abs());
-        }
-        // An infinite maximum is a zero-spread replicate, which exceeds every observed statistic.
-        let maximum = null_statistics.iter().copied().fold(0.0_f64, f64::max);
-        null_maxima.push(maximum);
-        match spec.correction {
-            MaxTCorrection::SingleStep => {
-                for (index, statistic) in observed_statistics.iter().enumerate() {
-                    exceedances[index] += usize::from(maximum >= statistic.abs());
+    let (adjusted, critical_value) = adjust_max_t(
+        &observed_statistics,
+        &design,
+        spec.alpha,
+        spec.correction,
+        |replicate, null| {
+            let signs = design
+                .paired_difference_vector_signs(replicate)
+                .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+            for (statistic, endpoint_differences) in null.iter_mut().zip(&differences) {
+                for ((target, difference), sign) in signed
+                    .iter_mut()
+                    .zip(endpoint_differences)
+                    .zip(signs.iter())
+                {
+                    *target = *difference * f64::from(*sign);
                 }
+                *statistic = sign_flip_replicate_statistic(&signed)?;
             }
-            MaxTCorrection::StepDown => accumulate_step_down_exceedances(
-                &observed_statistics,
-                &observed_order,
-                &null_statistics,
-                &mut exceedances,
-            ),
-        }
-    }
-
-    let mut ordered_maxima = null_maxima;
-    ordered_maxima.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
-    let critical_value = ordered_maxima[rank.saturating_sub(1).min(ordered_maxima.len() - 1)];
-    if !critical_value.is_finite() {
-        return Err(CohortInferenceError::NumericalFailure(
-            "paired Max-T critical value is infinite because too many sign-flip replicates have zero spread"
-                .into(),
-        ));
-    }
-    let mut adjusted = exceedances
-        .into_iter()
-        .map(|count| (count as f64 + 1.0) / (spec.permutations + 1) as f64)
-        .collect::<Vec<_>>();
-    if spec.correction == MaxTCorrection::StepDown {
-        let mut previous = 0.0_f64;
-        for endpoint in &observed_order {
-            previous = previous.max(adjusted[*endpoint]);
-            adjusted[*endpoint] = previous;
-        }
-    }
-    let endpoints = records[0]
-        .endpoints
+            Ok(())
+        },
+    )?;
+    let endpoints = endpoints
         .iter()
         .enumerate()
         .map(|(index, endpoint)| PairedMaxTEndpointResult {
@@ -212,118 +181,25 @@ pub fn paired_max_t_permutation(
     })
 }
 
-fn validate_spec(spec: &PairedMaxTPermutationSpec) -> Result<(), CohortInferenceError> {
-    crate::require_identifier("condition label", &spec.condition_a)?;
-    crate::require_identifier("condition label", &spec.condition_b)?;
-    if spec.condition_a == spec.condition_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels must be distinct".into(),
-        ));
-    }
-    if spec.permutations == 0 || spec.permutations > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "permutations must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
-    if !(spec.alpha.is_finite() && spec.alpha > 0.0 && spec.alpha < 1.0) {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired Max-T alpha must be finite and strictly between zero and one".into(),
-        ));
-    }
-    Ok(())
-}
+impl PairMember for PairedPatientEndpointVector {
+    const TOO_FEW: &'static str = "paired Max-T requires at least two complete patient pairs";
+    const DUPLICATE: &'static str = "a duplicate condition vector";
+    const MISSING: &'static str = "a declared condition vector";
 
-#[derive(Default)]
-struct PairBuilder {
-    condition_a: Option<Vec<f64>>,
-    condition_b: Option<Vec<f64>>,
-}
-
-struct Pair {
-    condition_a: Vec<f64>,
-    condition_b: Vec<f64>,
-}
-
-fn build_pairs(
-    records: &[PairedPatientEndpointVector],
-    spec: &PairedMaxTPermutationSpec,
-) -> Result<Vec<Pair>, CohortInferenceError> {
-    if records.is_empty() || records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "paired Max-T requires 1 to {} condition vectors",
-            MAXIMUM_PATIENTS * 2
-        )));
-    }
-    let endpoints = &records[0].endpoints;
-    if endpoints.is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired Max-T requires non-empty endpoint names".into(),
-        ));
-    }
-    for endpoint in endpoints {
-        crate::require_identifier("paired Max-T endpoint name", endpoint)?;
-    }
-    if endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired Max-T endpoint names must be unique".into(),
-        ));
-    }
-    let mut builders = BTreeMap::<&str, PairBuilder>::new();
-    for record in records {
-        crate::require_identifier("patient_id", &record.patient_id)?;
-        if record.endpoints != *endpoints || record.values.len() != endpoints.len() {
+    fn checked_key(&self, first: &Self) -> Result<(&str, &str), CohortInferenceError> {
+        crate::require_identifier("patient_id", &self.patient_id)?;
+        if self.endpoints != first.endpoints || self.values.len() != first.endpoints.len() {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} does not have the exact complete paired endpoint family",
-                record.patient_id
+                self.patient_id
             )));
         }
-        if record.values.iter().any(|value| !value.is_finite()) {
+        if self.values.iter().any(|value| !value.is_finite()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} has a non-finite paired endpoint value",
-                record.patient_id
+                self.patient_id
             )));
         }
-        let builder = builders.entry(&record.patient_id).or_default();
-        let slot = if record.condition == spec.condition_a {
-            &mut builder.condition_a
-        } else if record.condition == spec.condition_b {
-            &mut builder.condition_b
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared condition {:?}",
-                record.patient_id, record.condition
-            )));
-        };
-        if slot.replace(record.values.clone()).is_some() {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has a duplicate condition vector",
-                record.patient_id
-            )));
-        }
+        Ok((&self.patient_id, &self.condition))
     }
-    if builders.len() < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired Max-T requires at least two complete patient pairs".into(),
-        ));
-    }
-    builders
-        .into_iter()
-        .map(
-            |(patient, builder)| match (builder.condition_a, builder.condition_b) {
-                (Some(condition_a), Some(condition_b)) => Ok(Pair {
-                    condition_a,
-                    condition_b,
-                }),
-                _ => Err(CohortInferenceError::InvalidInput(format!(
-                    "patient {patient} is missing a declared condition vector"
-                ))),
-            },
-        )
-        .collect()
-}
-
-fn work_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "paired Max-T pair-by-endpoint-by-permutation work exceeds the {MAXIMUM_PAIRED_MAX_T_EVALUATIONS}-evaluation limit"
-    ))
 }

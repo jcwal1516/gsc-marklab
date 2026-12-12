@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    neumaier_sum, numeric::zero_spread_statistic, CohortInferenceError, InferenceDesign,
-    PermutationAlternative, MAXIMUM_PATIENTS, MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
-    MAXIMUM_PERMUTATIONS,
+    inference_design::validate_permutation_count, neumaier_sum, numeric::zero_spread_statistic,
+    CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
+    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
 };
 
 const PAIRED_SIGN_FLIP_NAMESPACE: u64 = 0x7061_6972_5f73_6967;
@@ -76,8 +76,14 @@ pub fn paired_patient_permutation_test(
     records: &[PairedPatientEndpoint],
     spec: &PairedPatientPermutationSpec,
 ) -> Result<PairedPatientPermutationResult, CohortInferenceError> {
-    validate_spec(spec)?;
-    let pairs = build_pairs(records, spec)?;
+    validate_conditions(&spec.condition_a, &spec.condition_b, spec.permutations)?;
+    if records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "input exceeds the {}-row paired limit",
+            MAXIMUM_PATIENTS * 2
+        )));
+    }
+    let pairs = pair_by_patient(records, &spec.condition_a, &spec.condition_b)?;
     let evaluations = pairs.len().checked_mul(spec.permutations).ok_or_else(|| {
         CohortInferenceError::InvalidInput(
             "pair-by-permutation work exceeds the supported limit".into(),
@@ -91,15 +97,15 @@ pub fn paired_patient_permutation_test(
 
     let condition_a_values = pairs
         .iter()
-        .map(|pair| pair.condition_a)
+        .map(|pair| pair.condition_a.endpoint)
         .collect::<Vec<_>>();
     let condition_b_values = pairs
         .iter()
-        .map(|pair| pair.condition_b)
+        .map(|pair| pair.condition_b.endpoint)
         .collect::<Vec<_>>();
     let differences = pairs
         .iter()
-        .map(|pair| pair.condition_b - pair.condition_a)
+        .map(|pair| pair.condition_b.endpoint - pair.condition_a.endpoint)
         .collect::<Vec<_>>();
     if differences.iter().any(|difference| !difference.is_finite()) {
         return Err(CohortInferenceError::NumericalFailure(
@@ -159,88 +165,93 @@ pub fn paired_patient_permutation_test(
     })
 }
 
-fn validate_spec(spec: &PairedPatientPermutationSpec) -> Result<(), CohortInferenceError> {
-    crate::require_identifier("condition label", &spec.condition_a)?;
-    crate::require_identifier("condition label", &spec.condition_b)?;
-    if spec.condition_a == spec.condition_b {
+pub(super) fn validate_conditions(
+    condition_a: &str,
+    condition_b: &str,
+    permutations: usize,
+) -> Result<(), CohortInferenceError> {
+    crate::require_identifier("condition label", condition_a)?;
+    crate::require_identifier("condition label", condition_b)?;
+    if condition_a == condition_b {
         return Err(CohortInferenceError::InvalidInput(
             "condition labels must be distinct".into(),
         ));
     }
-    if spec.permutations == 0 || spec.permutations > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "permutations must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
-    Ok(())
+    validate_permutation_count(permutations)
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct PairBuilder {
-    condition_a: Option<f64>,
-    condition_b: Option<f64>,
+pub(super) trait PairMember {
+    const TOO_FEW: &'static str;
+    const DUPLICATE: &'static str;
+    const MISSING: &'static str;
+
+    /// Return the patient and condition once this record agrees with the endpoint family.
+    fn checked_key(&self, first: &Self) -> Result<(&str, &str), CohortInferenceError>;
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Pair {
-    condition_a: f64,
-    condition_b: f64,
-}
+impl PairMember for PairedPatientEndpoint {
+    const TOO_FEW: &'static str = "paired inference requires at least two complete patient pairs";
+    const DUPLICATE: &'static str = "a duplicate condition row";
+    const MISSING: &'static str = "a declared condition";
 
-fn build_pairs(
-    records: &[PairedPatientEndpoint],
-    spec: &PairedPatientPermutationSpec,
-) -> Result<Vec<Pair>, CohortInferenceError> {
-    if records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "input exceeds the {}-row paired limit",
-            MAXIMUM_PATIENTS * 2
-        )));
-    }
-    let mut builders = BTreeMap::<&str, PairBuilder>::new();
-    for record in records {
-        crate::require_identifier("patient_id", &record.patient_id)?;
-        let patient_id = record.patient_id.as_str();
-        if !record.endpoint.is_finite() {
+    fn checked_key(&self, _first: &Self) -> Result<(&str, &str), CohortInferenceError> {
+        crate::require_identifier("patient_id", &self.patient_id)?;
+        if !self.endpoint.is_finite() {
             return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has a non-finite endpoint"
+                "patient {} has a non-finite endpoint",
+                self.patient_id
             )));
         }
-        let builder = builders.entry(patient_id).or_default();
-        let slot = if record.condition == spec.condition_a {
-            &mut builder.condition_a
-        } else if record.condition == spec.condition_b {
-            &mut builder.condition_b
+        Ok((&self.patient_id, &self.condition))
+    }
+}
+
+pub(super) struct Pair<'a, R> {
+    pub condition_a: &'a R,
+    pub condition_b: &'a R,
+}
+
+/// Patient ID order fixes the mapping from each seeded sign to a complete pair.
+pub(super) fn pair_by_patient<'a, R: PairMember>(
+    records: &'a [R],
+    condition_a: &str,
+    condition_b: &str,
+) -> Result<Vec<Pair<'a, R>>, CohortInferenceError> {
+    let mut patients = BTreeMap::<&str, (Option<&R>, Option<&R>)>::new();
+    for record in records {
+        let (patient, condition) = record.checked_key(&records[0])?;
+        let (a, b) = patients.entry(patient).or_default();
+        let slot = if condition == condition_a {
+            a
+        } else if condition == condition_b {
+            b
         } else {
             return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has undeclared condition {:?}",
-                record.condition
+                "patient {patient} has undeclared condition {condition:?}"
             )));
         };
-        if slot.replace(record.endpoint).is_some() {
+        if slot.replace(record).is_some() {
             return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has a duplicate condition row"
+                "patient {patient} has {}",
+                R::DUPLICATE
             )));
         }
     }
-    if builders.len() < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired inference requires at least two complete patient pairs".into(),
-        ));
+    if patients.len() < 2 {
+        return Err(CohortInferenceError::InvalidInput(R::TOO_FEW.into()));
     }
-    builders
+    patients
         .into_iter()
-        .map(
-            |(patient_id, builder)| match (builder.condition_a, builder.condition_b) {
-                (Some(condition_a), Some(condition_b)) => Ok(Pair {
-                    condition_a,
-                    condition_b,
-                }),
-                _ => Err(CohortInferenceError::InvalidInput(format!(
-                    "patient {patient_id} is missing a declared condition"
-                ))),
-            },
-        )
+        .map(|(patient, slots)| match slots {
+            (Some(condition_a), Some(condition_b)) => Ok(Pair {
+                condition_a,
+                condition_b,
+            }),
+            _ => Err(CohortInferenceError::InvalidInput(format!(
+                "patient {patient} is missing {}",
+                R::MISSING
+            ))),
+        })
         .collect()
 }
 

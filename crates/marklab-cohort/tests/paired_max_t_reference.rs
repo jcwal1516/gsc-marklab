@@ -9,9 +9,12 @@ const NAMESPACE: u64 = 0x7061_6972_6d61_7874;
 #[test]
 fn paired_single_step_and_step_down_max_t_match_a_slow_vector_sign_oracle() {
     let records = records();
+    // Separate both conditions and change encounter order without changing the signed pairs.
+    let mut shuffled = records.clone();
+    shuffled.sort_by(|a, b| (&b.condition, &b.patient_id).cmp(&(&a.condition, &a.patient_id)));
     for correction in [MaxTCorrection::SingleStep, MaxTCorrection::StepDown] {
         let spec = spec(correction);
-        let result = paired_max_t_permutation(&records, &spec).expect("paired Max-T");
+        let result = paired_max_t_permutation(&shuffled, &spec).expect("paired Max-T");
         let (adjusted, critical) = slow_reference(&records, &spec);
         assert_eq!(
             result
