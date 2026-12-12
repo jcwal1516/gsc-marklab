@@ -401,20 +401,13 @@ pub fn local_embedding_roughness(
     }
     let mut numerators = vec![StableSum::default(); graph.nodes.len()];
     let mut neighbor_counts = vec![0_u32; graph.nodes.len()];
-    for (left, right, weight) in &graph.edges {
-        let mut squared = StableSum::default();
-        for (left_value, right_value) in graph.nodes[*left]
-            .signal
-            .iter()
-            .zip(&graph.nodes[*right].signal)
-        {
-            squared.add((left_value - right_value) * (left_value - right_value))?;
-        }
-        let contribution = weight * squared.total()?;
-        numerators[*left].add(contribution)?;
-        numerators[*right].add(contribution)?;
-        neighbor_counts[*left] += 1;
-        neighbor_counts[*right] += 1;
+    for &edge in &graph.edges {
+        let (left, right, _) = edge;
+        let contribution = graph.edge_energy(edge, GraphLaplacian::Combinatorial, None)?;
+        numerators[left].add(contribution)?;
+        numerators[right].add(contribution)?;
+        neighbor_counts[left] += 1;
+        neighbor_counts[right] += 1;
     }
     let rows = graph
         .nodes
@@ -603,6 +596,29 @@ fn resolve_graph(
     })
 }
 
+impl ResolvedGraph {
+    fn edge_energy(
+        &self,
+        (left, right, weight): (usize, usize, f64),
+        laplacian: GraphLaplacian,
+        donor: Option<&[usize]>,
+    ) -> Result<f64, GraphSignalError> {
+        // A permutation moves the signal but leaves both endpoint degrees fixed.
+        let signal = |index: usize| &self.nodes[donor.map_or(index, |rows| rows[index])].signal;
+        let mut squared = StableSum::default();
+        for (&a, &b) in signal(left).iter().zip(signal(right)) {
+            let difference = match laplacian {
+                GraphLaplacian::Combinatorial => a - b,
+                GraphLaplacian::SymmetricNormalized => {
+                    a / self.degrees[left].sqrt() - b / self.degrees[right].sqrt()
+                }
+            };
+            squared.add(difference * difference)?;
+        }
+        Ok(weight * squared.total()?)
+    }
+}
+
 fn dirichlet_numerator(
     graph: &ResolvedGraph,
     laplacian: GraphLaplacian,
@@ -615,29 +631,9 @@ fn dirichlet_numerator(
             "symmetric-normalized Laplacian requires positive degree at every node".into(),
         ));
     }
-    let identity;
-    let donor = if let Some(donor) = donor {
-        donor
-    } else {
-        identity = (0..graph.nodes.len()).collect::<Vec<_>>();
-        &identity
-    };
     let mut numerator = StableSum::default();
-    for (left, right, weight) in &graph.edges {
-        let left_signal = &graph.nodes[donor[*left]].signal;
-        let right_signal = &graph.nodes[donor[*right]].signal;
-        let mut squared = StableSum::default();
-        for (left_value, right_value) in left_signal.iter().zip(right_signal) {
-            let (left_value, right_value) = match laplacian {
-                GraphLaplacian::Combinatorial => (*left_value, *right_value),
-                GraphLaplacian::SymmetricNormalized => (
-                    *left_value / graph.degrees[*left].sqrt(),
-                    *right_value / graph.degrees[*right].sqrt(),
-                ),
-            };
-            squared.add((left_value - right_value) * (left_value - right_value))?;
-        }
-        numerator.add(weight * squared.total()?)?;
+    for &edge in &graph.edges {
+        numerator.add(graph.edge_energy(edge, laplacian, donor)?)?;
     }
     Ok(numerator.total()?)
 }

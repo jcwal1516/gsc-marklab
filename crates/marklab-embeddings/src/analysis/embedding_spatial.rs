@@ -234,24 +234,12 @@ fn validate_points_and_features(
             "object count or embedding dimension is outside the supported bounds".into(),
         ));
     }
-    if !feature_names
-        .iter()
-        .all(|name| marklab_core::is_valid_identifier(name))
-    {
-        return Err(EmbeddingSpatialError::Invalid(format!(
-            "embedding feature name {}",
-            marklab_core::IDENTIFIER_RULE
-        )));
-    }
-    let mut names = HashSet::new();
-    if feature_names
-        .iter()
-        .any(|name| !name.starts_with("embedding_") || !names.insert(name.as_str()))
-    {
-        return Err(EmbeddingSpatialError::Invalid(
-            "embedding feature names must be exact, unique embedding_* names".into(),
-        ));
-    }
+    validate_feature_names(
+        feature_names,
+        "embedding",
+        "must be exact, unique embedding_* names",
+    )
+    .map_err(EmbeddingSpatialError::Invalid)?;
     points.sort_by(|left, right| left.object_id.cmp(&right.object_id));
     let mut object_ids = HashSet::new();
     for point in points.iter() {
@@ -276,39 +264,88 @@ fn validate_points_and_features(
     Ok(feature_names.len())
 }
 
-fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingSpatialError> {
-    if !(1..=256).contains(&bins.len()) {
-        return Err(EmbeddingSpatialError::Invalid(
-            "distance bin count is outside 1..=256".into(),
+/// Check every identifier before testing uniqueness and the embedding prefix,
+/// preserving the error precedence used by all embedding analyses.
+pub(super) fn validate_feature_names(
+    feature_names: &[String],
+    subject: impl std::fmt::Display,
+    requirement: &str,
+) -> Result<(), String> {
+    if !feature_names
+        .iter()
+        .all(|name| marklab_core::is_valid_identifier(name))
+    {
+        return Err(format!(
+            "{subject} feature name {}",
+            marklab_core::IDENTIFIER_RULE
         ));
     }
-    let mut identifiers = HashSet::new();
-    for index in 0..bins.len() {
-        let bin = &bins[index];
-        if !marklab_core::is_valid_identifier(&bin.bin_id) {
-            return Err(EmbeddingSpatialError::Invalid(format!(
-                "distance bin_id {}",
-                marklab_core::IDENTIFIER_RULE
-            )));
-        }
-        if !identifiers.insert(bin.bin_id.as_str())
-            || !bin.lower_um.is_finite()
-            || !bin.upper_um.is_finite()
-            || bin.lower_um < 0.0
-            || bin.lower_um >= bin.upper_um
-            || (index > 0 && bin.lower_um.to_bits() != bins[index - 1].upper_um.to_bits())
-        {
-            return Err(EmbeddingSpatialError::Invalid(
-                "distance bins must have unique IDs and contiguous increasing nonnegative boundaries"
-                    .into(),
-            ));
-        }
-    }
-    let last = bins.len() - 1;
-    for (index, bin) in bins.iter_mut().enumerate() {
-        bin.upper_inclusive = index == last;
+    let mut names = HashSet::new();
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !names.insert(name.as_str()))
+    {
+        return Err(format!("{subject} feature names {requirement}"));
     }
     Ok(())
+}
+
+fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingSpatialError> {
+    BinAnalysis::Spatial
+        .validate_bins(bins)
+        .map_err(EmbeddingSpatialError::Invalid)
+}
+
+/// Each analysis retains its own diagnostic wording for the same distance intervals.
+#[derive(Clone, Copy)]
+pub(super) enum BinAnalysis {
+    Spatial,
+    CrossModal,
+    Envelope,
+    Kernel,
+}
+
+impl BinAnalysis {
+    pub(super) fn validate_bins(self, bins: &mut [EmbeddingDistanceBin]) -> Result<(), String> {
+        if !(1..=256).contains(&bins.len()) {
+            return Err(match self {
+                Self::Spatial => "distance bin count is outside 1..=256",
+                _ => "distance bin count is invalid",
+            }
+            .into());
+        }
+        let mut identifiers = HashSet::new();
+        let mut previous_upper = None;
+        for bin in bins.iter() {
+            if !marklab_core::is_valid_identifier(&bin.bin_id) {
+                let label = match self {
+                    Self::Spatial | Self::CrossModal => "distance bin_id",
+                    Self::Envelope => "envelope distance bin_id",
+                    Self::Kernel => "kernel distance bin_id",
+                };
+                return Err(format!("{label} {}", marklab_core::IDENTIFIER_RULE));
+            }
+            if !identifiers.insert(bin.bin_id.as_str())
+                || !bin.lower_um.is_finite()
+                || !bin.upper_um.is_finite()
+                || bin.lower_um < 0.0
+                || bin.lower_um >= bin.upper_um
+                || previous_upper.is_some_and(|upper| bin.lower_um.to_bits() != upper)
+            {
+                return Err(match self {
+                    Self::Spatial => "distance bins must have unique IDs and contiguous increasing nonnegative boundaries",
+                    Self::CrossModal => "distance bins must be exact, unique, contiguous, and increasing",
+                    Self::Envelope | Self::Kernel => "distance bins must be unique, contiguous, and increasing",
+                }.into());
+            }
+            previous_upper = Some(bin.upper_um.to_bits());
+        }
+        let last = bins.len() - 1;
+        for (index, bin) in bins.iter_mut().enumerate() {
+            bin.upper_inclusive = index == last;
+        }
+        Ok(())
+    }
 }
 
 fn build_weight_map(
@@ -352,14 +389,17 @@ pub(crate) fn find_bin(distance: f64, bins: &[EmbeddingDistanceBin]) -> Option<u
     })
 }
 
-fn stable_squared_distance(left: &[f64], right: &[f64]) -> Result<f64, EmbeddingSpatialError> {
+pub(super) fn stable_squared_distance(
+    left: &[f64],
+    right: &[f64],
+) -> Result<f64, FiniteNeumaierError> {
     let mut sum = CompensatedSum::default();
     for (&left_value, &right_value) in left.iter().zip(right) {
         let difference = left_value - right_value;
         let square = difference * difference;
         sum.add(square)?;
     }
-    Ok(sum.total()?)
+    sum.total()
 }
 
 fn projected_sum_error(error: FiniteNeumaierError) -> WorkerError {
@@ -367,25 +407,12 @@ fn projected_sum_error(error: FiniteNeumaierError) -> WorkerError {
 }
 
 fn validate_projected_feature_names(feature_names: &[String]) -> Result<(), WorkerError> {
-    if !feature_names
-        .iter()
-        .all(|name| marklab_core::is_valid_identifier(name))
-    {
-        return Err(WorkerError::InvalidSpec(format!(
-            "projected variogram feature name {}",
-            marklab_core::IDENTIFIER_RULE
-        )));
-    }
-    let mut names = HashSet::new();
-    if feature_names
-        .iter()
-        .any(|name| !name.starts_with("embedding_") || !names.insert(name.as_str()))
-    {
-        return Err(WorkerError::InvalidSpec(
-            "projected variogram feature names must be unique exact embedding_* names".into(),
-        ));
-    }
-    Ok(())
+    validate_feature_names(
+        feature_names,
+        "projected variogram",
+        "must be unique exact embedding_* names",
+    )
+    .map_err(WorkerError::InvalidSpec)
 }
 
 fn validate_projected_points(
