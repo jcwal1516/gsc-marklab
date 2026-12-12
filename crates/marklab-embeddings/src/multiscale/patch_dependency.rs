@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use marklab_data::PatchId;
+use marklab_numerics::summation::FiniteNeumaierSum;
 use marklab_project::ContentDigest;
 use thiserror::Error;
 
@@ -90,43 +91,6 @@ pub enum PatchDependencyWeightingError {
     NumericOverflow,
 }
 
-#[derive(Clone, Copy, Default)]
-struct StableSum {
-    sum: f64,
-    correction: f64,
-}
-
-impl StableSum {
-    fn add(&mut self, value: f64) -> Result<(), PatchDependencyWeightingError> {
-        if !value.is_finite() {
-            return Err(PatchDependencyWeightingError::NumericOverflow);
-        }
-        let next = self.sum + value;
-        if !next.is_finite() {
-            return Err(PatchDependencyWeightingError::NumericOverflow);
-        }
-        self.correction += if self.sum.abs() >= value.abs() {
-            (self.sum - next) + value
-        } else {
-            (value - next) + self.sum
-        };
-        if !self.correction.is_finite() {
-            return Err(PatchDependencyWeightingError::NumericOverflow);
-        }
-        self.sum = next;
-        Ok(())
-    }
-
-    fn total(self) -> Result<f64, PatchDependencyWeightingError> {
-        let result = self.sum + self.correction;
-        if result.is_finite() {
-            Ok(result)
-        } else {
-            Err(PatchDependencyWeightingError::NumericOverflow)
-        }
-    }
-}
-
 /// Aggregate patch weights by exact overlap component and compute a descriptive effective count.
 ///
 /// The returned weights are for within-specimen aggregation only. Patients remain the required
@@ -139,7 +103,8 @@ pub fn patch_dependency_weighting(
         return Err(PatchDependencyWeightingError::Empty);
     }
     let mut seen = HashSet::new();
-    let mut total = StableSum::default();
+    let overflow = |_| PatchDependencyWeightingError::NumericOverflow;
+    let mut total = FiniteNeumaierSum::default();
     for patch in &patch_weights {
         if !seen.insert(patch.patch_id.clone()) {
             return Err(PatchDependencyWeightingError::DuplicatePatch);
@@ -147,13 +112,13 @@ pub fn patch_dependency_weighting(
         if overlap.component_id(&patch.patch_id).is_none() {
             return Err(PatchDependencyWeightingError::UnknownPatch);
         }
-        total.add(patch.weight)?;
+        total.add(patch.weight).map_err(overflow)?;
     }
-    let total = total.total()?;
+    let total = total.total().map_err(overflow)?;
     if total <= 0.0 {
         return Err(PatchDependencyWeightingError::NumericOverflow);
     }
-    let mut groups = BTreeMap::<PatchId, StableSum>::new();
+    let mut groups = BTreeMap::<PatchId, FiniteNeumaierSum>::new();
     for patch in patch_weights {
         let component = overlap
             .component_id(&patch.patch_id)
@@ -162,14 +127,15 @@ pub fn patch_dependency_weighting(
         groups
             .entry(component)
             .or_default()
-            .add(patch.weight / total)?;
+            .add(patch.weight / total)
+            .map_err(overflow)?;
     }
-    let mut squared = StableSum::default();
+    let mut squared = FiniteNeumaierSum::default();
     for weight in groups.values().copied() {
-        let weight = weight.total()?;
-        squared.add(weight * weight)?;
+        let weight = weight.total().map_err(overflow)?;
+        squared.add(weight * weight).map_err(overflow)?;
     }
-    let effective = 1.0 / squared.total()?;
+    let effective = 1.0 / squared.total().map_err(overflow)?;
     if !effective.is_finite() {
         return Err(PatchDependencyWeightingError::NumericOverflow);
     }
