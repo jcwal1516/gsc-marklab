@@ -20,6 +20,7 @@ parquet = [
     "dep:flatbuffers",
     "dep:parquet",
     "dep:thrift",
+    "dep:uuid",
 ]
 
 [dependencies]
@@ -37,8 +38,9 @@ arrow = { version = "60", default-features = false, features = ["ipc"], optional
 arrow-ipc = { version = "60", optional = true }
 bytes = { version = "=1.11.1", optional = true }
 flatbuffers = { version = "25", optional = true }
-parquet = { version = "=60.1.0", default-features = false, features = ["arrow"], optional = true }
-thrift = { version = "=0.17.0", default-features = false, optional = true }
+parquet = { version = "=60.2.0", default-features = false, features = ["arrow"], optional = true }
+thrift = { version = "=0.23.0", default-features = false, optional = true }
+uuid = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

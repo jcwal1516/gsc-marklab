@@ -63,8 +63,8 @@ pub fn write_cell_embedding_row_link_parquet(
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
+        let footer = ParquetDigestingWriter::profile_footer(writer)?;
+        sink.write_footer(&footer)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {

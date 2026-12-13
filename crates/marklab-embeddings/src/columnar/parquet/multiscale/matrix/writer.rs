@@ -17,7 +17,7 @@ use crate::columnar::{
         matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable,
     },
     parquet::{
-        profile::{MAXIMUM_FOOTER_BYTES, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
+        profile::{PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
             estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter,
             WRITER_FIXED_RETAINED_BYTES,
@@ -75,8 +75,8 @@ fn write_matrix_parquet(
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
+        let footer = ParquetDigestingWriter::profile_footer(writer)?;
+        sink.write_footer(&footer)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {

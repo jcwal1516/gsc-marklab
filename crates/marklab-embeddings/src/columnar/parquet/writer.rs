@@ -83,8 +83,8 @@ pub fn write_cell_embedding_table_parquet(
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
+        let footer = ParquetDigestingWriter::profile_footer(writer)?;
+        sink.write_footer(&footer)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {
@@ -332,6 +332,64 @@ impl<'a> ParquetDigestingWriter<'a> {
             budget_exceeded: None,
             trailer: [0; TRAILER_BYTES],
         }
+    }
+
+    /// Finish data pages first. Parquet 60.2 omits RLE for required scalar columns
+    /// that have no levels. Profile v1 always declares PLAIN and RLE in that order.
+    /// Keep the file bytes stable without buffering or rewriting any data pages.
+    pub(super) fn profile_footer(
+        writer: ArrowWriter<&mut Self>,
+    ) -> Result<ParquetMetaData, ColumnarError> {
+        use parquet::basic::Encoding as PhysicalEncoding;
+        use parquet::file::metadata::FileMetaData as PhysicalFileMetaData;
+
+        let (mut file, _) = writer
+            .into_serialized_writer()
+            .map_err(|_| ColumnarError::ParquetWriter)?;
+        file.flush().map_err(|_| ColumnarError::ParquetWriter)?;
+        let mut groups = file.flushed_row_groups().to_vec();
+        for group in &mut groups {
+            for column in group.columns_mut() {
+                if column.column_descr().max_def_level() == 0
+                    && column.column_descr().max_rep_level() == 0
+                    && column.encodings().eq([PhysicalEncoding::PLAIN])
+                {
+                    *column = column
+                        .clone()
+                        .into_builder()
+                        .set_encodings(vec![PhysicalEncoding::PLAIN, PhysicalEncoding::RLE])
+                        .build()
+                        .map_err(|_| ColumnarError::ParquetWriter)?;
+                }
+            }
+        }
+        // These writers disable page indexes, bloom filters and Arrow schema metadata.
+        let properties = file.properties();
+        let metadata = PhysicalFileMetaData::new(
+            properties.writer_version().as_num(),
+            groups.iter().map(RowGroupMetaData::num_rows).sum(),
+            Some(properties.created_by().to_owned()),
+            properties.key_value_metadata().cloned(),
+            std::sync::Arc::new(file.schema_descr().clone()),
+            None,
+        );
+        Ok(ParquetMetaData::new(metadata, groups))
+    }
+
+    pub(super) fn write_footer(&mut self, metadata: &ParquetMetaData) -> Result<(), ColumnarError> {
+        // The retained-memory estimate includes the encoded footer. Check its size
+        // before committing it to the same budgeted, digesting sink as the pages.
+        let mut footer = Vec::new();
+        parquet::file::metadata::ParquetMetaDataWriter::new(&mut footer, metadata)
+            .finish()
+            .map_err(|_| ColumnarError::ParquetWriter)?;
+        if footer.len() > MAXIMUM_FOOTER_BYTES + TRAILER_BYTES {
+            return Err(ColumnarError::ParquetWriter);
+        }
+        self.write_all(&footer)
+            .and_then(|()| self.flush())
+            .map_err(|_| ColumnarError::ParquetWriter)?;
+        self.require_footer_within(MAXIMUM_FOOTER_BYTES)
     }
 
     pub(super) fn budget_exceeded(&self) -> Option<u64> {

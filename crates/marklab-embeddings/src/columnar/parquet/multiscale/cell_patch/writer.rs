@@ -16,7 +16,7 @@ use crate::columnar::{
         enforce_retained_budget, enforce_row_group_budget, validate_cell_patch_domain,
     },
     parquet::{
-        profile::{MAXIMUM_FOOTER_BYTES, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
+        profile::{PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
             estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter,
             WRITER_FIXED_RETAINED_BYTES,
@@ -100,8 +100,8 @@ where
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
+        let footer = ParquetDigestingWriter::profile_footer(writer)?;
+        sink.write_footer(&footer)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {
