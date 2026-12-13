@@ -191,8 +191,7 @@ class JointEmbeddingTests(unittest.TestCase):
         with_d, without = joint.run("evaluate", extended), joint.run("evaluate", spec)
         fold, expected = with_d["folds"][0], without["folds"][0]
         self.assertEqual(fold["diagnostics"].pop("inactive_features"), {"first": ["d"]})
-        # Weighted moments are BLAS products whose rounding can depend on the column count,
-        # so numbers agree to 1e-9 relative rather than bit for bit.
+        # Preserve the relative accuracy of the fits, including near-zero losses.
         close = dict(rtol=1e-9, atol=0.0)
         for key, value in fold["diagnostics"].items():
             np.testing.assert_allclose(value, expected["diagnostics"][key], **close, err_msg=key)
@@ -230,6 +229,18 @@ class JointEmbeddingTests(unittest.TestCase):
         self.assertEqual(weights[3], [0.0, 0.0])
         np.testing.assert_allclose(
             weights[:3], fitted_reference["model"]["projections"]["first"]["weights"], **close
+        )
+        # A wider input also crosses the matrix-kernel width boundary on Apple Accelerate.
+        wide = copy.deepcopy(reference)
+        constants = [f"constant_{i}" for i in range(29)]
+        wide["views"]["first"]["feature_names"].extend(constants)
+        for row in wide["rows"]:
+            row["first"].extend([0.25] * len(constants))
+        widened = joint.run("fit", wide)
+        np.testing.assert_allclose(
+            widened["diagnostics"]["final_loss"],
+            fitted_reference["diagnostics"]["final_loss"],
+            **close,
         )
         # Held-out rows carry varying d values; they standardize to zero and change nothing.
         transformed = joint.run(

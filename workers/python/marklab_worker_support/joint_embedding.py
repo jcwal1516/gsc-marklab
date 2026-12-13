@@ -213,9 +213,13 @@ def _standardize(values, weights):
     # Rescaling first keeps weighted moments finite for very small or large physical units.
     # A feature is active unless the shared rule finds it constant about its weighted mean.
     magnitude = np.maximum(np.max(np.abs(values), axis=0), np.finfo(float).tiny)
-    scaled = values / magnitude
-    mean_scaled = weights @ scaled
-    sd_scaled = np.sqrt(weights @ (scaled - mean_scaled) ** 2)
+    # Reduce each feature over contiguous rows. A matrix product can change its
+    # summation order when unrelated, inactive columns change the matrix width.
+    scaled = np.divide(values.T, magnitude[:, None], order="C")
+    mean_scaled = np.sum(scaled * weights, axis=1)
+    scaled -= mean_scaled[:, None]
+    np.square(scaled, out=scaled)
+    sd_scaled = np.sqrt(np.sum(scaled * weights, axis=1))
     mean = mean_scaled * magnitude
     active = ~inactive_mask(values, mean)
     scale = np.where(active, sd_scaled * magnitude, 1.0)
