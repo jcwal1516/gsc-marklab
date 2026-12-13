@@ -297,6 +297,9 @@ pub(super) fn estimate_metadata_retained_bytes_for_columns(
         .checked_add(MAXIMUM_ENCODED_FOOTER_BASE_BYTES)
         .and_then(|value| value.checked_add(size_of::<FileMetaData>()))
         .and_then(|value| value.checked_add(size_of::<ParquetMetaData>()))
+        // Parquet 60.2 now owns the high-level file metadata through an Arc.
+        // Its allocation is separate from both the handle and the raw Thrift footer.
+        .and_then(|value| value.checked_add(size_of::<parquet::file::metadata::FileMetaData>()))
         .ok_or(ColumnarError::SizeOverflow)?;
     base.checked_add(
         row_group_count

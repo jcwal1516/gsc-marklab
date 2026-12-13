@@ -129,6 +129,7 @@ fn parquet_metadata_writer_bytes(row_groups: usize) -> usize {
         + FOOTER_BASE
         + size_of::<FileMetaData>()
         + size_of::<ParquetMetaData>()
+        + size_of::<parquet::file::metadata::FileMetaData>()
         + row_groups * 2 * (raw_group + high_group + FOOTER_PER_GROUP)
 }
 
