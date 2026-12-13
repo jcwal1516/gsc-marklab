@@ -314,7 +314,10 @@ pub(crate) fn read_input(
 
 /// Fail with `invalid_message` unless `path` names a regular file of at most
 /// [`MAXIMUM_INPUT_BYTES`]. The caller streams the file afterwards.
-pub(crate) fn validate_input(path: &std::path::Path, invalid_message: &str) -> Result<(), CliError> {
+pub(crate) fn validate_input(
+    path: &std::path::Path,
+    invalid_message: &str,
+) -> Result<(), CliError> {
     crate::input_file::validate_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
 }
 
