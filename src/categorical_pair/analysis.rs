@@ -77,10 +77,10 @@ pub fn categorical_mark_connection_cross_k(
         PermutationBudget {
             permutations: config.permutations,
             curves_per_permutation: 2,
-            bytes_per_radius: 2 * size_of::<CategoricalPairPoint>()
-                + 6 * size_of::<f64>()
-                + 8 * size_of::<usize>()
-                + 4 * size_of::<bool>(),
+            bytes_per_radius: size_of::<[CategoricalPairPoint; 2]>()
+                + size_of::<[f64; 6]>()
+                + size_of::<[usize; 8]>()
+                + size_of::<[bool; 4]>(),
             maximum_pair_evaluations: config.limits.maximum_permutation_pair_evaluations,
             maximum_retained_bytes: config.limits.maximum_retained_bytes,
         },
