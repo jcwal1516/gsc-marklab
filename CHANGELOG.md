@@ -4,6 +4,278 @@
 
 ### Scientific and serialized contracts
 
+- Pre/post comparisons accept a declared patient. `marklab prepost`, `marklab multimodal
+  prepost` and `marklab project marked-prepost` take an optional `--patient-id`, and a
+  `multimodal batch` manifest takes an optional `patient_id` column on pre/post rows (an analyze
+  row that sets it is rejected). The declaration states that both sections sample the same
+  lesion of that patient, before and after treatment, and replaces the `case_id` match that
+  decides `PrePostNotAnatomicallyComparable`; the `protein` match and the `pre`/`post` timepoint
+  labels are still required. A declared comparison records the ID in the new optional
+  `PrePostResult` field `declared_patient_id` and adds one sentence naming the declaration to a
+  comparable interpretation. Without a declaration the result bytes are unchanged and the field
+  is absent, so existing documents read as before; builds from before this change reject a
+  document that carries the field. The durable comparison node's configuration digest covers the
+  declared patient, so a declared comparison is cached apart from the undeclared one, whose key
+  is unchanged. New library functions: `compare_marked_prepost_for_patient`,
+  `compare_multimodal_prepost_for_patient` and `MarkedPrePostNode::with_declared_patient`.
+  Constructing `PrePostResult` with a struct literal now needs the new field.
+- Multiplex study recipes gain version 2, in which a slide can name a native cell table (CSV or
+  Parquet, the `analyze` columns) and a GeoJSON mask instead of carrying its cells inline:
+  `"cells": {"path": ..., "mask": ..., "columns": {<channel>: <native column>}}`. Inline and
+  file-backed slides can be mixed. `columns` maps exactly the declared channels to native columns
+  of their kind (`mark`; `mark_probability`, `tumor_probability`, `nucleus_area_um2`,
+  `local_dab_od`, `local_hematoxylin_od`; `histologic_compartment`, `slide_region`, `block_id`,
+  `stain_batch`). Rows are kept by the same mask and quality rule as `analyze`; cell IDs become
+  `"{length}:{slide_id}:{cell_id}"` as the Python client writes them, kept rows are sorted by that
+  ID, and a repeated `cell_id` or a table carrying more than one `slide_id` is rejected. Kept cells
+  count toward the recipe's per-slide, total and memory limits as they are read; a table may be
+  at most 1 GiB and a mask 16 MiB. A file-backed slide's durable identity is a new kind,
+  `application/vnd.marklab.multiplex-slide+json;version=2`, covering the slide JSON and the
+  contents of the table and mask, so editing either file reruns that slide. `marklab space`
+  reads version 2 recipes through the same adapter and resolves the two paths relative to the
+  recipe file. `marklab study run` resolves them the same way, through the new library function
+  `marklab::pathology::execute_multiplex_study_file`, which takes the recipe's path alongside its
+  bytes; `execute_multiplex_study`, which takes only bytes, still needs absolute paths. Version 1
+  recipes are read exactly as before, with the same outputs and cache keys; the only changed
+  text is the unsupported-version message, which now says `version 1 or 2`.
+- `marklab study describe` reports `"version": 2` and `"accepted_versions": [1, 2]`, describes
+  inline and file-backed slides under `"slides"`, and lists the 1 GiB cell-table and 16 MiB mask
+  limits. Its other keys are unchanged.
+- `analyze`, and every command or `PatternLoader` call that reads a cell table through the same
+  loader (classical, nearest-space and the project spatial commands), rejects a table whose rows
+  carry two different `slide_id` values, naming the row and both IDs. Such a table was merged
+  under the first row's `slide_id` before. Rows without a `slide_id` are still accepted.
+- The patch-overlap table writers charge memory for the table's real layout: six Arrow body
+  buffers, not seven, and two Parquet leaf columns of footer metadata, not three. The Arrow IPC
+  writer's per-batch charge drops by 63 bytes and its retained charge by up to 126 bytes; the
+  Parquet writer's retained charge drops by 3,288 bytes per row group on 64-bit targets. An
+  overlap write that missed its budget by less than that now succeeds. Written bytes, digests
+  and reader budgets are unchanged.
+- Rerunning a project command after marklab has been rebuilt recomputes the result and records
+  it beside the earlier one, instead of stopping with `durable cache key … conflicts with
+  recorded execution identity`; a later rerun with the same build replays it. Durable cache keys
+  now bind the running build (version, commit, compiler, features and the content of the
+  executable), so every existing project recomputes each step once on its first run after
+  upgrading, and a paused multiplex study resumed under a different build recomputes its
+  finished slides. Earlier ledger records stay and count toward the ledger's 10,000-record and
+  16 MiB limits. Keys of in-memory (non-durable) runs are unchanged. `project classical` and
+  `project nearest-space`, which already bound the build, record a new `cache_key` value in
+  `result.json` and `run_manifest.json`; no scientific value or output digest changes.
+- Every `marklab` command reports a failure as `Error: <message>`, for example
+  `Error: configuration error: ...`, instead of the Rust debug form (`Error: Config("...")`).
+  Multi-line messages print as lines and quotes are no longer escaped. Exit codes are unchanged:
+  1 for a failed command, 2 for a usage error.
+- Marked-analysis and marked pre/post project nodes label their stored result
+  `application/vnd.marklab.result+json;version=0.5`, matching the format 0.5 document they have
+  stored since that format was introduced; the label still said 0.4. The marked-analysis adapter
+  revisions move to `marked-analysis-v7` and `declared-marked-analysis-v7`, so a project saved
+  earlier recomputes those nodes once under new cache keys and keeps its old ledger entries.
+- `marklab::cli` exports `native_runtime_provenance`, which identifies the running build for
+  durable project provenance, and `report_recovery`, which prints the one-line project recovery
+  notice. The `marklab` binary calls these instead of carrying its own copies. Its error for an
+  executable larger than 4 GiB now reads `Marklab executable exceeds the four-GiB provenance
+  hashing limit` instead of `input exceeds its provenance hashing limit`.
+- `marklab_core::backend::BackendContract::new` (also `marklab_bayes::BackendContract::new`)
+  builds a backend contract from a name, a version and the two asset digests, and pins this
+  release's Python version. Every worker request in the workspace now builds its contract through
+  it; the fields stay public and the serialized contract is unchanged.
+- `marklab_bayes::protocol::conditional_multitype_mark_sensitivity::Scenario::scenario` is a
+  `String` instead of a `&'static str`, so `bayes conditional-multitype-mark-sensitivity` builds
+  its five scenarios with the shared prior-scale builder. Scenario names, order and scales in the
+  result are unchanged.
+- A configuration file that cannot be parsed at all is reported as
+  `configuration error: TOML parse error ...`, without the meaningless `.: ` prefix. An error in a
+  named field still names it.
+- SHA-256 text is checked the same way everywhere: exactly 64 lowercase hexadecimal characters.
+  An uppercase digest is now rejected in the edge-corrected spatial and pair-correlation result
+  documents, in `--embedding-projection-identity` and in the SAR, BYM and BYM2 weights identity,
+  each with its existing message. Stored graph and node results that checked only the length of a
+  digest now reject non-hexadecimal text as well. Marklab writes lowercase digests, so its own
+  output is unaffected.
+- `marklab space` with a `multiplex_study_recipe` source checks every slide as `marklab study`
+  does and rejects, with the study's message, a recipe the study rejects at slide level:
+  cell IDs that are not increasing within a slide or repeat across slides, a slide without
+  exactly the declared channels, an invalid channel declaration (measurement status,
+  provenance, unit, mark ID, binary value outside zero/one, oversized categorical level), an
+  invalid patient ID, one patient in two groups, a mismatched observation column, or a window
+  above the study's limits. SPACE accepted these before. Six rejections SPACE already made
+  (repeated specimen IDs, an invalid class code, mismatched coordinate rows, no slides, a channel
+  declared twice, a repeated cell ID) now carry the study's message, prefixed `multiplex study:`;
+  the no-slides rejection is now a configuration error. The recipe's design, including its two
+  group names, and its `limits` are still not applied by SPACE. Results are unchanged for every
+  recipe both commands accept, and `marklab study` output and cache keys are unchanged. Both
+  commands now build one internal slide record from a recipe slide.
+- `project test-cell-patch-complementarity` reports request rejections with the same text
+  as the direct command: the `invalid Bayesian specification: ` prefix is gone from the
+  dimension, fold, alpha-grid, timeout, ridge-alpha and `patient_id` messages. The exit status is
+  unchanged. Seven project commands (SMC-ABC growth front, patient nested fields, cell-patch
+  complementarity, cohort equivalence and noninferiority, Max-T calibration, projected embedding
+  variograms) now read, validate and build their request through the same function as their
+  direct command; their outputs, help text and cache keys are unchanged.
+- Every standardizing fit uses one rule for a feature that does not vary: a feature is inactive
+  in a fit when `max|x − c| ≤ 1e-12 × max|x|` over the fitting rows, a rule relative to the
+  feature's own magnitude and so independent of its unit. An inactive feature standardizes to
+  exactly zero for training and held-out rows, is left out of estimation, and reports zero
+  loadings or weights. Results list such features under `inactive_features`, a key that is
+  present only when the list is non-empty, so results without inactive features keep their
+  bytes. This replaces four different behaviours (zeroing, leaving the scale at 1, scaling
+  rounding noise to unit variance, and rejecting the input) across kernel fusion, the logistic
+  classifier, region retrieval, cell-patch complementarity, mixture-of-experts fusion, joint
+  embedding, regional assay and the multimodal factor-model workers. When no feature is active,
+  supervised predictors evaluated over folds fit their intercept-only model, as kernel fusion
+  already did; region retrieval, mixture-of-experts and the factor models still reject the fit.
+  Numbers change only for inputs that contain an inactive feature: kernel-fusion RBF
+  predictions no longer depend on constant columns, and near-constant columns no longer enter
+  kernels, coefficients or distances at full weight. The logistic classifier follows the rule
+  but does not list inactive features, because its saved model format is unchanged.
+
+- Worker requests and results bind a worker source digest that covers the worker script, its
+  sibling worker scripts and the `marklab_worker_support` package, where they used to bind the
+  worker script alone. Editing shared worker code now invalidates saved project results instead
+  of reusing stale ones; existing saved Python-backed results are recomputed once.
+
+- `pathology regional-assay` binds its worker to the pinned backend like other worker commands.
+  Results gain `backend` and `request_sha256`, which the CLI checks before writing.
+
+- Worker timeouts and failures name the backend actually running (for example SimpleITK, JAX or
+  SciPy) instead of always "GUDHI worker".
+
+- Every identifier is checked by one rule, in Rust and in the Python workers: nonempty, at most
+  255 UTF-8 bytes, no surrounding whitespace, no control characters. Padded or over-long
+  identifiers that some inputs used to accept, strip or truncate are rejected with a message
+  stating the rule. A shared fixture is tested against both implementations. Study-object IDs
+  in the Bayes models that were capped at 128 bytes now accept 255, and so do the names that
+  become model labels (ordinal levels, negative-binomial units and predictor names, prior names,
+  the PSIS-LOO model, target and held-out unit, replicated conditional-mark groups and types).
+
+- The Bayes, transport, causal, policy, longitudinal, simulation and SBI crates apply that
+  identifier rule to every ID and name they read. Values that passed when merely non-blank
+  (causal unit, cluster, scenario, matched-set and candidate IDs; policy backend, mode and
+  method IDs; phylogenetic clone, node, patient and specimen IDs; out-of-distribution domains)
+  now follow the full rule. Sparse CAR region IDs and coordinate frames allow 255 bytes instead
+  of 256. Interference and exposure graph edges, cluster assignments and phylogenetic tree edges
+  reject a padded name instead of trimming it to find a match.
+
+- Cell tables (CSV or Parquet) reject padded or invalid slide, section, stain-batch, block,
+  region and compartment values instead of trimming them. `classifier fit` rejects padded
+  label-table IDs, labels, subset values and groups. `marklab batch` and `multimodal batch`
+  reject padded manifest IDs. Mapper, kriging, nematic, mutual-information and
+  partial-information names, IPP event and node IDs, neighborhood label pairs and feature-table
+  modality and unit follow the identifier rule. Categorical source and target levels accept 255
+  bytes instead of 128.
+
+- `multimodal batch` reads its manifest within 16 MiB, checks every row before running any, and
+  rejects a repeated ID. `multimodal analyze` reads landmarks within 1 GiB and rejects H&E, IHC
+  and CellViT tables that repeat a `cell_id`, naming the ID and both rows. Ordinary kriging
+  rejects repeated target IDs.
+
+- The command-line checks in front of those libraries state the same identifier rule: feature
+  names, tensor mode names, neural mark labels, atlas domains, cohort endpoint, feature, family
+  and nuisance names, group labels, and persistence and embedding strata. Padded cohort Max-T
+  and MMD endpoint and feature names and padded persistence groups and strata, which were
+  accepted, are rejected. Multisite-covariate nuisance names accept 255 bytes instead of 128.
+
+- `multimodal hierarchical-factor` rejects an entity whose `parent_id` names no entity in the
+  input, naming both. MOFA and dropout-robust reject more than 10,000 rows, as the sibling
+  multimodal models already did. The identity of the Python support package recorded by
+  durable project runs covers `.py` files in subpackages, matching the worker source digest;
+  it is unchanged for the current flat package.
+
+- `classifier fit` lists `inactive_features` in the saved model and in the fit report when a
+  feature column does not vary for any ensemble member. The key is absent otherwise, and those
+  files are byte-identical to before. A model that carries the key cannot be read by an older
+  binary. `classifier predict` rejects a model whose `inactive_features` names an unknown or
+  repeated column, or a column with a nonzero coefficient, and an inactive feature contributes
+  exactly nothing whatever value is supplied.
+
+- Cell-patch complementarity, direct and project, treats a per-patient difference in held-out
+  absolute error of at most 1e-12 x S as an exact tie, where S is the mean held-out absolute
+  error of the intercept-only model. When every difference is a tie the statistic and effect
+  are 0 and the p-value is 1. Before, a comparison of two models that both fit exactly returned
+  a p-value decided by rounding noise, and two identical predictors failed. Comparisons with
+  real differences are bit-identical. A stored project run that contains such a degenerate
+  comparison no longer replays bit-exactly.
+
+- SAR and BYM predictor names and the PSIS-LOO worker's `heldout_unit` follow the identifier
+  rule.
+
+- The paired sign-flip test, paired Max-T and the repeated-measures Freedman-Lane test no longer
+  fail when a sign-flip replicate has zero spread (for example differences `[d, -d]` flipped to
+  `[d, d]`). Such a replicate counts as infinitely extreme in the direction of its mean, or as 0
+  when its mean is 0. Results that succeeded before are bit-identical, and the error for
+  observed data with zero spread is unchanged. Paired Max-T reports that the critical value is
+  infinite when too few pairs leave no finite one.
+
+- The repeated-measures test rejects more than 1,000,000 rows, the cap its sibling cohort
+  tests already apply.
+
+- `marklab batch` rejects a manifest in which two rows share an ID, naming the ID and both rows,
+  before it runs any row; before, the earlier rows ran and the repeat failed late on its output
+  directory. CSV and Parquet cell tables reject a `case_id`, `timepoint` or `protein` that is
+  empty, padded, over 255 bytes or contains control characters. The multimodal library API
+  rejects a padded H&E `cell_type` instead of trimming it.
+
+- `project scalar-variogram` stops loading cells once the kept cells exceed
+  `--memory-budget-mib`, as the other project commands do, instead of reading up to the fixed
+  1 GiB table cap.
+
+- `project cohort-max-t`, `cohort-mmd` and `cohort-energy` report input faults in the direct
+  commands' words, naming the patient and the fault, and report a non-UTF-8 CSV header with a
+  readable message instead of a debug dump. `project cohort-cluster-covariate-permutation`
+  drops an extra "cohort input error:" prefix.
+
+- The cohort, graph and embedding analyses apply that identifier rule to every ID and name they
+  read: patients, specimens, sites, clusters, groups, conditions, blocks, endpoints, features,
+  covariates, nodes, strata, bins, types and relations. Control characters and over-long values,
+  which many of these checks accepted, are rejected. Endpoint and feature names in Max-T, paired
+  Max-T, MMD and calibration no longer accept surrounding whitespace. Caps move from 128 to 255
+  bytes for covariate and nuisance names, and from 256 to 255 for exchangeability patient and
+  block labels, motif tokens and source cell IDs. In the cohort library a declared but empty
+  patient block is rejected instead of being read as no block.
+
+- Duplicate-position checks treat -0.0 and +0.0 as the same coordinate on every axis, so
+  `(0, y)` and `(-0, y)` are rejected as duplicates in local multivariate Moran, conditional
+  multitype mark, 3-D point, landmark registration, spatial latent factor and GP, NNGP and
+  predictive-process inputs.
+
+- `multimodal matrix-factor`, `multiresolution-factor`, `spatial-latent-factor` and
+  `spatial-matrix-factor` report a row whose `values` or `observed` array is shorter than the
+  feature list as a validation error instead of panicking.
+
+- Input files must be regular files: a directory or FIFO is rejected instead of blocking or
+  failing obscurely. Configuration, manifests, result documents and masks are capped at 16 MiB,
+  and cell tables read without a memory budget at 1 GiB. A file that grows past its limit while
+  being read is reported as too large instead of being truncated. `analyze`, `classical`,
+  `nearest-space` and the spatial, piecewise-compartment and categorical project commands stop
+  reading a cell table as soon as the cells kept exceed the memory budget. The binary reads
+  every Bayes, cohort and study input through the same bounded reader, so the roughly forty
+  inputs that had no regular-file check or no size cap now have both.
+
+- Commands never overwrite an existing output. The simulation commands, `profile`,
+  `inspect-slide`, `smoke`, the graph commands, the SPACE tables and the `analyze` timing and
+  trace files now fail with "output already exists: <path>" and publish each file complete or
+  not at all, as every other command already did. `analyze` checks its timing and trace
+  destinations before doing any work. `extract-region` publishes its PNG the same way and,
+  with `--force`, replaces an existing file through a staging file.
+
+- Cohort commands state the 512 MiB input limit they enforce; several messages said 16 MiB.
+
+- Add `pathology regional-assay` for registered capture membership, gated summaries, reference geometry, patient-held-out regional evaluation and frozen H&E-only scoring.
+
+- Add `bayes fit-uncertain-multitype-mark`: coherent class-probability fields feed label
+  realizations, rebuilt neighborhood counts and Laplace conditional mark fits. Results retain
+  within-fit and classification variance, Gaussian-mixture intervals, label-sampling error,
+  soft composition/pair summaries and a hard-label baseline. This is a bounded forward
+  approximation with fixed locations and a Research claim, not a joint location/classifier
+  model. Existing Bayesian model contracts are unchanged.
+
+- Add `multimodal joint-embedding fit`, `transform`, and `evaluate` for arbitrary paired numeric
+  views. Group-balanced linear VICReg projections can be saved and applied with exact feature-schema
+  checks. Nested group evaluation refits representations within training folds and compares seven
+  predictors, including original features and linear kernel fusion. New standalone version-one JSON
+  artifacts use the existing pinned CPU worker and exclusive output writer. Evidence remains Research;
+  no existing result format or probabilistic workflow changes.
+
 - `spectrum preprocess` can bin by area: with `"aggregate": "area"` in `binning`, each bin is the
   integral over the bin of the straight lines joining consecutive points, the curve
   `total_ion_current` integrates, instead of the sum of the bin's points. A summed bin grows with
@@ -248,6 +520,16 @@
 
 ### Engineering in the unreleased development batch
 
+- Build the root package's integration tests as 29 binaries instead of 497. Test files moved,
+  names unchanged, into `tests/<group>/` behind one `main.rs` per group, so a former
+  `--test graph_heat_cli` is now `--test graph graph_heat_cli::`. Fifteen files that need their
+  own process or are named by CI stay standalone. The `pr` and `calibration` nextest profiles now
+  select by test-name prefix and choose the same tests as before. A clean all-features test build
+  went from 30 to 20 minutes and its `target/debug` from 11 GB to 7.7 GB. A workspace contract test
+  fails if a file in a group directory is not declared in its `main.rs`.
+- Debug and test builds compile `sha2` optimised. A durable project command hashes the whole
+  executable, which dominated its run time in a debug build: `project classical` on a four-cell
+  fixture went from about 7 s to about 0.6 s. Release builds and all outputs are unchanged.
 - Update Arrow and Parquet from 56 to 60. Parquet 60 keeps its Thrift footer types private, so
   the bounded Parquet preflight carries parquet 56.2.1's generated types (Apache License 2.0) with
   a local generic serialization trait and the IEEE 754 column order added. Newly written embedding

@@ -9,10 +9,8 @@ use serde::{
 use super::{retained_bytes, PatchSourceEntityEntry, FORMAT, VERSION};
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
-    records::codec::{
-        checked_slots, expect_header, expect_key, try_vec_capacity, valid_source_key,
-        MAX_SOURCE_ROWS,
-    },
+    json::deserialize_canonical_json,
+    records::codec::{checked_slots, expect_header, expect_key, try_vec_capacity, MAX_SOURCE_ROWS},
 };
 
 pub(super) struct Preflight {
@@ -38,14 +36,7 @@ impl Preflight {
 }
 
 pub(super) fn parse_preflight(bytes: &[u8]) -> Result<Preflight, MultiscaleEmbeddingError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let preflight = PreflightSeed
-        .deserialize(&mut deserializer)
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(preflight)
+    deserialize_canonical_json(PreflightSeed, bytes)
 }
 
 struct PreflightSeed;
@@ -107,7 +98,7 @@ impl<'de> Visitor<'de> for EntryPreflightVisitor {
         let mut count = 0_usize;
         let mut source_bytes = 0_usize;
         while let Some(entry) = sequence.next_element::<OwnedEntry>()? {
-            if !valid_source_key(&entry.source_patch_id) {
+            if !marklab_core::is_valid_identifier(&entry.source_patch_id) {
                 return Err(A::Error::custom("invalid source key"));
             }
             count = count
@@ -134,17 +125,13 @@ pub(super) fn parse_collect(
     entry_count: usize,
 ) -> Result<Parsed, MultiscaleEmbeddingError> {
     let entries = try_vec_capacity::<PatchSourceEntityEntry>(entry_count)?;
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let parsed = CollectSeed {
-        entry_count,
-        entries,
-    }
-    .deserialize(&mut deserializer)
-    .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    deserializer
-        .end()
-        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
-    Ok(parsed)
+    deserialize_canonical_json(
+        CollectSeed {
+            entry_count,
+            entries,
+        },
+        bytes,
+    )
 }
 
 struct CollectSeed {

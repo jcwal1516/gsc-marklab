@@ -52,6 +52,10 @@ pub enum Commands {
         /// Output directory.
         #[arg(long)]
         out: PathBuf,
+        /// Patient whose same lesion both analyses sample, before and after treatment. Declares
+        /// the pair comparable when the two analyses carry different case IDs.
+        #[arg(long)]
+        patient_id: Option<String>,
     },
     /// Write the profiling commands for a benchmark workload.
     ProfilePlan {
@@ -240,6 +244,10 @@ pub enum MultimodalCommands {
         /// Output directory.
         #[arg(long)]
         out: PathBuf,
+        /// Patient whose same lesion both analyses sample, before and after treatment. Declares
+        /// the pair comparable when the two analyses carry different case IDs.
+        #[arg(long)]
+        patient_id: Option<String>,
     },
     /// Run multimodal analyze for every row of a manifest.
     Batch {

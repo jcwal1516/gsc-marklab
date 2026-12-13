@@ -170,8 +170,8 @@ pub enum MultiscaleEmbeddingError {
         /// Frozen version-one maximum.
         maximum: usize,
     },
-    /// A source-local patch key is empty, oversized, padded, or control-bearing.
-    #[error("patch source identity is invalid")]
+    /// A source-local patch key breaks the identifier rule.
+    #[error("patch source identity {}", marklab_core::IDENTIFIER_RULE)]
     InvalidPatchSourceKey,
     /// A patch source-profile token violates the frozen grammar.
     #[error("patch source profile is invalid")]

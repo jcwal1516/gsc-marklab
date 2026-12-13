@@ -40,8 +40,8 @@ pub enum EmbeddingError {
         /// Caller-provided maximum input bytes.
         maximum: usize,
     },
-    /// A source-local identifier violates its bounded privacy-safe grammar.
-    #[error("source-local cell identifier is invalid")]
+    /// A source-local identifier breaks the identifier rule.
+    #[error("source-local cell identifier {}", marklab_core::IDENTIFIER_RULE)]
     InvalidSourceCellId,
     /// Identity-map source identifiers are not strictly increasing and unique.
     #[error("source-local identity-map keys must be strictly increasing and unique")]

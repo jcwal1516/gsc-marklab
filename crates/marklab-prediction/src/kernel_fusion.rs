@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 
-use marklab_core::backend::ClaimStatus;
+use marklab_core::{backend::ClaimStatus, is_valid_identifier};
 use marklab_numerics::{
     dense::{cholesky, cholesky_solve},
     summation::neumaier_sum,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::standardization::is_inactive;
 
 const HARD_MAXIMUM_PATIENTS: usize = 512;
 const HARD_MAXIMUM_MODALITIES: usize = 8;
@@ -15,7 +17,6 @@ const HARD_MAXIMUM_WEIGHT_CANDIDATES: usize = 4_096;
 const HARD_MAXIMUM_WORK_UNITS: u64 = 2_000_000_000;
 const HARD_MAXIMUM_MEMORY_MIB: u64 = 1_024;
 const MAXIMUM_ABSOLUTE_INPUT: f64 = 1e100;
-const MAXIMUM_IDENTIFIER_BYTES: usize = 256;
 const INACTIVE_KERNEL_TOLERANCE: f64 = 1e-12;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -86,6 +87,10 @@ pub struct KernelFusionFoldResult {
     pub ridge_penalty: f64,
     pub inner_rmse: f64,
     pub inactive_modalities: Vec<String>,
+    /// `modality.feature` names of the features that are constant on this fold's training
+    /// patients, in declared order. They standardize to zero and are left out of every kernel.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inactive_features: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -151,11 +156,14 @@ struct PreparedKernels {
     train: Vec<Vec<f64>>,
     cross: Vec<Vec<f64>>,
     inactive: Vec<bool>,
+    inactive_features: Vec<String>,
 }
 
+/// Standardized values of the active features only; `inactive` marks every declared feature.
 struct StandardizedFeatures {
     train: Vec<Vec<f64>>,
     test: Vec<Vec<f64>>,
+    inactive: Vec<bool>,
 }
 
 struct Selection {
@@ -263,6 +271,7 @@ pub fn learn_multimodal_kernels(
                 ridge_penalty: selection.ridge_penalty,
                 inner_rmse: selection.rmse,
                 inactive_modalities: inactive_modalities.clone(),
+                inactive_features: outer_kernels.inactive_features.clone(),
             });
             model
                 .predictions
@@ -310,8 +319,6 @@ pub fn learn_multimodal_kernels(
 fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> {
     if spec.format != "marklab.multimodal_kernel_fusion_request"
         || spec.version != 1
-        || !valid_text(&spec.target_name)
-        || !valid_text(&spec.target_unit)
         || !(2..=HARD_MAXIMUM_MODALITIES).contains(&spec.modalities.len())
         || !(6..=HARD_MAXIMUM_PATIENTS).contains(&spec.patients.len())
         || !(2..=10).contains(&spec.outer_folds)
@@ -328,6 +335,8 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
             "request identity, dimensions, folds, weights, or ridge penalties are invalid".into(),
         ));
     }
+    require_identifier("target_name", &spec.target_name)?;
+    require_identifier("target_unit", &spec.target_unit)?;
     spec.ridge_penalties.sort_by(f64::total_cmp);
     spec.ridge_penalties
         .dedup_by(|left, right| left.to_bits() == right.to_bits());
@@ -337,14 +346,16 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
     let mut total_features = 0_usize;
     for modality in &spec.modalities {
         let mut feature_names = HashSet::new();
+        for name in &modality.feature_names {
+            require_identifier("feature name", name)?;
+        }
         if !valid_name(&modality.name)
             || !modality_names.insert(modality.name.as_str())
-            || modality.name.len() > MAXIMUM_IDENTIFIER_BYTES
             || modality.feature_names.is_empty()
             || modality
                 .feature_names
                 .iter()
-                .any(|name| !valid_text(name) || !feature_names.insert(name.as_str()))
+                .any(|name| !feature_names.insert(name.as_str()))
             || matches!(
                 modality.kernel,
                 KernelFusionKernel::Rbf { bandwidth }
@@ -369,8 +380,8 @@ fn validate_basic(spec: &mut KernelFusionSpec) -> Result<(), KernelFusionError> 
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
     let mut patient_ids = HashSet::new();
     for patient in &spec.patients {
-        if !valid_text(&patient.patient_id)
-            || !patient_ids.insert(patient.patient_id.as_str())
+        require_identifier("patient_id", &patient.patient_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str())
             || patient.outer_fold >= spec.outer_folds
             || patient.inner_fold >= spec.inner_folds
             || !finite_bounded(patient.target)
@@ -441,15 +452,20 @@ fn validate_limits(limits: &KernelFusionLimits, patients: usize) -> Result<(), K
     Ok(())
 }
 
+/// A lowercase `[a-z0-9_]` modality name that is also a valid identifier.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
+    is_valid_identifier(name)
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn valid_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAXIMUM_IDENTIFIER_BYTES
+fn require_identifier(field: &str, value: &str) -> Result<(), KernelFusionError> {
+    if is_valid_identifier(value) {
+        Ok(())
+    } else {
+        Err(KernelFusionError::Invalid(crate::identifier_error(field)))
+    }
 }
 
 fn finite_bounded(value: f64) -> bool {
@@ -663,10 +679,25 @@ fn metadata_and_result_bytes(
         + fixed_weight_rows * modalities * std::mem::size_of::<f64>() as u128;
     let plan_bytes = models * std::mem::size_of::<ModelAccumulator>() as u128;
     let retained_split_count = u128::from(spec.inner_folds) + 1;
+    // Every feature may be listed as inactive, as `modality.feature`, in each retained split
+    // and in each fold result.
+    let inactive_name_bytes = feature_names * std::mem::size_of::<String>() as u128
+        + spec
+            .modalities
+            .iter()
+            .map(|modality| {
+                modality
+                    .feature_names
+                    .iter()
+                    .map(|name| (modality.name.len() + 1 + name.len()) as u128)
+                    .sum::<u128>()
+            })
+            .sum::<u128>();
     let kernel_container_bytes = retained_split_count
         * (std::mem::size_of::<PreparedKernels>() as u128
             + 2 * modalities * std::mem::size_of::<Vec<f64>>() as u128
-            + modalities * std::mem::size_of::<bool>() as u128)
+            + modalities * std::mem::size_of::<bool>() as u128
+            + inactive_name_bytes)
         + 2 * patients * std::mem::size_of::<Vec<f64>>() as u128
         + patients * (u128::from(spec.inner_folds) + 2) * std::mem::size_of::<usize>() as u128;
 
@@ -685,7 +716,8 @@ fn metadata_and_result_bytes(
     let fold_bytes = folds * std::mem::size_of::<KernelFusionFoldResult>() as u128
         + folds * modalities * std::mem::size_of::<f64>() as u128
         + folds * modalities * std::mem::size_of::<String>() as u128
-        + folds * modality_identifier_bytes;
+        + folds * modality_identifier_bytes
+        + folds * inactive_name_bytes;
     let model_identifier_bytes = "learned".len() as u128
         + "equal_weights".len() as u128
         + spec
@@ -776,11 +808,29 @@ fn prepare_kernels(
     let mut train_kernels = Vec::with_capacity(spec.modalities.len());
     let mut cross_kernels = Vec::with_capacity(spec.modalities.len());
     let mut inactive = Vec::with_capacity(spec.modalities.len());
+    let mut inactive_features = Vec::new();
     for (modality_index, modality) in spec.modalities.iter().enumerate() {
         let standardized =
             standardized_features(&spec.patients, train_indices, test_indices, modality_index)?;
-        let (train, cross, is_inactive) =
-            centered_normalized_kernel(&standardized.train, &standardized.test, &modality.kernel)?;
+        inactive_features.extend(
+            modality
+                .feature_names
+                .iter()
+                .zip(&standardized.inactive)
+                .filter(|(_, inactive)| **inactive)
+                .map(|(name, _)| format!("{}.{name}", modality.name)),
+        );
+        let (train, cross, is_inactive) = if standardized.inactive.iter().all(|value| *value) {
+            // A block without an active feature has a zero centered kernel. When every block is
+            // inactive the fit is the intercept-only null model, as for any zero kernel.
+            (
+                vec![0.0; train_indices.len() * train_indices.len()],
+                vec![0.0; test_indices.len() * train_indices.len()],
+                true,
+            )
+        } else {
+            centered_normalized_kernel(&standardized.train, &standardized.test, &modality.kernel)?
+        };
         train_kernels.push(train);
         cross_kernels.push(cross);
         inactive.push(is_inactive);
@@ -791,6 +841,7 @@ fn prepare_kernels(
         train: train_kernels,
         cross: cross_kernels,
         inactive,
+        inactive_features,
     })
 }
 
@@ -803,12 +854,22 @@ fn standardized_features(
     let dimensions = patients[train_indices[0]].features[modality].len();
     let mut means = vec![0.0; dimensions];
     let mut standard_deviations = vec![0.0; dimensions];
+    let mut inactive = vec![false; dimensions];
     for dimension in 0..dimensions {
         means[dimension] = neumaier_sum(
             train_indices
                 .iter()
                 .map(|index| patients[*index].features[modality][dimension]),
         ) / train_indices.len() as f64;
+        if is_inactive(
+            train_indices
+                .iter()
+                .map(|index| patients[*index].features[modality][dimension]),
+            means[dimension],
+        ) {
+            inactive[dimension] = true;
+            continue;
+        }
         let residual_scale = train_indices
             .iter()
             .map(|index| (patients[*index].features[modality][dimension] - means[dimension]).abs())
@@ -817,10 +878,6 @@ fn standardized_features(
             return Err(KernelFusionError::Numerical(
                 "feature residual scale is not finite".into(),
             ));
-        }
-        if residual_scale == 0.0 {
-            standard_deviations[dimension] = 0.0;
-            continue;
         }
         let normalized_variance = neumaier_sum(train_indices.iter().map(|index| {
             let residual = patients[*index].features[modality][dimension] - means[dimension];
@@ -845,12 +902,9 @@ fn standardized_features(
                 patients[*index].features[modality]
                     .iter()
                     .enumerate()
+                    .filter(|(dimension, _)| !inactive[*dimension])
                     .map(|(dimension, value)| {
-                        if standard_deviations[dimension] == 0.0 {
-                            0.0
-                        } else {
-                            (value - means[dimension]) / standard_deviations[dimension]
-                        }
+                        (value - means[dimension]) / standard_deviations[dimension]
                     })
                     .collect::<Vec<_>>()
             })
@@ -868,7 +922,11 @@ fn standardized_features(
             "standardized feature is not finite".into(),
         ));
     }
-    Ok(StandardizedFeatures { train, test })
+    Ok(StandardizedFeatures {
+        train,
+        test,
+        inactive,
+    })
 }
 
 fn centered_normalized_kernel(

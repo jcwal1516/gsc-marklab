@@ -2,6 +2,7 @@ use crate::result_vocabulary::EdgeCorrection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::common::{bounded_label, identifier_error};
 use crate::spatial::{
     ClassicalWindowSummary, InhomogeneousIntensitySummary, InhomogeneousSpatialConfig,
     InhomogeneousSpatialError, InhomogeneousSpatialInference, InhomogeneousSpatialLimits,
@@ -47,16 +48,19 @@ impl InhomogeneousCategoricalCrossPairCorrelationConfig {
         }
         let source_level = source_level.into();
         let target_level = target_level.into();
-        if source_level.is_empty()
-            || target_level.is_empty()
-            || source_level == target_level
-            || source_level.len() > 128
-            || target_level.len() > 128
-            || source_level.trim() != source_level
-            || target_level.trim() != target_level
-            || source_level.chars().any(char::is_control)
-            || target_level.chars().any(char::is_control)
-        {
+        for (field, level) in [
+            ("source level", &source_level),
+            ("target level", &target_level),
+        ] {
+            if !bounded_label(level) {
+                return Err(
+                    InhomogeneousCategoricalCrossPairCorrelationError::InvalidConfig(
+                        identifier_error(field),
+                    ),
+                );
+            }
+        }
+        if source_level == target_level {
             return Err(
                 InhomogeneousCategoricalCrossPairCorrelationError::InvalidConfig(
                     "source and target must be distinct bounded labels".into(),

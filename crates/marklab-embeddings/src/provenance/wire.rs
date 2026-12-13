@@ -278,22 +278,9 @@ struct WireNone {
 }
 
 fn parse_artifact_id(value: &str) -> Result<ArtifactId, EmbeddingError> {
-    if !canonical_digest_text(value) {
-        return Err(EmbeddingError::InvalidProvenanceJson);
-    }
     ArtifactId::from_str(value).map_err(|_| EmbeddingError::InvalidProvenanceJson)
 }
 
 fn parse_digest(value: &str) -> Result<ContentDigest, EmbeddingError> {
-    if !canonical_digest_text(value) {
-        return Err(EmbeddingError::InvalidProvenanceJson);
-    }
     ContentDigest::from_str(value).map_err(|_| EmbeddingError::InvalidProvenanceJson)
-}
-
-fn canonical_digest_text(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }

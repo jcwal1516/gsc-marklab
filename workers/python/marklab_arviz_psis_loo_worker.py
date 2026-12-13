@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,25 +18,23 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    exact,
+    envelope,
+    identifier,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
+    serve,
     sha256_digest,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
 )
 
 BACKEND_VERSION = f"arviz-{versions.ARVIZ}+arviz-stats-{versions.ARVIZ_STATS}"
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -55,41 +52,22 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "log_likelihood",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="arviz",
-        version=BACKEND_VERSION,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.pymc_worker_request",
+        ("arviz", BACKEND_VERSION, lock_digest, worker_digest),
+        integer_version=True,
     )
 
     for field in ["model_name", "likelihood_target"]:
-        value = request[field]
-        if not isinstance(value, str) or not value or len(value) > 128 or value.strip() != value:
-            raise ContractError(f"{field} must be an exact bounded name")
+        identifier(request[field], field)
     for field in ["data_identity_sha256", "preprocessing_identity_sha256"]:
         sha256_digest(request[field], field)
 
-    heldout_unit = request["heldout_unit"]
-    if (
-        not isinstance(heldout_unit, str)
-        or not heldout_unit
-        or heldout_unit.strip() != heldout_unit
-    ):
-        raise ContractError("held-out unit kind must be an exact nonempty string")
+    identifier(request["heldout_unit"], "heldout_unit")
     unit_ids = request["unit_ids"]
     if not isinstance(unit_ids, list) or not 2 <= len(unit_ids) <= 10_000:
         raise ContractError("unit IDs must contain 2-10000 entries")
     if any(
-        not isinstance(unit, str)
-        or not unit
-        or unit.strip() != unit
-        or (index > 0 and unit_ids[index - 1] >= unit)
+        not is_identifier(unit) or (index > 0 and unit_ids[index - 1] >= unit)
         for index, unit in enumerate(unit_ids)
     ):
         raise ContractError("unit IDs must be exact and increasing")
@@ -187,10 +165,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(arviz=az.__version__, arviz_stats=arviz_stats.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit)
 
 
 if __name__ == "__main__":

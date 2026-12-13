@@ -5,7 +5,7 @@ use crate::{
         isotropic_workflow::encode_result as encode_isotropic_result,
         translation_workflow::encode_result as encode_translation_result, workflow::encode_result,
     },
-    marks::{CategoricalPairLimits, DeclaredScalarPatternInput},
+    marks::CategoricalPairLimits,
     spatial::{
         CategoricalCrossPairCorrelationAnalysisNode, CategoricalCrossPairCorrelationConfig,
         IsotropicCategoricalCrossPairCorrelationAnalysisNode,
@@ -13,16 +13,12 @@ use crate::{
         TranslationCategoricalCrossPairCorrelationAnalysisNode,
         TranslationCategoricalCrossPairCorrelationConfig, TranslationSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
     MarklabError, Result,
 };
 
 use super::{
-    categorical_mark_project::{prepare, write_output, PrepareRequest},
-    project_runtime::native_runtime_provenance,
+    categorical_mark_project::{prepare, CategoricalAnalysis, PrepareRequest, PreparedMarks},
+    spatial_project::{SpatialCommand, SpatialProject},
 };
 
 #[derive(clap::Args, Debug)]
@@ -119,244 +115,133 @@ pub struct IsotropicRequest {
     pub maximum_arc_membership_queries: usize,
 }
 
-pub(super) fn run_project(request: Request) -> Result<()> {
-    let mut prepared = prepare(PrepareRequest {
-        project: &request.project,
-        cells: &request.cells,
-        mask: &request.mask,
-        memory_budget_mib: request.memory_budget_mib,
-        store_id: "categorical-cross-g-store",
-    })?;
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &prepared.project,
-        &prepared.pattern,
-        &prepared.table,
-        prepared.slide_id.clone(),
-        prepared.frame_id.clone(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let limits = CategoricalPairLimits::new(
-        prepared.pattern.len(),
-        request.radii_um.len(),
-        request.maximum_pair_visits,
-        request.maximum_null_pair_evaluations,
-        prepared.memory_bytes,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let config = CategoricalCrossPairCorrelationConfig::new(
-        request.radii_um,
-        request.bandwidth_um,
-        request.source_level,
-        request.target_level,
-        request.permutations,
-        request.seed,
-        request.alpha,
-        limits,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = CategoricalCrossPairCorrelationAnalysisNode::new(
-        &mut prepared.project,
-        NodeId::new("categorical-cross-pair-correlation")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        &input,
-        &prepared.window,
-        &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
+impl Request {
+    fn prepare(&self, store_id: &'static str) -> Result<(SpatialProject, PreparedMarks)> {
+        prepare(PrepareRequest {
+            project: &self.project,
+            cells: &self.cells,
+            mask: &self.mask,
+            memory_budget_mib: self.memory_budget_mib,
+            store_id,
+            analysis: CategoricalAnalysis::CrossPairCorrelation,
+        })
+    }
+
+    fn config_and_output(
+        self,
+        points: usize,
+        memory_bytes: usize,
+    ) -> Result<(CategoricalCrossPairCorrelationConfig, PathBuf)> {
+        let limits = CategoricalPairLimits {
+            maximum_points: points,
+            maximum_radii: self.radii_um.len(),
+            maximum_directed_pairs: self.maximum_pair_visits,
+            maximum_permutation_pair_evaluations: self.maximum_null_pair_evaluations,
+            maximum_retained_bytes: memory_bytes,
+        }
+        .checked()
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut prepared.durable,
-        &mut prepared.project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.categorical_cross_pair_correlation", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_result(&run.output, &input, &prepared.window, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "categorical-cross-pair-correlation",
+        let config = CategoricalCrossPairCorrelationConfig::new(
+            self.radii_um,
+            self.bandwidth_um,
+            self.source_level,
+            self.target_level,
+            self.permutations,
+            self.seed,
+            self.alpha,
+            limits,
+        )
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+        Ok((config, self.out))
+    }
+}
+
+pub(super) fn run_project(request: Request) -> Result<()> {
+    let (mut project, marks) = request.prepare("categorical-cross-g-store")?;
+    let input = marks.input(&project.catalog)?;
+    let (config, out) = request.config_and_output(marks.pattern.len(), project.memory_bytes)?;
+    project.run(
+        SpatialCommand {
+            name: "categorical-cross-pair-correlation",
+            schema: ("marklab.categorical_cross_pair_correlation", 1),
+            out: &out,
+        },
+        &input,
+        &marks.window,
+        &config,
+        CategoricalCrossPairCorrelationAnalysisNode::new,
+        encode_result,
     )
 }
 
 pub(super) fn run_translation_project(request: TranslationRequest) -> Result<()> {
-    let mut prepared = prepare(PrepareRequest {
-        project: &request.base.project,
-        cells: &request.base.cells,
-        mask: &request.base.mask,
-        memory_budget_mib: request.base.memory_budget_mib,
-        store_id: "translation-categorical-cross-g-store",
-    })?;
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &prepared.project,
-        &prepared.pattern,
-        &prepared.table,
-        prepared.slide_id.clone(),
-        prepared.frame_id.clone(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let categorical_limits = CategoricalPairLimits::new(
-        prepared.pattern.len(),
-        request.base.radii_um.len(),
-        request.base.maximum_pair_visits,
-        request.base.maximum_null_pair_evaluations,
-        prepared.memory_bytes,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let base = CategoricalCrossPairCorrelationConfig::new(
-        request.base.radii_um,
-        request.base.bandwidth_um,
-        request.base.source_level,
-        request.base.target_level,
-        request.base.permutations,
-        request.base.seed,
-        request.base.alpha,
-        categorical_limits,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let translation_limits = TranslationSpatialLimits::new(
-        prepared.pattern.len().max(1),
-        base.radii_um().len().max(1),
-        request.base.maximum_pair_visits,
-        request.maximum_overlap_evaluations,
-        request.maximum_overlap_candidate_work,
-        request.maximum_overlap_output_vertices,
-        1,
-        prepared.memory_bytes,
-    )
+    let (mut project, marks) = request
+        .base
+        .prepare("translation-categorical-cross-g-store")?;
+    let input = marks.input(&project.catalog)?;
+    let (base, out) = request
+        .base
+        .config_and_output(marks.pattern.len(), project.memory_bytes)?;
+    let translation_limits = TranslationSpatialLimits {
+        maximum_points: marks.pattern.len().max(1),
+        maximum_radii: base.radii_um().len().max(1),
+        maximum_pair_visits: base.limits().maximum_directed_pairs,
+        maximum_overlap_evaluations: request.maximum_overlap_evaluations,
+        maximum_overlap_candidate_work: request.maximum_overlap_candidate_work,
+        maximum_overlap_output_vertices: request.maximum_overlap_output_vertices,
+        maximum_csr_draws: 1,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = TranslationCategoricalCrossPairCorrelationConfig::new(base, translation_limits)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = TranslationCategoricalCrossPairCorrelationAnalysisNode::new(
-        &mut prepared.project,
-        NodeId::new("translation-categorical-cross-pair-correlation")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "translation-categorical-cross-pair-correlation",
+            schema: ("marklab.translation_categorical_cross_g", 1),
+            out: &out,
+        },
         &input,
-        &prepared.window,
+        &marks.window,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut prepared.durable,
-        &mut prepared.project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.translation_categorical_cross_g", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_translation_result(&run.output, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.base.out,
-        &encoded,
-        run.cache_status,
-        "translation-categorical-cross-pair-correlation",
+        TranslationCategoricalCrossPairCorrelationAnalysisNode::new,
+        |output, _, _, config| encode_translation_result(output, config),
     )
 }
 
 pub(super) fn run_isotropic_project(request: IsotropicRequest) -> Result<()> {
-    let mut prepared = prepare(PrepareRequest {
-        project: &request.base.project,
-        cells: &request.base.cells,
-        mask: &request.base.mask,
-        memory_budget_mib: request.base.memory_budget_mib,
-        store_id: "isotropic-categorical-cross-g-store",
-    })?;
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &prepared.project,
-        &prepared.pattern,
-        &prepared.table,
-        prepared.slide_id.clone(),
-        prepared.frame_id.clone(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let categorical_limits = CategoricalPairLimits::new(
-        prepared.pattern.len(),
-        request.base.radii_um.len(),
-        request.base.maximum_pair_visits,
-        request.base.maximum_null_pair_evaluations,
-        prepared.memory_bytes,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let base = CategoricalCrossPairCorrelationConfig::new(
-        request.base.radii_um,
-        request.base.bandwidth_um,
-        request.base.source_level,
-        request.base.target_level,
-        request.base.permutations,
-        request.base.seed,
-        request.base.alpha,
-        categorical_limits,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let isotropic_limits = IsotropicSpatialLimits::new(
-        prepared.pattern.len().max(1),
-        base.radii_um().len().max(1),
-        request.base.maximum_pair_visits,
-        request.maximum_visible_arc_evaluations,
-        request.maximum_arc_segment_tests,
-        request.maximum_arc_membership_queries,
-        1,
-        prepared.memory_bytes,
-    )
+    let (mut project, marks) = request
+        .base
+        .prepare("isotropic-categorical-cross-g-store")?;
+    let input = marks.input(&project.catalog)?;
+    let (base, out) = request
+        .base
+        .config_and_output(marks.pattern.len(), project.memory_bytes)?;
+    let isotropic_limits = IsotropicSpatialLimits {
+        maximum_points: marks.pattern.len().max(1),
+        maximum_radii: base.radii_um().len().max(1),
+        maximum_pair_visits: base.limits().maximum_directed_pairs,
+        maximum_visible_arc_evaluations: request.maximum_visible_arc_evaluations,
+        maximum_arc_segment_tests: request.maximum_arc_segment_tests,
+        maximum_arc_membership_queries: request.maximum_arc_membership_queries,
+        maximum_csr_draws: 1,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = IsotropicCategoricalCrossPairCorrelationConfig::new(base, isotropic_limits)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = IsotropicCategoricalCrossPairCorrelationAnalysisNode::new(
-        &mut prepared.project,
-        NodeId::new("isotropic-categorical-cross-pair-correlation")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "isotropic-categorical-cross-pair-correlation",
+            schema: ("marklab.isotropic_categorical_cross_g", 1),
+            out: &out,
+        },
         &input,
-        &prepared.window,
+        &marks.window,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: prepared.memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut prepared.durable,
-        &mut prepared.project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.isotropic_categorical_cross_g", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &prepared.store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_isotropic_result(&run.output, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.base.out,
-        &encoded,
-        run.cache_status,
-        "isotropic-categorical-cross-pair-correlation",
+        IsotropicCategoricalCrossPairCorrelationAnalysisNode::new,
+        |output, _, _, config| encode_isotropic_result(output, config),
     )
 }

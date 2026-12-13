@@ -1,7 +1,7 @@
 use crate::edge_corrected::{
     estimate_curve,
     inference::{conditional_csr_envelope, CsrError, CsrResult, CurveEvaluation},
-    CurveWork,
+    prepare_geometry, CurveWork,
 };
 use crate::result_vocabulary::{
     DuplicatePointPolicy, EdgeCorrection, OverlapMeasureOwner, PairTraversal, SpatialExecutionMode,
@@ -11,14 +11,11 @@ use marklab_project::ContentDigest;
 use crate::common::finite::canonical_zero;
 
 use crate::{
-    classical::{
-        window_summary, ClassicalNullDesign, ClassicalNullModel, ClassicalRandomizationUnit,
-        ClassicalSpatialLimits, SpatialGeometryPlan2D,
-    },
+    classical::{window_summary, ClassicalNullDesign},
     common::seeds::SeedEndpoint,
     mark_pair_plan::erl_workspace_bytes,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus, TranslationSpatialError},
-    translation_spatial::edge::{preflight_overlap_complexity, TranslationOverlapBudget},
+    translation_spatial::edge::TranslationOverlapBudget,
     ObservationWindow2D, Pattern,
 };
 
@@ -30,40 +27,16 @@ pub fn analyze_translation_pair_correlation(
     window: &ObservationWindow2D,
     config: &TranslationPairCorrelationConfig,
 ) -> Result<TranslationPairCorrelationResult, TranslationSpatialError> {
-    validate_pattern_shape(pattern)?;
-    if pattern.len() > config.limits.maximum_points {
-        return Err(TranslationSpatialError::PointLimitExceeded {
-            observed: pattern.len(),
-            maximum: config.limits.maximum_points,
-        });
-    }
-    preflight_overlap_complexity(window, config.limits)?;
-    let estimated_storage_bytes = retained_byte_estimate(pattern.len(), window, config)?;
-    if estimated_storage_bytes > config.limits.maximum_retained_bytes {
-        return Err(TranslationSpatialError::RetainedByteLimitExceeded {
-            required: estimated_storage_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-    let classical_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        config.limits.maximum_csr_draws,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(invalid_pattern)?;
-    let observed_plan =
-        SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, classical_limits)
-            .map_err(invalid_pattern)?;
-    let null_design = ClassicalNullDesign {
-        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-        conditioned_point_count: pattern.len(),
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-    };
+    let prepared =
+        prepare_geometry::<TranslationOverlapBudget>(pattern, window, config.limits, || {
+            retained_byte_estimate(pattern.len(), window, config)
+        })?;
+    let null_design = ClassicalNullDesign::conditional_csr(
+        pattern,
+        config.simulations,
+        config.seed,
+        config.alpha,
+    );
     let maximum_query_radius_um = config.radii_um[config.radii_um.len() - 1] + config.bandwidth_um;
     let configuration = TranslationPairCorrelationConfigurationSummary {
         radius_count: config.radii_um.len(),
@@ -79,8 +52,8 @@ pub fn analyze_translation_pair_correlation(
         total_overlap_evaluations: 0,
         total_overlap_candidate_work: 0,
         maximum_overlap_output_vertices_observed: 0,
-        estimated_storage_bytes,
-        logical_digest: observed_plan.logical_digest().to_string(),
+        estimated_storage_bytes: prepared.estimated_storage_bytes,
+        logical_digest: prepared.logical_digest,
         execution_mode: SpatialExecutionMode::Exact,
         duplicate_policy: DuplicatePointPolicy::Reject,
         overlap_owner: OverlapMeasureOwner::ObservationWindow2dExactBooleanIntersection,
@@ -116,7 +89,7 @@ pub fn analyze_translation_pair_correlation(
     } = conditional_csr_envelope(
         window,
         &null_design,
-        classical_limits,
+        prepared.limits,
         SeedEndpoint::TranslationPairCorrelationCsr,
         observed,
         |x, y| evaluate(x, y, window, config, &mut budget),
@@ -248,19 +221,6 @@ fn unavailable_curve(radii_um: &[f64]) -> Vec<TranslationPairCorrelationPoint> {
         .collect()
 }
 
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), TranslationSpatialError> {
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
-        return Err(TranslationSpatialError::InvalidPattern {
-            reason: "coordinate and validity arrays must match complete rows".into(),
-        });
-    }
-    Ok(())
-}
-
 fn retained_byte_estimate(
     point_count: usize,
     window: &ObservationWindow2D,
@@ -347,10 +307,4 @@ pub(crate) fn translation_pair_correlation_configuration_digest(
             .to_vec(),
     ]);
     ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
-}
-
-fn invalid_pattern(error: impl std::fmt::Display) -> TranslationSpatialError {
-    TranslationSpatialError::InvalidPattern {
-        reason: error.to_string(),
-    }
 }

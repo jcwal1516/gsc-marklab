@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from . import pymc_request
-from .protocol import ContractError, exact, integer, number, obj
+from .protocol import ContractError, exact, integer, is_identifier, number, obj
 
 SOURCE_WORKER = "marklab_pymc_dirichlet_multinomial_group_worker.py"
 
@@ -56,7 +56,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     if (
         not isinstance(class_ids, list)
         or not 3 <= len(class_ids) <= 16
-        or any(not isinstance(value, str) or not value for value in class_ids)
+        or not all(is_identifier(value) for value in class_ids)
         or len(set(class_ids)) != len(class_ids)
         or model["reference_class"] != class_ids[-1]
     ):
@@ -64,10 +64,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     reference_group = model["reference_group"]
     comparison_group = model["comparison_group"]
     if (
-        not isinstance(reference_group, str)
-        or not reference_group
-        or not isinstance(comparison_group, str)
-        or not comparison_group
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
     ):
         raise ContractError("group identities are invalid")
@@ -88,9 +86,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         group = row["group"]
         raw_counts = row["counts"]
         if (
-            not isinstance(patient_id, str)
-            or not patient_id
-            or len(patient_id) > 128
+            not is_identifier(patient_id)
             or group not in {reference_group, comparison_group}
             or not isinstance(raw_counts, list)
             or len(raw_counts) != len(class_ids)

@@ -1,25 +1,24 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection, WeightFunction,
 };
-use crate::workflow_codec::{invalid, nearly_equal, parse_status, unit_interval};
-use crate::workflow_node::{NodeAnalysis, TypedNode};
-use std::{io, str::FromStr};
+use crate::workflow_codec::{invalid, nearly_equal};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
+use std::io;
 
-use marklab_data::CoordinateFrameId;
+use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::measurement_status_wire::name as status_name;
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
     continuous_mark_correlation::mark_statistics,
     mark_weighted_k::configuration_digest,
-    marked_workflow::pattern_artifact,
     marks::{
-        DeclaredScalarPatternInput, MarkWeightedKComponentInference, MarkWeightedKConfig,
-        MarkWeightedKGeometrySummary, MarkWeightedKInferenceSummary, MarkWeightedKLimits,
-        MarkWeightedKPoint, MarkWeightedKPointStatus, MarkWeightedKResult, ScalarMarkId,
+        DeclaredScalarPatternInput, MarkTable, MarkWeightedKComponentInference,
+        MarkWeightedKConfig, MarkWeightedKGeometrySummary, MarkWeightedKInferenceSummary,
+        MarkWeightedKLimits, MarkWeightedKPoint, MarkWeightedKPointStatus, MarkWeightedKResult,
+        ScalarMarkId,
     },
     spatial::ClassicalWindowSummary,
     ObservationWindow2D,
@@ -33,13 +32,7 @@ const IMPLEMENTATION: &str = "mark-weighted-k-analysis-node-v3";
 
 /// Exact typed mark-weighted K node with store-verified MarkTable provenance.
 pub struct MarkWeightedKAnalysisNode<'a> {
-    node: TypedNode<MarkWeightedKAnalysis<'a>>,
-}
-
-struct MarkWeightedKAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a MarkWeightedKConfig,
+    node: TypedNode<MarkCurve<'a, MarkWeightedKConfig>>,
 }
 
 impl<'a> MarkWeightedKAnalysisNode<'a> {
@@ -51,39 +44,13 @@ impl<'a> MarkWeightedKAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a MarkWeightedKConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
+        let node = MarkCurve {
+            input,
+            window,
+            config,
         }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={IMPLEMENTATION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: MarkWeightedKAnalysis {
-                    input,
-                    window,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        .register(project, id)?;
+        Ok(Self { node })
     }
 
     /// Exact versioned node specification.
@@ -92,48 +59,26 @@ impl<'a> MarkWeightedKAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for MarkWeightedKAnalysis<'_> {
-    type Output = MarkWeightedKResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, MarkWeightedKConfig> {
+    type Curve = MarkWeightedKResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let pattern = pattern_artifact(self.input.pattern())?;
-        crate::workflow_node::verify_input(inputs, 0, &pattern)?;
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        crate::workflow_node::verify_input(inputs, 1, &declared)?;
-        let window = window_artifact(self.window)?;
-        crate::workflow_node::verify_input(inputs, 2, &window)?;
-        let config = config_artifact(self.config)?;
-        crate::workflow_node::verify_input(inputs, 3, &config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::continuous_mark_weighted_k(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate_result(output).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(&ResultWire::from(output))
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = MarkWeightedKResult::try_from(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let marks = table
             .continuous_values(self.config.mark_id())
             .ok_or_else(|| NodeError::decode(invalid("cache-bound continuous mark is absent")))?;
@@ -168,11 +113,7 @@ impl NodeAnalysis for MarkWeightedKAnalysis<'_> {
                 "decoded mark-weighted K result does not match its cache-bound request",
             )));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -200,294 +141,82 @@ fn config_artifact(config: &MarkWeightedKConfig) -> Result<ArtifactRef, NodeErro
         permutations: config.permutations(),
         seed: config.seed(),
         alpha: config.alpha(),
-        limits: config.limits().into(),
+        limits: config.limits().store(),
         logical_digest: configuration_digest(config).to_string(),
     })
     .map_err(NodeError::input)?;
     ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LimitsWire {
-    maximum_points: usize,
-    maximum_radii: usize,
-    maximum_directed_pairs: usize,
-    maximum_permutation_pair_evaluations: usize,
-    maximum_retained_bytes: usize,
+mirror! {
+    ResultWire {
+        mark_id: ScalarMarkId,
+        measurement_status: MeasurementStatus,
+        unit: String,
+        coordinate_frame_id: CoordinateFrameId,
+        window: ClassicalWindowSummary,
+        weight_function: WeightFunction,
+        edge_correction: EdgeCorrection,
+        global_mark_mean: f64,
+        global_mark_population_variance: f64,
+        expected_random_label_weight: f64,
+        geometry: MarkWeightedKGeometrySummary,
+        configuration_digest: ContentDigest,
+        limits: MarkWeightedKLimits,
+        curve: Vec<MarkWeightedKPoint>,
+        inference: MarkWeightedKInferenceSummary,
+    } for MarkWeightedKResult,
+    format "marklab.mark-weighted-k/1" else "unsupported mark-weighted K result format"
 }
 
-impl From<MarkWeightedKLimits> for LimitsWire {
-    fn from(value: MarkWeightedKLimits) -> Self {
-        Self {
-            maximum_points: value.maximum_points,
-            maximum_radii: value.maximum_radii,
-            maximum_directed_pairs: value.maximum_directed_pairs,
-            maximum_permutation_pair_evaluations: value.maximum_permutation_pair_evaluations,
-            maximum_retained_bytes: value.maximum_retained_bytes,
-        }
+mirror! {
+    GeometryWire {
+        point_count: usize,
+        directed_pair_count: usize,
+        geometry_digest: ContentDigest,
+        pair_plan_digest: ContentDigest,
+        estimated_storage_bytes: usize,
+    } for MarkWeightedKGeometrySummary
+}
+
+mirror! {
+    PointWire {
+        radius_um: f64,
+        status: MarkWeightedKPointStatus,
+        eligible_centers: usize,
+        directed_pairs: usize,
+        mark_product_sum: f64,
+        normalized_weight_sum: f64,
+        weighted_k: Option<f64>,
+        unweighted_k: Option<f64>,
+        expected_random_label_weighted_k: Option<f64>,
+        theoretical_k: f64,
+        inference_eligible: bool,
+        lower_weighted_k: Option<f64>,
+        upper_weighted_k: Option<f64>,
+    } for MarkWeightedKPoint
+}
+
+stored_names! {
+    MarkWeightedKPointStatus else "invalid mark-weighted K point status" {
+        Available => "available",
+        NoEligibleCenters => "no_eligible_centers",
     }
 }
 
-impl TryFrom<LimitsWire> for MarkWeightedKLimits {
-    type Error = io::Error;
-    fn try_from(value: LimitsWire) -> Result<Self, Self::Error> {
-        MarkWeightedKLimits::new(
-            value.maximum_points,
-            value.maximum_radii,
-            value.maximum_directed_pairs,
-            value.maximum_permutation_pair_evaluations,
-            value.maximum_retained_bytes,
-        )
-        .map_err(|error| invalid(error.to_string()))
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResultWire {
-    format: String,
-    mark_id: String,
-    measurement_status: String,
-    unit: String,
-    coordinate_frame_id: String,
-    window: ClassicalWindowSummary,
-    weight_function: WeightFunction,
-    edge_correction: EdgeCorrection,
-    global_mark_mean: f64,
-    global_mark_population_variance: f64,
-    expected_random_label_weight: f64,
-    geometry: GeometryWire,
-    configuration_digest: String,
-    limits: LimitsWire,
-    curve: Vec<PointWire>,
-    inference: InferenceWire,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GeometryWire {
-    point_count: usize,
-    directed_pair_count: usize,
-    geometry_digest: String,
-    pair_plan_digest: String,
-    estimated_storage_bytes: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PointWire {
-    radius_um: f64,
-    status: String,
-    eligible_centers: usize,
-    directed_pairs: usize,
-    mark_product_sum: f64,
-    normalized_weight_sum: f64,
-    weighted_k: Option<f64>,
-    unweighted_k: Option<f64>,
-    expected_random_label_weighted_k: Option<f64>,
-    theoretical_k: f64,
-    inference_eligible: bool,
-    lower_weighted_k: Option<f64>,
-    upper_weighted_k: Option<f64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct InferenceWire {
-    null_model: MarkNullModel,
-    permutation_unit: MarkPermutationUnit,
-    #[serde(with = "crate::result_vocabulary::AlternativeWire")]
-    alternative: marklab_cohort::InferenceAlternative,
-    multiplicity: MultiplicityCorrection,
-    weighted_k: Option<ComponentWire>,
-    permutations_requested: usize,
-    seed: u64,
-    alpha: f64,
-    permutation_pair_evaluations: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentWire {
-    p_global: f64,
-    erl_depth: f64,
-    critical_depth: f64,
-    eligible_radius_count: usize,
-}
-
-impl From<&MarkWeightedKResult> for ResultWire {
-    fn from(value: &MarkWeightedKResult) -> Self {
-        Self {
-            format: "marklab.mark-weighted-k/1".into(),
-            mark_id: value.mark_id.as_str().into(),
-            measurement_status: status_name(value.measurement_status).into(),
-            unit: value.unit.clone(),
-            coordinate_frame_id: value.coordinate_frame_id.as_str().into(),
-            window: value.window.clone(),
-            weight_function: value.weight_function,
-            edge_correction: value.edge_correction,
-            global_mark_mean: value.global_mark_mean,
-            global_mark_population_variance: value.global_mark_population_variance,
-            expected_random_label_weight: value.expected_random_label_weight,
-            geometry: GeometryWire {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: value.geometry.geometry_digest.to_string(),
-                pair_plan_digest: value.geometry.pair_plan_digest.to_string(),
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: value.configuration_digest.to_string(),
-            limits: value.limits.into(),
-            curve: value.curve.iter().map(PointWire::from).collect(),
-            inference: InferenceWire::from(&value.inference),
-        }
-    }
-}
-
-impl From<&MarkWeightedKPoint> for PointWire {
-    fn from(value: &MarkWeightedKPoint) -> Self {
-        Self {
-            radius_um: value.radius_um,
-            status: match value.status {
-                MarkWeightedKPointStatus::Available => "available",
-                MarkWeightedKPointStatus::NoEligibleCenters => "no_eligible_centers",
-            }
-            .into(),
-            eligible_centers: value.eligible_centers,
-            directed_pairs: value.directed_pairs,
-            mark_product_sum: value.mark_product_sum,
-            normalized_weight_sum: value.normalized_weight_sum,
-            weighted_k: value.weighted_k,
-            unweighted_k: value.unweighted_k,
-            expected_random_label_weighted_k: value.expected_random_label_weighted_k,
-            theoretical_k: value.theoretical_k,
-            inference_eligible: value.inference_eligible,
-            lower_weighted_k: value.lower_weighted_k,
-            upper_weighted_k: value.upper_weighted_k,
-        }
-    }
-}
-
-impl From<&MarkWeightedKInferenceSummary> for InferenceWire {
-    fn from(value: &MarkWeightedKInferenceSummary) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            weighted_k: value.weighted_k.as_ref().map(ComponentWire::from),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<&MarkWeightedKComponentInference> for ComponentWire {
-    fn from(value: &MarkWeightedKComponentInference) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
-}
-
-impl TryFrom<ResultWire> for MarkWeightedKResult {
-    type Error = io::Error;
-    fn try_from(value: ResultWire) -> Result<Self, Self::Error> {
-        if value.format != "marklab.mark-weighted-k/1" {
-            return Err(invalid("unsupported mark-weighted K result format"));
-        }
-        Ok(Self {
-            mark_id: ScalarMarkId::new(value.mark_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            measurement_status: parse_status(&value.measurement_status)?,
-            unit: value.unit,
-            coordinate_frame_id: CoordinateFrameId::new(value.coordinate_frame_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            window: value.window,
-            weight_function: value.weight_function,
-            edge_correction: value.edge_correction,
-            global_mark_mean: value.global_mark_mean,
-            global_mark_population_variance: value.global_mark_population_variance,
-            expected_random_label_weight: value.expected_random_label_weight,
-            geometry: MarkWeightedKGeometrySummary {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: ContentDigest::from_str(&value.geometry.geometry_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                pair_plan_digest: ContentDigest::from_str(&value.geometry.pair_plan_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: ContentDigest::from_str(&value.configuration_digest)
-                .map_err(|error| invalid(error.to_string()))?,
-            limits: value.limits.try_into()?,
-            curve: value
-                .curve
-                .into_iter()
-                .map(MarkWeightedKPoint::try_from)
-                .collect::<Result<_, _>>()?,
-            inference: value.inference.into(),
-        })
-    }
-}
-
-impl TryFrom<PointWire> for MarkWeightedKPoint {
-    type Error = io::Error;
-    fn try_from(value: PointWire) -> Result<Self, Self::Error> {
-        let status = match value.status.as_str() {
-            "available" => MarkWeightedKPointStatus::Available,
-            "no_eligible_centers" => MarkWeightedKPointStatus::NoEligibleCenters,
-            _ => return Err(invalid("invalid mark-weighted K point status")),
-        };
-        Ok(Self {
-            radius_um: value.radius_um,
-            status,
-            eligible_centers: value.eligible_centers,
-            directed_pairs: value.directed_pairs,
-            mark_product_sum: value.mark_product_sum,
-            normalized_weight_sum: value.normalized_weight_sum,
-            weighted_k: value.weighted_k,
-            unweighted_k: value.unweighted_k,
-            expected_random_label_weighted_k: value.expected_random_label_weighted_k,
-            theoretical_k: value.theoretical_k,
-            inference_eligible: value.inference_eligible,
-            lower_weighted_k: value.lower_weighted_k,
-            upper_weighted_k: value.upper_weighted_k,
-        })
-    }
-}
-
-impl From<InferenceWire> for MarkWeightedKInferenceSummary {
-    fn from(value: InferenceWire) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            weighted_k: value.weighted_k.map(Into::into),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<ComponentWire> for MarkWeightedKComponentInference {
-    fn from(value: ComponentWire) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
+mirror! {
+    InferenceWire {
+        null_model: MarkNullModel,
+        permutation_unit: MarkPermutationUnit,
+        #[serde(with = "crate::result_vocabulary::AlternativeWire")]
+        alternative: marklab_cohort::InferenceAlternative,
+        multiplicity: MultiplicityCorrection,
+        weighted_k: Option<MarkWeightedKComponentInference>,
+        permutations_requested: usize,
+        seed: u64,
+        alpha: f64,
+        permutation_pair_evaluations: usize,
+    } for MarkWeightedKInferenceSummary
 }
 
 fn validate_result(result: &MarkWeightedKResult) -> io::Result<()> {
@@ -599,6 +328,7 @@ fn validate_result(result: &MarkWeightedKResult) -> io::Result<()> {
         result.inference.weighted_k.as_ref(),
         eligible,
         result.inference.permutations_requested,
+        "invalid mark-weighted K inference",
     )
 }
 
@@ -616,27 +346,6 @@ fn validate_envelope(point: &MarkWeightedKPoint) -> io::Result<usize> {
         Err(invalid("ineligible mark-weighted K contains an envelope"))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&MarkWeightedKComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid mark-weighted K inference")),
     }
 }
 

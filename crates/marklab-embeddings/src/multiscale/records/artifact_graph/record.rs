@@ -1,158 +1,176 @@
 use marklab_project::{ArtifactCatalog, ArtifactId, ArtifactRecord};
 
-use crate::multiscale::physical::{record_matches, SpatialArtifactRole};
 #[cfg(feature = "parquet")]
-use crate::multiscale::physical::{MatrixPhysicalProfile, SpatialPhysicalEncoding};
+use crate::multiscale::physical::MatrixPhysicalProfile;
+use crate::multiscale::physical::{self, SpatialArtifactRole, SpatialPhysicalEncoding};
 
-use super::{MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole};
+#[cfg(feature = "parquet")]
+use super::MultiscaleEmbeddingArtifactGraphError;
+use super::{
+    role::{Failure, GraphRole},
+    MultiscaleEmbeddingArtifactRole,
+};
 
-pub(super) fn required_record(
+pub(super) fn required_record<R: GraphRole>(
     catalog: &ArtifactCatalog,
-    role: MultiscaleEmbeddingArtifactRole,
+    role: R,
     id: ArtifactId,
-) -> Result<&ArtifactRecord, MultiscaleEmbeddingArtifactGraphError> {
+) -> Result<&ArtifactRecord, R::Error> {
     catalog
         .get(id)
-        .ok_or(MultiscaleEmbeddingArtifactGraphError::MissingRecord { role })
+        .ok_or_else(|| role.error(Failure::MissingRecord))
 }
 
-pub(super) fn require_record_profile(
+pub(super) enum Profile {
+    Payload(&'static str, &'static str),
+    Table(SpatialArtifactRole),
+}
+
+pub(super) fn require_record_profile<R: GraphRole>(
     record: &ArtifactRecord,
-    role: MultiscaleEmbeddingArtifactRole,
+    role: R,
     row_count: Option<u64>,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    if record.schema().id() != schema_id(role) || record.schema().version() != 1 {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SchemaMismatch { role });
+) -> Result<(), R::Error> {
+    let profile = role.profile();
+    let schema = match profile {
+        Profile::Payload(schema, _) => schema,
+        Profile::Table(table) => physical::schema_id(table),
+    };
+    if record.schema().id() != schema || record.schema().version() != 1 {
+        return Err(role.error(Failure::SchemaMismatch));
     }
     if !record.semantic_metadata().is_empty() {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SemanticMetadataMismatch { role });
+        return Err(role.error(Failure::SemanticMetadataMismatch));
     }
-    match role {
-        MultiscaleEmbeddingArtifactRole::PatchFootprints => {
-            let rows = row_count
-                .ok_or(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role })?;
-            require_footprint_manifest(record, rows)
+    match profile {
+        Profile::Table(table) => {
+            let rows = row_count.ok_or_else(|| role.error(Failure::TableManifestMismatch))?;
+            if ![
+                SpatialPhysicalEncoding::Arrow,
+                SpatialPhysicalEncoding::Parquet,
+            ]
+            .into_iter()
+            .any(|encoding| record.content().kind() == physical::content_kind(table, encoding))
+            {
+                return Err(role.error(Failure::ContentKindMismatch));
+            }
+            if !physical::record_matches(record, table, rows) {
+                return Err(role.error(Failure::TableManifestMismatch));
+            }
         }
-        MultiscaleEmbeddingArtifactRole::PatchOverlapGraph => {
-            let rows = row_count
-                .ok_or(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role })?;
-            require_overlap_manifest(record, rows)
-        }
-        _ => {
-            if record.content().kind() != content_kind(role) {
-                return Err(MultiscaleEmbeddingArtifactGraphError::ContentKindMismatch { role });
+        Profile::Payload(_, kind) => {
+            if record.content().kind() != kind {
+                return Err(role.error(Failure::ContentKindMismatch));
             }
             if record.table().is_some() {
-                return Err(
-                    MultiscaleEmbeddingArtifactGraphError::UnexpectedTableManifest { role },
-                );
+                return Err(role.error(Failure::UnexpectedTableManifest));
             }
-            Ok(())
         }
-    }
-}
-
-pub(super) fn require_dependencies(
-    record: &ArtifactRecord,
-    role: MultiscaleEmbeddingArtifactRole,
-    expected: &[ArtifactId],
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    if record.dependencies() != expected {
-        return Err(MultiscaleEmbeddingArtifactGraphError::DependencyMismatch { role });
     }
     Ok(())
 }
 
-fn schema_id(role: MultiscaleEmbeddingArtifactRole) -> &'static str {
+pub(super) fn require_dependencies<R: GraphRole>(
+    record: &ArtifactRecord,
+    role: R,
+    expected: &[ArtifactId],
+) -> Result<(), R::Error> {
+    if record.dependencies() != expected {
+        return Err(role.error(Failure::DependencyMismatch));
+    }
+    Ok(())
+}
+
+pub(super) fn profile(role: MultiscaleEmbeddingArtifactRole) -> Profile {
+    use MultiscaleEmbeddingArtifactRole::*;
     match role {
-        MultiscaleEmbeddingArtifactRole::Provenance => "marklab.multiscale_embedding_provenance",
-        MultiscaleEmbeddingArtifactRole::Checkpoint => "marklab.model_checkpoint",
-        MultiscaleEmbeddingArtifactRole::SourceSnapshot => "marklab.source_snapshot",
-        MultiscaleEmbeddingArtifactRole::LicenseRecord => "marklab.license_record",
-        MultiscaleEmbeddingArtifactRole::InputNormalization => {
-            "marklab.patch_embedding_input_normalization"
-        }
-        MultiscaleEmbeddingArtifactRole::Preprocessing => "marklab.embedding_preprocessing",
-        MultiscaleEmbeddingArtifactRole::RunConfig => "marklab.embedding_run_config",
-        MultiscaleEmbeddingArtifactRole::Environment => "marklab.execution_environment",
-        MultiscaleEmbeddingArtifactRole::Converter => "marklab.converter_manifest",
-        MultiscaleEmbeddingArtifactRole::SourceEntities => "marklab.patch_source_entity_set",
-        MultiscaleEmbeddingArtifactRole::SourceVectors => "marklab.patch_embedding_source_vectors",
-        MultiscaleEmbeddingArtifactRole::ExpectedPatches => "marklab.expected_patch_set",
-        MultiscaleEmbeddingArtifactRole::IdentityMap => "marklab.patch_identity_map",
-        MultiscaleEmbeddingArtifactRole::SourceRowLink => "marklab.patch_embedding_source_row_link",
-        MultiscaleEmbeddingArtifactRole::PatchContext => "marklab.patch_embedding_context",
-        MultiscaleEmbeddingArtifactRole::PatchFootprints => "marklab.patch_footprint_table",
-        MultiscaleEmbeddingArtifactRole::PatchOverlapGraph => "marklab.patch_overlap_edge_table",
-        MultiscaleEmbeddingArtifactRole::PatchSupport => "marklab.multiscale_embedding_support",
-        MultiscaleEmbeddingArtifactRole::SourcePatchTable => "marklab.patch_embedding_table",
-        MultiscaleEmbeddingArtifactRole::PatchRegionLink => "marklab.patch_region_link",
-        MultiscaleEmbeddingArtifactRole::ExpectedRegions => "marklab.expected_region_set",
-        MultiscaleEmbeddingArtifactRole::RegionSupport => "marklab.multiscale_embedding_support",
-        MultiscaleEmbeddingArtifactRole::Derivation => "marklab.multiscale_embedding_derivation",
-        MultiscaleEmbeddingArtifactRole::SourceRegionTable => "marklab.region_embedding_table",
-        MultiscaleEmbeddingArtifactRole::ExpectedSlides => "marklab.expected_slide_set",
-        MultiscaleEmbeddingArtifactRole::SlideSupport => "marklab.multiscale_embedding_support",
+        Provenance => Profile::Payload(
+            "marklab.multiscale_embedding_provenance",
+            "application/vnd.marklab.multiscale-embedding-provenance.v1+json",
+        ),
+        Checkpoint => Profile::Payload("marklab.model_checkpoint", "application/octet-stream"),
+        SourceSnapshot => Profile::Payload("marklab.source_snapshot", "application/octet-stream"),
+        LicenseRecord => Profile::Payload("marklab.license_record", "text/plain"),
+        InputNormalization => Profile::Payload(
+            "marklab.patch_embedding_input_normalization",
+            "application/vnd.marklab.patch-embedding-input-normalization.v1+json",
+        ),
+        Preprocessing => Profile::Payload("marklab.embedding_preprocessing", "application/json"),
+        RunConfig => Profile::Payload("marklab.embedding_run_config", "application/json"),
+        Environment => Profile::Payload("marklab.execution_environment", "application/json"),
+        Converter => Profile::Payload("marklab.converter_manifest", "application/json"),
+        SourceEntities => Profile::Payload(
+            "marklab.patch_source_entity_set",
+            "application/vnd.marklab.patch-source-entity-set.v1+json",
+        ),
+        SourceVectors => Profile::Payload(
+            "marklab.patch_embedding_source_vectors",
+            "application/vnd.marklab.patch-source-vectors.v1+binary",
+        ),
+        ExpectedPatches => Profile::Payload(
+            "marklab.expected_patch_set",
+            "application/vnd.marklab.expected-patch-set.v1+json",
+        ),
+        IdentityMap => Profile::Payload(
+            "marklab.patch_identity_map",
+            "application/vnd.marklab.patch-identity-map.v1+json",
+        ),
+        SourceRowLink => Profile::Payload(
+            "marklab.patch_embedding_source_row_link",
+            "application/vnd.marklab.patch-embedding-source-row-link.v1+json",
+        ),
+        PatchContext => Profile::Payload(
+            "marklab.patch_embedding_context",
+            "application/vnd.marklab.patch-embedding-context.v1+json",
+        ),
+        PatchSupport | RegionSupport | SlideSupport => Profile::Payload(
+            "marklab.multiscale_embedding_support",
+            "application/vnd.marklab.multiscale-embedding-support.v1+json",
+        ),
+        ExpectedRegions => Profile::Payload(
+            "marklab.expected_region_set",
+            "application/vnd.marklab.expected-region-set.v1+json",
+        ),
+        Derivation => Profile::Payload(
+            "marklab.multiscale_embedding_derivation",
+            "application/vnd.marklab.multiscale-embedding-derivation.v1+json",
+        ),
+        ExpectedSlides => Profile::Payload(
+            "marklab.expected_slide_set",
+            "application/vnd.marklab.expected-slide-set.v1+json",
+        ),
+        SourcePatchTable => Profile::Payload("marklab.patch_embedding_table", ""),
+        SourceRegionTable => Profile::Payload("marklab.region_embedding_table", ""),
+        PatchRegionLink => Profile::Payload("marklab.patch_region_link", ""),
+        PatchFootprints => Profile::Table(SpatialArtifactRole::Footprint),
+        PatchOverlapGraph => Profile::Table(SpatialArtifactRole::Overlap),
     }
 }
 
-fn content_kind(role: MultiscaleEmbeddingArtifactRole) -> &'static str {
-    match role {
-        MultiscaleEmbeddingArtifactRole::Provenance => {
-            "application/vnd.marklab.multiscale-embedding-provenance.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::Checkpoint
-        | MultiscaleEmbeddingArtifactRole::SourceSnapshot => "application/octet-stream",
-        MultiscaleEmbeddingArtifactRole::LicenseRecord => "text/plain",
-        MultiscaleEmbeddingArtifactRole::InputNormalization => {
-            "application/vnd.marklab.patch-embedding-input-normalization.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::Preprocessing
-        | MultiscaleEmbeddingArtifactRole::RunConfig
-        | MultiscaleEmbeddingArtifactRole::Environment
-        | MultiscaleEmbeddingArtifactRole::Converter => "application/json",
-        MultiscaleEmbeddingArtifactRole::SourceEntities => {
-            "application/vnd.marklab.patch-source-entity-set.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::SourceVectors => {
-            "application/vnd.marklab.patch-source-vectors.v1+binary"
-        }
-        MultiscaleEmbeddingArtifactRole::ExpectedPatches => {
-            "application/vnd.marklab.expected-patch-set.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::IdentityMap => {
-            "application/vnd.marklab.patch-identity-map.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::SourceRowLink => {
-            "application/vnd.marklab.patch-embedding-source-row-link.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::PatchContext => {
-            "application/vnd.marklab.patch-embedding-context.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::PatchSupport => {
-            "application/vnd.marklab.multiscale-embedding-support.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::ExpectedRegions => {
-            "application/vnd.marklab.expected-region-set.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::RegionSupport => {
-            "application/vnd.marklab.multiscale-embedding-support.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::Derivation => {
-            "application/vnd.marklab.multiscale-embedding-derivation.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::ExpectedSlides => {
-            "application/vnd.marklab.expected-slide-set.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::SlideSupport => {
-            "application/vnd.marklab.multiscale-embedding-support.v1+json"
-        }
-        MultiscaleEmbeddingArtifactRole::PatchFootprints
-        | MultiscaleEmbeddingArtifactRole::PatchOverlapGraph
-        | MultiscaleEmbeddingArtifactRole::SourcePatchTable
-        | MultiscaleEmbeddingArtifactRole::SourceRegionTable
-        | MultiscaleEmbeddingArtifactRole::PatchRegionLink => "",
+#[cfg(feature = "parquet")]
+pub(super) fn require_footprint_dependencies<R: GraphRole>(
+    catalog: &ArtifactCatalog,
+    role: R,
+    id: ArtifactId,
+    expected_patches: ArtifactId,
+    context: ArtifactId,
+) -> Result<(), R::Error> {
+    let mut expected = [expected_patches, context];
+    expected.sort_unstable();
+    require_dependencies(required_record(catalog, role, id)?, role, &expected)
+}
+
+/// Reject a role table in which two roles name one artifact.
+#[cfg(feature = "parquet")]
+pub(super) fn require_distinct_roles<R: GraphRole, const N: usize>(
+    roles: &[(R, ArtifactId); N],
+) -> Result<(), R::Error> {
+    let mut ids = roles.map(|(_, id)| id);
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(R::ALIAS);
     }
+    Ok(())
 }
 
 #[cfg(feature = "parquet")]
@@ -192,42 +210,6 @@ pub(super) fn require_source_matrix_profile(
     .into_iter()
     .any(|encoding| profile.record_matches_encoding(record, encoding, row_count, dimension))
     {
-        return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
-    }
-    Ok(())
-}
-
-fn require_footprint_manifest(
-    record: &ArtifactRecord,
-    row_count: u64,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let role = MultiscaleEmbeddingArtifactRole::PatchFootprints;
-    if !matches!(
-        record.content().kind(),
-        "application/vnd.marklab.patch-footprint-table.v1+arrow"
-            | "application/vnd.marklab.patch-footprint-table.v1+parquet"
-    ) {
-        return Err(MultiscaleEmbeddingArtifactGraphError::ContentKindMismatch { role });
-    }
-    if !record_matches(record, SpatialArtifactRole::Footprint, row_count) {
-        return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
-    }
-    Ok(())
-}
-
-fn require_overlap_manifest(
-    record: &ArtifactRecord,
-    row_count: u64,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let role = MultiscaleEmbeddingArtifactRole::PatchOverlapGraph;
-    if !matches!(
-        record.content().kind(),
-        "application/vnd.marklab.patch-overlap-edge-table.v1+arrow"
-            | "application/vnd.marklab.patch-overlap-edge-table.v1+parquet"
-    ) {
-        return Err(MultiscaleEmbeddingArtifactGraphError::ContentKindMismatch { role });
-    }
-    if !record_matches(record, SpatialArtifactRole::Overlap, row_count) {
         return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
     }
     Ok(())

@@ -6,6 +6,7 @@ use marklab_project::{ArtifactId, ContentDigest};
 use super::{
     allocation::try_vec_capacity, context::PatchEmbeddingContext, digest::LogicalDigest,
     error::MultiscaleEmbeddingError, expected::ExpectedPatchSet, footprint::PatchFootprintSet,
+    records::codec::require_working,
 };
 
 const OVERLAP_DOMAIN: &[u8] = b"marklab-patch-overlap-graph-logical-v1";
@@ -78,7 +79,7 @@ impl PatchOverlapGraph {
         let patch_extent = context.patch_px().map(i64::from);
         let patch_count = expected.ids().len();
         let scratch_bytes = pass_scratch_bytes(patch_count)?;
-        enforce_working_budget(scratch_bytes, maximum_working_bytes)?;
+        require_working(scratch_bytes, maximum_working_bytes)?;
 
         let counted = overlap_pass(expected, footprints, patch_extent, None)?;
         let retained_bytes = retained_bytes(expected, &counted)?;
@@ -89,7 +90,7 @@ impl PatchOverlapGraph {
             });
         }
         let materialized_peak = materialized_peak_bytes(scratch_bytes, patch_count, &counted)?;
-        enforce_working_budget(retained_bytes.max(materialized_peak), maximum_working_bytes)?;
+        require_working(retained_bytes.max(materialized_peak), maximum_working_bytes)?;
 
         let materialized =
             overlap_pass(expected, footprints, patch_extent, Some(counted.edge_count))?;
@@ -449,13 +450,6 @@ fn materialized_peak_bytes(
         .and_then(|total| total.checked_add(counted.edge_text_bytes))
         .and_then(|total| total.checked_add(component_storage))
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-}
-
-fn enforce_working_budget(required: usize, maximum: usize) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
 }
 
 fn overlap_digest(

@@ -79,7 +79,7 @@ of the model.
   exp(κ E(μ))` and `E[m | μ] = 1 + κ E(μ)`. Four chains reproduce the quadrature means of the
   parent count and `log μ` within four Monte Carlo standard errors, a tolerance fixed before
   the comparison.
-- **Recovery** (`tests/bayes_advanced_cluster_cli.rs`): on three patterns simulated by
+- **Recovery** (`tests/bayes/bayes_advanced_cluster_cli.rs`): on three patterns simulated by
   Marklab's independent Rust Thomas simulator, every true `σ` and offspring intensity `κμ`
   lies inside its central 95% posterior interval.
 - **SBC:** 200 replicates of the full hierarchy, two patterns per replicate (500 µm square

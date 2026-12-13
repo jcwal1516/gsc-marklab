@@ -1,15 +1,17 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use clap::Args;
 use marklab_bayes::{
-    json_sha256, sha256_hex, OrdinalGroupSiteHierarchyInputIdentity, OrdinalGroupSiteHierarchySpec,
+    json_sha256, OrdinalGroupSiteHierarchyInputIdentity, OrdinalGroupSiteHierarchySpec,
     OrdinalGroupSiteHierarchyWorkerRequest, OrdinalGroupSiteHierarchyWorkerResult,
     OrdinalGroupSitePatientData,
 };
 use serde::Deserialize;
 
+use super::worker_identity;
 use super::OrdinalGroupSiteHierarchyModelArgs;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct OrdinalGroupSiteHierarchyArgs {
@@ -38,13 +40,10 @@ pub(super) fn run(args: OrdinalGroupSiteHierarchyArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedOrdinalGroupSiteHierarchy {
-    pub(crate) request: OrdinalGroupSiteHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: OrdinalGroupSiteHierarchyInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_ordinal_group_site_hierarchy_worker.py";
+
+pub(crate) type PreparedOrdinalGroupSiteHierarchy =
+    Prepared<OrdinalGroupSiteHierarchyWorkerRequest, OrdinalGroupSiteHierarchyInputIdentity>;
 
 pub(crate) fn prepare(
     model: OrdinalGroupSiteHierarchyModelArgs,
@@ -63,19 +62,8 @@ pub(crate) fn prepare(
     } = model;
     let sampling = nuts.spec();
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "ordinal site hierarchy input exceeds 16 MiB".into(),
-        ));
-    }
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let input_bytes =
+        super::read_input(&input_path, "ordinal site hierarchy input exceeds 16 MiB")?;
     let level_codes = ordered_levels
         .iter()
         .enumerate()
@@ -106,16 +94,7 @@ pub(crate) fn prepare(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_bytes = fs::read(worker_directory.join("uv.lock")).map_err(|source| CliError::Io {
-        path: worker_directory.join("uv.lock"),
-        source,
-    })?;
-    let worker_path = worker_directory.join("marklab_pymc_ordinal_group_site_hierarchy_worker.py");
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = OrdinalGroupSiteHierarchyWorkerRequest::new(
         OrdinalGroupSiteHierarchySpec {
             reference_group: reference_group.clone(),
@@ -128,8 +107,8 @@ pub(crate) fn prepare(
             patients,
         },
         sampling,
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
         timeout_seconds,
     )?;
     let input_identity = OrdinalGroupSiteHierarchyInputIdentity {
@@ -149,27 +128,11 @@ pub(crate) fn prepare(
             .filter(|patient| patient.group == comparison_group)
             .count(),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedOrdinalGroupSiteHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedOrdinalGroupSiteHierarchy,
 ) -> Result<OrdinalGroupSiteHierarchyWorkerResult, CliError> {
-    let result_bytes = run_worker(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_pymc_ordinal_group_site_hierarchy_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: OrdinalGroupSiteHierarchyWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, OrdinalGroupSiteHierarchyWorkerResult::validate)
 }

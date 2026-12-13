@@ -1,6 +1,6 @@
 //! Numerical OLS fitting shared by cohort designs. Design construction and randomization stay with callers.
 
-use crate::CohortInferenceError;
+use crate::{numeric::zero_spread_statistic, CohortInferenceError};
 
 pub(crate) struct OlsFit {
     pub(crate) fitted: Vec<f64>,
@@ -25,6 +25,30 @@ impl OlsContext {
         outcome: &[f64],
         target_index: Option<usize>,
         absorbed: usize,
+    ) -> Result<OlsFit, CohortInferenceError> {
+        self.fit_scoring_zero_spread(design, outcome, target_index, absorbed, false)
+    }
+
+    /// Target statistic of one sign-flip replicate's fit. A replicate the design fits exactly
+    /// has zero residual spread and no studentized target, so it scores
+    /// [`zero_spread_statistic`] of the target coefficient instead of failing.
+    pub(crate) fn sign_flip_replicate_statistic(
+        self,
+        design: &[Vec<f64>],
+        outcome: &[f64],
+        target_index: usize,
+    ) -> Result<f64, CohortInferenceError> {
+        self.fit_scoring_zero_spread(design, outcome, Some(target_index), 0, true)
+            .map(|fit| fit.target_statistic)
+    }
+
+    fn fit_scoring_zero_spread(
+        self,
+        design: &[Vec<f64>],
+        outcome: &[f64],
+        target_index: Option<usize>,
+        absorbed: usize,
+        score_zero_spread: bool,
     ) -> Result<OlsFit, CohortInferenceError> {
         let (model, no_degrees_of_freedom, undefined_target) = match self {
             Self::Covariate => (
@@ -86,6 +110,15 @@ impl OlsContext {
         let inverse_column = crate::numeric::solve_design(&cross, &unit, model)?;
         let standard_error = (variance * inverse_column[target_index]).sqrt();
         let coefficient = coefficients[target_index];
+        if score_zero_spread && standard_error == 0.0 && coefficient.is_finite() {
+            return Ok(OlsFit {
+                fitted,
+                target_coefficient: coefficient,
+                target_standard_error: standard_error,
+                target_statistic: zero_spread_statistic(coefficient),
+                residual_degrees_of_freedom,
+            });
+        }
         let statistic = coefficient / standard_error;
         if !coefficient.is_finite()
             || !standard_error.is_finite()

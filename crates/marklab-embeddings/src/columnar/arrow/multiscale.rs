@@ -1,3 +1,8 @@
+use arrow::array::{Array, StringArray, UInt64Array};
+
+use crate::columnar::{ArrowIpcFailure, ColumnarError};
+use profile::arrow_failure;
+
 pub(crate) mod cell_patch;
 pub(crate) mod matrix;
 pub(crate) mod patch_region;
@@ -51,3 +56,26 @@ pub use reader::{
     verify_patch_overlap_graph_arrow_bytes, verify_patch_overlap_graph_arrow_from_store,
 };
 pub use writer::{write_patch_footprint_set_arrow, write_patch_overlap_graph_arrow};
+
+/// Downcast one stock-decoded column, rejecting an unexpected physical type.
+fn string_column(
+    batch: &arrow::record_batch::RecordBatch,
+    index: usize,
+) -> Result<&StringArray, ColumnarError> {
+    batch
+        .column(index)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
+}
+
+fn u64_column(
+    batch: &arrow::record_batch::RecordBatch,
+    index: usize,
+) -> Result<&UInt64Array, ColumnarError> {
+    batch
+        .column(index)
+        .as_any()
+        .downcast_ref::<UInt64Array>()
+        .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))
+}

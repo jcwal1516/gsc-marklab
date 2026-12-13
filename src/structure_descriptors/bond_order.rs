@@ -106,7 +106,6 @@ pub fn bond_orientational_order_from_json(input: &[u8]) -> Result<BondOrientatio
     };
     if request.format != "marklab.bond_orientational_order_request"
         || request.version != 1
-        || request.coordinate_frame_id.trim().is_empty()
         || !(1..=24).contains(&request.symmetry)
         || !valid_rule
         || !(2..=request.limits.maximum_cells).contains(&request.cells.len())
@@ -115,17 +114,24 @@ pub fn bond_orientational_order_from_json(input: &[u8]) -> Result<BondOrientatio
             "bond-orientational order format, symmetry, neighbor rule or limits are invalid",
         ));
     }
+    super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let window = ObservationWindow2D::from_geojson_str(
         &serde_json::to_string(&request.window)?,
         ObservationWindowLimits::default(),
     )
     .map_err(|error| invalid(error.to_string()))?;
     let mut ids = std::collections::HashSet::new();
-    if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
-            && window.contains(cell.x_um, cell.y_um)
-    }) {
+    if !request
+        .cells
+        .iter()
+        .all(|cell| ids.insert(cell.id.as_str()) && window.contains(cell.x_um, cell.y_um))
+    {
         return Err(invalid(
             "cells need unique identifiers and finite coordinates inside the window",
         ));

@@ -143,10 +143,10 @@ pub fn prepare_patient_nested_fields(
     let mut specimens = BTreeMap::<(String, String), Specimen>::new();
     let mut endpoint_names = HashSet::<String>::new();
     for record in records {
-        validate_exact_id(&record.patient_id, "patient_id")?;
-        validate_exact_id(&record.specimen_id, "specimen_id")?;
-        validate_exact_id(&record.group, "group")?;
-        validate_exact_id(&record.endpoint, "endpoint")?;
+        crate::require_identifier("patient_id", &record.patient_id)?;
+        crate::require_identifier("specimen_id", &record.specimen_id)?;
+        crate::require_identifier("group", &record.group)?;
+        crate::require_identifier("endpoint", &record.endpoint)?;
         if record.group != spec.group_a && record.group != spec.group_b {
             return invalid(format!(
                 "patient {} has undeclared group {}",
@@ -321,8 +321,8 @@ pub fn execute_patient_nested_fields(
 }
 
 fn validate_spec(spec: &NestedFieldSpec) -> Result<(), CohortInferenceError> {
-    validate_exact_id(&spec.group_a, "group_a")?;
-    validate_exact_id(&spec.group_b, "group_b")?;
+    crate::require_identifier("group_a", &spec.group_a)?;
+    crate::require_identifier("group_b", &spec.group_b)?;
     if spec.group_a == spec.group_b {
         return invalid("group_a and group_b must differ");
     }
@@ -339,13 +339,6 @@ fn validate_spec(spec: &NestedFieldSpec) -> Result<(), CohortInferenceError> {
         return invalid(
             "patient-nested field resource limits are outside fixed production ceilings",
         );
-    }
-    Ok(())
-}
-
-fn validate_exact_id(value: &str, label: &str) -> Result<(), CohortInferenceError> {
-    if value.is_empty() || value.trim() != value {
-        return invalid(format!("{label} must be exact and nonempty"));
     }
     Ok(())
 }

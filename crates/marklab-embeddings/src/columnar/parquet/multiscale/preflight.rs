@@ -1,36 +1,37 @@
-use crate::columnar::parquet::physical::{decode_stock_metadata, read_footer, RawFooter};
-
 use std::io::{Cursor, Read, Seek};
 
 use marklab_project::ContentDigest;
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::columnar::parquet::format::{
-    Encoding, FieldRepetitionType, FileMetaData, PageHeader, PageType, SchemaElement, Type,
+use crate::columnar::parquet::format::{SchemaElement, Type};
+#[cfg(test)]
+use crate::columnar::{
+    parquet::{
+        columns::validate_page_declarations,
+        format::{Encoding, FieldRepetitionType, PageHeader, PageType},
+        profile::MAXIMUM_PAGE_BYTES,
+    },
+    ParquetFailure,
 };
-
-use crate::columnar::parquet::schema::{is_flat_group as is_group, is_required_utf8 as is_utf8};
-use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph};
+use crate::{
+    ExpectedPatchSet, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchOverlapEdge,
+    PatchOverlapGraph,
+};
 
 pub(super) use super::super::physical::parquet_failure;
-use super::super::physical::{
-    read_data_page, read_exact_at, validate_fixed_width, validate_plain_strings,
-    validate_row_group_tree, validate_strings,
-};
 use super::profile::{metadata_entries, SpatialParquetProfile};
 use crate::columnar::{
+    logical::{aggregate_decoded_bytes, LogicalRow},
     multiscale::{
-        enforce_decoded_budget, enforce_file_budget, enforce_retained_budget,
-        validate_footprint_domain, validate_overlap_domain,
+        enforce_decoded_budget, enforce_file_budget, validate_footprint_domain,
+        validate_overlap_domain,
     },
     parquet::{
-        preflight::footer_compact_limits_with_metadata,
-        profile::{MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_PAGE_BYTES, ROW_GROUP_ROWS},
+        columns::{self, prepare_profile, FooterLimits, PreparedProfile},
+        profile::ROW_GROUP_ROWS,
     },
-    ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
+    ColumnarError, EmbeddingColumnarBudgets,
 };
-
-const PAGE_ROWS: usize = 1_024;
 
 macro_rules! preflight_summary {
     ($name:ident, $doc:literal) => {
@@ -171,495 +172,77 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
             overlap.ok_or(ColumnarError::ArtifactBindingMismatch)?,
         )?,
     }
-    let row_count = match profile {
-        SpatialParquetProfile::Footprint => footprints.row_count(),
-        SpatialParquetProfile::Overlap => overlap
-            .ok_or(ColumnarError::ArtifactBindingMismatch)?
-            .edge_count(),
+    let metadata = metadata_entries(profile, expected, footprints, overlap);
+    let (row_count, prepared) = match profile {
+        SpatialParquetProfile::Footprint => {
+            let rows = footprints.footprints();
+            let prepared =
+                prepare_rows(reader, encoded_byte_len, rows, profile, &metadata, budgets)?;
+            (rows.len(), prepared)
+        }
+        SpatialParquetProfile::Overlap => {
+            let rows = overlap
+                .ok_or(ColumnarError::ArtifactBindingMismatch)?
+                .edges();
+            let prepared =
+                prepare_rows(reader, encoded_byte_len, rows, profile, &metadata, budgets)?;
+            (rows.len(), prepared)
+        }
     };
-    enforce_decoded_budget(decoded_bytes(profile, footprints, overlap)?, budgets)?;
-    let RawFooter {
-        footer,
-        raw,
-        footer_start,
-        raw_retained,
-        stock_retained,
-    } = read_footer(
-        reader,
-        encoded_byte_len,
-        || {
-            let metadata_count = match profile {
-                SpatialParquetProfile::Footprint => 7,
-                SpatialParquetProfile::Overlap => 8,
-            };
-            footer_compact_limits_with_metadata(row_count.div_ceil(ROW_GROUP_ROWS), metadata_count)
-                .map_err(|_| ColumnarError::SizeOverflow)
-        },
-        budgets,
-    )?;
-    let mut retained = raw_retained.max(stock_retained);
-    validate_metadata_tree(
-        footer_start,
-        &raw,
-        profile,
-        expected,
-        footprints,
-        overlap,
-        budgets,
-        |start, end, column, group_start, rows| {
-            let chunk_len = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-            let peak = raw_retained
-                .checked_add(chunk_len)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            retained = retained.max(peak);
-            enforce_retained_budget(peak, budgets)?;
-            let mut chunk = Vec::new();
-            chunk
-                .try_reserve_exact(chunk_len)
-                .map_err(|_| ColumnarError::AllocationFailed {
-                    requested: chunk_len,
-                })?;
-            chunk.resize(chunk_len, 0);
-            read_exact_at(
-                reader,
-                u64::try_from(start).map_err(|_| ColumnarError::SizeOverflow)?,
-                &mut chunk,
-            )?;
-            validate_pages(
-                &chunk,
-                start,
-                start,
-                end,
-                profile,
-                column,
-                group_start,
-                rows,
-                footprints,
-                overlap,
-            )
-        },
-    )?;
-    let row_group_count = raw.row_groups.len();
-    drop(raw);
-    let stock = decode_stock_metadata(&footer, row_count, stock_retained)?;
     Ok(CommonParquetPreflight {
         row_count: u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?,
-        row_group_count: u32::try_from(row_group_count).map_err(|_| ColumnarError::SizeOverflow)?,
+        row_group_count: u32::try_from(prepared.row_group_count)
+            .map_err(|_| ColumnarError::SizeOverflow)?,
         encoded_byte_len,
         content_digest,
-        retained_preflight_bytes: retained,
-        metadata: stock,
+        retained_preflight_bytes: prepared.retained_preflight_bytes,
+        metadata: prepared.metadata,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_metadata_tree<F>(
-    footer_start: usize,
-    metadata: &FileMetaData,
+/// Charge the decoded rows, then preflight the footer, row groups and pages against them.
+fn prepare_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
+    reader: &mut S,
+    encoded_byte_len: u64,
+    rows: &[R],
     profile: SpatialParquetProfile,
-    expected: &ExpectedPatchSet,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
+    metadata: &[(String, String)],
     budgets: EmbeddingColumnarBudgets,
-    page_validator: F,
-) -> Result<(), ColumnarError>
-where
-    F: FnMut(usize, usize, usize, usize, usize) -> Result<usize, ColumnarError>,
-{
-    let expected_rows = match profile {
-        SpatialParquetProfile::Footprint => footprints.row_count(),
-        SpatialParquetProfile::Overlap => overlap
-            .ok_or(ColumnarError::ArtifactBindingMismatch)?
-            .edge_count(),
-    };
-    if metadata.version != 2
-        || usize::try_from(metadata.num_rows).ok() != Some(expected_rows)
-        || metadata.row_groups.len() != expected_rows.div_ceil(ROW_GROUP_ROWS)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    validate_schema(&metadata.schema, profile)?;
-    validate_metadata(metadata, profile, expected, footprints, overlap)?;
-    validate_row_group_tree::<3, _, _>(
-        footer_start,
+) -> Result<PreparedProfile, ColumnarError> {
+    enforce_decoded_budget(aggregate_decoded_bytes(rows, ROW_GROUP_ROWS)?, budgets)?;
+    prepare_profile(
+        reader,
+        encoded_byte_len,
+        rows,
+        profile.root(),
         metadata,
-        expected_rows,
-        profile.column_count(),
+        FooterLimits::PerRowGroup,
         budgets,
-        |column_index, rows, column_metadata| {
-            let (expected_type, expected_path) = column_profile(profile, column_index)?;
-            if column_metadata.type_ != expected_type
-                || column_metadata
-                    .path_in_schema
-                    .iter()
-                    .map(String::as_str)
-                    .ne(std::iter::once(expected_path))
-                || usize::try_from(column_metadata.num_values).ok() != Some(rows)
-            {
-                return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
-            }
-            Ok(())
-        },
-        page_validator,
     )
-}
-
-fn validate_page_declarations(
-    header: &PageHeader,
-    body_bytes: usize,
-    uncompressed: usize,
-    page_end: usize,
-    column_end: usize,
-    page_start_row: usize,
-    group_rows: usize,
-) -> Result<usize, ColumnarError> {
-    let page = header
-        .data_page_header_v2
-        .as_ref()
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-    let rows =
-        usize::try_from(page.num_rows).map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-    let values = usize::try_from(page.num_values)
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-    if body_bytes > MAXIMUM_PAGE_BYTES
-        || body_bytes != uncompressed
-        || page_end > column_end
-        || header.type_ != PageType::DATA_PAGE_V2
-        || header.crc.is_some()
-        || header.data_page_header.is_some()
-        || header.index_page_header.is_some()
-        || header.dictionary_page_header.is_some()
-        || page.encoding != Encoding::PLAIN
-        || page.is_compressed != Some(false)
-        || page.statistics.is_some()
-        || rows == 0
-        || rows != group_rows.saturating_sub(page_start_row).min(PAGE_ROWS)
-        || values != rows
-        || page.num_nulls != 0
-        || page.definition_levels_byte_length != 0
-        || page.repetition_levels_byte_length != 0
-        || page_start_row
-            .checked_add(rows)
-            .is_none_or(|value| value > group_rows)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(rows)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn validate_pages(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
-    profile: SpatialParquetProfile,
-    column_index: usize,
-    group_start_row: usize,
-    group_rows: usize,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<usize, ColumnarError> {
-    validate_pages_profile(
-        bytes,
-        base_offset,
-        start,
-        end,
-        profile,
-        column_index,
-        group_start_row,
-        group_rows,
-        Some(footprints),
-        overlap,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::columnar::parquet) fn validate_pages_profile(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
-    profile: SpatialParquetProfile,
-    column_index: usize,
-    group_start_row: usize,
-    group_rows: usize,
-    footprints: Option<&PatchFootprintSet>,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<usize, ColumnarError> {
-    let mut cursor = start;
-    let mut page_count = 0_usize;
-    let mut page_start_row = 0_usize;
-    while cursor < end {
-        let physical =
-            read_data_page(bytes, base_offset, cursor, end, ParquetFailure::InvalidPage)?;
-        let rows = validate_page_declarations(
-            &physical.header,
-            physical.body.len(),
-            physical.body.len(),
-            physical.end,
-            end,
-            page_start_row,
-            group_rows,
-        )?;
-        let data = physical.body;
-        let absolute_start = group_start_row
-            .checked_add(page_start_row)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if let Some(footprints) = footprints {
-            validate_plain_values(
-                data,
-                profile,
-                column_index,
-                absolute_start,
-                rows,
-                footprints,
-                overlap,
-            )?;
-        } else if profile == SpatialParquetProfile::Overlap || column_index == 0 {
-            validate_strings(data, rows)?;
-        } else {
-            validate_fixed_width(data, rows, 8)?;
-        }
-        page_start_row = page_start_row
-            .checked_add(rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        page_count = page_count
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        cursor = physical.end;
-    }
-    if cursor != end || page_start_row != group_rows {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(page_count)
-}
-
-fn validate_plain_values(
-    bytes: &[u8],
-    profile: SpatialParquetProfile,
-    column: usize,
-    start: usize,
-    rows: usize,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<(), ColumnarError> {
-    match profile {
-        SpatialParquetProfile::Footprint => {
-            let selected = footprints
-                .footprints()
-                .get(start..start.checked_add(rows).ok_or(ColumnarError::SizeOverflow)?)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-            match column {
-                0 => validate_plain_strings(
-                    bytes,
-                    selected.iter().map(|row| row.patch_id().as_str()),
-                ),
-                1 => validate_plain_i64(bytes, selected.iter().map(|row| row.origin_px()[0])),
-                2 => validate_plain_i64(bytes, selected.iter().map(|row| row.origin_px()[1])),
-                _ => Err(parquet_failure(ParquetFailure::InvalidPage)),
-            }
-        }
-        SpatialParquetProfile::Overlap => {
-            let selected = overlap
-                .ok_or(ColumnarError::ArtifactBindingMismatch)?
-                .edges()
-                .get(start..start.checked_add(rows).ok_or(ColumnarError::SizeOverflow)?)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-            match column {
-                0 => validate_plain_strings(
-                    bytes,
-                    selected.iter().map(|row| row.left_patch_id().as_str()),
-                ),
-                1 => validate_plain_strings(
-                    bytes,
-                    selected.iter().map(|row| row.right_patch_id().as_str()),
-                ),
-                _ => Err(parquet_failure(ParquetFailure::InvalidPage)),
-            }
-        }
-    }
-}
-
-fn validate_plain_i64(
-    bytes: &[u8],
-    expected: impl Iterator<Item = i64>,
-) -> Result<(), ColumnarError> {
-    let mut count = 0_usize;
-    for (index, value) in expected.enumerate() {
-        let start = index.checked_mul(8).ok_or(ColumnarError::SizeOverflow)?;
-        let end = start.checked_add(8).ok_or(ColumnarError::SizeOverflow)?;
-        let observed = i64::from_le_bytes(
-            bytes
-                .get(start..end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?
-                .try_into()
-                .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?,
-        );
-        if observed != value {
-            return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-        }
-        count = index + 1;
-    }
-    if bytes.len() != count.checked_mul(8).ok_or(ColumnarError::SizeOverflow)? {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(())
 }
 
 pub(in crate::columnar::parquet) fn validate_schema(
     schema: &[SchemaElement],
     profile: SpatialParquetProfile,
 ) -> Result<(), ColumnarError> {
-    let valid = match profile {
+    match profile {
         SpatialParquetProfile::Footprint => {
-            schema.len() == 4
-                && is_group(&schema[0], profile.root(), 3)
-                && is_utf8(&schema[1], "patch_id")
-                && is_i64(&schema[2], "origin_x_px")
-                && is_i64(&schema[3], "origin_y_px")
+            columns::validate_schema::<PatchFootprint>(schema, profile.root())
         }
         SpatialParquetProfile::Overlap => {
-            schema.len() == 3
-                && is_group(&schema[0], profile.root(), 2)
-                && is_utf8(&schema[1], "left_patch_id")
-                && is_utf8(&schema[2], "right_patch_id")
-        }
-    };
-    if !valid {
-        return Err(parquet_failure(ParquetFailure::InvalidSchema));
-    }
-    Ok(())
-}
-
-fn is_i64(element: &SchemaElement, name: &str) -> bool {
-    element.type_ == Some(Type::INT64)
-        && element.type_length.is_none()
-        && element.repetition_type == Some(FieldRepetitionType::REQUIRED)
-        && element.name == name
-        && element.num_children.is_none()
-        && element.converted_type.is_none()
-        && element.scale.is_none()
-        && element.precision.is_none()
-        && element.field_id.is_none()
-        && element.logical_type.is_none()
-}
-
-fn validate_metadata(
-    metadata: &FileMetaData,
-    profile: SpatialParquetProfile,
-    expected: &ExpectedPatchSet,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<(), ColumnarError> {
-    let entries = metadata
-        .key_value_metadata
-        .as_ref()
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
-    let expected_entries = metadata_entries(profile, expected, footprints, overlap);
-    if entries.len() != expected_entries.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
-    }
-    let mut total = 0_usize;
-    for (entry, (key, value)) in entries.iter().zip(expected_entries) {
-        let observed = entry
-            .value
-            .as_deref()
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
-        total = total
-            .checked_add(entry.key.len())
-            .and_then(|sum| sum.checked_add(observed.len()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if entry.key != key || observed != value || observed.is_empty() {
-            return Err(parquet_failure(ParquetFailure::InvalidMetadata));
+            columns::validate_schema::<PatchOverlapEdge>(schema, profile.root())
         }
     }
-    if total > MAXIMUM_APPLICATION_METADATA_BYTES {
-        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
-    }
-    Ok(())
 }
 
 pub(in crate::columnar::parquet) fn column_profile(
     profile: SpatialParquetProfile,
     index: usize,
 ) -> Result<(Type, &'static str), ColumnarError> {
-    match (profile, index) {
-        (SpatialParquetProfile::Footprint, 0) => Ok((Type::BYTE_ARRAY, "patch_id")),
-        (SpatialParquetProfile::Footprint, 1) => Ok((Type::INT64, "origin_x_px")),
-        (SpatialParquetProfile::Footprint, 2) => Ok((Type::INT64, "origin_y_px")),
-        (SpatialParquetProfile::Overlap, 0) => Ok((Type::BYTE_ARRAY, "left_patch_id")),
-        (SpatialParquetProfile::Overlap, 1) => Ok((Type::BYTE_ARRAY, "right_patch_id")),
-        _ => Err(parquet_failure(ParquetFailure::InvalidRowGroup)),
-    }
-}
-
-fn decoded_bytes(
-    profile: SpatialParquetProfile,
-    footprints: &PatchFootprintSet,
-    overlap: Option<&PatchOverlapGraph>,
-) -> Result<u64, ColumnarError> {
-    let mut total = 0_u64;
     match profile {
-        SpatialParquetProfile::Footprint => {
-            for rows in footprints.footprints().chunks(ROW_GROUP_ROWS) {
-                let text = rows.iter().try_fold(0_usize, |sum, row| {
-                    sum.checked_add(row.patch_id().as_str().len())
-                        .ok_or(ColumnarError::SizeOverflow)
-                })?;
-                total = total
-                    .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 1, text, 2)?)
-                            .map_err(|_| ColumnarError::SizeOverflow)?,
-                    )
-                    .ok_or(ColumnarError::SizeOverflow)?;
-            }
-        }
-        SpatialParquetProfile::Overlap => {
-            for rows in overlap
-                .ok_or(ColumnarError::ArtifactBindingMismatch)?
-                .edges()
-                .chunks(ROW_GROUP_ROWS)
-            {
-                let text = rows.iter().try_fold(0_usize, |sum, row| {
-                    sum.checked_add(row.left_patch_id().as_str().len())
-                        .and_then(|value| value.checked_add(row.right_patch_id().as_str().len()))
-                        .ok_or(ColumnarError::SizeOverflow)
-                })?;
-                total = total
-                    .checked_add(
-                        u64::try_from(decoded_chunk(rows.len(), 2, text, 0)?)
-                            .map_err(|_| ColumnarError::SizeOverflow)?,
-                    )
-                    .ok_or(ColumnarError::SizeOverflow)?;
-            }
-        }
+        SpatialParquetProfile::Footprint => columns::column_profile::<PatchFootprint>(index),
+        SpatialParquetProfile::Overlap => columns::column_profile::<PatchOverlapEdge>(index),
     }
-    Ok(total)
-}
-
-fn decoded_chunk(
-    rows: usize,
-    utf8_columns: usize,
-    text: usize,
-    i64_columns: usize,
-) -> Result<usize, ColumnarError> {
-    let validity = rows
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    validity
-        .checked_mul(utf8_columns + i64_columns)
-        .and_then(|value| {
-            value.checked_add(
-                rows.checked_add(1)?
-                    .checked_mul(4)?
-                    .checked_mul(utf8_columns)?,
-            )
-        })
-        .and_then(|value| value.checked_add(text))
-        .and_then(|value| value.checked_add(rows.checked_mul(8)?.checked_mul(i64_columns)?))
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 #[cfg(test)]

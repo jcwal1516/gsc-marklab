@@ -1,8 +1,17 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
-use crate::Result;
+use serde::de::DeserializeOwned;
+
+use crate::{
+    bounded_file,
+    io::{bounded_input_error, MAXIMUM_SPECIFICATION_BYTES},
+    MarklabError, Result,
+};
 #[cfg(feature = "parallel")]
-use crate::{AnalysisConfig, MarklabError, ThreadSetting};
+use crate::{AnalysisConfig, ThreadSetting};
 
 use super::{analyze, batch_output_path, AnalyzeRequest, ManifestRow, ObservabilityOptions};
 
@@ -12,13 +21,15 @@ pub(super) fn run(
     out: PathBuf,
     threads: Option<usize>,
 ) -> Result<()> {
-    let rows = read_manifest_rows(&manifest)?
-        .into_iter()
-        .map(|row| {
-            let row_out = batch_output_path(&out, &row.id)?;
-            Ok((row, row_out))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let rows = plan_output_dirs(
+        &manifest,
+        &out,
+        read_manifest_rows::<ManifestRow>(&manifest, "batch manifest")?,
+        |row| row.id.as_str(),
+    )?
+    .into_iter()
+    .map(|(_, row, row_out)| (row, row_out))
+    .collect::<Vec<_>>();
     #[cfg(feature = "parallel")]
     let batch_threads = batch_thread_count(&config, threads)?;
 
@@ -61,13 +72,51 @@ pub(super) fn run(
     Ok(())
 }
 
-fn read_manifest_rows(manifest: &Path) -> Result<Vec<ManifestRow>> {
-    let mut reader = ::csv::Reader::from_path(manifest)?;
+/// Read every row of a batch manifest with its row number (the header is row 1), within the
+/// specification limit both batch commands apply to their manifests.
+pub(super) fn read_manifest_rows<T: DeserializeOwned>(
+    manifest: &Path,
+    description: &str,
+) -> Result<Vec<(usize, T)>> {
+    let bytes = bounded_file::read(manifest, MAXIMUM_SPECIFICATION_BYTES)
+        .map_err(|error| bounded_input_error(manifest, description, error))?;
+    let mut reader = ::csv::Reader::from_reader(bytes.as_slice());
     let mut rows = Vec::new();
-    for row in reader.deserialize::<ManifestRow>() {
-        rows.push(row?);
+    for (index, row) in reader.deserialize::<T>().enumerate() {
+        rows.push((index + 2, row?));
     }
     Ok(rows)
+}
+
+/// Resolve every row's output directory under `out` before any row runs, so a manifest with an
+/// unsafe id, or an id two rows share, writes nothing.
+pub(super) fn plan_output_dirs<T>(
+    manifest: &Path,
+    out: &Path,
+    rows: Vec<(usize, T)>,
+    id: impl Fn(&T) -> &str,
+) -> Result<Vec<(usize, T, PathBuf)>> {
+    let mut first_rows = HashMap::with_capacity(rows.len());
+    let mut planned = Vec::with_capacity(rows.len());
+    for (row_number, row) in rows {
+        let row_id = id(&row);
+        let row_out = batch_output_path(out, row_id).map_err(|error| {
+            MarklabError::Validation(format!(
+                "{} row {}: {error}",
+                manifest.display(),
+                row_number
+            ))
+        })?;
+        if let Some(first) = first_rows.insert(row_id.to_owned(), row_number) {
+            bail!(
+                "{}: id `{}` appears in both row {first} and row {row_number}",
+                manifest.display(),
+                row_id
+            );
+        }
+        planned.push((row_number, row, row_out));
+    }
+    Ok(planned)
 }
 
 #[cfg(feature = "parallel")]

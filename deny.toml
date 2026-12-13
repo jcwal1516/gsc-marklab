@@ -3,6 +3,7 @@ all-features = true
 
 [advisories]
 ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "Reviewed chrono maintenance notice in Arrow, Parquet and DICOM. See docs/dependency_advisories.md (expires 2027-01-15)" },
   { id = "RUSTSEC-2021-0153", reason = "Reviewed transitive wsi-rs DICOM dependency; see docs/dependency_advisories.md (expires 2027-01-15)" },
   { id = "RUSTSEC-2024-0436", reason = "Reviewed transitive macro dependency with no safe upgrade; see docs/dependency_advisories.md (expires 2027-01-15)" },
 ]

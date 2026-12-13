@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use crate::{
+    common::{bounded_label, identifier_error},
     data::{Pattern, PatternMeta},
     errors::{MarklabError, Result},
     geom::{mask::TumorMask, spatial_index::mean_nearest_neighbor_distance},
@@ -9,7 +10,7 @@ use marklab_data::CellId;
 
 use super::{
     checked_finite, checked_positive, checked_probability, row::DecodedCellRow,
-    PatternLoadDiagnostics, PatternLoadResult,
+    PatternLoadDiagnostics, PatternLoadResult, RetainedCellAdmission, MAXIMUM_CELL_TABLE_BYTES,
 };
 
 #[derive(Debug, Default)]
@@ -22,9 +23,10 @@ struct CategoricalStratumEncoder {
 type EncodedCategoricalStratum = (Box<[u32]>, Box<[String]>);
 
 impl CategoricalStratumEncoder {
+    /// Encode one row's level. Every caller passes a value already checked by
+    /// `normalize_row_metadata` or trimmed by `InternalControlState`, so it is never trimmed here.
     fn push_optional(&mut self, value: Option<&str>) {
         let normalized = value
-            .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("__missing__");
         self.saw_nonmissing |= normalized != "__missing__";
@@ -158,6 +160,72 @@ impl PatternBuildCounters {
     }
 }
 
+/// `analyze`'s retention rule for decoded cell rows, with the QC counts of rows inside the mask.
+#[derive(Debug, Default)]
+pub(crate) struct CellRetention {
+    counters: PatternBuildCounters,
+}
+
+impl CellRetention {
+    /// Whether `row` is retained: it lies inside the mask (`contains`), has valid tumour and IHC
+    /// calls, a valid internal control where one is recorded, and no artifact or nonviable
+    /// exclusion. Every row inside the mask is counted for the QC fractions.
+    pub(crate) fn retains(
+        &mut self,
+        row: &DecodedCellRow,
+        contains: impl FnOnce(f64, f64) -> bool,
+    ) -> bool {
+        if !contains(row.x_um, row.y_um) {
+            return false;
+        }
+        self.counters.observe(PatternRowQc {
+            valid_tumor: row.valid_tumor,
+            valid_ihc: row.valid_ihc,
+            internal_control_valid: row.internal_control.as_ref().map(|state| state.is_valid()),
+            artifact_excluded: row
+                .artifact_flags
+                .is_available()
+                .then(|| row.artifact_flags.is_excluded()),
+            nonviable_excluded: row
+                .nonviable_flags
+                .is_available()
+                .then(|| row.nonviable_flags.is_excluded()),
+        })
+    }
+}
+
+/// Reject a decoded row `analyze` rejects: non-finite coordinates, a mark other than 0 or 1, or
+/// metadata that breaks the identifier rule. An empty optional metadata value becomes missing.
+pub(crate) fn validate_decoded_row(
+    row: &mut DecodedCellRow,
+    source_name: &str,
+    row_number: usize,
+) -> Result<()> {
+    if !row.x_um.is_finite() || !row.y_um.is_finite() {
+        return Err(MarklabError::Schema(format!(
+            "{source_name} row {row_number} has non-finite coordinates"
+        )));
+    }
+    if row.mark > 1 {
+        return Err(MarklabError::Schema(format!(
+            "{source_name} row {row_number} mark must be 0 or 1"
+        )));
+    }
+    normalize_row_metadata(row, source_name, row_number)
+}
+
+/// Record a row's `slide_id` in `first` when no slide is recorded yet, and return
+/// `(first, slide_id)` when the row names another slide. A table holds one slide; rows without a
+/// slide ID are skipped.
+pub(crate) fn conflicting_slide_id<'a>(
+    first: &'a mut Option<String>,
+    slide_id: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    let slide_id = slide_id?;
+    let first = &*first.get_or_insert_with(|| slide_id.to_owned());
+    (first != slide_id).then_some((first.as_str(), slide_id))
+}
+
 pub(crate) struct PatternBuilder<'a> {
     mask: &'a TumorMask,
     source_name: &'static str,
@@ -174,16 +242,19 @@ pub(crate) struct PatternBuilder<'a> {
     local_dab: DenseOptionalColumn<f32>,
     local_hema: DenseOptionalColumn<f32>,
     meta: Option<PatternMeta>,
-    qc_counters: PatternBuildCounters,
+    slide_id: Option<String>,
+    retention: CellRetention,
     internal_control_bin: CategoricalStratumEncoder,
     block_id_strata: CategoricalStratumEncoder,
     slide_region_strata: CategoricalStratumEncoder,
     histologic_compartment_strata: CategoricalStratumEncoder,
     stain_batch_strata: CategoricalStratumEncoder,
     allow_sparse: bool,
+    admit: Option<RetainedCellAdmission<'a>>,
 }
 
 impl<'a> PatternBuilder<'a> {
+    #[cfg(test)]
     pub(crate) fn new(mask: &'a TumorMask, source_name: &'static str) -> Self {
         Self::with_sparse_policy(mask, source_name, false)
     }
@@ -209,51 +280,52 @@ impl<'a> PatternBuilder<'a> {
             local_dab: DenseOptionalColumn::default(),
             local_hema: DenseOptionalColumn::default(),
             meta: None,
-            qc_counters: PatternBuildCounters::default(),
+            slide_id: None,
+            retention: CellRetention::default(),
             internal_control_bin: CategoricalStratumEncoder::default(),
             block_id_strata: CategoricalStratumEncoder::default(),
             slide_region_strata: CategoricalStratumEncoder::default(),
             histologic_compartment_strata: CategoricalStratumEncoder::default(),
             stain_batch_strata: CategoricalStratumEncoder::default(),
             allow_sparse,
+            admit: None,
+        }
+    }
+
+    /// Stop the load with the caller's budget error as soon as a retained cell is refused.
+    pub(crate) fn with_retained_admission(
+        mut self,
+        admit: Option<RetainedCellAdmission<'a>>,
+    ) -> Self {
+        self.admit = admit;
+        self
+    }
+
+    /// The largest source file to read: a memory budget bounds what the load retains, so only
+    /// an unbudgeted load caps the file itself.
+    pub(crate) fn maximum_input_bytes(&self) -> u64 {
+        if self.admit.is_some() {
+            u64::MAX
+        } else {
+            MAXIMUM_CELL_TABLE_BYTES
         }
     }
 
     pub(crate) fn push(&mut self, mut row: DecodedCellRow, row_number: usize) -> Result<()> {
-        if !row.x_um.is_finite() || !row.y_um.is_finite() {
+        validate_decoded_row(&mut row, self.source_name, row_number)?;
+        if let Some((first, slide_id)) =
+            conflicting_slide_id(&mut self.slide_id, row.slide_id.as_deref())
+        {
             return Err(MarklabError::Schema(format!(
-                "{} row {row_number} has non-finite coordinates",
+                "{} input must contain one slide_id; row {row_number} has {slide_id} after {first}",
                 self.source_name
             )));
         }
-        if row.mark > 1 {
-            return Err(MarklabError::Schema(format!(
-                "{} row {row_number} mark must be 0 or 1",
-                self.source_name
-            )));
-        }
-        normalize_row_metadata(&mut row);
         if self.allow_sparse {
             self.observe_meta(&row)?;
         }
-        if !self.mask.contains(row.x_um, row.y_um) {
-            return Ok(());
-        }
-
-        let row_qc = PatternRowQc {
-            valid_tumor: row.valid_tumor,
-            valid_ihc: row.valid_ihc,
-            internal_control_valid: row.internal_control.as_ref().map(|state| state.is_valid()),
-            artifact_excluded: row
-                .artifact_flags
-                .is_available()
-                .then(|| row.artifact_flags.is_excluded()),
-            nonviable_excluded: row
-                .nonviable_flags
-                .is_available()
-                .then(|| row.nonviable_flags.is_excluded()),
-        };
-        if !self.qc_counters.observe(row_qc) {
+        let mask = self.mask;
+        if !self.retention.retains(&row, |x, y| mask.contains(x, y)) {
             return Ok(());
         }
 
@@ -261,6 +333,9 @@ impl<'a> PatternBuilder<'a> {
             self.observe_meta(&row)?;
         }
 
+        if let Some(admit) = self.admit {
+            admit(self.x.len() + 1)?;
+        }
         self.x.push(row.x_um);
         self.y.push(row.y_um);
         self.marks.push(row.mark);
@@ -353,7 +428,7 @@ impl<'a> PatternBuilder<'a> {
     pub(crate) fn finish(self) -> Result<PatternLoadResult> {
         let decode_and_filter = self.decode_and_filter_start.elapsed();
         if !self.allow_sparse {
-            self.qc_counters.validate_denominator()?;
+            self.retention.counters.validate_denominator()?;
         }
         let meta = self.meta.ok_or_else(|| {
             MarklabError::Validation(if self.allow_sparse {
@@ -443,10 +518,10 @@ impl<'a> PatternBuilder<'a> {
             )?;
         drop(nearest_neighbor_enter);
         let nearest_neighbor = nearest_neighbor_start.elapsed();
-        if self.qc_counters.in_mask == 0 && self.allow_sparse {
+        if self.retention.counters.in_mask == 0 && self.allow_sparse {
             pattern.window.valid_mask_fraction = 0.0;
         } else {
-            self.qc_counters.apply_to(&mut pattern)?;
+            self.retention.counters.apply_to(&mut pattern)?;
         }
 
         Ok(PatternLoadResult {
@@ -459,14 +534,45 @@ impl<'a> PatternBuilder<'a> {
     }
 }
 
-fn normalize_row_metadata(row: &mut DecodedCellRow) {
-    row.slide_id = nonempty(row.slide_id.take());
-    row.section_id = nonempty(row.section_id.take());
-    row.stain_batch = nonempty(row.stain_batch.take());
-    row.block_id = nonempty(row.block_id.take());
-    row.region_id = nonempty(row.region_id.take());
-    row.slide_region = nonempty(row.slide_region.take());
-    row.histologic_compartment = nonempty(row.histologic_compartment.take());
+/// Reject a required case column that is not an identifier, treat an empty optional metadata
+/// cell as missing and reject any other optional value that is not an identifier; values are
+/// never trimmed.
+fn normalize_row_metadata(
+    row: &mut DecodedCellRow,
+    source_name: &str,
+    row_number: usize,
+) -> Result<()> {
+    for (column, value) in [
+        ("case_id", &row.case_id),
+        ("timepoint", &row.timepoint),
+        ("protein", &row.protein),
+    ] {
+        if !bounded_label(value) {
+            return Err(MarklabError::Schema(identifier_error(format_args!(
+                "{source_name} row {row_number} {column}"
+            ))));
+        }
+    }
+    for (column, value) in [
+        ("slide_id", &mut row.slide_id),
+        ("section_id", &mut row.section_id),
+        ("stain_batch", &mut row.stain_batch),
+        ("block_id", &mut row.block_id),
+        ("region_id", &mut row.region_id),
+        ("slide_region", &mut row.slide_region),
+        ("histologic_compartment", &mut row.histologic_compartment),
+    ] {
+        match value.as_deref() {
+            Some("") => *value = None,
+            Some(text) if !bounded_label(text) => {
+                return Err(MarklabError::Schema(identifier_error(format_args!(
+                    "{source_name} row {row_number} {column}"
+                ))));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn insert_finished_stratum(
@@ -479,11 +585,4 @@ fn insert_finished_stratum(
         strata.insert(name.to_owned(), values);
         codebooks.insert(name.to_owned(), levels);
     }
-}
-
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
 }

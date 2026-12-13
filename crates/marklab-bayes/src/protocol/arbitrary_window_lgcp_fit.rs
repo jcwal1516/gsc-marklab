@@ -252,10 +252,7 @@ pub fn validate(
             result.quadrature_weight_um2,
             request.nodes.iter().map(|node| node.weight_um2).sum(),
         )
-        || result.sampling.chains != request.source_request.sampling.chains
-        || result.sampling.tune_per_chain != request.source_request.sampling.tune_per_chain
-        || result.sampling.draws_per_chain != request.source_request.sampling.draws_per_chain
-        || result.sampling.completed_draws != draws
+        || !result.sampling.matches(&request.source_request.sampling)
         || (result.fit_state == FitState::Complete) != diagnostics_pass
         || !scalar_valid(&result.posterior.intercept, false)
         || !scalar_valid(&result.posterior.coefficient, false)

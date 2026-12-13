@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    geom::spatial_index::SpatialIndex2D, CellId, CoordinateFrame, CoordinateFrameId,
-    CoordinateRegistry, CoordinateSpace, CoordinateUnit, ObservationWindow2D,
-    ObservationWindowLimits, Result, SpatialAxis,
+    common::{bounded_label, finite::coordinate_key, identifier_error},
+    geom::{spatial_index::SpatialIndex2D, window::single_frame_registry},
+    CellId, CoordinateFrameId, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
 use super::{
@@ -67,8 +67,8 @@ pub(super) fn prepare(bytes: &[u8]) -> Result<Prepared> {
     let mut frames = BTreeSet::new();
     let mut geometry = Vec::with_capacity(recipe.slides.len());
     for slide in &mut recipe.slides {
-        if !text(&slide.slide_id)
-            || !text(&slide.patient_id)
+        if !bounded_label(&slide.slide_id)
+            || !bounded_label(&slide.patient_id)
             || !slides.insert(slide.slide_id.clone())
             || !frames.insert(slide.coordinate_frame_id.clone())
             || slide.cells.is_empty()
@@ -96,18 +96,18 @@ fn validate_design(recipe: &Recipe) -> Result<()> {
     let names = &recipe.phenotypes.names;
     if recipe.format != "marklab.pathology_maps_recipe"
         || recipe.version != 1
-        || !text(&recipe.study_id)
+        || !bounded_label(&recipe.study_id)
         || recipe.slides.is_empty()
         || recipe.slides.len() > 64
-        || !text(&recipe.marker.name)
-        || !text(&recipe.marker.unit)
-        || !text(&recipe.marker.provenance)
-        || !text(&recipe.phenotypes.provenance)
+        || !bounded_label(&recipe.marker.name)
+        || !bounded_label(&recipe.marker.unit)
+        || !bounded_label(&recipe.marker.provenance)
+        || !bounded_label(&recipe.phenotypes.provenance)
         || crate::measurement_status_wire::parse(&recipe.marker.measurement_status).is_none()
         || crate::measurement_status_wire::parse(&recipe.phenotypes.measurement_status).is_none()
         || names.len() < 2
         || names.len() > 64
-        || names.iter().any(|name| !text(name))
+        || names.iter().any(|name| !bounded_label(name))
         || names.iter().collect::<BTreeSet<_>>().len() != names.len()
     {
         return Err(invalid(
@@ -157,17 +157,9 @@ fn prepare_slide(
 ) -> Result<Geometry> {
     let frame = CoordinateFrameId::new(&slide.coordinate_frame_id)
         .map_err(|error| invalid(error.to_string()))?;
-    let declared = CoordinateFrame::new(
-        frame.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    let registry = CoordinateRegistry::new(vec![declared], vec![], vec![], vec![])
-        .map_err(|error| invalid(error.to_string()))?;
+    let registry = single_frame_registry(&frame).map_err(|error| invalid(error.to_string()))?;
     let parse = |value: &serde_json::Value| -> Result<ObservationWindow2D> {
-        ObservationWindow2D::from_geojson_str(
+        ObservationWindow2D::framed_from_geojson_str(
             &serde_json::to_string(value)?,
             ObservationWindowLimits::new(
                 MAXIMUM_INPUT_BYTES,
@@ -177,16 +169,17 @@ fn prepare_slide(
                 limits.maximum_geometry_work,
             )
             .map_err(|error| invalid(error.to_string()))?,
+            &registry,
+            frame.clone(),
         )
-        .and_then(|window| window.with_coordinate_frame(&registry, frame.clone()))
         .map_err(|error| invalid(error.to_string()))
     };
     let window = parse(&slide.window)?;
     let mut annotation_ids = BTreeSet::new();
     let mut annotations = Vec::with_capacity(slide.annotations.len());
     for annotation in &slide.annotations {
-        if !text(&annotation.id)
-            || !text(&annotation.provenance)
+        if !bounded_label(&annotation.id)
+            || !bounded_label(&annotation.provenance)
             || !annotation_ids.insert(&annotation.id)
             || !annotation.boundary_uncertainty_um.is_finite()
             || annotation.boundary_uncertainty_um < 0.0
@@ -203,13 +196,17 @@ fn prepare_slide(
     let mut coordinates = BTreeSet::new();
     let mut probabilities = Vec::with_capacity(slide.cells.len() * classes);
     for cell in &slide.cells {
-        let bits = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
         let values = &cell.phenotype_probabilities;
-        if !text(&cell.id)
-            || !text(&cell.stratum)
+        if !bounded_label(&cell.id) {
+            return Err(invalid(identifier_error(format_args!(
+                "slide {} cell id",
+                slide.slide_id
+            ))));
+        }
+        if !bounded_label(&cell.stratum)
             || !source_ids.insert(&cell.id)
             || !window.contains(cell.x_um, cell.y_um)
-            || !coordinates.insert((bits(cell.x_um), bits(cell.y_um)))
+            || !coordinates.insert(coordinate_key(cell.x_um, cell.y_um))
             || cell.marker.is_some_and(|value| !value.is_finite())
             || values.len() != classes
             || values
@@ -220,8 +217,12 @@ fn prepare_slide(
             return Err(invalid(format!("slide {} has an invalid cell, duplicate identity/location, out-of-window point or simplex", slide.slide_id)));
         }
         ids.push(
-            CellId::new(format!("{}::{}", slide.slide_id, cell.id))
-                .map_err(|error| invalid(error.to_string()))?,
+            CellId::new(format!("{}::{}", slide.slide_id, cell.id)).map_err(|error| {
+                invalid(format!(
+                    "slide {} cell {}: the combined slide::cell identity is invalid ({error})",
+                    slide.slide_id, cell.id
+                ))
+            })?,
         );
         probabilities.extend_from_slice(values);
     }
@@ -239,11 +240,4 @@ fn increasing(values: &[f64], minimum: usize, maximum: usize) -> bool {
     (minimum..=maximum).contains(&values.len())
         && values.iter().all(|value| value.is_finite())
         && values.windows(2).all(|pair| pair[0] < pair[1])
-}
-
-fn text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }

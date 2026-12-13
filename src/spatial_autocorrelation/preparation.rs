@@ -4,6 +4,7 @@ use marklab_cohort::InferenceDesign;
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
 
 use crate::{
+    common::finite::coordinate_key,
     geom::window::ObservationWindow2D,
     scalar_mark::COMPARTMENT_MARK_ID,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
@@ -206,7 +207,7 @@ fn compile_inference_design(
 pub(super) fn reject_duplicate_points(x: &[f64], y: &[f64]) -> Result<(), GlobalMoranError> {
     let mut rows = BTreeMap::new();
     for (row, (&x, &y)) in x.iter().zip(y).enumerate() {
-        let key = (canonical_bits(x), canonical_bits(y));
+        let key = coordinate_key(x, y);
         if let Some(first_row) = rows.insert(key, row) {
             return Err(GlobalMoranError::DuplicatePoint {
                 first_row,
@@ -215,12 +216,4 @@ pub(super) fn reject_duplicate_points(x: &[f64], y: &[f64]) -> Result<(), Global
         }
     }
     Ok(())
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
 }

@@ -1,21 +1,21 @@
 use std::collections::HashMap;
 
 use arrow::datatypes::Schema;
-use arrow_ipc::{Endianness, Precision, Type};
 
-use super::super::super::physical::validate_required_utf8_field;
+use super::super::super::{
+    columns::{
+        schema_fields, validate_embedding_field, validate_schema_features, validate_schema_metadata,
+    },
+    physical::validate_required_utf8_field,
+};
 
 use crate::{
     columnar::{
-        multiscale::{
-            matrix_metadata, MatrixPhysicalProfile, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
-        },
+        multiscale::{matrix_metadata, MatrixPhysicalProfile, MultiscaleMatrixTable},
         ArrowIpcFailure, ColumnarError,
     },
     EmbeddingEntityKind,
 };
-
-use super::super::profile::METADATA_LIMIT;
 
 pub(super) const COLUMN_COUNT: usize = 3;
 pub(super) const NODE_COUNT: usize = 4;
@@ -44,96 +44,19 @@ pub(super) fn validate_flatbuffer_schema(
     observed: arrow_ipc::Schema<'_>,
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<(), ColumnarError> {
-    if observed.endianness() != Endianness::Little
-        || observed
-            .features()
-            .is_some_and(|features| !features.is_empty())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_metadata(observed.custom_metadata(), table)?;
-    let fields = observed
-        .fields()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if fields.len() != COLUMN_COUNT {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_required_utf8_field(fields.get(0), id_column(table.profile()))?;
-    let expected_dimension =
-        i32::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
-    let embedding = fields.get(1);
-    if embedding.name() != Some("embedding")
-        || embedding.nullable()
-        || embedding.dictionary().is_some()
-        || embedding
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || embedding.type_type() != Type::FixedSizeList
-        || embedding
-            .type_as_fixed_size_list()
-            .is_none_or(|list| list.listSize() != expected_dimension)
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let children = embedding
-        .children()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if children.len() != 1 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let item = children.get(0);
-    if item.name() != Some("item")
-        || item.nullable()
-        || item.dictionary().is_some()
-        || item
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || item.children().is_some_and(|children| !children.is_empty())
-        || item.type_type() != Type::FloatingPoint
-        || item
-            .type_as_floating_point()
-            .is_none_or(|floating| floating.precision() != Precision::SINGLE)
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_required_utf8_field(fields.get(2), "embedding_status")
-}
-
-fn validate_metadata(
-    metadata: Option<
-        flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<arrow_ipc::KeyValue<'_>>>,
-    >,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<(), ColumnarError> {
-    let metadata =
-        metadata.ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-    let expected = matrix_metadata(
-        crate::multiscale::physical::SpatialPhysicalEncoding::Arrow,
-        table,
+    validate_schema_features(observed)?;
+    // The caller has validated the table's domain, so its metadata is always available.
+    validate_schema_metadata(
+        observed,
+        &matrix_metadata(
+            crate::multiscale::physical::SpatialPhysicalEncoding::Arrow,
+            table,
+        )?,
     )?;
-    if metadata.len() != MATRIX_METADATA_KEYS.len() || expected.len() != metadata.len() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    let mut total = 0_usize;
-    for (entry, (expected_key, expected_value)) in metadata.iter().zip(expected) {
-        let key = entry
-            .key()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        let value = entry
-            .value()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        total = total
-            .checked_add(key.len())
-            .and_then(|sum| sum.checked_add(value.len()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if key != expected_key || value != expected_value || value.is_empty() {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-        }
-    }
-    if total > METADATA_LIMIT {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    Ok(())
+    let fields = schema_fields(observed, COLUMN_COUNT)?;
+    validate_required_utf8_field(fields.get(0), id_column(table.profile()))?;
+    validate_embedding_field(fields.get(1), Some(table.dimension()))?;
+    validate_required_utf8_field(fields.get(2), "embedding_status")
 }
 
 pub(super) fn id_column(profile: MatrixPhysicalProfile) -> &'static str {

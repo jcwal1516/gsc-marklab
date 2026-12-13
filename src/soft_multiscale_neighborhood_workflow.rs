@@ -1,5 +1,5 @@
-use crate::workflow_codec::invalid;
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -14,6 +14,7 @@ use crate::{
         SoftMultiscaleNeighborhoodResult,
     },
     soft_multiscale_neighborhood::configuration_digest,
+    soft_neighborhood_composition_workflow::valid_probability_vector,
     ObservationWindow2D,
 };
 
@@ -45,40 +46,29 @@ impl<'a> SoftMultiscaleNeighborhoodAnalysisNode<'a> {
         mark_id: &'a ScalarMarkId,
         config: &'a SoftMultiscaleNeighborhoodConfig,
     ) -> Result<Self, NodeError> {
-        input
+        let declared = input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
         let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(input, window, mark_id, config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=soft-multiscale-neighborhood-node-v2",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: SoftMultiscaleNeighborhoodAnalysis {
-                    input,
-                    window,
-                    mark_id,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let config_ref = config_artifact(declared.digest(), window, mark_id, config)?;
+        let configuration_digest = config_ref.digest();
+        let analysis = SoftMultiscaleNeighborhoodAnalysis {
+            input,
+            window,
+            mark_id,
+            config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern, declared, window_ref, config_ref],
+            configuration_digest,
+            adapter_identity("soft-multiscale-neighborhood-node-v2"),
+        )?;
+        Ok(Self { node })
     }
 
     /// Return the immutable workflow-node specification.
@@ -96,15 +86,8 @@ impl NodeAnalysis for SoftMultiscaleNeighborhoodAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(self.input, self.window, self.mark_id, self.config)?,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
+        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -120,9 +103,7 @@ impl NodeAnalysis for SoftMultiscaleNeighborhoodAnalysis<'_> {
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.window, self.mark_id, self.config)
             .map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -148,12 +129,12 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(
-    input: &DeclaredScalarPatternInput<'_>,
+    declared_digest: marklab_project::ContentDigest,
     window: &ObservationWindow2D,
     mark_id: &ScalarMarkId,
     config: &SoftMultiscaleNeighborhoodConfig,
 ) -> Result<ArtifactRef, NodeError> {
-    let digest = configuration_digest(input, window, mark_id, config).map_err(NodeError::input)?;
+    let digest = configuration_digest(declared_digest, window, mark_id, config);
     let bytes = serde_json::to_vec(&ConfigArtifact {
         mark_id: mark_id.as_str(),
         radii_um: config.radii_um(),
@@ -177,8 +158,8 @@ fn validate(
     let levels = table
         .probability_simplex_levels(mark_id)
         .ok_or_else(|| invalid("typed probability simplex is absent"))?;
-    let expected_digest =
-        configuration_digest(input, window, mark_id, config).map_err(invalid_owned)?;
+    let declared_digest = input.declared_artifact_digest().map_err(invalid_owned)?;
+    let expected_digest = configuration_digest(declared_digest, window, mark_id, config);
     if result.case_id != input.pattern().meta.case_id
         || result.timepoint != input.pattern().meta.timepoint
         || result.mark_id != mark_id.as_str()
@@ -200,6 +181,9 @@ fn validate(
     }
     let mut total_visits = 0_usize;
     for (scale, radius) in result.scales.iter().zip(config.radii_um()) {
+        if scale.rows.len() != input.pattern().len() {
+            return Err(invalid("soft multiscale scale row count differs"));
+        }
         let mut scale_visits = 0_usize;
         let mut scale_zeros = 0_usize;
         for (row, value) in scale.rows.iter().enumerate() {
@@ -217,7 +201,7 @@ fn validate(
                 || value
                     .mean_neighbor_probabilities
                     .as_ref()
-                    .is_some_and(|values| !valid_vector(values, levels.len()))
+                    .is_some_and(|values| !valid_probability_vector(values, levels.len()))
             {
                 return Err(invalid("soft multiscale row is inconsistent"));
             }
@@ -226,15 +210,14 @@ fn validate(
             .checked_add(scale.directed_pair_visits)
             .ok_or_else(|| invalid("soft multiscale visit count overflow"))?;
         if scale.radius_um.to_bits() != radius.to_bits()
-            || scale.rows.len() != input.pattern().len()
-            || scale.graph_digest.len() != 64
+            || !marklab_core::backend::is_sha256(&scale.graph_digest)
             || scale.directed_pair_visits != scale_visits
             || scale.zero_neighbor_cell_count != scale_zeros
             || scale.mean_neighbor_class_mass.is_some() != (scale.directed_pair_visits > 0)
             || scale
                 .mean_neighbor_class_mass
                 .as_ref()
-                .is_some_and(|values| !valid_vector(values, levels.len()))
+                .is_some_and(|values| !valid_probability_vector(values, levels.len()))
         {
             return Err(invalid("soft multiscale scale is inconsistent"));
         }
@@ -273,16 +256,4 @@ fn validate(
         return Err(invalid("soft multiscale aggregate is inconsistent"));
     }
     Ok(())
-}
-
-fn valid_vector(values: &[f64], classes: usize) -> bool {
-    values.len() == classes
-        && values
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
-        && (values.iter().sum::<f64>() - 1.0).abs() <= 1e-5
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

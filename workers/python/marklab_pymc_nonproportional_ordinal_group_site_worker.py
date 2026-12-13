@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,17 +24,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_nonproportional_ordinal_group_site_worker_result"
@@ -91,14 +88,13 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     comparison_group = model["comparison_group"]
     levels = model["ordered_levels"]
     site_ids = request["site_ids"]
-    valid_name = pymc_request.valid_name
     if (
-        not valid_name(reference_group)
-        or not valid_name(comparison_group)
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
         or not isinstance(levels, list)
         or not 2 <= len(levels) <= 8
-        or not all(valid_name(level) for level in levels)
+        or not all(is_identifier(level) for level in levels)
         or len(set(levels)) != len(levels)
         or not isinstance(site_ids, list)
         or site_ids != sorted(site_ids)
@@ -119,7 +115,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     for index, raw in enumerate(request["patients"]):
         row = obj(raw, {"patient_id", "site_id", "group", "outcome_code"}, f"patients[{index}]")
         if (
-            not valid_name(row["patient_id"])
+            not is_identifier(row["patient_id"])
             or row["site_id"] not in site_lookup
             or row["group"] not in {reference_group, comparison_group}
         ):
@@ -175,8 +171,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-nonprop-ordinal-v1", seed, purpose, index)
+seed_for = seeder("marklab-nonprop-ordinal-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -288,11 +283,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["output_limit"])
+    serve(__file__, 2 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::CausalError;
+use crate::{require_identifier, CausalError};
 use marklab_core::backend::ClaimStatus;
 
 const MAXIMUM_SCENARIOS: usize = 1_000_000;
@@ -162,8 +162,8 @@ pub fn manski_bounded_outcome_ate(
     let mut control_sum = 0.0;
     let mut treated_observations = 0;
     for observation in &spec.observations {
-        if observation.unit_id.trim().is_empty()
-            || !ids.insert(observation.unit_id.as_str())
+        require_identifier("observation unit_id", &observation.unit_id)?;
+        if !ids.insert(observation.unit_id.as_str())
             || !observation.outcome.is_finite()
             || observation.outcome < spec.outcome_lower
             || observation.outcome > spec.outcome_upper
@@ -239,8 +239,8 @@ fn validate(spec: &BiasSensitivitySpec) -> Result<(), CausalError> {
     }
     let mut ids = HashSet::new();
     for scenario in &spec.scenarios {
-        if scenario.scenario_id.trim().is_empty()
-            || !ids.insert(scenario.scenario_id.as_str())
+        require_identifier("bias-sensitivity scenario_id", &scenario.scenario_id)?;
+        if !ids.insert(scenario.scenario_id.as_str())
             || !scenario.prevalence_treated.is_finite()
             || !(0.0..=1.0).contains(&scenario.prevalence_treated)
             || !scenario.prevalence_control.is_finite()
@@ -436,8 +436,8 @@ fn validate_rosenbaum(spec: &RosenbaumSignSensitivitySpec) -> Result<(), CausalE
     let mut set_ids = HashSet::new();
     let mut unit_ids = HashSet::new();
     for set in &spec.matched_sets {
-        if set.set_id.trim().is_empty()
-            || !set_ids.insert(set.set_id.as_str())
+        require_identifier("matched set_id", &set.set_id)?;
+        if !set_ids.insert(set.set_id.as_str())
             || set.observations[0].treatment == set.observations[1].treatment
         {
             return Err(CausalError::Invalid(
@@ -445,10 +445,8 @@ fn validate_rosenbaum(spec: &RosenbaumSignSensitivitySpec) -> Result<(), CausalE
             ));
         }
         for observation in &set.observations {
-            if observation.unit_id.trim().is_empty()
-                || !unit_ids.insert(observation.unit_id.as_str())
-                || !observation.outcome.is_finite()
-            {
+            require_identifier("matched unit_id", &observation.unit_id)?;
+            if !unit_ids.insert(observation.unit_id.as_str()) || !observation.outcome.is_finite() {
                 return Err(CausalError::Invalid(
                     "matched unit IDs must be globally unique and outcomes finite".into(),
                 ));

@@ -1,5 +1,6 @@
 use std::{mem::size_of, str::FromStr};
 
+use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::de::{Error as _, MapAccess};
 use serde::Serializer;
@@ -25,13 +26,6 @@ pub(super) fn validate_source_row_count(count: usize) -> Result<(), MultiscaleEm
         });
     }
     Ok(())
-}
-
-pub(super) fn valid_source_key(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }
 
 pub(super) fn valid_decimal(value: &str) -> bool {
@@ -177,6 +171,16 @@ pub(in crate::multiscale) fn require_retained(
     Ok(())
 }
 
+pub(in crate::multiscale) fn require_working(
+    required: usize,
+    maximum: usize,
+) -> Result<(), MultiscaleEmbeddingError> {
+    if required > maximum {
+        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded { required, maximum });
+    }
+    Ok(())
+}
+
 pub(super) fn checked_slots<T>(count: usize) -> Result<usize, MultiscaleEmbeddingError> {
     count
         .checked_mul(size_of::<T>())
@@ -247,11 +251,7 @@ pub(in crate::multiscale) fn expect_header<'de, A: MapAccess<'de>>(
 }
 
 pub(in crate::multiscale) fn require_hex<E: serde::de::Error>(value: &str) -> Result<(), E> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !is_sha256(value) {
         return Err(E::custom("invalid digest"));
     }
     Ok(())

@@ -1,11 +1,12 @@
 use std::io::SeekFrom;
 
+use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 use serde::Deserialize;
 
 use super::{
-    ManifestFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind, SourceIoFailure,
-    SourceIoOperation,
+    io_error, ManifestFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
+    SourceIoFailure, SourceIoOperation,
 };
 
 const MAX_MANIFEST_FILE_BYTES: u64 = 64 * 1024;
@@ -140,13 +141,6 @@ fn validate(wire: ManifestWire, expected_rows: u64) -> Result<(), SourceBundleEr
     Ok(())
 }
 
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn read_exact(
     reader: &mut dyn ArtifactReadSeek,
     mut bytes: &mut [u8],
@@ -164,17 +158,6 @@ fn read_exact(
         }
     }
     Ok(())
-}
-
-fn io_error(operation: SourceIoOperation, error: &std::io::Error) -> SourceBundleError {
-    SourceBundleError::Io {
-        operation,
-        reason: if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            SourceIoFailure::UnexpectedEnd
-        } else {
-            SourceIoFailure::Other
-        },
-    }
 }
 
 fn manifest_error(reason: ManifestFailure) -> SourceBundleError {

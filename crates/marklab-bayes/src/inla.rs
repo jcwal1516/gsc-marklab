@@ -1,10 +1,10 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_PYTENSOR_PYMC_BACKEND;
 use crate::ClaimStatus;
 use crate::{
@@ -110,13 +110,12 @@ impl PoissonInlaWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy_pytensor_pymc",
-                version: SCIPY_PYTENSOR_PYMC_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy_pytensor_pymc",
+                SCIPY_PYTENSOR_PYMC_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: PoissonInlaModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -179,9 +178,8 @@ fn validate_spec(spec: &mut PoissonInlaSpec) -> Result<(), BayesError> {
     let mut count_total = 0_u64;
     let mut exposure_total = 0.0;
     for (index, observation) in spec.observations.iter().enumerate() {
-        if observation.observation_id.is_empty()
-            || observation.observation_id.trim() != observation.observation_id
-            || !observation.exposure.is_finite()
+        require_identifier("INLA-style observation_id", &observation.observation_id)?;
+        if !observation.exposure.is_finite()
             || observation.exposure <= 0.0
             || observation.count > i64::MAX as u64
             || (index > 0

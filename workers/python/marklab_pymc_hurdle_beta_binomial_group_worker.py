@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,17 +27,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_hurdle_beta_binomial_group_worker_result"
@@ -110,8 +107,8 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     reference_group = model["reference_group"]
     comparison_group = model["comparison_group"]
     if (
-        not pymc_request.valid_name(reference_group)
-        or not pymc_request.valid_name(comparison_group)
+        not is_identifier(reference_group)
+        or not is_identifier(comparison_group)
         or reference_group == comparison_group
     ):
         raise ContractError("group identities are invalid")
@@ -129,7 +126,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         row = obj(raw, {"patient_id", "group", "successes", "trials"}, f"patients[{index}]")
         patient_id = row["patient_id"]
         group = row["group"]
-        if not pymc_request.valid_name(patient_id) or group not in {
+        if not is_identifier(patient_id) or group not in {
             reference_group,
             comparison_group,
         }:
@@ -197,8 +194,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-hurdle-beta-binomial-group-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-hurdle-beta-binomial-group-v1", indexed=True)
 
 
 def zero_truncated_beta_binomial_mean_proportion(
@@ -481,11 +477,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["output_limit"])
+    serve(__file__, 2 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

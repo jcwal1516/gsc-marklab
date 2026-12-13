@@ -1,0 +1,59 @@
+//! Bayesian calibration command tests (simulation-based calibration, prior sensitivity and
+//! cross-backend agreement, run by the `calibration` nextest profile), built as one test binary.
+//!
+//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
+//! file here is not declared. Shared files from `tests/support/` are declared once, in `support`.
+
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    pub mod worker_sources;
+}
+
+mod bayes_arbitrary_window_ipp_agreement_cli;
+mod bayes_arbitrary_window_ipp_quadrature_sensitivity_cli;
+mod bayes_arbitrary_window_ipp_sbc_cli;
+mod bayes_arbitrary_window_ipp_sensitivity_cli;
+mod bayes_arbitrary_window_lgcp_agreement_cli;
+mod bayes_arbitrary_window_lgcp_quadrature_sensitivity_cli;
+mod bayes_arbitrary_window_lgcp_sbc_cli;
+mod bayes_arbitrary_window_lgcp_sensitivity_cli;
+mod bayes_beta_binomial_group_gender_agreement_cli;
+mod bayes_beta_binomial_group_gender_sbc_cli;
+mod bayes_beta_binomial_group_gender_sensitivity_cli;
+mod bayes_beta_binomial_group_gender_slide_agreement_cli;
+mod bayes_beta_binomial_group_gender_slide_sbc_cli;
+mod bayes_beta_binomial_group_gender_slide_sensitivity_cli;
+mod bayes_beta_binomial_group_regression_agreement_cli;
+mod bayes_beta_binomial_group_regression_sbc_cli;
+mod bayes_beta_binomial_group_regression_sensitivity_cli;
+mod bayes_beta_binomial_hierarchy_agreement_cli;
+mod bayes_beta_binomial_hierarchy_sbc_cli;
+mod bayes_beta_binomial_hierarchy_sensitivity_cli;
+mod bayes_conditional_multitype_mark_agreement_cli;
+mod bayes_conditional_multitype_mark_sbc_cli;
+mod bayes_conditional_multitype_mark_sensitivity_cli;
+mod bayes_dirichlet_multinomial_group_agreement_cli;
+mod bayes_dirichlet_multinomial_group_sbc_cli;
+mod bayes_dirichlet_multinomial_group_sensitivity_cli;
+mod bayes_gridded_lgcp_agreement_cli;
+mod bayes_gridded_lgcp_sbc_cli;
+mod bayes_gridded_lgcp_sensitivity_cli;
+mod bayes_hierarchical_agreement_cli;
+mod bayes_hierarchical_prior_sensitivity_cli;
+mod bayes_hierarchical_sbc_cli;
+mod bayes_replicated_arbitrary_window_lgcp_agreement_cli;
+mod bayes_replicated_arbitrary_window_lgcp_inferred_kernel_agreement_cli;
+mod bayes_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_cli;
+mod bayes_replicated_arbitrary_window_lgcp_sbc_cli;
+mod bayes_replicated_arbitrary_window_lgcp_sensitivity_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_agreement_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_sensitivity_cli;
+mod bayes_replicated_conditional_multitype_mark_agreement_cli;
+mod bayes_replicated_conditional_multitype_mark_sbc_cli;
+mod bayes_replicated_conditional_multitype_mark_sensitivity_cli;
+mod bayes_student_t_hierarchy_agreement_cli;
+mod bayes_student_t_hierarchy_sbc_cli;
+mod bayes_student_t_hierarchy_sensitivity_cli;

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,17 +28,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_meta_analysis_worker_result"
@@ -68,11 +65,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     exact(model["family"], "bayesian_random_effects_meta_regression", "model.family")
     covariate_name = model["covariate_name"]
-    if (
-        not isinstance(covariate_name, str)
-        or not covariate_name
-        or covariate_name.strip() != covariate_name
-    ):
+    if not is_identifier(covariate_name):
         raise ContractError("covariate name is invalid")
     global_prior_mean = number(model["global_prior_mean"], "model.global_prior_mean")
     global_prior_sd = number(model["global_prior_sd"], "model.global_prior_sd")
@@ -98,7 +91,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     for index, value in enumerate(sites):
         site = obj(value, {"site_id", "effect", "standard_error", "covariate"}, f"sites[{index}]")
         site_id = site["site_id"]
-        if not isinstance(site_id, str) or not site_id or site_id.strip() != site_id:
+        if not is_identifier(site_id):
             raise ContractError("site ID is invalid")
         if site_ids and site_id <= site_ids[-1]:
             raise ContractError("site IDs must be strictly increasing")
@@ -160,8 +153,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-meta-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-meta-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -267,10 +259,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit)
 
 
 if __name__ == "__main__":

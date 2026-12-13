@@ -68,7 +68,7 @@ pub(crate) fn prepare_categorical_input<'a>(
     decoded_request_bytes: usize,
 ) -> Result<PreparedCategoricalInput, CategoricalInputError> {
     validate_limits(limits)?;
-    validate_text(coordinate_frame_id, "coordinate_frame_id")?;
+    validate_identifier(coordinate_frame_id, "coordinate_frame_id")?;
     if coordinate_unit != "micrometer" {
         return Err(invalid("coordinate_unit must be micrometer"));
     }
@@ -97,7 +97,7 @@ pub(crate) fn prepare_categorical_input<'a>(
 
     let mut class_text_bytes = 0_usize;
     for class_id in channel.classes {
-        validate_text(class_id, "class ID")?;
+        validate_identifier(class_id, "class ID")?;
         class_text_bytes = checked_add(class_text_bytes, class_id.len())?;
     }
 
@@ -174,7 +174,7 @@ pub(crate) fn prepare_categorical_input<'a>(
         .try_reserve_exact(point_count)
         .map_err(|_| resource("class-index allocation failed"))?;
     for (row, cell) in cells.enumerate() {
-        validate_text(cell.id, "cell ID")?;
+        validate_identifier(cell.id, "cell ID")?;
         if !cell_ids.insert(cell.id) {
             return Err(invalid(format!("cell ID {:?} is duplicated", cell.id)));
         }
@@ -245,7 +245,7 @@ fn validate_limits(limits: CategoricalInputLimits) -> Result<(), CategoricalInpu
 }
 
 fn validate_channel(channel: CategoricalChannelView<'_>) -> Result<(), CategoricalInputError> {
-    validate_text(channel.id, "channel ID")?;
+    validate_identifier(channel.id, "channel ID")?;
     validate_text(channel.label, "channel label")?;
     validate_text(channel.provenance, "channel provenance")?;
     if channel.kind != "categorical"
@@ -259,6 +259,14 @@ fn validate_channel(channel: CategoricalChannelView<'_>) -> Result<(), Categoric
     Ok(())
 }
 
+fn validate_identifier(value: &str, field: &str) -> Result<(), CategoricalInputError> {
+    if !crate::common::bounded_label(value) {
+        return Err(invalid(crate::common::identifier_error(field)));
+    }
+    Ok(())
+}
+
+/// Free text (label, provenance) that is not an identifier.
 fn validate_text(value: &str, field: &str) -> Result<(), CategoricalInputError> {
     if value.is_empty() || value.chars().any(char::is_control) {
         return Err(invalid(format!(

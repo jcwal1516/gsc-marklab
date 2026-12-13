@@ -175,9 +175,8 @@ fn validate_curves(
     let mut patients = HashSet::new();
     let mut values = Vec::with_capacity(curves.len());
     for curve in curves {
-        if curve.patient_id.is_empty()
-            || curve.patient_id.trim() != curve.patient_id
-            || !patients.insert(curve.patient_id.as_str())
+        crate::require_identifier("functional patient_id", &curve.patient_id)?;
+        if !patients.insert(curve.patient_id.as_str())
             || curve.axis != axis
             || curve.differences.len() != axis.len()
             || curve.differences.iter().any(|value| !value.is_finite())

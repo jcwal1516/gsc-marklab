@@ -2,6 +2,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import anndata
 import numpy as np
@@ -95,6 +96,14 @@ def slide(adata, patient=0):
 
 
 class ClientTests(unittest.TestCase):
+    def test_native_result_reader_rejects_non_object_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "result.json").write_text("[]")
+            with patch.object(client.subprocess, "run") as launch:
+                launch.return_value.returncode = 0
+                with self.assertRaisesRegex(client.MarklabError, "unsupported architecture profile"):
+                    client.run_pathology_architecture({}, out=directory)
+
     def test_csv_cell_table_round_trip_keeps_calibration_labels_and_missing_values(self):
         import csv
 

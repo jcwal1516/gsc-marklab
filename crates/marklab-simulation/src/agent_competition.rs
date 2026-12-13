@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SimulationError;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -436,11 +437,18 @@ fn validate(spec: &AgentCompetitionSpec) -> Result<(), SimulationError> {
             "agent competition controls are invalid".into(),
         ));
     }
+    if spec
+        .agents
+        .iter()
+        .any(|agent| !is_valid_identifier(&agent.agent_id))
+    {
+        return Err(SimulationError::Invalid(format!(
+            "agent_id {IDENTIFIER_RULE}"
+        )));
+    }
     let mut ids = HashSet::new();
     if spec.agents.iter().any(|agent| {
-        agent.agent_id.trim().is_empty()
-            || agent.agent_id.trim() != agent.agent_id
-            || agent.agent_id.starts_with("sim-")
+        agent.agent_id.starts_with("sim-")
             || !ids.insert(agent.agent_id.as_str())
             || !agent.x_um.is_finite()
             || !agent.y_um.is_finite()
@@ -528,5 +536,23 @@ mod tests {
         assert!(result.final_agents.iter().all(|agent| {
             (0.0..=10.0).contains(&agent.x_um) && (0.0..=10.0).contains(&agent.y_um)
         }));
+    }
+
+    #[test]
+    fn agent_ids_follow_the_identifier_rule() {
+        let with_first_id = |agent_id: String| {
+            let mut spec = mixed_spec(7);
+            spec.agents[0].agent_id = agent_id;
+            spec
+        };
+        simulate_agent_competition(with_first_id("a".repeat(255))).expect("255-byte agent_id");
+        for invalid in ["a".repeat(256), "a\u{7}1".into(), "a1 ".into()] {
+            let error = simulate_agent_competition(with_first_id(invalid.clone())).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("invalid simulation: agent_id {IDENTIFIER_RULE}"),
+                "{invalid:?}"
+            );
+        }
     }
 }

@@ -12,7 +12,10 @@ use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
 };
-use crate::cohort::patient_nested_fields::{self, PatientNestedFieldsOutput};
+use crate::cohort::{
+    patient_nested_fields::{self, PatientNestedFieldsOutput},
+    CohortError,
+};
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.patient-nested-field-endpoints+csv;version=1";
@@ -20,35 +23,15 @@ const INPUT_KIND: &str =
 pub(super) fn run(args: PatientNestedFieldsProjectArgs) -> Result<(), CliError> {
     let PatientNestedFieldsProjectArgs {
         project: project_path,
-        input: input_path,
-        group_a,
-        group_b,
-        permutations,
-        seed,
-        alpha,
-        maximum_patients,
-        maximum_specimens,
-        maximum_endpoints,
-        maximum_permutation_endpoint_evaluations,
-        memory_budget_mib,
-        out: output_path,
+        command,
     } = args;
     const LABEL: &str = "patient-nested field source";
-    let memory_budget_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("memory budget overflowed".into()))?;
-    let specification = NestedFieldSpec {
-        group_a,
-        group_b,
-        permutations,
-        seed,
-        alpha,
-        maximum_patients,
-        maximum_specimens,
-        maximum_endpoints,
-        maximum_permutation_endpoint_evaluations,
-        memory_budget_bytes,
-    };
+    let specification = patient_nested_fields::spec(&command).map_err(|error| match error {
+        CohortError::Input(message) => CliError::Input(message),
+        error => CliError::Input(error.to_string()),
+    })?;
+    let (input_path, memory_budget_mib, output_path) =
+        (command.input, command.memory_budget_mib, command.out);
     let source = Source::identify(input_path.clone(), INPUT_KIND)?;
     let records = patient_nested_fields::read_records(&input_path)
         .map_err(|error| CliError::Input(error.to_string()))?;

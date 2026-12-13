@@ -5,13 +5,12 @@ use std::{
     path::Path,
 };
 
-use crate::{output::OutputTransaction, MarklabError, Result};
+use crate::{
+    output::{quoted_csv_field as csv, OutputTransaction},
+    MarklabError, Result,
+};
 
 use super::PathologyArchitectureResult;
-
-fn csv(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
 
 fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()

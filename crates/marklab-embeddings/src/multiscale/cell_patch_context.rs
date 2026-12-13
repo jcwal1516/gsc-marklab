@@ -1,4 +1,5 @@
 use marklab_data::{CellId, PatchId};
+use marklab_numerics::summation::FiniteNeumaierSum;
 use marklab_project::ContentDigest;
 use thiserror::Error;
 
@@ -101,43 +102,6 @@ pub enum CellPatchContextError {
     NumericOverflow,
 }
 
-#[derive(Clone, Copy, Default)]
-struct StableSum {
-    sum: f64,
-    correction: f64,
-}
-
-impl StableSum {
-    fn add(&mut self, value: f64) -> Result<(), CellPatchContextError> {
-        if !value.is_finite() {
-            return Err(CellPatchContextError::NumericOverflow);
-        }
-        let next = self.sum + value;
-        if !next.is_finite() {
-            return Err(CellPatchContextError::NumericOverflow);
-        }
-        self.correction += if self.sum.abs() >= value.abs() {
-            (self.sum - next) + value
-        } else {
-            (value - next) + self.sum
-        };
-        if !self.correction.is_finite() {
-            return Err(CellPatchContextError::NumericOverflow);
-        }
-        self.sum = next;
-        Ok(())
-    }
-
-    fn total(self) -> Result<f64, CellPatchContextError> {
-        let total = self.sum + self.correction;
-        if total.is_finite() {
-            Ok(total)
-        } else {
-            Err(CellPatchContextError::NumericOverflow)
-        }
-    }
-}
-
 /// Compute one bounded weighted patch-context vector and overlap-aware effective patch count.
 ///
 /// `CellPatchLink` is the canonical validation owner for cell/patch IDs, context/scale, and link
@@ -179,7 +143,7 @@ pub fn cell_patch_context(
     let edge_count = edges.len() as f64;
     let dimension =
         usize::try_from(table.dimension()).map_err(|_| CellPatchContextError::NumericOverflow)?;
-    let mut context = vec![StableSum::default(); dimension];
+    let mut context = vec![FiniteNeumaierSum::default(); dimension];
     let mut dependency_weights = Vec::with_capacity(edges.len());
     for edge in edges {
         let weight = match (link.mode(), edge.weight()) {
@@ -200,7 +164,8 @@ pub fn cell_patch_context(
                 patch_id: edge.patch_id().clone(),
             })?;
         for (sum, value) in context.iter_mut().zip(vector) {
-            sum.add(weight * f64::from(*value))?;
+            sum.add(weight * f64::from(*value))
+                .map_err(|_| CellPatchContextError::NumericOverflow)?;
         }
         dependency_weights.push(
             PatchDependencyWeight::new(edge.patch_id().clone(), weight)
@@ -209,8 +174,9 @@ pub fn cell_patch_context(
     }
     let context_vector = context
         .into_iter()
-        .map(StableSum::total)
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(FiniteNeumaierSum::total)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| CellPatchContextError::NumericOverflow)?;
     let dependency = patch_dependency_weighting(overlap, dependency_weights)
         .map_err(|_| CellPatchContextError::BindingMismatch)?;
     Ok(CellPatchContextResult {

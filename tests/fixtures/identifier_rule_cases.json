@@ -1,0 +1,62 @@
+[
+  {
+    "value": "cell-001",
+    "valid": true,
+    "why": "ordinary identifier"
+  },
+  {
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valid": true,
+    "why": "255 ASCII bytes is the maximum length"
+  },
+  {
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valid": false,
+    "why": "256 ASCII bytes exceeds the 255-byte maximum"
+  },
+  {
+    "value": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+    "valid": true,
+    "why": "85 three-byte characters are 255 UTF-8 bytes"
+  },
+  {
+    "value": "a€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+    "valid": false,
+    "why": "one ASCII byte plus 85 three-byte characters are 256 UTF-8 bytes"
+  },
+  {
+    "value": " cell-001",
+    "valid": false,
+    "why": "leading space"
+  },
+  {
+    "value": "cell-001\u0009",
+    "valid": false,
+    "why": "trailing tab"
+  },
+  {
+    "value": "cell-001\u000a",
+    "valid": false,
+    "why": "trailing newline"
+  },
+  {
+    "value": "cell 001",
+    "valid": true,
+    "why": "interior space is allowed"
+  },
+  {
+    "value": "cell\u0007001",
+    "valid": false,
+    "why": "interior control character"
+  },
+  {
+    "value": "",
+    "valid": false,
+    "why": "empty string"
+  },
+  {
+    "value": "\u0000",
+    "valid": false,
+    "why": "single NUL control character"
+  }
+]

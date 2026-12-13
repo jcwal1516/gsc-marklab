@@ -22,38 +22,16 @@ pub struct NearestSpaceLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl NearestSpaceLimits {
-    /// Validate positive explicit resource ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_probes: usize,
-        maximum_nearest_queries: usize,
-        maximum_csr_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, NearestSpaceError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_probes,
-            maximum_nearest_queries,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(NearestSpaceError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_probes,
-            maximum_nearest_queries,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    NearestSpaceLimits,
+    NearestSpaceError,
+    maximum_points,
+    maximum_radii,
+    maximum_probes,
+    maximum_nearest_queries,
+    maximum_csr_draws,
+    maximum_retained_bytes,
+);
 
 /// Frozen radii, probe grid, conditional-CSR design, and work policy.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,12 +78,7 @@ impl NearestSpaceConfig {
                 reason: "probe-grid dimensions must be positive and within the probe limit".into(),
             });
         }
-        if simulations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (simulations.saturating_add(1) as f64) * alpha < 1.0
-        {
+        if !crate::spatial_config::resolvable_inference(simulations, alpha) {
             return Err(NearestSpaceError::InvalidConfig {
                 reason: "simulations/alpha do not support exact Monte Carlo inference".into(),
             });

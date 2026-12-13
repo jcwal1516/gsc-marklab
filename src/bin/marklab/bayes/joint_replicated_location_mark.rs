@@ -12,15 +12,15 @@ use serde::Deserialize;
 
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const WORKER: &str = "marklab_numpyro_joint_replicated_location_mark_worker.py";
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
@@ -225,16 +225,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         maximum_output_bytes: 4 * 1024 * 1024,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let workers = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read(&workers.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read(
-            &workers.join("marklab_numpyro_joint_replicated_location_mark_worker.py"),
-        )?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let location_sha256 = sha256_hex(location_csv.as_bytes());
     let mark_sha256 = sha256_hex(mark_csv.as_bytes());
     let request = WorkerRequest {
@@ -271,7 +262,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     let bytes = run_worker(
         &marklab::backend::python_backend_assets_root()?,
-        "marklab_numpyro_joint_replicated_location_mark_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -322,10 +313,10 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     })
 }
 
-fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
+/// Bounded read of one joint location input file.
+pub(super) fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
+    super::read_input(
         path,
-        MAXIMUM_INPUT_BYTES,
         &format!(
             "input must be a regular file within 16 MiB: {}",
             path.display()

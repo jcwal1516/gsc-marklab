@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SimulationError;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,11 +241,17 @@ fn validate(spec: &SummaryMatchingSpec) -> Result<(), SimulationError> {
 }
 
 fn validate_points(points: &[SummaryPoint], window: SummaryWindow) -> Result<(), SimulationError> {
+    if points
+        .iter()
+        .any(|point| !is_valid_identifier(&point.point_id))
+    {
+        return Err(SimulationError::Invalid(format!(
+            "soft summary point_id {IDENTIFIER_RULE}"
+        )));
+    }
     let mut ids = BTreeSet::new();
     if points.iter().any(|point| {
-        point.point_id.is_empty()
-            || point.point_id.trim() != point.point_id
-            || !ids.insert(point.point_id.as_str())
+        !ids.insert(point.point_id.as_str())
             || !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || !(window.xmin_um..=window.xmax_um).contains(&point.x_um)

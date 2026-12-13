@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{
+    check_prior_scale_runs, patient_rms_shifts, SensitivityKind, SensitivityVerdict,
+};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -69,32 +69,22 @@ impl BetaBinomialSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<BetaBinomialSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 7
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "beta-binomial sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.population_alpha,
-                    run.scenario.population_beta,
-                    run.scenario.concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "beta-binomial sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "beta-binomial",
+            material_standardized_shift,
+            7,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.population_alpha,
+                        scenario.population_beta,
+                        scenario.concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
         let population_scale = baseline.posterior.population_probability.sd;
         let concentration_scale = baseline.posterior.concentration.sd;
@@ -113,23 +103,17 @@ impl BetaBinomialSensitivityResult {
         }
         let baseline_population = baseline.posterior.population_probability.mean;
         let baseline_concentration = baseline.posterior.concentration.mean;
-        let baseline_patients = baseline
-            .patients
-            .iter()
-            .map(|patient| {
-                (
-                    patient.patient_id.clone(),
-                    patient.posterior_probability.mean,
-                    patient.posterior_probability.sd,
-                )
-            })
-            .collect::<Vec<_>>();
         let all_complete = runs
             .iter()
             .all(|run| run.result.fit_state == FitState::Complete);
         let mut material_shift_scenarios = Vec::new();
-        let mut scenarios = Vec::with_capacity(runs.len());
+        let mut scenarios: Vec<BetaBinomialSensitivityScenarioResult> =
+            Vec::with_capacity(runs.len());
         for run in runs {
+            // The baseline is the first run, then the first output owns its patient rows.
+            let baseline_patients = scenarios
+                .first()
+                .map_or(&run.result.patients, |base| &base.patients);
             if run.result.patients.len() != baseline_patients.len() {
                 return Err(BayesError::WorkerContract(
                     "beta-binomial sensitivity patient dimensions differ".into(),
@@ -141,19 +125,13 @@ impl BetaBinomialSensitivityResult {
             let concentration_shift = (run.result.posterior.concentration.mean
                 - baseline_concentration)
                 / concentration_scale;
-            let mut patient_squared = 0.0;
-            for (patient, (baseline_id, baseline_mean, baseline_sd)) in
-                run.result.patients.iter().zip(&baseline_patients)
-            {
-                if patient.patient_id != baseline_id.as_str() {
-                    return Err(BayesError::WorkerContract(
-                        "beta-binomial sensitivity patient identities differ".into(),
-                    ));
-                }
-                patient_squared +=
-                    ((patient.posterior_probability.mean - baseline_mean) / baseline_sd).powi(2);
-            }
-            let patient_shift = (patient_squared / baseline_patients.len() as f64).sqrt();
+            let [patient_shift] = patient_rms_shifts(
+                "beta-binomial",
+                baseline_patients,
+                &run.result.patients,
+                |base, row| base.patient_id == row.patient_id,
+                |row| [row.posterior_probability],
+            )?;
             let maximum = population_shift
                 .abs()
                 .max(concentration_shift.abs())

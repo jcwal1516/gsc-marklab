@@ -8,25 +8,12 @@ share the ``sampling`` and ``diagnostic_policy`` blocks parsed here. Each adds i
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Collection
 from typing import Any
 
 from . import versions
 from .nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
-from .protocol import exact, obj, validate_backend
-
-
-def valid_name(value: Any) -> bool:
-    """A nonempty identifier of at most 128 characters without surrounding whitespace or
-    control characters."""
-    return (
-        isinstance(value, str)
-        and bool(value)
-        and len(value) <= 128
-        and value == value.strip()
-        and not any(unicodedata.category(character) == "Cc" for character in value)
-    )
+from .protocol import envelope, exact, obj
 
 
 def validate_envelope(
@@ -42,16 +29,11 @@ def validate_envelope(
     ``patients``). Returns the request and its model object.
     """
     keys = {"format", "version", "backend", "model", "sampling", "resources", "diagnostic_policy"}
-    request = obj(request, keys | set(data_keys), "request")
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+    request = envelope(
+        request,
+        keys | set(data_keys),
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     model = obj(request["model"], model_keys, "model")
     exact(model["format"], "marklab.bayesian_model_ir", "model.format")

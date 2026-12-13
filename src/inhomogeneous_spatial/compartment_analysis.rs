@@ -4,18 +4,14 @@ use crate::result_vocabulary::{
 };
 use crate::{
     classical::{sample_conditional_csr, window_summary, SpatialGeometryPlan2D},
-    common::{
-        finite::canonical_zero,
-        seeds::{derive_seed, SeedEndpoint},
-    },
+    common::seeds::{derive_seed, SeedEndpoint},
     compartments::BinaryCompartmentPartition2D,
-    permutation::envelopes::GlobalEnvelope,
-    spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
+    spatial::ClassicalSpatialError,
     Pattern,
 };
 
 use super::{
-    analysis::{dependency, Counters},
+    analysis::{dependency, null_envelope, Counters},
     compartment_identity::{
         piecewise_configuration_digest, piecewise_intensity_digest, retained_bytes,
     },
@@ -24,8 +20,8 @@ use super::{
         PiecewiseCompartmentIntensitySummary, PiecewiseCompartmentRole,
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialResult,
     },
-    pair::evaluate_curve,
-    InhomogeneousSpatialError, InhomogeneousSpatialInference, InhomogeneousSpatialPoint,
+    pair::{evaluate_curve, geometry_limits},
+    InhomogeneousSpatialError, InhomogeneousSpatialInference,
 };
 
 pub(super) struct FittedPiecewiseIntensity {
@@ -42,13 +38,6 @@ pub(super) struct SampledPiecewisePattern {
     pub(super) x: Vec<f64>,
     pub(super) y: Vec<f64>,
     pub(super) intensities: Vec<f64>,
-}
-
-struct EnvelopeSummary {
-    p_global: Option<f64>,
-    erl_depth: Option<f64>,
-    critical_depth: Option<f64>,
-    eligible_radius_count: usize,
 }
 
 /// Estimate leave-one-out binary-compartment intensity and standard-border K/L.
@@ -98,14 +87,7 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
         null_draws: 0,
     };
     let fitted = fit_piecewise_intensity(pattern, partition, config, &mut counters)?;
-    let geometry_limits = ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        config.limits.maximum_null_draws,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(dependency)?;
+    let geometry_limits = geometry_limits(config.limits)?;
     let observed_plan = SpatialGeometryPlan2D::new(
         &pattern.x_um,
         &pattern.y_um,
@@ -123,51 +105,37 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
     let observed_pair_visits = observed.pair_visits;
     drop(observed_plan);
 
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.simulations)
-        .map_err(|_| InhomogeneousSpatialError::AllocationFailed)?;
-    let mut jointly_eligible = observed.eligible.clone();
-    for simulation in 0..config.simulations {
-        let sampled = sample_piecewise_null_pattern(
-            pattern.len(),
-            partition,
-            &fitted,
-            config,
-            simulation,
-            &mut counters,
-        )?;
-        let plan = SpatialGeometryPlan2D::new(
-            &sampled.x,
-            &sampled.y,
-            partition.observation_window(),
-            geometry_limits,
-        )
-        .map_err(dependency)?;
-        let evaluated = evaluate_curve(
-            &plan,
-            &sampled.intensities,
-            &config.radii_um,
-            config.limits.maximum_pair_visits,
-            &mut counters,
-        )?;
-        for (joint, current) in jointly_eligible.iter_mut().zip(&evaluated.eligible) {
-            *joint &= *current;
-        }
-        simulated.push(evaluated.values);
-    }
-
-    let envelope = attach_envelope(
-        &mut observed.points,
-        &observed.values,
-        &simulated,
-        &jointly_eligible,
-        config,
+    let envelope = null_envelope(
+        &mut observed,
+        config.simulations,
+        config.alpha,
+        None,
+        capture,
+        |simulation, _| {
+            let sampled = sample_piecewise_null_pattern(
+                pattern.len(),
+                partition,
+                &fitted,
+                config,
+                simulation,
+                &mut counters,
+            )?;
+            let plan = SpatialGeometryPlan2D::new(
+                &sampled.x,
+                &sampled.y,
+                partition.observation_window(),
+                geometry_limits,
+            )
+            .map_err(dependency)?;
+            evaluate_curve(
+                &plan,
+                &sampled.intensities,
+                &config.radii_um,
+                config.limits.maximum_pair_visits,
+                &mut counters,
+            )
+        },
     )?;
-    if let Some(capture) = capture {
-        capture.simulated = simulated;
-        capture.jointly_eligible = jointly_eligible;
-    }
     let compartment_queries = fitted.roles.len();
     let intensity = into_piecewise_intensity_summary(pattern, partition, fitted);
     Ok(PiecewiseCompartmentSpatialResult {
@@ -414,41 +382,4 @@ pub(super) fn sample_piecewise_null_pattern(
     intensities.resize(fitted.negative_count, fitted.negative_intensity);
     intensities.resize(point_count, fitted.positive_intensity);
     Ok(SampledPiecewisePattern { x, y, intensities })
-}
-
-fn attach_envelope(
-    points: &mut [InhomogeneousSpatialPoint],
-    observed: &[f64],
-    simulated: &[Vec<f64>],
-    jointly_eligible: &[bool],
-    config: &PiecewiseCompartmentSpatialConfig,
-) -> Result<EnvelopeSummary, InhomogeneousSpatialError> {
-    if !jointly_eligible.iter().any(|value| *value) {
-        return Ok(EnvelopeSummary {
-            p_global: None,
-            erl_depth: None,
-            critical_depth: None,
-            eligible_radius_count: 0,
-        });
-    }
-    let envelope = GlobalEnvelope::from_curves_with_eligibility(
-        observed,
-        simulated,
-        config.alpha,
-        jointly_eligible,
-    )
-    .map_err(dependency)?;
-    for (index, point) in points.iter_mut().enumerate() {
-        if jointly_eligible[index] {
-            point.inference_eligible = true;
-            point.lower_l = Some(canonical_zero(envelope.lower[index]));
-            point.upper_l = Some(canonical_zero(envelope.upper[index]));
-        }
-    }
-    Ok(EnvelopeSummary {
-        p_global: Some(canonical_zero(envelope.p_global)),
-        erl_depth: Some(canonical_zero(envelope.erl_depth)),
-        critical_depth: Some(canonical_zero(envelope.critical_depth)),
-        eligible_radius_count: jointly_eligible.iter().filter(|value| **value).count(),
-    })
 }

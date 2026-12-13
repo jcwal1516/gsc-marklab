@@ -7,7 +7,7 @@ use marklab_topology::{
 };
 
 use super::{
-    publish_json, read_input, read_required,
+    publish_json, read_input,
     witness_persistence::{execute_witness_persistence, PreparedWitnessPersistence},
     CliError,
 };
@@ -30,12 +30,12 @@ pub(super) fn prepare_witness_persistence_stability_spec(
     spec: WitnessPersistenceStabilitySpec,
 ) -> Result<PreparedWitnessPersistenceStability, CliError> {
     validate_witness_stability_controls(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock = read_required(&repository.join("workers/python/uv.lock"))?;
-    let worker_path = repository.join("workers/python/marklab_gudhi_witness_persistence_worker.py");
-    let worker = read_required(&worker_path)?;
-    let lock_digest = sha256_hex(&lock);
-    let worker_digest = sha256_hex(&worker);
+    let assets = crate::worker_process::worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_gudhi_witness_persistence_worker.py",
+    )?;
+    let lock_digest = assets.environment_lock_sha256;
+    let worker_digest = assets.worker_sha256;
     let mut runs = Vec::with_capacity(spec.perturbation_replicates + 1);
     for run in 0..=spec.perturbation_replicates {
         let points = if run == 0 {

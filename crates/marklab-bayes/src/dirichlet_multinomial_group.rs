@@ -1,13 +1,13 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_mcse_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary, SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
@@ -99,9 +99,15 @@ impl DirichletMultinomialGroupWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        if !is_exact_name(&spec.reference_group)
-            || !is_exact_name(&spec.comparison_group)
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "Dirichlet-multinomial reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "Dirichlet-multinomial comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !(3..=16).contains(&spec.class_ids.len())
             || !spec.logit_prior_sd.is_finite()
             || spec.logit_prior_sd <= 0.0
@@ -118,9 +124,10 @@ impl DirichletMultinomialGroupWorkerRequest {
                 "Dirichlet-multinomial group controls or identities are invalid".into(),
             ));
         }
-        if spec.class_ids.iter().any(|class| !is_exact_name(class))
-            || spec.class_ids.iter().collect::<BTreeSet<_>>().len() != spec.class_ids.len()
-        {
+        for class in &spec.class_ids {
+            require_identifier("Dirichlet-multinomial class_id", class)?;
+        }
+        if spec.class_ids.iter().collect::<BTreeSet<_>>().len() != spec.class_ids.len() {
             return Err(BayesError::InvalidSpec(
                 "Dirichlet-multinomial class identities are invalid".into(),
             ));
@@ -136,8 +143,8 @@ impl DirichletMultinomialGroupWorkerRequest {
                     BayesError::InvalidSpec("Dirichlet-multinomial count overflow".into())
                 })
             })?;
-            if !is_exact_name(&patient.patient_id)
-                || !patient_ids.insert(patient.patient_id.as_str())
+            require_identifier("Dirichlet-multinomial patient_id", &patient.patient_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.counts.len() != spec.class_ids.len()
                 || patient_total == 0
@@ -185,13 +192,12 @@ impl DirichletMultinomialGroupWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: DirichletMultinomialGroupModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -307,13 +313,7 @@ impl DirichletMultinomialGroupWorkerResult {
                 "Dirichlet-multinomial result identity or dimensions mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "Dirichlet-multinomial sampling counts mismatch".into(),
             ));
@@ -446,42 +446,71 @@ pub struct DirichletMultinomialGroupResult {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rejects_incomplete_patient_count_vectors() {
+    fn request(
+        first_patient_id: &str,
+        short_last_counts: bool,
+    ) -> Result<DirichletMultinomialGroupWorkerRequest, BayesError> {
         let patients = (0..8)
             .map(|index| DirichletMultinomialPatientData {
-                patient_id: format!("p-{index}"),
+                patient_id: if index == 0 {
+                    first_patient_id.into()
+                } else {
+                    format!("p-{index}")
+                },
                 group: if index < 4 { "MSS" } else { "MSI" }.into(),
-                counts: if index == 7 {
+                counts: if index == 7 && short_last_counts {
                     vec![2, 3]
                 } else {
                     vec![2, 3, 4]
                 },
             })
             .collect();
+        DirichletMultinomialGroupWorkerRequest::new(
+            DirichletMultinomialGroupSpec {
+                reference_group: "MSS".into(),
+                comparison_group: "MSI".into(),
+                class_ids: vec!["a".into(), "b".into(), "c".into()],
+                logit_prior_sd: 1.5,
+                group_effect_prior_sd: 1.0,
+                concentration_prior_sd: 50.0,
+                patients,
+            },
+            NutsSamplingSpec {
+                chains: 2,
+                tune_per_chain: 100,
+                draws_per_chain: 100,
+                target_accept: 0.9,
+                seed: 1,
+            },
+            "0".repeat(64),
+            "1".repeat(64),
+            60,
+        )
+    }
+
+    #[test]
+    fn rejects_incomplete_patient_count_vectors() {
         assert!(matches!(
-            DirichletMultinomialGroupWorkerRequest::new(
-                DirichletMultinomialGroupSpec {
-                    reference_group: "MSS".into(),
-                    comparison_group: "MSI".into(),
-                    class_ids: vec!["a".into(), "b".into(), "c".into()],
-                    logit_prior_sd: 1.5,
-                    group_effect_prior_sd: 1.0,
-                    concentration_prior_sd: 50.0,
-                    patients,
-                },
-                NutsSamplingSpec {
-                    chains: 2,
-                    tune_per_chain: 100,
-                    draws_per_chain: 100,
-                    target_accept: 0.9,
-                    seed: 1,
-                },
-                "0".repeat(64),
-                "1".repeat(64),
-                60,
-            ),
+            request("p-0", true),
             Err(BayesError::InvalidSpec(_))
         ));
+    }
+
+    #[test]
+    fn patient_ids_follow_the_identifier_rule_up_to_255_bytes() {
+        // Patient IDs once stopped at 128 bytes; the shared rule allows 255.
+        assert!(request(&"p".repeat(255), false).is_ok());
+        for invalid in ["p-0 ".to_owned(), "p".repeat(256)] {
+            match request(&invalid, false) {
+                Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                    message,
+                    format!(
+                        "Dirichlet-multinomial patient_id {}",
+                        marklab_core::IDENTIFIER_RULE
+                    )
+                ),
+                other => panic!("{invalid:?}: {other:?}"),
+            }
+        }
     }
 }

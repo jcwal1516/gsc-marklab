@@ -4,7 +4,6 @@ use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     inhomogeneous_poisson::validate_and_canonicalize,
@@ -176,13 +175,12 @@ impl InhomogeneousPoissonFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: InhomogeneousPoissonFitModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -287,13 +285,7 @@ impl InhomogeneousPoissonFitWorkerResult {
                 "inhomogeneous Poisson fit identity or dimensions mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "inhomogeneous Poisson sampling counts mismatch".into(),
             ));

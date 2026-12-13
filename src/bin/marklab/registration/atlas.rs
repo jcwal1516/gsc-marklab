@@ -1,11 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use super::super::topology::{publish_json, read_input, read_required, run_worker};
+use super::super::topology::{publish_json, read_input};
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -74,11 +75,10 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.perturbations
         .sort_by(|left, right| left.perturbation_id.cmp(&right.perturbation_id));
     validate_atlas(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_scipy_atlas_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_atlas_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.scipy_atlas_request",
         "version": 1,
@@ -88,8 +88,8 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "atlas_id": spec.atlas_id,
         "representation": spec.representation,
@@ -100,31 +100,57 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "covariance_ridge": spec.covariance_ridge,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
+        "atlas result identity mismatch",
+        |result| {
+            result["format"] == "marklab.spatial_atlas_mapping_and_validation"
+                && result["atlas"]["format"] == "marklab.spatial_atlas"
+                && result["claim_status"] == "experimental_synthetic_biological_similarity_atlas"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.spatial_atlas_mapping_and_validation"
-        || result["atlas"]["format"] != "marklab.spatial_atlas"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_biological_similarity_atlas"
-    {
-        return Err(CliError::Backend("atlas result identity mismatch".into()));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("atlas atlas_id", spec.atlas_id.as_str()))
+            .chain(
+                spec.representation
+                    .feature_names
+                    .iter()
+                    .map(|name| ("atlas feature name", name.as_str())),
+            )
+            .chain(spec.reference_samples.iter().flat_map(|sample| {
+                [
+                    ("atlas sample_id", sample.sample_id.as_str()),
+                    ("atlas sample patient_id", sample.patient_id.as_str()),
+                    ("atlas sample site_id", sample.site_id.as_str()),
+                    ("atlas sample domain", sample.domain.as_str()),
+                ]
+            }))
+            .chain(
+                spec.queries
+                    .iter()
+                    .map(|query| ("atlas query_id", query.query_id.as_str())),
+            )
+            .chain(spec.perturbations.iter().map(|perturbation| {
+                (
+                    "atlas perturbation_id",
+                    perturbation.perturbation_id.as_str(),
+                )
+            })),
+    )?;
     let feature_count = spec.representation.feature_names.len();
     let mut feature_names = HashSet::new();
-    let valid_feature_names = spec.representation.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && feature_names.insert(name.as_str())
-    });
+    let valid_feature_names = spec
+        .representation
+        .feature_names
+        .iter()
+        .all(|name| feature_names.insert(name.as_str()));
     let mut sample_ids = HashSet::new();
     let mut patients = HashSet::new();
     let mut sites = HashSet::new();
@@ -133,15 +159,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
         patients.insert(sample.patient_id.as_str());
         sites.insert(sample.site_id.as_str());
         domains.insert(sample.domain.as_str());
-        !sample.sample_id.trim().is_empty()
-            && sample.sample_id.trim() == sample.sample_id
-            && sample_ids.insert(sample.sample_id.as_str())
-            && !sample.patient_id.trim().is_empty()
-            && sample.patient_id.trim() == sample.patient_id
-            && !sample.site_id.trim().is_empty()
-            && sample.site_id.trim() == sample.site_id
-            && !sample.domain.trim().is_empty()
-            && sample.domain.trim() == sample.domain
+        sample_ids.insert(sample.sample_id.as_str())
             && sample.features.len() == feature_count
             && sample.features.iter().all(|value| value.is_finite())
     });
@@ -156,9 +174,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     });
     let mut query_ids = HashSet::new();
     let valid_queries = spec.queries.iter().all(|query| {
-        !query.query_id.trim().is_empty()
-            && query.query_id.trim() == query.query_id
-            && query_ids.insert(query.query_id.as_str())
+        query_ids.insert(query.query_id.as_str())
             && query.features.len() == feature_count
             && query.features.iter().all(|value| value.is_finite())
             && query
@@ -168,9 +184,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
     });
     let mut perturbation_ids = HashSet::new();
     let valid_perturbations = spec.perturbations.iter().all(|perturbation| {
-        !perturbation.perturbation_id.trim().is_empty()
-            && perturbation.perturbation_id.trim() == perturbation.perturbation_id
-            && perturbation_ids.insert(perturbation.perturbation_id.as_str())
+        perturbation_ids.insert(perturbation.perturbation_id.as_str())
             && perturbation.feature_shift.len() == feature_count
             && perturbation
                 .feature_shift
@@ -179,9 +193,7 @@ fn validate_atlas(spec: &AtlasSpec) -> Result<(), CliError> {
             && perturbation.subsample_fraction.is_finite()
             && (0.5..=1.0).contains(&perturbation.subsample_fraction)
     });
-    if spec.atlas_id.trim().is_empty()
-        || spec.atlas_id.trim() != spec.atlas_id
-        || spec.representation.modality != "measured_region_features"
+    if spec.representation.modality != "measured_region_features"
         || spec.representation.model_version.trim().is_empty()
         || spec.representation.stain.trim().is_empty()
         || !(1..=128).contains(&feature_count)

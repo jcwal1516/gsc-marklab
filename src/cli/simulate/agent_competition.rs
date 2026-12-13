@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_simulation::{
     simulate_agent_competition, Agent, AgentCompetitionSpec, RectangularAgentWindow,
@@ -6,7 +6,7 @@ use marklab_simulation::{
 };
 use serde::Deserialize;
 
-use crate::{MarklabError, Result};
+use crate::{cli::project_output::write_new_file, MarklabError, Result};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,11 +77,7 @@ pub(crate) fn run(args: AgentCompetitionArgs) -> Result<()> {
         retain_events,
     })
     .map_err(map)?;
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-    }
-    fs::write(&out, serde_json::to_vec_pretty(&result)?)
-        .map_err(|source| MarklabError::io(&out, source))
+    write_new_file(&out, &serde_json::to_vec_pretty(&result)?)
 }
 
 fn map(error: SimulationError) -> MarklabError {

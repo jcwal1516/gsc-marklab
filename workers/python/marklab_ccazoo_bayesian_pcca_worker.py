@@ -31,6 +31,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import scatter_rows
 
 
 def jax_seed(seed: int) -> int:
@@ -106,10 +107,13 @@ def main() -> None:
     ):
         raise ContractError("Bayesian pCCA design or prior contract is invalid")
     rows = request["rows"]
-    paired = standardize_paired_rows(rows)
+    paired = standardize_paired_rows(rows, request["latent_dimensions"])
     train = paired.train
     test = paired.test
-    training_views = [paired.standardized_x[train], paired.standardized_y[train]]
+    # Inactive features are left out of the fit; they report zero loadings and noise.
+    standardized_x, standardized_y = paired.active_views()
+    active_x, active_y = ~paired.inactive_x, ~paired.inactive_y
+    training_views = [standardized_x[train], standardized_y[train]]
 
     samples, extra = sample_bayesian_pcca(training_views, request)
     divergences = divergence_count(extra.get("diverging", np.zeros(request["samples"], dtype=bool)))
@@ -131,10 +135,16 @@ def main() -> None:
     mean_w1 = aligned_w1.mean(axis=0)
     variance_x = np.mean(np.exp(2.0 * samples["log_psi_0"]), axis=0)
     variance_y = np.mean(np.exp(2.0 * samples["log_psi_1"]), axis=0)
-    scores_x = posterior_scores(paired.standardized_x, mean_w0, variance_x)
-    scores_y = posterior_scores(paired.standardized_y, mean_w1, variance_y)
+    scores_x = posterior_scores(standardized_x, mean_w0, variance_x)
+    scores_y = posterior_scores(standardized_y, mean_w1, variance_y)
     correlation = float(np.corrcoef(scores_x[train, 0], scores_y[train, 0])[0, 1])
-    predicted_y = (scores_x @ mean_w1.T) * paired.scales_y + paired.means_y
+    if paired.inactive_y.any():
+        predicted_y = np.tile(paired.means_y, (len(rows), 1))
+        predicted_y[:, active_y] = (scores_x @ mean_w1.T) * paired.scales_y[
+            active_y
+        ] + paired.means_y[active_y]
+    else:
+        predicted_y = (scores_x @ mean_w1.T) * paired.scales_y + paired.means_y
     heldout_rmse = float(np.sqrt(np.mean((predicted_y[test] - paired.y[test]) ** 2)))
 
     ess_values = []
@@ -149,14 +159,14 @@ def main() -> None:
         "backend": request["backend"],
         "request_sha256": sha256_hex(request_bytes),
         "design": {**design, "validation_status": "passed", "paired_row_count": len(rows)},
-        "standardization": paired.standardization_record(),
+        "standardization": paired.standardization_record(design),
         "posterior": {
-            "loadings_x_mean": mean_w0.tolist(),
-            "loadings_x_sd": aligned_w0.std(axis=0, ddof=1).tolist(),
-            "loadings_y_mean": mean_w1.tolist(),
-            "loadings_y_sd": aligned_w1.std(axis=0, ddof=1).tolist(),
-            "noise_variance_x_mean": variance_x.tolist(),
-            "noise_variance_y_mean": variance_y.tolist(),
+            "loadings_x_mean": scatter_rows(mean_w0, active_x).tolist(),
+            "loadings_x_sd": scatter_rows(aligned_w0.std(axis=0, ddof=1), active_x).tolist(),
+            "loadings_y_mean": scatter_rows(mean_w1, active_y).tolist(),
+            "loadings_y_sd": scatter_rows(aligned_w1.std(axis=0, ddof=1), active_y).tolist(),
+            "noise_variance_x_mean": scatter_rows(variance_x, active_x).tolist(),
+            "noise_variance_y_mean": scatter_rows(variance_y, active_y).tolist(),
             "latent_score_mean_train": aligned_z.mean(axis=0).tolist(),
         },
         "alignment": {

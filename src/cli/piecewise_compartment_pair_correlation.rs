@@ -6,18 +6,12 @@ use crate::{
         PiecewiseCompartmentPairCorrelationAnalysisNode, PiecewiseCompartmentPairCorrelationConfig,
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
     MarklabError, Result,
 };
 
 use super::{
-    piecewise_compartment_spatial::{
-        prepare, write_output, PrepareRequest, PreparedPiecewiseCompartmentProject,
-    },
-    project_runtime::native_runtime_provenance,
+    piecewise_compartment_spatial::{prepare, PrepareRequest},
+    spatial_project::SpatialCommand,
 };
 
 #[derive(clap::Args, Debug)]
@@ -82,14 +76,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let PreparedPiecewiseCompartmentProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        partition,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, partition) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         observation_mask: &request.observation_mask,
@@ -101,14 +88,15 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         maximum_boundary_segments: request.maximum_boundary_segments,
         store_id: "piecewise-compartment-pair-correlation-store",
     })?;
-    let limits = PiecewiseCompartmentSpatialLimits::new(
-        pattern.len(),
-        request.radii_um.len(),
-        request.maximum_compartment_queries,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        memory_bytes,
-    )
+    let limits = PiecewiseCompartmentSpatialLimits {
+        maximum_points: pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_compartment_queries: request.maximum_compartment_queries,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let base = PiecewiseCompartmentSpatialConfig::new(
         request.radii_um,
@@ -120,44 +108,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = PiecewiseCompartmentPairCorrelationConfig::new(base, request.pair_bandwidth_um)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = PiecewiseCompartmentPairCorrelationAnalysisNode::new(
-        &mut project,
-        NodeId::new("piecewise-compartment-pair-correlation")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "piecewise-compartment-pair-correlation",
+            schema: ("marklab.piecewise_compartment_pair_correlation", 1),
+            out: &request.out,
+        },
         &pattern,
         &partition,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut durable,
-        &mut project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.piecewise_compartment_pair_correlation", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_piecewise_compartment_pair_correlation_result(
-        &run.output,
-        &pattern,
-        &partition,
-        &config,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "piecewise-compartment-pair-correlation",
+        PiecewiseCompartmentPairCorrelationAnalysisNode::new,
+        encode_piecewise_compartment_pair_correlation_result,
     )
 }

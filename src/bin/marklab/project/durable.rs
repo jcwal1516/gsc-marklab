@@ -7,14 +7,16 @@
 
 use std::{
     borrow::Cow,
+    ffi::OsStr,
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
 
+use marklab::MarklabError;
 use marklab_project::{
     ArtifactId, ArtifactRef, ArtifactSchema, ContentDigest, DurableProject, DurableProjectLimits,
-    DurableRecoveryAction, MarklabProject, NativeRuntimeProvenance,
+    MarklabProject, NativeRuntimeProvenance,
 };
 use marklab_workflow::{
     execute_algorithm, CacheKeyMaterial, CacheStatus, LocalScheduler, NodeError, NodeId, NodeRun,
@@ -24,7 +26,6 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use super::{bayes, CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES};
 
-const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAXIMUM_PYTHON_SUPPORT_ENTRIES: usize = 1024;
 const MAXIMUM_PYTHON_SUPPORT_FILES: usize = 256;
 const PYTHON_SUPPORT_KIND: &str = "application/vnd.marklab.python-worker-support+source;version=1";
@@ -309,7 +310,7 @@ impl Session {
             DurableProjectLimits::for_object_bytes(maximum_result_bytes).map_err(invalid)?;
         let durable = DurableProject::open_or_create(project_path, limits)
             .map_err(|error| CliError::Backend(error.to_string()))?;
-        report_recovery(&durable);
+        marklab::cli::report_recovery(&durable);
         let mut project =
             MarklabProject::with_inline_artifact_limit(maximum_result_bytes).map_err(invalid)?;
         for artifact in inputs {
@@ -457,56 +458,8 @@ fn python_support_artifact_with_limit(
     maximum_bytes: u64,
 ) -> Result<ArtifactRef, CliError> {
     let mut paths = Vec::new();
-    let entries = fs::read_dir(directory).map_err(|source| CliError::Io {
-        path: directory.to_owned(),
-        source,
-    })?;
-    for (index, entry) in entries.enumerate() {
-        if index == MAXIMUM_PYTHON_SUPPORT_ENTRIES {
-            return Err(CliError::Input(format!(
-                "Python worker support package exceeds {MAXIMUM_PYTHON_SUPPORT_ENTRIES} entries"
-            )));
-        }
-        let entry = entry.map_err(|source| CliError::Io {
-            path: directory.to_owned(),
-            source,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| CliError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if file_type.is_symlink() {
-            return Err(CliError::Input(format!(
-                "Python worker support package contains a symbolic link: {}",
-                path.display()
-            )));
-        }
-        if file_type.is_dir() {
-            if entry.file_name() != "__pycache__" {
-                return Err(CliError::Input(format!(
-                    "Python worker support package contains an unsupported subdirectory: {}",
-                    path.display()
-                )));
-            }
-            continue;
-        }
-        if !file_type.is_file() || path.extension().and_then(|value| value.to_str()) != Some("py") {
-            continue;
-        }
-        if paths.len() == MAXIMUM_PYTHON_SUPPORT_FILES {
-            return Err(CliError::Input(format!(
-                "Python worker support package exceeds {MAXIMUM_PYTHON_SUPPORT_FILES} source files"
-            )));
-        }
-        let relative = entry.file_name().into_string().map_err(|value| {
-            CliError::Input(format!(
-                "Python worker support filename is not UTF-8: {}",
-                PathBuf::from(value).display()
-            ))
-        })?;
-        paths.push((relative, path));
-    }
+    let mut entry_count = 0;
+    collect_python_support_sources(directory, OsStr::new(""), &mut entry_count, &mut paths)?;
     if paths.is_empty() {
         return Err(CliError::Input(format!(
             "Python worker support package contains no source files: {}",
@@ -541,6 +494,74 @@ fn python_support_artifact_with_limit(
     let digest = ContentDigest::from_framed(frames.iter().map(Vec::as_slice));
     ArtifactRef::new(PYTHON_SUPPORT_KIND, digest, total_bytes)
         .map_err(|error| CliError::Input(error.to_string()))
+}
+
+/// Add every `.py` file under `directory` to `paths` by its `/`-separated path below the
+/// package, the same files the worker source digest (`worker_process`) covers: an entry whose
+/// name starts with `.` or is `__pycache__` is skipped with everything below it, and other
+/// files that are not `.py` sources are ignored. A symbolic link is refused.
+fn collect_python_support_sources(
+    directory: &Path,
+    relative: &OsStr,
+    entry_count: &mut usize,
+    paths: &mut Vec<(String, PathBuf)>,
+) -> Result<(), CliError> {
+    let entries = fs::read_dir(directory).map_err(|source| CliError::Io {
+        path: directory.to_owned(),
+        source,
+    })?;
+    for entry in entries {
+        if *entry_count == MAXIMUM_PYTHON_SUPPORT_ENTRIES {
+            return Err(CliError::Input(format!(
+                "Python worker support package exceeds {MAXIMUM_PYTHON_SUPPORT_ENTRIES} entries"
+            )));
+        }
+        *entry_count += 1;
+        let entry = entry.map_err(|source| CliError::Io {
+            path: directory.to_owned(),
+            source,
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|source| CliError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if file_type.is_symlink() {
+            return Err(CliError::Input(format!(
+                "Python worker support package contains a symbolic link: {}",
+                path.display()
+            )));
+        }
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b".") || name == "__pycache__" {
+            continue;
+        }
+        let mut child = relative.to_owned();
+        if !child.is_empty() {
+            child.push("/");
+        }
+        child.push(&name);
+        if file_type.is_dir() {
+            collect_python_support_sources(&path, &child, entry_count, paths)?;
+            continue;
+        }
+        if !file_type.is_file() || !name.as_encoded_bytes().ends_with(b".py") {
+            continue;
+        }
+        if paths.len() == MAXIMUM_PYTHON_SUPPORT_FILES {
+            return Err(CliError::Input(format!(
+                "Python worker support package exceeds {MAXIMUM_PYTHON_SUPPORT_FILES} source files"
+            )));
+        }
+        let child = child.into_string().map_err(|value| {
+            CliError::Input(format!(
+                "Python worker support filename is not UTF-8: {}",
+                PathBuf::from(value).display()
+            ))
+        })?;
+        paths.push((child, path));
+    }
+    Ok(())
 }
 
 pub(super) fn invalid(error: impl std::fmt::Display) -> CliError {
@@ -674,53 +695,17 @@ pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, Cl
     ArtifactRef::new(kind, digest, byte_len).map_err(|error| CliError::Input(error.to_string()))
 }
 
+/// [`marklab::cli::native_runtime_provenance`] with its errors in the form this binary reports.
 pub(in super::super) fn native_runtime_provenance() -> Result<NativeRuntimeProvenance, CliError> {
-    let executable = executable_artifact()?;
-    let git_sha = match env!("MARKLAB_BUILD_GIT_SHA") {
-        "" => None,
-        value => Some(value.to_owned()),
-    };
-    let git_dirty = match env!("MARKLAB_BUILD_GIT_DIRTY") {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    };
-    NativeRuntimeProvenance::new(
-        env!("CARGO_PKG_VERSION"),
-        git_sha,
-        git_dirty,
-        env!("MARKLAB_BUILD_RUSTC"),
-        compiled_features(),
-        executable,
-    )
-    .map_err(|error| CliError::Input(error.to_string()))
-}
-
-fn executable_artifact() -> Result<ArtifactRef, CliError> {
-    let path = std::env::current_exe().map_err(|source| CliError::Io {
-        path: PathBuf::from("current executable"),
-        source,
-    })?;
-    let mut file = File::open(&path).map_err(|source| CliError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let mut digest = ContentDigest::builder();
-    let copied =
-        copy_bounded(&mut file, &mut digest, MAXIMUM_EXECUTABLE_BYTES).map_err(|source| {
-            CliError::Io {
-                path: path.clone(),
-                source,
-            }
-        })?;
-    let (digest, byte_len) = digest.finish();
-    if copied != byte_len {
-        return Err(CliError::Input(
-            "executable hashing byte count mismatch".into(),
-        ));
-    }
-    ArtifactRef::new("application/vnd.marklab.executable", digest, byte_len)
-        .map_err(|error| CliError::Input(error.to_string()))
+    marklab::cli::native_runtime_provenance().map_err(|error| match error {
+        MarklabError::CommandIo(source) => CliError::Io {
+            path: PathBuf::from("current executable"),
+            source,
+        },
+        MarklabError::Io { path, source } => CliError::Io { path, source },
+        MarklabError::Validation(message) => CliError::Input(message),
+        other => CliError::Input(other.to_string()),
+    })
 }
 
 fn copy_bounded(
@@ -737,37 +722,6 @@ fn copy_bounded(
         ));
     }
     Ok(copied)
-}
-
-fn compiled_features() -> Vec<String> {
-    let candidates = [
-        (cfg!(feature = "allocator-mimalloc"), "allocator-mimalloc"),
-        (true, "cli"),
-        (cfg!(feature = "csv"), "csv"),
-        (cfg!(feature = "dhat-heap"), "dhat-heap"),
-        (cfg!(feature = "parallel"), "parallel"),
-        (cfg!(feature = "parquet"), "parquet"),
-        (cfg!(feature = "wsi"), "wsi"),
-    ];
-    candidates
-        .into_iter()
-        .filter_map(|(enabled, name)| enabled.then_some(name.to_owned()))
-        .collect()
-}
-
-pub(super) fn report_recovery(project: &DurableProject) {
-    let report = project.open_report();
-    if report.action() != DurableRecoveryAction::None
-        || !report.artifact_store().quarantined().is_empty()
-        || !report.artifact_store().issues().is_empty()
-    {
-        eprintln!(
-            "project recovery: action={:?}, quarantined_objects={}, retained_issues={}",
-            report.action(),
-            report.artifact_store().quarantined().len(),
-            report.artifact_store().issues().len()
-        );
-    }
 }
 
 #[cfg(test)]
@@ -937,5 +891,45 @@ mod tests {
         let temporary = tempfile::tempdir().expect("temporary support package");
         fs::write(temporary.path().join("__init__.py"), b"1234").expect("write oversized package");
         assert!(python_support_artifact_with_limit(temporary.path(), 3).is_err());
+    }
+
+    #[test]
+    fn python_support_identity_covers_subpackages_with_the_worker_digest_skip_rules() {
+        let temporary = tempfile::tempdir().expect("temporary support package");
+        let package = temporary.path();
+        fs::write(package.join("__init__.py"), b"").expect("write package initializer");
+        let flat = python_support_artifact(package).expect("flat identity");
+
+        let subpackage = package.join("protocol");
+        fs::create_dir(&subpackage).expect("create subpackage");
+        fs::write(subpackage.join("ids.py"), b"RULE = 1\n").expect("write nested module");
+        let nested = python_support_artifact(package).expect("nested identity");
+        assert_ne!(nested, flat);
+        fs::write(subpackage.join("ids.py"), b"RULE = 2\n").expect("change nested module");
+        assert_ne!(
+            python_support_artifact(package).expect("changed nested identity"),
+            nested
+        );
+        fs::write(subpackage.join("ids.py"), b"RULE = 1\n").expect("restore nested module");
+
+        let cache = subpackage.join("__pycache__");
+        fs::create_dir(&cache).expect("create nested bytecode cache");
+        fs::write(cache.join("ids.py"), b"ignored").expect("write cached source");
+        let hidden = package.join(".hidden");
+        fs::create_dir(&hidden).expect("create dot directory");
+        fs::write(hidden.join("module.py"), b"ignored").expect("write hidden module");
+        fs::write(subpackage.join(".scratch.py"), b"ignored").expect("write dot module");
+        fs::write(subpackage.join("notes.txt"), b"ignored").expect("write non-source file");
+        assert_eq!(
+            python_support_artifact(package).expect("identity with skipped entries"),
+            nested
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(subpackage.join("ids.py"), subpackage.join("alias.py"))
+                .expect("link nested module");
+            assert!(python_support_artifact(package).is_err());
+        }
     }
 }

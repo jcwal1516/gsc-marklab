@@ -10,10 +10,7 @@ use marklab_data::SlideId;
 use marklab_project::{ArtifactId, ContentDigest};
 
 use self::{
-    resources::{
-        assessment_retained_bytes, enforce_retained, enforce_working, input_bytes,
-        link_retained_bytes, try_vec_capacity,
-    },
+    resources::{assessment_retained_bytes, input_bytes, link_retained_bytes, try_vec_capacity},
     validation::{validate, CommonBindings},
 };
 use super::{
@@ -21,6 +18,7 @@ use super::{
     error::MultiscaleEmbeddingError,
     expected::{ExpectedPatchSet, ExpectedRegionSet},
     footprint::PatchFootprintSet,
+    records::codec::{require_retained, require_working},
 };
 
 pub use types::{PatchRegionAssessmentBindings, PatchRegionDeclaration, PatchRegionRelation};
@@ -66,14 +64,14 @@ impl PatchRegionAssessment {
             &declarations,
         )?;
         let input_bytes = input_bytes(&declarations)?;
-        enforce_working(input_bytes, maximum_working_bytes)?;
+        require_working(input_bytes, maximum_working_bytes)?;
         let retained =
             assessment_retained_bytes(common.owning_slide_id.as_str().len(), &declarations)?;
-        enforce_retained(retained, maximum_retained_bytes)?;
+        require_retained(retained, maximum_retained_bytes)?;
         let peak = input_bytes
             .checked_add(retained)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        enforce_working(peak, maximum_working_bytes)?;
+        require_working(peak, maximum_working_bytes)?;
         let nonzero_relations = clone_rows(&declarations)?;
         if assessment_retained_bytes(common.owning_slide_id.as_str().len(), &nonzero_relations)?
             != retained
@@ -194,7 +192,7 @@ impl PatchRegionLink {
             assessment.common.owning_slide_id.as_str().len(),
             &assessment.nonzero_relations,
         )?;
-        enforce_retained(retained, maximum_retained_bytes)?;
+        require_retained(retained, maximum_retained_bytes)?;
         let assessment_retained = assessment_retained_bytes(
             assessment.common.owning_slide_id.as_str().len(),
             &assessment.nonzero_relations,
@@ -202,7 +200,7 @@ impl PatchRegionLink {
         let peak = assessment_retained
             .checked_add(retained)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        enforce_working(peak, maximum_working_bytes)?;
+        require_working(peak, maximum_working_bytes)?;
         let nonzero_relations = clone_rows(&assessment.nonzero_relations)?;
         if link_retained_bytes(
             assessment.common.owning_slide_id.as_str().len(),

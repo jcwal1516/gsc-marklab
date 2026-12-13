@@ -7,16 +7,17 @@ use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
 use super::super::cohort::{
-    cluster_covariate::{read_records_from_bytes, Output},
-    CliAlternative,
+    cluster_covariate::{read_records_from_bytes, Output, EXCHANGEABILITY_ASSUMPTION},
+    CliAlternative, CohortError,
 };
 use super::cli_schema::{
     CohortClusterCovariatePermutationLimits, CohortClusterCovariatePermutationProjectArgs,
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.cluster-covariate-patient-rows-csv;version=1";
@@ -29,8 +30,6 @@ const FIXED_MAXIMUM_CLUSTERS: usize = 1_000_000;
 const FIXED_MAXIMUM_COVARIATES: usize = 32;
 const FIXED_MAXIMUM_PATIENT_COVARIATE_CELLS: u64 = 32_000_000;
 const FIXED_MAXIMUM_OLS_WORK: u64 = 100_000_000;
-const EXCHANGEABILITY_ASSUMPTION: &str =
-    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
 
 pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<(), CliError> {
     let CohortClusterCovariatePermutationProjectArgs {
@@ -67,10 +66,13 @@ pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cluster-covariate input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    let records = read_records_from_bytes(&input_bytes)
-        .map_err(|error| CliError::Input(error.to_string()))?;
+    // The reader's own message, without the prefix the cohort error type displays.
+    let records = read_records_from_bytes(&input_bytes).map_err(|error| match error {
+        CohortError::Input(message) => CliError::Input(message),
+        error => CliError::Input(error.to_string()),
+    })?;
     let requirements = preflight(&records, &group_a, &group_b, permutations, limits)?;
     let retained = retained_bytes(input_bytes.len(), &records, &requirements, permutations)?;
     if retained > memory_bytes {
@@ -150,18 +152,6 @@ fn validate_declared_limits(
     Ok(())
 }
 
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cluster-covariate input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
-
 #[derive(Clone)]
 struct Requirements {
     patient_count: usize,
@@ -188,14 +178,11 @@ fn preflight(
         maximum_ols_work,
         ..
     } = limits;
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    require_identifier("cluster-covariate group label", group_a)?;
+    require_identifier("cluster-covariate group label", group_b)?;
+    if group_a == group_b {
         return Err(CliError::Input(
-            "cluster-covariate group labels must be non-empty, exact, and distinct".into(),
+            "cluster-covariate group labels must be distinct".into(),
         ));
     }
     if permutations == 0 || permutations > 1_000_000 {
@@ -223,11 +210,9 @@ fn preflight(
     }
     let mut clusters = BTreeMap::<&str, bool>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.cluster_id.is_empty()
-            || record.cluster_id.trim() != record.cluster_id
-            || !record.outcome.is_finite()
+        require_identifier("cluster-covariate patient_id", &record.patient_id)?;
+        require_identifier("cluster-covariate cluster_id", &record.cluster_id)?;
+        if !record.outcome.is_finite()
             || record.covariate_names != covariate_names
             || record.covariates.len() != covariate_names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

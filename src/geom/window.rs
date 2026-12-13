@@ -12,6 +12,7 @@ pub use compartment::{
     BinaryCompartmentPartition2D, CompartmentPartitionDescriptor, CompartmentPartitionError,
     CompartmentPartitionLimits,
 };
+pub(crate) use construction::single_frame_registry;
 pub use model::{
     ObservationWindow2D, ObservationWindowDescriptor, ObservationWindowError,
     ObservationWindowLimits,
@@ -19,3 +20,4 @@ pub use model::{
 pub(crate) use model::{TranslationOverlap2D, VisibleCircleArc2D};
 pub(crate) use offset::{buffer_chord_error_bound_um, PROFILE_BUFFER_ANGLE};
 pub(crate) use study_clip::StudyTile;
+pub(crate) use topology::segment_envelope;

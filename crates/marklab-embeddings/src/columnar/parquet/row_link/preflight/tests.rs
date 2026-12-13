@@ -90,7 +90,7 @@ fn raw_footer(bytes: &[u8]) -> (usize, FileMetaData) {
     let footer_start = footer_offset - footer_length;
     let mut protocol = BoundedCompactProtocol::new(
         &bytes[footer_start..footer_offset],
-        footer_compact_limits_with_metadata(1, METADATA_KEYS.len()).expect("limits"),
+        footer_compact_limits_with_metadata(1, ROW_LINK_METADATA_KEYS.len()).expect("limits"),
     );
     let metadata = FileMetaData::read_from_in_protocol(&mut protocol).expect("footer metadata");
     (footer_start, metadata)
@@ -120,7 +120,7 @@ fn optional_definition_range(bytes: &[u8]) -> std::ops::Range<usize> {
     let footer_start = footer_offset - footer_length;
     let mut footer_protocol = BoundedCompactProtocol::new(
         &bytes[footer_start..footer_offset],
-        footer_compact_limits_with_metadata(1, METADATA_KEYS.len()).expect("limits"),
+        footer_compact_limits_with_metadata(1, ROW_LINK_METADATA_KEYS.len()).expect("limits"),
     );
     let metadata =
         FileMetaData::read_from_in_protocol(&mut footer_protocol).expect("footer metadata");

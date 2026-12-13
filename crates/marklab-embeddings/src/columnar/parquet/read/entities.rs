@@ -1,6 +1,8 @@
 use super::*;
 
-use crate::columnar::multiscale::{cell_patch_metadata, matrix_metadata, patch_region_metadata};
+use crate::columnar::multiscale::{
+    cell_patch_metadata, matrix_metadata, patch_region_metadata, validate_spatial_record,
+};
 use crate::columnar::read_context::{
     map_embedding_error, map_multiscale_error, overlap_retained_bytes, try_capacity,
     with_retained_bytes, CellPatchAssignmentReadRow, CellPatchEdgeReadRow,
@@ -57,13 +59,15 @@ pub(crate) fn read_cell_embedding_row_link_parquet_reader<R: Read + Seek + ?Size
     let link = with_retained_bytes(prepared.metadata.memory_size(), budgets, |remaining| {
         context.rebuild(rows, remaining)
     })?;
-    row_link::reader::validate_record(record, record.content().byte_len(), &link)?;
+    crate::columnar::driver::validate_row_link_record(
+        record,
+        record.content().byte_len(),
+        &link,
+        SpatialPhysicalEncoding::Parquet,
+    )?;
     match_metadata(
         &prepared.metadata,
-        row_link::profile::METADATA_KEYS
-            .into_iter()
-            .zip(row_link::profile::metadata_values(&link))
-            .map(|(key, value)| (key.to_owned(), value)),
+        crate::columnar::driver::row_link_metadata(&link, SpatialPhysicalEncoding::Parquet),
     )?;
     Ok(link)
 }
@@ -98,12 +102,13 @@ pub(crate) fn read_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(
     let footprints = with_retained_bytes(prepared.metadata.memory_size(), budgets, |remaining| {
         context.rebuild(rows, remaining)
     })?;
-    multiscale::reader::validate_record(
+    validate_spatial_record(
         record,
         record.content().byte_len(),
         SpatialArtifactRole::Footprint,
+        SpatialPhysicalEncoding::Parquet,
         footprints.row_count(),
-        multiscale::reader::footprint_dependencies(&footprints),
+        &crate::columnar::multiscale::footprint_dependencies(&footprints),
     )?;
     match_metadata(
         &prepared.metadata,
@@ -139,12 +144,13 @@ pub(crate) fn read_patch_overlap_graph_parquet_reader<R: Read + Seek + ?Sized>(
     if overlap.edge_count() != count {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
-    multiscale::reader::validate_record(
+    validate_spatial_record(
         record,
         record.content().byte_len(),
         SpatialArtifactRole::Overlap,
+        SpatialPhysicalEncoding::Parquet,
         count,
-        multiscale::reader::overlap_dependencies(context.footprints, &overlap),
+        &crate::columnar::multiscale::overlap_dependencies(context.footprints, &overlap),
     )?;
     match_metadata(
         &prepared.metadata,
@@ -191,7 +197,7 @@ pub(crate) fn read_cell_patch_assignment_table_parquet_reader<R: Read + Seek + ?
     let (prepared, rows) = collect_rows(
         reader,
         record,
-        ReadProfile::Assignment(context.common.mode),
+        ReadProfile::Assignment,
         count,
         budgets,
         |batch, index, output| {

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from collections import defaultdict
@@ -26,17 +25,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_gaussian_crossed_nested_hierarchy_worker_result"
@@ -143,12 +140,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         )
         for key in ["patient_id", "slide_id", "roi_id", "batch_id", "cohort_id"]:
             value = row[key]
-            if (
-                not isinstance(value, str)
-                or not value
-                or len(value) > 128
-                or value.strip() != value
-            ):
+            if not is_identifier(value):
                 raise ContractError(f"{key} is invalid")
             columns[key].append(value)
         exposure = number(row["exposure"], "observation.exposure")
@@ -315,8 +307,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     }
 
 
-def seed_for(seed: int, purpose: str, position: int = 0) -> int:
-    return derive_seed("marklab-pymc-gaussian-crossed-nested-v1", seed, purpose, position)
+seed_for = seeder("marklab-pymc-gaussian-crossed-nested-v1", indexed=True)
 
 
 def noncentered_effect(name: str, sd: Any, center: np.ndarray, size: int) -> Any:
@@ -460,11 +451,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="maximum_output_bytes")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,13 +21,10 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit"
@@ -37,10 +33,7 @@ RESULT_FORMAT = "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit
 __all__ = ["ContractError", "build_model", "fit", "prior_is_finite"]
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed(
-        "marklab-replicated-arbitrary-window-multitype-lgcp-v1", seed, purpose, width=8
-    )
+seed_for = seeder("marklab-replicated-arbitrary-window-multitype-lgcp-v1", width=8)
 
 
 def build_model(config: dict[str, Any]) -> pm.Model:
@@ -70,10 +63,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(64 * MIB)
-    config = validate_fixed_kernel_request(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 64 * MIB, validate_fixed_kernel_request, fit)
 
 
 if __name__ == "__main__":

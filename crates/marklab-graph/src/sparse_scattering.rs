@@ -115,11 +115,7 @@ impl GraphSparseRadiusScatteringResult {
             || self.total_matrix_vector_work > spec.maximum_total_matrix_vector_work
             || self.peak_working_bytes > spec.maximum_working_bytes
             || self.retained_bytes > spec.maximum_retained_bytes
-            || self.graph_digest.len() != 64
-            || self
-                .graph_digest
-                .bytes()
-                .any(|byte| !(byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || [
                 self.zero_order_mean,
                 self.zero_order_energy,

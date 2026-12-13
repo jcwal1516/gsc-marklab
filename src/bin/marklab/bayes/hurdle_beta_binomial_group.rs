@@ -1,16 +1,17 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::Args;
 use marklab_bayes::{
-    json_sha256, sha256_hex, HurdleBetaBinomialGroupInputIdentity,
-    HurdleBetaBinomialGroupPatientData, HurdleBetaBinomialGroupSpec,
-    HurdleBetaBinomialGroupWorkerRequest, HurdleBetaBinomialGroupWorkerResult,
+    json_sha256, HurdleBetaBinomialGroupInputIdentity, HurdleBetaBinomialGroupPatientData,
+    HurdleBetaBinomialGroupSpec, HurdleBetaBinomialGroupWorkerRequest,
+    HurdleBetaBinomialGroupWorkerResult,
 };
 use serde::Deserialize;
 
 use super::worker_identity;
 use super::HurdleBetaBinomialGroupModelArgs;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct HurdleBetaBinomialGroupArgs {
@@ -39,13 +40,10 @@ pub(super) fn run(args: HurdleBetaBinomialGroupArgs) -> Result<(), CliError> {
     )
 }
 
-pub(crate) struct PreparedHurdleBetaBinomialGroup {
-    pub(crate) request: HurdleBetaBinomialGroupWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: HurdleBetaBinomialGroupInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_hurdle_beta_binomial_group_worker.py";
+
+pub(crate) type PreparedHurdleBetaBinomialGroup =
+    Prepared<HurdleBetaBinomialGroupWorkerRequest, HurdleBetaBinomialGroupInputIdentity>;
 
 pub(crate) fn prepare(
     model: HurdleBetaBinomialGroupModelArgs,
@@ -66,19 +64,7 @@ pub(crate) fn prepare(
     } = model;
     let sampling = nuts.spec();
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "hurdle beta-binomial input exceeds 16 MiB".into(),
-        ));
-    }
-    let input_bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let input_bytes = super::read_input(&input_path, "hurdle beta-binomial input exceeds 16 MiB")?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(input_bytes.as_slice());
@@ -94,10 +80,7 @@ pub(crate) fn prepare(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_pymc_hurdle_beta_binomial_group_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = HurdleBetaBinomialGroupWorkerRequest::new(
         HurdleBetaBinomialGroupSpec {
             reference_group: reference_group.clone(),
@@ -142,28 +125,11 @@ pub(crate) fn prepare(
             .count(),
         total_trials: request.patients.iter().map(|patient| patient.trials).sum(),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedHurdleBetaBinomialGroup {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedHurdleBetaBinomialGroup,
 ) -> Result<HurdleBetaBinomialGroupWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_hurdle_beta_binomial_group_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: HurdleBetaBinomialGroupWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, HurdleBetaBinomialGroupWorkerResult::validate)
 }

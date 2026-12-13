@@ -3,12 +3,11 @@ use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, same_plan, same_values, structural_objective, valid_structure,
-    valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_plan, same_values,
+    structural_objective, valid_structure, valid_support,
 };
 use crate::{FgwPlanEntry, FgwSupport};
 use marklab_core::backend::versions::POT_VERSION;
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::backend::{BackendContract, FitState, WorkerBackend, WorkerError};
 
@@ -70,13 +69,12 @@ impl PartialFusedGromovWassersteinWorkerRequest {
         Ok(Self {
             format: "marklab.pot_partial_fused_gromov_wasserstein_request",
             version: 1,
-            backend: BackendContract {
-                name: "pot",
-                version: POT_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pot",
+                POT_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             source: spec.source,
             target: spec.target,
             source_structure_row_major: spec.source_structure_row_major,
@@ -102,6 +100,7 @@ impl PartialFusedGromovWassersteinWorkerRequest {
 }
 
 fn validate_spec(spec: &PartialFusedGromovWassersteinSpec) -> Result<(), WorkerError> {
+    require_support_ids("partial FGW", &spec.source, &spec.target)?;
     let rows = spec.source.len();
     let columns = spec.target.len();
     let feature_dimension = spec.source.first().map_or(0, |row| row.features.len());

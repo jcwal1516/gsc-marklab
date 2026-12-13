@@ -7,6 +7,7 @@ import itertools
 import json
 import math
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +20,13 @@ import numpy as np
 import numpyro
 
 import marklab_numpyro_replicated_conditional_multitype_mark_worker as fit_worker
-from marklab_worker_support import versions
+from marklab_worker_support import numpyro_sbc, versions
 from marklab_worker_support.conditional_mark import (
     HIERARCHY_PARAMETERS,
     affinity_contrast,
     distinct_pairs,
-    policy_met,
     potential_design,
+    sbc_parameter_ranks,
     sbc_parameter_summaries,
     validate_replicated_request,
 )
@@ -33,23 +34,19 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
     number,
     obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
-    sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
-from marklab_worker_support.sbc import calibration_passes, rank_and_coverage
 
 REQUEST_FORMAT = "marklab.numpyro_replicated_conditional_multitype_mark_sbc_request"
 RESULT_FORMAT = "marklab.numpyro_replicated_conditional_multitype_mark_sbc_result"
@@ -63,7 +60,7 @@ SCALE_PARAMETERS = [
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -75,17 +72,8 @@ def validate(request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str)
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = sha256_digest(request["source_request_sha256"], "source_request_sha256")
@@ -196,8 +184,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str)
     return config
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-replicated-conditional-multitype-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-replicated-conditional-multitype-sbc-v1")
 
 
 def state_table(config: dict[str, Any]) -> np.ndarray:
@@ -216,14 +203,13 @@ def parameter_names(type_ids: list[str]) -> list[str]:
 
 
 def simulate(
-    config: dict[str, Any], states: np.ndarray, replicate: int
-) -> tuple[dict[str, float], np.ndarray, np.ndarray, list[list[int]]]:
+    config: dict[str, Any], rng: np.random.Generator, states: np.ndarray
+) -> tuple[dict[str, float], tuple[np.ndarray, np.ndarray, list[list[int]]]]:
     """Draw hierarchy parameters from the prior and exact labellings for every pattern.
 
     Each pattern's labelling has probability proportional to
     ``exp(sum_i intercept_p[y_i] + sum_edges potential_p[y_left, y_right])`` over all states.
     """
-    rng = np.random.default_rng(seed_for(config["seed"], "simulate", replicate))
     types = len(config["types"])
     patients = len(config["patient_ids"])
     patterns = len(config["pattern_ids"])
@@ -297,7 +283,7 @@ def simulate(
             "pattern_potential_sd": pattern_potential_sd,
         }
     )
-    return truth, observed, counts, pattern_counts
+    return truth, (observed, counts, pattern_counts)
 
 
 def posterior_parameter_draws(
@@ -321,102 +307,79 @@ def posterior_parameter_draws(
     return result
 
 
-def failure_reason(diagnostics: dict[str, Any]) -> str:
-    return (
-        f"diagnostics_failed:r_hat={diagnostics['r_hat']:.17g},"
-        f"bulk={diagnostics['ess_bulk']:.17g},tail={diagnostics['ess_tail']:.17g},"
-        f"ebfmi={diagnostics['minimum_ebfmi']:.17g},divergences={diagnostics['divergences']},"
-        f"depth_hits={diagnostics['max_tree_depth_hits']}"
-    )
-
-
-def run_sbc(
-    config: dict[str, Any], states: np.ndarray
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    completed: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    names = parameter_names(config["types"])
+def fit(
+    config: dict[str, Any], data: tuple[np.ndarray, np.ndarray, list[list[int]]], seed: int
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Refit one simulated set of labellings; return the samples and the diagnostics."""
+    observed, counts, _ = data
     depth = config["numpyro_maximum_tree_depth"]
-    for replicate in range(config["replicates"]):
-        try:
-            truth, observed, counts, pattern_counts = simulate(config, states, replicate)
-            fit_config = dict(config)
-            fit_config["observed"] = observed
-            fit_config["neighbor_counts"] = counts
-            samples, extra = sample_nuts(
-                fit_worker.make_model(fit_config),
-                config,
-                depth,
-                seed_for(config["seed"], "fit", replicate),
-            )
-            diagnostics = nuts_diagnostics(samples, HIERARCHY_PARAMETERS, extra, depth)
-            convergence = [diagnostics[key] for key in ("r_hat", "ess_bulk", "ess_tail")]
-            finite = np.isfinite([*convergence, diagnostics["minimum_ebfmi"]]).all()
-            if not (finite and policy_met(config, diagnostics)):
-                failures.append({"replicate": replicate, "reason": failure_reason(diagnostics)})
-                continue
-            draws = posterior_parameter_draws(samples, config)
-            parameters = []
-            for name in names:
-                rank, covered = rank_and_coverage(draws[name], truth[name])
-                parameters.append(
-                    {"parameter": name, "truth": truth[name], "rank": rank, "covered": covered}
-                )
-            completed.append(
-                {
-                    "replicate": replicate,
-                    "simulated_pattern_type_counts": pattern_counts,
-                    "parameters": parameters,
-                    **diagnostics,
-                }
-            )
-        except Exception as error:
-            reason = f"{type(error).__name__}:{str(error)[:400]}"
-            failures.append({"replicate": replicate, "reason": reason})
-    return completed, failures
+    fit_config = dict(config)
+    fit_config["observed"] = observed
+    fit_config["neighbor_counts"] = counts
+    samples, extra = sample_nuts(fit_worker.make_model(fit_config), config, depth, seed)
+    return samples, nuts_diagnostics(samples, HIERARCHY_PARAMETERS, extra, depth)
+
+
+def failure(config: dict[str, Any], diagnostics: dict[str, Any]) -> str | None:
+    """The failure reason when a convergence statistic is not finite or the fit misses the
+    diagnostic policy, else None."""
+    convergence = [diagnostics[key] for key in ("r_hat", "ess_bulk", "ess_tail")]
+    if np.isfinite([*convergence, diagnostics["minimum_ebfmi"]]).all():
+        return numpyro_sbc.diagnostics_failure(diagnostics, config)
+    return numpyro_sbc.failure_reason(diagnostics)
+
+
+def ranks(
+    config: dict[str, Any],
+    samples: dict[str, np.ndarray],
+    truth: dict[str, float],
+    data: tuple[np.ndarray, np.ndarray, list[list[int]]],
+    index: int,
+) -> dict[str, Any]:
+    """Each pattern's simulated type counts and the rank of every parameter's true value."""
+    draws = posterior_parameter_draws(samples, config)
+    return {
+        "simulated_pattern_type_counts": data[2],
+        "parameters": sbc_parameter_ranks(parameter_names(config["types"]), draws, truth),
+    }
 
 
 def main() -> int:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    pymc_worker_sha = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     raw = read_request(64 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha, pymc_worker_sha)
     states = state_table(config)
-    completed, failures = run_sbc(config, states)
+    completed, failures = numpyro_sbc.calibrate(
+        config, seed_for, partial(simulate, states=states), fit, ranks, partial(failure, config)
+    )
     diagnostics = sbc_parameter_summaries(
         completed,
         parameter_names(config["types"]),
         config["chains"] * config["draws"],
         config["rank_bins"],
     )
-    passes = calibration_passes(
-        diagnostics,
-        failures,
-        config["minimum_rank_p"],
-        config["minimum_coverage"],
-        config["maximum_coverage"],
-    )
     log_types = math.log(len(config["types"]))
-    result = {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_sha, worker_sha),
-        "jax_version": jax.__version__,
-        "input_sha256": config["input_sha"],
-        "request_sha256": sha256_hex(raw),
-        "source_request_sha256": config["source_request_sha256"],
-        "fit_state": "complete" if passes else "nonconverged",
-        "enumeration_oracle": {
+    result = numpyro_sbc.result(
+        RESULT_FORMAT,
+        raw,
+        lock_sha,
+        worker_sha,
+        config,
+        completed,
+        failures,
+        diagnostics,
+        diagnostics,
+        input_sha256=config["input_sha"],
+        source_request_sha256=config["source_request_sha256"],
+        enumeration_oracle={
             "states_per_pattern": len(states),
             "zero_parameter_log_normalizer_per_pattern": float(
                 config["points_per_pattern"] * log_types
             ),
         },
-        "replicates": completed,
-        "failures": failures,
-        "diagnostics": diagnostics,
-    }
+    )
     write_result(result, max_bytes=config["maximum_output_bytes"])
     return 0
 

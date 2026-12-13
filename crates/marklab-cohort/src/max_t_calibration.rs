@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use super::{welch_contrast, CohortInferenceError};
+use super::{
+    max_t::{max_t_observed_order, validate_alpha},
+    welch_contrast, CohortInferenceError,
+};
 
 const MAXIMUM_CALIBRATION_ENDPOINTS: usize = 32;
 
@@ -171,11 +174,7 @@ fn validate(
             "Max-T calibration requires at least two patients in each group",
         ));
     }
-    if !(spec.alpha.is_finite() && spec.alpha > 0.0 && spec.alpha < 1.0) {
-        return Err(invalid(
-            "Max-T calibration alpha must be finite and strictly between zero and one",
-        ));
-    }
+    validate_alpha(spec.alpha, "Max-T calibration")?;
     if spec.maximum_assignments == 0
         || spec.maximum_assignment_endpoint_evaluations == 0
         || spec.memory_budget_bytes == 0
@@ -188,9 +187,10 @@ fn validate(
             "Max-T calibration requires 1 to {MAXIMUM_CALIBRATION_ENDPOINTS} endpoints"
         )));
     }
-    if endpoints.iter().any(|value| value.trim().is_empty())
-        || endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len()
-    {
+    for endpoint in endpoints {
+        crate::require_identifier("Max-T calibration endpoint name", endpoint)?;
+    }
+    if endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len() {
         return Err(invalid(
             "Max-T calibration endpoint names must be nonempty and unique",
         ));
@@ -209,10 +209,8 @@ fn validate(
     }
     let mut patient_ids = HashSet::with_capacity(records.len());
     for record in records {
-        if record.patient_id.trim().is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || !patient_ids.insert(record.patient_id.as_str())
-        {
+        crate::require_identifier("calibration patient_id", &record.patient_id)?;
+        if !patient_ids.insert(record.patient_id.as_str()) {
             return Err(invalid(
                 "calibration patient IDs must be exact, nonempty, and unique",
             ));
@@ -298,7 +296,7 @@ fn calibrate_single_step(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibration
 
 fn calibrate_step_down(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibrationMethodResult {
     calibrate(statistics, alpha, |observed| {
-        exact_step_down_p_values(observed, statistics)
+        exact_step_down_p_values(observed, statistics.iter().map(Vec::as_slice))
     })
 }
 
@@ -310,18 +308,16 @@ fn calibrate_gatekeeping(
     let endpoint_count = statistics[0].len();
     let mut familywise_error_count = 0usize;
     let mut endpoint_rejections = vec![0usize; endpoint_count];
-    for observed_index in 0..statistics.len() {
+    for observed in statistics {
         let mut offset = 0usize;
         let mut opened = true;
         let mut rejected_any = false;
         for family_size in family_sizes {
             let end = offset + family_size;
-            let local_null = statistics
-                .iter()
-                .map(|row| row[offset..end].to_vec())
-                .collect::<Vec<_>>();
-            let p_values =
-                exact_step_down_p_values(&statistics[observed_index][offset..end], &local_null);
+            let p_values = exact_step_down_p_values(
+                &observed[offset..end],
+                statistics.iter().map(|row| &row[offset..end]),
+            );
             if opened {
                 let all_rejected = p_values.iter().all(|value| *value <= alpha);
                 for (local, value) in p_values.iter().enumerate() {
@@ -368,20 +364,18 @@ where
     )
 }
 
-fn exact_step_down_p_values(observed: &[f64], null: &[Vec<f64>]) -> Vec<f64> {
-    let mut order = (0..observed.len()).collect::<Vec<_>>();
-    order.sort_by(|left, right| {
-        observed[*right]
-            .abs()
-            .total_cmp(&observed[*left].abs())
-            .then_with(|| left.cmp(right))
-    });
+// Exhaustive calibration counts the observed assignment in the null itself.
+fn exact_step_down_p_values<'a>(
+    observed: &[f64],
+    null: impl ExactSizeIterator<Item = &'a [f64]> + Clone,
+) -> Vec<f64> {
+    let order = max_t_observed_order(observed);
     let mut p_values = vec![0.0; observed.len()];
     let mut previous = 0.0_f64;
     for rank in 0..order.len() {
         let endpoint = order[rank];
         let exceedances = null
-            .iter()
+            .clone()
             .filter(|row| {
                 order[rank..]
                     .iter()
@@ -529,6 +523,12 @@ mod tests {
         assert_eq!(
             result.ordered_gatekeeping_step_down.familywise_error_count,
             4
+        );
+        assert_eq!(
+            result
+                .ordered_gatekeeping_step_down
+                .endpoint_rejection_rates,
+            [4.0 / 70.0, 4.0 / 70.0, 0.0]
         );
         assert!(result.single_step.familywise_error_rate <= 0.1);
         assert!(result.step_down.familywise_error_rate <= 0.1);

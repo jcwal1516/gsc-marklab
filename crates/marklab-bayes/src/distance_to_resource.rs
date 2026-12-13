@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::validation::require_identifier;
 use crate::BayesError;
 
 mod linear_gaussian;
@@ -151,8 +152,8 @@ fn validate_and_sort(spec: &mut DistanceToResourceSpec) -> Result<(), BayesError
             resource.end_x_um,
             resource.end_y_um,
         ];
-        if invalid_id(&resource.resource_id)
-            || coordinates.iter().any(|value| !value.is_finite())
+        require_identifier("distance resource_id", &resource.resource_id)?;
+        if coordinates.iter().any(|value| !value.is_finite())
             || (resource.start_x_um == resource.end_x_um
                 && resource.start_y_um == resource.end_y_um)
             || (index > 0 && spec.resources[index - 1].resource_id == resource.resource_id)
@@ -185,10 +186,10 @@ fn validate_and_sort(spec: &mut DistanceToResourceSpec) -> Result<(), BayesError
     let mut patient_counts = BTreeMap::<String, usize>::new();
     let mut cell_ids = BTreeSet::new();
     for row in &spec.observations {
-        if invalid_id(&row.cell_id)
-            || invalid_id(&row.patient_id)
-            || invalid_id(&row.compartment)
-            || !cell_ids.insert(row.cell_id.clone())
+        require_identifier("distance observation cell_id", &row.cell_id)?;
+        require_identifier("distance observation patient_id", &row.patient_id)?;
+        require_identifier("distance observation compartment", &row.compartment)?;
+        if !cell_ids.insert(row.cell_id.clone())
             || [
                 row.x_um,
                 row.y_um,
@@ -211,10 +212,6 @@ fn validate_and_sort(spec: &mut DistanceToResourceSpec) -> Result<(), BayesError
         ));
     }
     Ok(())
-}
-
-fn invalid_id(value: &str) -> bool {
-    value.is_empty() || value.trim() != value
 }
 
 fn derive_distances(spec: &DistanceToResourceSpec) -> Vec<DerivedResourceDistance> {

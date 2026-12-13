@@ -4,7 +4,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::NngpDensityArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,34 +78,18 @@ pub(super) fn run(args: NngpDensityArgs) -> Result<(), CliError> {
 }
 
 fn read_field(path: &std::path::Path) -> Result<Vec<NngpObservation>, CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_exact_csv(
         path,
-        MAXIMUM_INPUT_BYTES,
-        "NNGP input must be a regular file within the 16 MiB limit",
-    )?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["coordinate_id", "x_um", "field_value"])
-    {
-        return Err(CliError::Input(
-            "NNGP headers must be exactly: coordinate_id,x_um,field_value".into(),
-        ));
-    }
-    let mut rows = Vec::new();
-    for row in reader.deserialize::<FieldRow>() {
-        let row = row?;
-        rows.push(NngpObservation {
+        Some("NNGP input must be a regular file within the 16 MiB limit"),
+        &["coordinate_id", "x_um", "field_value"],
+        "NNGP headers must be exactly: coordinate_id,x_um,field_value",
+        Some((10_000, "NNGP row count exceeds 10000")),
+        |row: FieldRow| NngpObservation {
             coordinate_id: row.coordinate_id,
             x_um: row.x_um,
             field_value: row.field_value,
-        });
-        if rows.len() > 10_000 {
-            return Err(CliError::Input("NNGP row count exceeds 10000".into()));
-        }
-    }
-    Ok(rows)
+        },
+    )
 }
 
 fn map_error(error: NngpError) -> CliError {

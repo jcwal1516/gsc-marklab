@@ -3,7 +3,7 @@ use std::path::Path;
 use marklab_cohort::PatientEffect;
 use serde::Deserialize;
 
-use super::{validate_input_file, CohortError};
+use super::{open_input_file, CohortError};
 
 #[derive(Debug, Deserialize)]
 struct EffectRow {
@@ -12,11 +12,9 @@ struct EffectRow {
 }
 
 pub(super) fn read_effects(path: &Path) -> Result<Vec<PatientEffect>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

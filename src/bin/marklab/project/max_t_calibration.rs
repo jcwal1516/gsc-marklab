@@ -13,29 +13,12 @@ use crate::cohort::max_t_calibration::{self, MaxTCalibrationOutput};
 const INPUT_KIND: &str = "application/vnd.marklab.source.max-t-calibration+csv;version=1";
 
 pub(super) fn run(args: MaxTCalibrationProjectArgs) -> Result<(), CliError> {
-    let MaxTCalibrationProjectArgs {
-        project: project_path,
-        input: input_path,
-        group_a_count,
-        family_sizes,
-        alpha,
-        maximum_assignments,
-        maximum_assignment_endpoint_evaluations,
-        memory_budget_mib,
-        out: output_path,
-    } = args;
+    let MaxTCalibrationProjectArgs { project, command } = args;
     const LABEL: &str = "Max-T calibration source";
-    let prepared = max_t_calibration::prepare(
-        input_path.clone(),
-        group_a_count,
-        family_sizes,
-        alpha,
-        maximum_assignments,
-        maximum_assignment_endpoint_evaluations,
-        memory_budget_mib,
-    )
-    .map_err(|error| CliError::Input(error.to_string()))?;
-    let source = Source::from_bytes(input_path, INPUT_KIND, &prepared.input_bytes)?;
+    let memory_budget_mib = command.memory_budget_mib;
+    let prepared =
+        max_t_calibration::prepare(&command).map_err(|error| CliError::Input(error.to_string()))?;
+    let source = Source::from_bytes(command.input, INPUT_KIND, &prepared.input_bytes)?;
     source.ensure_unchanged(LABEL)?;
     let path_identity = serde_json::to_vec(&prepared.input).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
@@ -80,14 +63,14 @@ pub(super) fn run(args: MaxTCalibrationProjectArgs) -> Result<(), CliError> {
         },
     )?;
     let run = durable::execute_node(
-        &project_path,
+        &project,
         &node,
         ("marklab.cohort_max_t_calibration", 1),
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "max-t-calibration",
-        &output_path,
+        &command.out,
         &run.output,
         run.cache_status,
     )

@@ -22,6 +22,7 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
@@ -84,11 +85,7 @@ def resolution(raw: Any, path: str) -> dict[str, Any]:
     blocks = []
     for index, raw_row in enumerate(rows):
         row = obj(raw_row, ROW_KEYS, f"{path}.rows[{index}]")
-        if (
-            not isinstance(row["node_id"], str)
-            or not row["node_id"]
-            or row["node_kind"] not in {"observed", "dummy"}
-        ):
+        if not is_identifier(row["node_id"]) or row["node_kind"] not in {"observed", "dummy"}:
             raise ContractError("node identity")
         number(row["x_um"], "x")
         number(row["y_um"], "y")

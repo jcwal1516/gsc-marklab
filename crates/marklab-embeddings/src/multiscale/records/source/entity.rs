@@ -4,9 +4,8 @@ mod wire;
 use wire::{parse_collect, parse_preflight, EntrySlice, WireRef};
 
 use super::super::codec::{
-    checked_slots, preflight_json_strings, require_decoded, require_retained, valid_source_key,
-    valid_token, validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES,
-    MAX_SOURCE_RECORD_BYTES,
+    checked_slots, preflight_json_strings, require_decoded, require_retained, valid_token,
+    validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES, MAX_SOURCE_RECORD_BYTES,
 };
 use crate::multiscale::{
     digest::LogicalDigest,
@@ -44,7 +43,7 @@ impl PatchSourceEntityEntry {
         source_entity_row: u64,
     ) -> Result<Self, MultiscaleEmbeddingError> {
         let source_patch_id = source_patch_id.into();
-        if !valid_source_key(&source_patch_id) {
+        if !marklab_core::is_valid_identifier(&source_patch_id) {
             return Err(MultiscaleEmbeddingError::InvalidPatchSourceKey);
         }
         Ok(Self {

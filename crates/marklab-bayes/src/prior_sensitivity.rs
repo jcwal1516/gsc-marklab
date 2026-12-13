@@ -1,6 +1,6 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
-use crate::validation::is_exact_name;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 
 use std::{
@@ -12,7 +12,6 @@ use statrs::distribution::{ContinuousCDF, Normal};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_BACKEND;
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
@@ -75,8 +74,11 @@ impl NormalMeanPriorSensitivitySpec {
         self.priors
             .sort_by(|left, right| left.prior_name.cmp(&right.prior_name));
         for (index, prior) in self.priors.iter().enumerate() {
-            if !is_exact_name(&prior.prior_name)
-                || !prior.prior_mean.is_finite()
+            require_identifier(
+                "normal-mean prior-sensitivity prior_name",
+                &prior.prior_name,
+            )?;
+            if !prior.prior_mean.is_finite()
                 || !prior.prior_sd.is_finite()
                 || prior.prior_sd <= 0.0
                 || (index > 0 && self.priors[index - 1].prior_name == prior.prior_name)
@@ -174,13 +176,12 @@ impl PriorSensitivityWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: spec.model_ir(),
             observations: spec.observations,
             priors: spec.priors,

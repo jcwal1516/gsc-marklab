@@ -7,11 +7,10 @@ use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::{window_summary, SpatialGeometryPlan2D},
-    common::seeds::{derive_seed, SeedEndpoint},
+    common::seeds::SeedEndpoint,
     isotropic_spatial::edge::IsotropicArcBudget,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     pair_correlation::epanechnikov_weight,
-    permutation::envelopes::GlobalEnvelope,
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
     translation_spatial::edge::{preflight_overlap_complexity, TranslationOverlapBudget},
@@ -19,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    analysis::Counters,
+    analysis::{null_draw_seed, null_envelope, Counters, NullLoopError},
     categorical_cross_g_types::*,
     identity::{
         configuration_digest as intensity_configuration_digest, into_intensity_summary,
@@ -29,12 +28,7 @@ use super::{
     pair::geometry_limits,
 };
 
-struct Evaluation {
-    points: Vec<InhomogeneousCategoricalCrossPairCorrelationPoint>,
-    values: Vec<f64>,
-    eligible: Vec<bool>,
-    pair_visits: usize,
-}
+type Evaluation = super::analysis::Evaluation<InhomogeneousCategoricalCrossPairCorrelationPoint>;
 
 enum EdgeBudget {
     Standard,
@@ -143,7 +137,7 @@ pub(crate) fn analyze_category_rows(
     };
     let source_fitted = fit_intensity(&source_pattern, window, base, &mut counters)?;
     let target_fitted = fit_intensity(&target_pattern, window, base, &mut counters)?;
-    let geometry_limits = geometry_limits(base)?;
+    let geometry_limits = geometry_limits(base.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;
@@ -187,43 +181,25 @@ pub(crate) fn analyze_category_rows(
         &mut edge_budget,
     )?;
     let observed_pair_visits = observed.pair_visits;
-    let mut simulations = Vec::new();
-    simulations
-        .try_reserve_exact(base.simulations())
-        .map_err(|_| InhomogeneousCategoricalCrossPairCorrelationError::AllocationFailed)?;
-    let mut jointly_eligible = observed.eligible.clone();
-    let mut support_redraws = 0_usize;
-    for simulation in 0..base.simulations() {
-        let first_seeds = (
-            derive_seed(
+    let envelope = null_envelope(
+        &mut observed,
+        base.simulations(),
+        base.alpha(),
+        policy.support,
+        capture,
+        |simulation, draw| {
+            let source_seed = null_draw_seed(
                 base.seed(),
                 SeedEndpoint::InhomogeneousCrossSourceNull,
                 simulation,
-            ),
-            derive_seed(
+                draw,
+            );
+            let target_seed = null_draw_seed(
                 base.seed(),
                 SeedEndpoint::InhomogeneousCrossTargetNull,
                 simulation,
-            ),
-        );
-        let mut draw = 0_usize;
-        let evaluated = loop {
-            let (source_seed, target_seed) = if draw == 0 {
-                first_seeds
-            } else {
-                (
-                    derive_seed(
-                        first_seeds.0,
-                        SeedEndpoint::InhomogeneousSupportRedraw,
-                        draw,
-                    ),
-                    derive_seed(
-                        first_seeds.1,
-                        SeedEndpoint::InhomogeneousSupportRedraw,
-                        draw,
-                    ),
-                )
-            };
+                draw,
+            );
             let (source_x, source_y) = sample_fixed_grid_pattern(
                 window,
                 source_rows.len(),
@@ -307,7 +283,7 @@ pub(crate) fn analyze_category_rows(
             for (offset, intensity) in simulated_target_intensity.into_iter().enumerate() {
                 target_map[source_count + offset] = Some(intensity);
             }
-            let evaluated = evaluate(
+            evaluate(
                 &plan,
                 &x,
                 &y,
@@ -320,61 +296,9 @@ pub(crate) fn analyze_category_rows(
                 base.limits().maximum_pair_visits,
                 &mut counters,
                 &mut edge_budget,
-            )?;
-            draw += 1;
-            match policy.support {
-                Some(support)
-                    if !super::study_fit::covers_observed_support(
-                        &observed.eligible,
-                        &evaluated.eligible,
-                    ) =>
-                {
-                    if draw >= support.maximum_draws_per_simulation {
-                        return Err(super::InhomogeneousSpatialError::SupportRedrawsExhausted {
-                            simulation,
-                            draws: draw,
-                        }
-                        .into());
-                    }
-                    support_redraws += 1;
-                }
-                _ => break evaluated,
-            }
-        };
-        for (joint, current) in jointly_eligible.iter_mut().zip(evaluated.eligible) {
-            *joint &= current;
-        }
-        simulations.push(evaluated.values);
-    }
-    let (p_global, erl_depth, critical_depth, eligible_radius_count) =
-        if jointly_eligible.iter().any(|value| *value) {
-            let envelope = GlobalEnvelope::from_curves_with_eligibility(
-                &observed.values,
-                &simulations,
-                base.alpha(),
-                &jointly_eligible,
             )
-            .map_err(dependency)?;
-            for (index, point) in observed.points.iter_mut().enumerate() {
-                if jointly_eligible[index] {
-                    point.inference_eligible = true;
-                    point.lower_cross_g = Some(canonical_zero(envelope.lower[index]));
-                    point.upper_cross_g = Some(canonical_zero(envelope.upper[index]));
-                }
-            }
-            (
-                Some(canonical_zero(envelope.p_global)),
-                Some(canonical_zero(envelope.erl_depth)),
-                Some(canonical_zero(envelope.critical_depth)),
-                jointly_eligible.iter().filter(|value| **value).count(),
-            )
-        } else {
-            (None, None, None, 0)
-        };
-    if let Some(capture) = capture {
-        capture.simulated = simulations;
-        capture.jointly_eligible = jointly_eligible;
-    }
+        },
+    )?;
     let source_intensity = into_intensity_summary(&source_pattern, window, base, source_fitted)?;
     let target_intensity = into_intensity_summary(&target_pattern, window, base, target_fitted)?;
     let (edge_correction, edge_work) = edge_summary(&edge_budget);
@@ -409,15 +333,15 @@ pub(crate) fn analyze_category_rows(
                 InhomogeneousNullModel::IndependentFixedGriddedTypeSpecificInhomogeneousBinomial
             },
             randomization_unit: SpatialRandomizationUnit::IndependentSourceAndTargetLocationPatternsConditionedOnTypeCounts,
-            p_global,
-            erl_depth,
-            critical_depth,
-            eligible_radius_count,
+            p_global: envelope.p_global,
+            erl_depth: envelope.erl_depth,
+            critical_depth: envelope.critical_depth,
+            eligible_radius_count: envelope.eligible_radius_count,
             simulations_completed: base.simulations(),
             seed: base.seed(),
             alpha: base.alpha(),
             null_draws: counters.null_draws,
-            support_redraws: policy.support.map(|_| support_redraws),
+            support_redraws: envelope.support_redraws,
         },
         edge_work,
     })
@@ -978,4 +902,20 @@ pub(crate) fn configuration_digest(
 
 fn dependency(error: impl std::fmt::Display) -> InhomogeneousCategoricalCrossPairCorrelationError {
     InhomogeneousCategoricalCrossPairCorrelationError::Dependency(error.to_string())
+}
+
+impl From<NullLoopError<InhomogeneousCategoricalCrossPairCorrelationError>>
+    for InhomogeneousCategoricalCrossPairCorrelationError
+{
+    fn from(error: NullLoopError<Self>) -> Self {
+        match error {
+            NullLoopError::Allocation => Self::AllocationFailed,
+            NullLoopError::Simulation(error) => error,
+            NullLoopError::SupportRedrawsExhausted { simulation, draws } => {
+                super::InhomogeneousSpatialError::SupportRedrawsExhausted { simulation, draws }
+                    .into()
+            }
+            NullLoopError::Envelope(reason) => Self::Dependency(reason),
+        }
+    }
 }

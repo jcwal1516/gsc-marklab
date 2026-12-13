@@ -1,5 +1,6 @@
 use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
@@ -84,9 +85,11 @@ impl HierarchicalPriorSensitivityResult {
         }
         let mut names = BTreeSet::new();
         for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || run.scenario.scenario_id.trim() != run.scenario.scenario_id
-                || !names.insert(run.scenario.scenario_id.as_str())
+            require_identifier(
+                "hierarchical prior-sensitivity scenario_id",
+                &run.scenario.scenario_id,
+            )?;
+            if !names.insert(run.scenario.scenario_id.as_str())
                 || !run.scenario.global_prior_sd.is_finite()
                 || run.scenario.global_prior_sd <= 0.0
                 || !run.scenario.between_patient_sd_prior.is_finite()

@@ -30,17 +30,15 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
-    obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -53,7 +51,7 @@ PYMC_WORKER = "marklab_pymc_conditional_multitype_mark_worker.py"
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -64,17 +62,8 @@ def validate(
             "source_request",
             "maximum_tree_depth",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source_request_sha256")
@@ -84,8 +73,7 @@ def validate(
     return request, config
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-conditional-multitype-mark-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-conditional-multitype-mark-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:
@@ -171,7 +159,7 @@ def fit(
 def main() -> int:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    pymc_worker_sha = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate(json.loads(raw), lock_sha, worker_sha, pymc_worker_sha)
     result = fit(config, sha256_hex(raw), request["source_request_sha256"], lock_sha, worker_sha)

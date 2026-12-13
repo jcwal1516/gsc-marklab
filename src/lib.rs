@@ -15,6 +15,7 @@ mod algorithm_tests;
 mod api;
 mod arbitrary_window_ipp;
 mod binary_nucleus_area_contrast;
+mod bounded_file;
 mod categorical_cooccurrence;
 mod categorical_enrichment;
 mod categorical_input;
@@ -56,6 +57,8 @@ mod edge_corrected;
 mod errors;
 #[doc(hidden)]
 pub mod exact_float_json;
+#[cfg(feature = "cli")]
+mod exclusive_file_output;
 mod geom;
 mod inference;
 mod inhomogeneous_spatial;
@@ -65,6 +68,7 @@ mod isotropic_pair_correlation_workflow;
 mod isotropic_spatial;
 mod isotropic_spatial_workflow;
 mod local_multivariate_moran;
+mod mark_curve_wire;
 mod mark_pair_plan;
 mod mark_weighted_k;
 mod mark_weighted_k_workflow;
@@ -99,6 +103,7 @@ mod result_vocabulary;
 mod scalar_mark;
 mod scalar_variogram;
 mod scalar_variogram_workflow;
+mod slide_cells;
 mod soft_class_composition;
 mod soft_class_composition_workflow;
 mod soft_multiscale_neighborhood;
@@ -110,6 +115,7 @@ mod soft_pair_mixing_workflow;
 pub mod space;
 mod spatial_autocorrelation;
 mod spatial_autocorrelation_workflow;
+mod spatial_config;
 mod spectra;
 mod structure_descriptors;
 #[cfg(feature = "cli")]
@@ -173,8 +179,10 @@ pub use output::{
 };
 pub use prepost::{
     compare_declared_marked_prepost, compare_declared_marked_prevalence, compare_marked_prepost,
-    compare_multimodal_prepost, compare_multimodal_prepost_with_margin, DeclaredMarkedPrePostError,
-    DeclaredMarkedPrePostResult, DeclaredMarkedPrevalenceChange, DeclaredMarkedPrevalenceStatus,
+    compare_marked_prepost_for_patient, compare_multimodal_prepost,
+    compare_multimodal_prepost_for_patient, compare_multimodal_prepost_with_margin,
+    DeclaredMarkedPrePostError, DeclaredMarkedPrePostResult, DeclaredMarkedPrevalenceChange,
+    DeclaredMarkedPrevalenceStatus,
 };
 pub use registration::{
     landmarks::LandmarkPair,
@@ -777,8 +785,8 @@ pub mod workflow {
 /// Pathology map and architecture recipes, pathology studies and multiplex studies.
 pub mod pathology {
     pub use crate::multiplex_study::{
-        analyze_multiplex_study, execute_multiplex_study, publish_multiplex_study,
-        MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget,
+        analyze_multiplex_study, execute_multiplex_study, execute_multiplex_study_file,
+        publish_multiplex_study, MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget,
     };
     pub use crate::pathology_architecture::{
         analyze_pathology_architecture, publish_pathology_architecture, PathologyArchitectureResult,

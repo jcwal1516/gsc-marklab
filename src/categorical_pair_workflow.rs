@@ -1,24 +1,22 @@
 use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
-use crate::workflow_codec::{invalid, nearly_equal, parse_status, unit_interval};
-use crate::workflow_node::{NodeAnalysis, TypedNode};
-use std::{io, str::FromStr};
+use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
+use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
+use std::io;
 
-use marklab_data::CoordinateFrameId;
+use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::measurement_status_wire::name as status_name;
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
+use crate::mark_curve_wire::{mirror, stored_names, validate_component, LimitsWire, Stored};
 use crate::{
     categorical_pair::{configuration_digest, CategoricalPairConfig},
-    marked_workflow::pattern_artifact,
     marks::{
         CategoricalPairComponentInference, CategoricalPairGeometrySummary,
         CategoricalPairInferenceSummary, CategoricalPairLimits, CategoricalPairPoint,
-        CategoricalPairPointStatus, CategoricalPairResult, DeclaredScalarPatternInput,
+        CategoricalPairPointStatus, CategoricalPairResult, DeclaredScalarPatternInput, MarkTable,
         ScalarMarkId,
     },
     scalar_mark::COMPARTMENT_MARK_ID,
@@ -34,13 +32,7 @@ const IMPLEMENTATION: &str = "categorical-pair-analysis-node-v4";
 
 /// Exact typed categorical pair workflow node with store-verified MarkTable provenance.
 pub struct CategoricalPairAnalysisNode<'a> {
-    node: TypedNode<CategoricalPairAnalysis<'a>>,
-}
-
-struct CategoricalPairAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    config: &'a CategoricalPairConfig,
+    node: TypedNode<MarkCurve<'a, CategoricalPairConfig>>,
 }
 
 impl<'a> CategoricalPairAnalysisNode<'a> {
@@ -52,39 +44,13 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
         window: &'a ObservationWindow2D,
         config: &'a CategoricalPairConfig,
     ) -> Result<Self, NodeError> {
-        input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
+        let node = MarkCurve {
+            input,
+            window,
+            config,
         }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 2, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={IMPLEMENTATION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: CategoricalPairAnalysis {
-                    input,
-                    window,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        .register(project, id)?;
+        Ok(Self { node })
     }
 
     /// Return the exact versioned node specification.
@@ -93,45 +59,30 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for CategoricalPairAnalysis<'_> {
-    type Output = CategoricalPairResult;
-    type Inputs = [ArtifactRef; 4];
+impl MarkCurveEstimator for MarkCurve<'_, CategoricalPairConfig> {
+    type Curve = CategoricalPairResult;
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 2, EXECUTION_POLICY);
+    const IMPLEMENTATION: &'static str = IMPLEMENTATION;
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
+        config_artifact(self.config)
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let pattern = pattern_artifact(self.input.pattern())?;
-        crate::workflow_node::verify_input(inputs, 0, &pattern)?;
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        crate::workflow_node::verify_input(inputs, 1, &declared)?;
-        let window = window_artifact(self.window)?;
-        crate::workflow_node::verify_input(inputs, 2, &window)?;
-        let config = config_artifact(self.config)?;
-        crate::workflow_node::verify_input(inputs, 3, &config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
+    fn analyze(&self) -> Result<Self::Curve, NodeError> {
         crate::marks::categorical_mark_connection_cross_k(self.input, self.window, self.config)
             .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
+    fn encode(output: &Self::Curve) -> Result<Box<[u8]>, NodeError> {
         encode_result(output).map_err(NodeError::encoding)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let wire: ResultWire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        let result = CategoricalPairResult::try_from(wire).map_err(NodeError::decode)?;
-        validate_result(&result).map_err(NodeError::decode)?;
-        let table = self
-            .input
-            .mark_table()
-            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
+    fn validate(result: &Self::Curve) -> io::Result<()> {
+        validate_result(result)
+    }
+
+    fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError> {
         let mark_id = ScalarMarkId::new(COMPARTMENT_MARK_ID).map_err(NodeError::decode)?;
         let levels = table
             .categorical_levels(&mark_id)
@@ -202,11 +153,7 @@ impl NodeAnalysis for CategoricalPairAnalysis<'_> {
                 "decoded categorical pair {mismatch} does not match its cache-bound request"
             ))));
         }
-        Ok(result)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+        Ok(())
     }
 }
 
@@ -214,7 +161,7 @@ crate::workflow_node::impl_workflow_node!(CategoricalPairAnalysisNode<'_> => Cat
 
 pub(crate) fn encode_result(output: &CategoricalPairResult) -> io::Result<Box<[u8]>> {
     validate_result(output)?;
-    serde_json::to_vec_pretty(&ResultWire::from(output))
+    serde_json::to_vec_pretty(&output.store())
         .map(Vec::into_boxed_slice)
         .map_err(io::Error::other)
 }
@@ -239,323 +186,79 @@ fn config_artifact(config: &CategoricalPairConfig) -> Result<ArtifactRef, NodeEr
         permutations: config.permutations(),
         seed: config.seed(),
         alpha: config.alpha(),
-        limits: config.limits().into(),
+        limits: config.limits().store(),
         logical_digest: configuration_digest(config).to_string(),
     })
     .map_err(NodeError::input)?;
     ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LimitsWire {
-    maximum_points: usize,
-    maximum_radii: usize,
-    maximum_directed_pairs: usize,
-    maximum_permutation_pair_evaluations: usize,
-    maximum_retained_bytes: usize,
+mirror! {
+    ResultWire {
+        mark_id: ScalarMarkId,
+        measurement_status: MeasurementStatus,
+        coordinate_frame_id: CoordinateFrameId,
+        window: ClassicalWindowSummary,
+        source_level: String,
+        target_level: String,
+        source_count: usize,
+        target_count: usize,
+        expected_random_label_connection: f64,
+        geometry: CategoricalPairGeometrySummary,
+        configuration_digest: ContentDigest,
+        limits: CategoricalPairLimits,
+        curve: Vec<CategoricalPairPoint>,
+        inference: CategoricalPairInferenceSummary,
+    } for CategoricalPairResult,
+    format "marklab.categorical-pair/2" else "unsupported categorical pair result format"
 }
 
-impl From<CategoricalPairLimits> for LimitsWire {
-    fn from(value: CategoricalPairLimits) -> Self {
-        Self {
-            maximum_points: value.maximum_points,
-            maximum_radii: value.maximum_radii,
-            maximum_directed_pairs: value.maximum_directed_pairs,
-            maximum_permutation_pair_evaluations: value.maximum_permutation_pair_evaluations,
-            maximum_retained_bytes: value.maximum_retained_bytes,
-        }
+mirror! {
+    PointWire {
+        radius_um: f64,
+        shell_lower_um: f64,
+        status: CategoricalPairPointStatus,
+        eligible_source_centers: usize,
+        directed_source_target_pairs: usize,
+        directed_pairs_in_shell: usize,
+        source_target_pairs_in_shell: usize,
+        connection_probability: Option<f64>,
+        cross_k: Option<f64>,
+        cross_l: Option<f64>,
+        theoretical_cross_k: f64,
+        theoretical_cross_l: f64,
+        connection_inference_eligible: bool,
+        lower_connection: Option<f64>,
+        upper_connection: Option<f64>,
+        cross_k_inference_eligible: bool,
+        lower_cross_k: Option<f64>,
+        upper_cross_k: Option<f64>,
+        lower_cross_l: Option<f64>,
+        upper_cross_l: Option<f64>,
+    } for CategoricalPairPoint
+}
+
+stored_names! {
+    CategoricalPairPointStatus else "invalid categorical pair point status" {
+        Available => "available",
+        NoPairsInShell => "no_pairs_in_shell",
     }
 }
 
-impl TryFrom<LimitsWire> for CategoricalPairLimits {
-    type Error = io::Error;
-
-    fn try_from(value: LimitsWire) -> Result<Self, Self::Error> {
-        CategoricalPairLimits::new(
-            value.maximum_points,
-            value.maximum_radii,
-            value.maximum_directed_pairs,
-            value.maximum_permutation_pair_evaluations,
-            value.maximum_retained_bytes,
-        )
-        .map_err(|error| invalid(error.to_string()))
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResultWire {
-    format: String,
-    mark_id: String,
-    measurement_status: String,
-    coordinate_frame_id: String,
-    window: ClassicalWindowSummary,
-    source_level: String,
-    target_level: String,
-    source_count: usize,
-    target_count: usize,
-    expected_random_label_connection: f64,
-    geometry: GeometryWire,
-    configuration_digest: String,
-    limits: LimitsWire,
-    curve: Vec<PointWire>,
-    inference: InferenceWire,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GeometryWire {
-    point_count: usize,
-    directed_pair_count: usize,
-    geometry_digest: String,
-    pair_plan_digest: String,
-    edge_correction: EdgeCorrection,
-    estimated_storage_bytes: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PointWire {
-    radius_um: f64,
-    shell_lower_um: f64,
-    status: String,
-    eligible_source_centers: usize,
-    directed_source_target_pairs: usize,
-    directed_pairs_in_shell: usize,
-    source_target_pairs_in_shell: usize,
-    connection_probability: Option<f64>,
-    cross_k: Option<f64>,
-    cross_l: Option<f64>,
-    theoretical_cross_k: f64,
-    theoretical_cross_l: f64,
-    connection_inference_eligible: bool,
-    lower_connection: Option<f64>,
-    upper_connection: Option<f64>,
-    cross_k_inference_eligible: bool,
-    lower_cross_k: Option<f64>,
-    upper_cross_k: Option<f64>,
-    lower_cross_l: Option<f64>,
-    upper_cross_l: Option<f64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct InferenceWire {
-    null_model: MarkNullModel,
-    permutation_unit: MarkPermutationUnit,
-    #[serde(with = "crate::result_vocabulary::AlternativeWire")]
-    alternative: marklab_cohort::InferenceAlternative,
-    multiplicity: MultiplicityCorrection,
-    connection: Option<ComponentWire>,
-    cross_k: Option<ComponentWire>,
-    permutations_requested: usize,
-    seed: u64,
-    alpha: f64,
-    permutation_pair_evaluations: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentWire {
-    p_global: f64,
-    erl_depth: f64,
-    critical_depth: f64,
-    eligible_radius_count: usize,
-}
-
-impl From<&CategoricalPairResult> for ResultWire {
-    fn from(value: &CategoricalPairResult) -> Self {
-        Self {
-            format: "marklab.categorical-pair/2".into(),
-            mark_id: value.mark_id.as_str().into(),
-            measurement_status: status_name(value.measurement_status).into(),
-            coordinate_frame_id: value.coordinate_frame_id.as_str().into(),
-            window: value.window.clone(),
-            source_level: value.source_level.clone(),
-            target_level: value.target_level.clone(),
-            source_count: value.source_count,
-            target_count: value.target_count,
-            expected_random_label_connection: value.expected_random_label_connection,
-            geometry: GeometryWire {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: value.geometry.geometry_digest.to_string(),
-                pair_plan_digest: value.geometry.pair_plan_digest.to_string(),
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: value.configuration_digest.to_string(),
-            limits: value.limits.into(),
-            curve: value.curve.iter().map(PointWire::from).collect(),
-            inference: InferenceWire::from(&value.inference),
-        }
-    }
-}
-
-impl From<&CategoricalPairPoint> for PointWire {
-    fn from(value: &CategoricalPairPoint) -> Self {
-        Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status: match value.status {
-                CategoricalPairPointStatus::Available => "available",
-                CategoricalPairPointStatus::NoPairsInShell => "no_pairs_in_shell",
-            }
-            .into(),
-            eligible_source_centers: value.eligible_source_centers,
-            directed_source_target_pairs: value.directed_source_target_pairs,
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            source_target_pairs_in_shell: value.source_target_pairs_in_shell,
-            connection_probability: value.connection_probability,
-            cross_k: value.cross_k,
-            cross_l: value.cross_l,
-            theoretical_cross_k: value.theoretical_cross_k,
-            theoretical_cross_l: value.theoretical_cross_l,
-            connection_inference_eligible: value.connection_inference_eligible,
-            lower_connection: value.lower_connection,
-            upper_connection: value.upper_connection,
-            cross_k_inference_eligible: value.cross_k_inference_eligible,
-            lower_cross_k: value.lower_cross_k,
-            upper_cross_k: value.upper_cross_k,
-            lower_cross_l: value.lower_cross_l,
-            upper_cross_l: value.upper_cross_l,
-        }
-    }
-}
-
-impl From<&CategoricalPairInferenceSummary> for InferenceWire {
-    fn from(value: &CategoricalPairInferenceSummary) -> Self {
-        Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            connection: value.connection.as_ref().map(ComponentWire::from),
-            cross_k: value.cross_k.as_ref().map(ComponentWire::from),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        }
-    }
-}
-
-impl From<&CategoricalPairComponentInference> for ComponentWire {
-    fn from(value: &CategoricalPairComponentInference) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
-}
-
-impl TryFrom<ResultWire> for CategoricalPairResult {
-    type Error = io::Error;
-
-    fn try_from(value: ResultWire) -> Result<Self, Self::Error> {
-        if value.format != "marklab.categorical-pair/2" {
-            return Err(invalid("unsupported categorical pair result format"));
-        }
-        Ok(Self {
-            mark_id: ScalarMarkId::new(value.mark_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            measurement_status: parse_status(&value.measurement_status)?,
-            coordinate_frame_id: CoordinateFrameId::new(value.coordinate_frame_id)
-                .map_err(|error| invalid(error.to_string()))?,
-            window: value.window,
-            source_level: value.source_level,
-            target_level: value.target_level,
-            source_count: value.source_count,
-            target_count: value.target_count,
-            expected_random_label_connection: value.expected_random_label_connection,
-            geometry: CategoricalPairGeometrySummary {
-                point_count: value.geometry.point_count,
-                directed_pair_count: value.geometry.directed_pair_count,
-                geometry_digest: ContentDigest::from_str(&value.geometry.geometry_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                pair_plan_digest: ContentDigest::from_str(&value.geometry.pair_plan_digest)
-                    .map_err(|error| invalid(error.to_string()))?,
-                edge_correction: value.geometry.edge_correction,
-                estimated_storage_bytes: value.geometry.estimated_storage_bytes,
-            },
-            configuration_digest: ContentDigest::from_str(&value.configuration_digest)
-                .map_err(|error| invalid(error.to_string()))?,
-            limits: value.limits.try_into()?,
-            curve: value
-                .curve
-                .into_iter()
-                .map(CategoricalPairPoint::try_from)
-                .collect::<Result<_, _>>()?,
-            inference: value.inference.try_into()?,
-        })
-    }
-}
-
-impl TryFrom<PointWire> for CategoricalPairPoint {
-    type Error = io::Error;
-
-    fn try_from(value: PointWire) -> Result<Self, Self::Error> {
-        let status = match value.status.as_str() {
-            "available" => CategoricalPairPointStatus::Available,
-            "no_pairs_in_shell" => CategoricalPairPointStatus::NoPairsInShell,
-            _ => return Err(invalid("invalid categorical pair point status")),
-        };
-        Ok(Self {
-            radius_um: value.radius_um,
-            shell_lower_um: value.shell_lower_um,
-            status,
-            eligible_source_centers: value.eligible_source_centers,
-            directed_source_target_pairs: value.directed_source_target_pairs,
-            directed_pairs_in_shell: value.directed_pairs_in_shell,
-            source_target_pairs_in_shell: value.source_target_pairs_in_shell,
-            connection_probability: value.connection_probability,
-            cross_k: value.cross_k,
-            cross_l: value.cross_l,
-            theoretical_cross_k: value.theoretical_cross_k,
-            theoretical_cross_l: value.theoretical_cross_l,
-            connection_inference_eligible: value.connection_inference_eligible,
-            lower_connection: value.lower_connection,
-            upper_connection: value.upper_connection,
-            cross_k_inference_eligible: value.cross_k_inference_eligible,
-            lower_cross_k: value.lower_cross_k,
-            upper_cross_k: value.upper_cross_k,
-            lower_cross_l: value.lower_cross_l,
-            upper_cross_l: value.upper_cross_l,
-        })
-    }
-}
-
-impl TryFrom<InferenceWire> for CategoricalPairInferenceSummary {
-    type Error = io::Error;
-
-    fn try_from(value: InferenceWire) -> Result<Self, Self::Error> {
-        Ok(Self {
-            null_model: value.null_model,
-            permutation_unit: value.permutation_unit,
-            alternative: value.alternative,
-            multiplicity: value.multiplicity,
-            connection: value.connection.map(Into::into),
-            cross_k: value.cross_k.map(Into::into),
-            permutations_requested: value.permutations_requested,
-            seed: value.seed,
-            alpha: value.alpha,
-            permutation_pair_evaluations: value.permutation_pair_evaluations,
-        })
-    }
-}
-
-impl From<ComponentWire> for CategoricalPairComponentInference {
-    fn from(value: ComponentWire) -> Self {
-        Self {
-            p_global: value.p_global,
-            erl_depth: value.erl_depth,
-            critical_depth: value.critical_depth,
-            eligible_radius_count: value.eligible_radius_count,
-        }
-    }
+mirror! {
+    InferenceWire {
+        null_model: MarkNullModel,
+        permutation_unit: MarkPermutationUnit,
+        #[serde(with = "crate::result_vocabulary::AlternativeWire")]
+        alternative: marklab_cohort::InferenceAlternative,
+        multiplicity: MultiplicityCorrection,
+        connection: Option<CategoricalPairComponentInference>,
+        cross_k: Option<CategoricalPairComponentInference>,
+        permutations_requested: usize,
+        seed: u64,
+        alpha: f64,
+        permutation_pair_evaluations: usize,
+    } for CategoricalPairInferenceSummary
 }
 
 fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
@@ -698,11 +401,13 @@ fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
         result.inference.connection.as_ref(),
         connection_eligible,
         result.inference.permutations_requested,
+        "invalid categorical pair component inference",
     )?;
     validate_component(
         result.inference.cross_k.as_ref(),
         cross_k_eligible,
         result.inference.permutations_requested,
+        "invalid categorical pair component inference",
     )?;
     Ok(())
 }
@@ -728,26 +433,5 @@ fn validate_envelope(
         ))
     } else {
         Ok(0)
-    }
-}
-
-fn validate_component(
-    value: Option<&CategoricalPairComponentInference>,
-    eligible: usize,
-    permutations: usize,
-) -> io::Result<()> {
-    match value {
-        Some(value)
-            if eligible > 0
-                && value.eligible_radius_count == eligible
-                && unit_interval(value.p_global)
-                && value.p_global >= 1.0 / permutations.saturating_add(1) as f64
-                && unit_interval(value.erl_depth)
-                && unit_interval(value.critical_depth) =>
-        {
-            Ok(())
-        }
-        None if eligible == 0 => Ok(()),
-        _ => Err(invalid("invalid categorical pair component inference")),
     }
 }

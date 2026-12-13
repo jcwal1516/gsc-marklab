@@ -1,18 +1,15 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{
         MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
-    validation::{
-        diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_scalar_summary,
-        SummarySupport,
-    },
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -166,13 +163,12 @@ impl GaussianCrossedNestedHierarchyWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: GaussianCrossedNestedHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -269,14 +265,16 @@ fn validate_design(
     let mut cohort_exposure = BTreeMap::<&str, BTreeSet<u64>>::new();
     let mut cohort_patients = BTreeMap::<&str, BTreeSet<&str>>::new();
     for row in observations {
-        if !is_exact_name(&row.patient_id)
-            || !is_exact_name(&row.slide_id)
-            || !is_exact_name(&row.roi_id)
-            || !is_exact_name(&row.batch_id)
-            || !is_exact_name(&row.cohort_id)
-            || !row.exposure.is_finite()
-            || !row.outcome.is_finite()
-        {
+        for (subject, value) in [
+            ("crossed/nested hierarchy patient_id", &row.patient_id),
+            ("crossed/nested hierarchy slide_id", &row.slide_id),
+            ("crossed/nested hierarchy roi_id", &row.roi_id),
+            ("crossed/nested hierarchy batch_id", &row.batch_id),
+            ("crossed/nested hierarchy cohort_id", &row.cohort_id),
+        ] {
+            require_identifier(subject, value)?;
+        }
+        if !row.exposure.is_finite() || !row.outcome.is_finite() {
             return Err(BayesError::InvalidSpec(
                 "crossed/nested hierarchy row is invalid".into(),
             ));
@@ -449,13 +447,7 @@ impl GaussianCrossedNestedWorkerResult {
                 "crossed/nested hierarchy backend or request identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "crossed/nested hierarchy sampling counts mismatch".into(),
             ));

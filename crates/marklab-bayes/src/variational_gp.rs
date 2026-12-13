@@ -1,11 +1,12 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::position_key;
+use crate::validation::require_identifier;
 
 use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -141,12 +142,11 @@ impl VariationalGpWorkerRequest {
         let mut ids = HashSet::new();
         let mut coordinates = BTreeSet::new();
         for row in &spec.observations {
-            if row.observation_id.is_empty()
-                || row.observation_id.trim() != row.observation_id
-                || !row.x_um.is_finite()
+            require_identifier("variational GP observation_id", &row.observation_id)?;
+            if !row.x_um.is_finite()
                 || !row.value.is_finite()
                 || !ids.insert(row.observation_id.as_str())
-                || !coordinates.insert(row.x_um.to_bits())
+                || !coordinates.insert(position_key([row.x_um]))
             {
                 return Err(BayesError::InvalidSpec(
                     "variational GP observations require exact unique IDs/coordinates and finite values".into(),
@@ -155,11 +155,8 @@ impl VariationalGpWorkerRequest {
         }
         let mut prediction_ids = HashSet::new();
         for row in &spec.predictions {
-            if row.prediction_id.is_empty()
-                || row.prediction_id.trim() != row.prediction_id
-                || !row.x_um.is_finite()
-                || !prediction_ids.insert(row.prediction_id.as_str())
-            {
+            require_identifier("variational GP prediction_id", &row.prediction_id)?;
+            if !row.x_um.is_finite() || !prediction_ids.insert(row.prediction_id.as_str()) {
                 return Err(BayesError::InvalidSpec(
                     "variational GP predictions require exact unique IDs and finite coordinates"
                         .into(),
@@ -181,13 +178,12 @@ impl VariationalGpWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: VariationalGpModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -479,14 +475,39 @@ mod tests {
 
     #[test]
     fn variational_gp_requires_fewer_inducing_points_than_observations() {
-        let observations = (0..8)
+        let result = request(8, observations(8));
+        assert!(matches!(result, Err(BayesError::InvalidSpec(_))));
+    }
+
+    #[test]
+    fn variational_gp_treats_signed_zero_as_one_coordinate() {
+        let mut observations = observations(8);
+        observations[7].x_um = -0.0;
+        assert_eq!(observations[0].x_um, 0.0);
+        match request(4, observations) {
+            Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                message,
+                "variational GP observations require exact unique IDs/coordinates and finite values"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn observations(count: usize) -> Vec<GpObservation> {
+        (0..count)
             .map(|index| GpObservation {
                 observation_id: format!("o-{index}"),
                 x_um: index as f64,
                 value: index as f64,
             })
-            .collect();
-        let result = VariationalGpWorkerRequest::new(
+            .collect()
+    }
+
+    fn request(
+        inducing_points: u32,
+        observations: Vec<GpObservation>,
+    ) -> Result<VariationalGpWorkerRequest, BayesError> {
+        VariationalGpWorkerRequest::new(
             VariationalGpSpec {
                 mean_prior_mean: 0.0,
                 mean_prior_sd: 5.0,
@@ -494,7 +515,7 @@ mod tests {
                 length_scale_prior_sd_um: 5.0,
                 noise_prior_sd: 1.0,
                 jitter: 1e-6,
-                inducing_points: 8,
+                inducing_points,
                 starts: 2,
                 iterations: 1_000,
                 learning_rate: 0.01,
@@ -509,7 +530,6 @@ mod tests {
             "lock".into(),
             "worker".into(),
             180,
-        );
-        assert!(matches!(result, Err(BayesError::InvalidSpec(_))));
+        )
     }
 }

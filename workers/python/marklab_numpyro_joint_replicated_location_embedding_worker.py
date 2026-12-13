@@ -38,10 +38,11 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    is_identifier,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -151,10 +152,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     dimension = len(embedding_fields) - 6
     reference, comparison = request["reference_group"], request["comparison_group"]
     if (
-        not all(
-            isinstance(value, str) and value and value.strip() == value
-            for value in (reference, comparison)
-        )
+        not all(is_identifier(value) for value in (reference, comparison))
         or reference == comparison
     ):
         raise ContractError("group identity differs")
@@ -347,8 +345,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     }
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-joint-location-embedding-v1", seed, purpose)
+seed_for = seeder("marklab-joint-location-embedding-v1")
 
 
 def prepare_arrays(config: dict[str, Any]) -> dict[str, Any]:

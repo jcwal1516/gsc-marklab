@@ -1,18 +1,54 @@
-use std::path::Path;
+use std::{fs::File, path::Path};
 
 use crate::{
+    bounded_file::{self, BoundedFileError, BoundedReader},
     errors::{MarklabError, Result},
-    io::row::{ArtifactFlags, DecodedCellRow, InternalControlState, NonviableFlags},
+    io::{
+        bounded_input_error,
+        row::{ArtifactFlags, DecodedCellRow, InternalControlState, NonviableFlags},
+    },
 };
 
 use super::schema::CellRow;
 
+/// Decode the cell table at `path`, a regular file of at most `maximum_bytes`.
 pub(super) fn visit_decoded_rows(
     path: &Path,
+    maximum_bytes: u64,
+    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+) -> Result<()> {
+    let file = bounded_file::open(path, maximum_bytes)
+        .map_err(|error| bounded_input_error(path, "cell table", error))?;
+    visit_decoded_file(path, file, maximum_bytes, visit)
+}
+
+/// Decode the cell table `file`, opened from `path`, failing once more than `maximum_bytes`
+/// arrive.
+pub(crate) fn visit_decoded_file(
+    path: &Path,
+    file: File,
+    maximum_bytes: u64,
+    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+) -> Result<()> {
+    let mut stream = BoundedReader::new(file, maximum_bytes);
+    let visited = visit_rows(path, ::csv::Reader::from_reader(&mut stream), visit);
+    if stream.exceeded() {
+        return Err(bounded_input_error(
+            path,
+            "cell table",
+            BoundedFileError::TooLarge {
+                limit: maximum_bytes,
+            },
+        ));
+    }
+    visited
+}
+
+fn visit_rows(
+    path: &Path,
+    mut reader: ::csv::Reader<impl std::io::Read>,
     mut visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
 ) -> Result<()> {
-    let mut reader =
-        ::csv::Reader::from_path(path).map_err(|error| MarklabError::io(path, error.into()))?;
     let headers = reader
         .headers()
         .map_err(|error| MarklabError::Schema(format!("{} headers: {error}", path.display())))?
@@ -93,13 +129,54 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
         )
         .expect("write fixture");
 
-        let error = visit_decoded_rows(&path, |_row, _row_number| {
+        let error = visit_decoded_rows(&path, u64::MAX, |_row, _row_number| {
             Err(MarklabError::Compute("stop after first row".into()))
         })
         .expect_err("visitor should stop decoding");
 
         assert!(
             matches!(error, MarklabError::Compute(message) if message == "stop after first row")
+        );
+    }
+
+    #[test]
+    fn padded_metadata_is_rejected_and_an_empty_cell_is_missing() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("cells.csv");
+        let mask = crate::geom::mask::TumorMask::from_geojson_str(
+            r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+        )
+        .expect("mask");
+        let load = |case_id: &str, region: &str| {
+            fs::write(
+                &path,
+                format!(
+                    "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_region\n\
+                     0,0,1,{case_id},post,MSH6,true,true,r1\n\
+                     1,0,0,{case_id},post,MSH6,true,true,{region}\n"
+                ),
+            )
+            .expect("write fixture");
+            crate::io::PatternLoader::new(&mask).load(&path)
+        };
+
+        load("case", "").expect("an empty cell is missing");
+        let error = load("case", "r1 ").expect_err("a padded value is rejected, never trimmed");
+        assert!(
+            error.to_string().contains(&format!(
+                "CSV row 3 slide_region {}",
+                marklab_core::IDENTIFIER_RULE
+            )),
+            "{error}"
+        );
+        // The required case metadata follows the same rule.
+        let error = load("case ", "r1").expect_err("a padded case_id is rejected");
+        assert!(
+            error.to_string().contains(&format!(
+                "CSV row 2 case_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )),
+            "{error}"
         );
     }
 }

@@ -1,26 +1,29 @@
-use std::{convert::Infallible, fmt};
+use std::fmt;
 
-use marklab_project::{
-    ArtifactCatalog, ArtifactId, ArtifactRecord, ContentDigest, LocalArtifactStore,
-    VerifiedReaderError,
-};
+use marklab_project::{ArtifactCatalog, ArtifactId, ContentDigest, LocalArtifactStore};
 use thiserror::Error;
 
 use crate::{
-    columnar::{
-        validate_patch_footprint_set_arrow_from_store,
-        validate_patch_footprint_set_parquet_from_store, ColumnarError, EmbeddingColumnarBudgets,
-    },
+    columnar::{ColumnarError, EmbeddingColumnarBudgets},
     multiscale::{
         context::PatchEmbeddingContext,
         expected::{ExpectedPatchSet, ExpectedRegionSet},
         footprint::PatchFootprintSet,
-        json::CanonicalJsonReaderError,
         patch_region::{PatchRegionAssessment, PatchRegionLink},
-        physical::{record_matches, SpatialArtifactRole},
     },
-    provenance::artifact_availability_failure as availability_failure,
     ArtifactAvailabilityFailure,
+};
+
+use super::{
+    managed::{
+        require_available, require_canonical_payload, require_canonical_payload_for,
+        validate_physical_footprints,
+    },
+    record::{
+        self, require_dependencies, require_distinct_roles, require_footprint_dependencies,
+        require_record_profile, required_record, Profile,
+    },
+    MultiscaleEmbeddingArtifactRole as Shared,
 };
 
 /// Artifact roles accepted by vector-independent patch-region input validation.
@@ -210,11 +213,15 @@ impl PatchRegionAssessment {
             link,
         )?;
         let ids = role_ids(link);
-        validate_distinct_roles(&ids)?;
+        require_distinct_roles(&ids)?;
         let footprint_rows = u64::try_from(footprints.row_count())
             .map_err(|_| PatchRegionInputArtifactGraphError::TableManifestMismatch)?;
         for (role, id) in ids {
-            require_profile(required_record(catalog, role, id)?, role, footprint_rows)?;
+            require_record_profile(
+                required_record(catalog, role, id)?,
+                role,
+                Some(footprint_rows),
+            )?;
         }
         let converter_record = required_record(
             catalog,
@@ -233,37 +240,28 @@ impl PatchRegionAssessment {
             return binding_mismatch(PatchRegionInputArtifactRole::Assessment);
         }
         validate_dependencies(link, catalog)?;
-        require_json_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                PatchRegionInputArtifactRole::ExpectedPatches,
-                link.expected_patches_artifact_id(),
-            )?,
+            catalog,
             PatchRegionInputArtifactRole::ExpectedPatches,
+            link.expected_patches_artifact_id(),
             |reader| expected_patches.compare_canonical_json_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                PatchRegionInputArtifactRole::ExpectedRegions,
-                link.expected_regions_artifact_id(),
-            )?,
+            catalog,
             PatchRegionInputArtifactRole::ExpectedRegions,
+            link.expected_regions_artifact_id(),
             |reader| expected_regions.compare_canonical_json_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                PatchRegionInputArtifactRole::PatchContext,
-                link.patch_context_artifact_id(),
-            )?,
+            catalog,
             PatchRegionInputArtifactRole::PatchContext,
+            link.patch_context_artifact_id(),
             |reader| context.compare_canonical_json_reader(reader),
         )?;
-        require_json_payload(
+        require_canonical_payload(
             store,
             assessment_record,
             PatchRegionInputArtifactRole::Assessment,
@@ -274,18 +272,16 @@ impl PatchRegionAssessment {
             converter_record,
             PatchRegionInputArtifactRole::Converter,
         )?;
-        let footprint_record = required_record(
-            catalog,
-            PatchRegionInputArtifactRole::PatchFootprints,
-            link.patch_footprints_artifact_id(),
-        )?;
+        let role = PatchRegionInputArtifactRole::PatchFootprints;
+        let footprint_record = required_record(catalog, role, link.patch_footprints_artifact_id())?;
         validate_physical_footprints(
             store,
-            footprint_record,
+            (role, footprint_record),
             expected_patches,
             context,
             footprints,
             budgets,
+            |reason| PatchRegionInputArtifactGraphError::FootprintPhysical { reason },
         )?;
         Ok(VerifiedPatchRegionInputArtifactGraph {
             expected_patches_artifact_id: link.expected_patches_artifact_id(),
@@ -388,87 +384,18 @@ fn role_ids(link: &PatchRegionLink) -> [(PatchRegionInputArtifactRole, ArtifactI
     ]
 }
 
-fn validate_distinct_roles(
-    roles: &[(PatchRegionInputArtifactRole, ArtifactId); 6],
-) -> Result<(), PatchRegionInputArtifactGraphError> {
-    let mut ids = roles.map(|(_, id)| id);
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(PatchRegionInputArtifactGraphError::RoleAlias);
-    }
-    Ok(())
-}
-
-fn required_record(
-    catalog: &ArtifactCatalog,
-    role: PatchRegionInputArtifactRole,
-    id: ArtifactId,
-) -> Result<&ArtifactRecord, PatchRegionInputArtifactGraphError> {
-    catalog
-        .get(id)
-        .ok_or(PatchRegionInputArtifactGraphError::MissingRecord { role })
-}
-
-fn require_profile(
-    record: &ArtifactRecord,
-    role: PatchRegionInputArtifactRole,
-    footprint_rows: u64,
-) -> Result<(), PatchRegionInputArtifactGraphError> {
-    if record.schema().id() != schema_id(role) || record.schema().version() != 1 {
-        return Err(PatchRegionInputArtifactGraphError::SchemaMismatch { role });
-    }
-    if !record.semantic_metadata().is_empty() {
-        return Err(PatchRegionInputArtifactGraphError::SemanticMetadataMismatch { role });
-    }
-    if role == PatchRegionInputArtifactRole::PatchFootprints {
-        if !matches!(
-            record.content().kind(),
-            "application/vnd.marklab.patch-footprint-table.v1+arrow"
-                | "application/vnd.marklab.patch-footprint-table.v1+parquet"
-        ) {
-            return Err(PatchRegionInputArtifactGraphError::ContentKindMismatch { role });
-        }
-        if !record_matches(record, SpatialArtifactRole::Footprint, footprint_rows) {
-            return Err(PatchRegionInputArtifactGraphError::TableManifestMismatch);
-        }
-    } else {
-        if record.content().kind() != content_kind(role) {
-            return Err(PatchRegionInputArtifactGraphError::ContentKindMismatch { role });
-        }
-        if record.table().is_some() {
-            return Err(PatchRegionInputArtifactGraphError::UnexpectedTableManifest { role });
-        }
-    }
-    Ok(())
-}
-
-fn schema_id(role: PatchRegionInputArtifactRole) -> &'static str {
+pub(super) fn profile(role: PatchRegionInputArtifactRole) -> Profile {
+    use PatchRegionInputArtifactRole::*;
     match role {
-        PatchRegionInputArtifactRole::ExpectedPatches => "marklab.expected_patch_set",
-        PatchRegionInputArtifactRole::ExpectedRegions => "marklab.expected_region_set",
-        PatchRegionInputArtifactRole::PatchContext => "marklab.patch_embedding_context",
-        PatchRegionInputArtifactRole::PatchFootprints => "marklab.patch_footprint_table",
-        PatchRegionInputArtifactRole::Converter => "marklab.converter_manifest",
-        PatchRegionInputArtifactRole::Assessment => "marklab.patch_region_assessment",
-    }
-}
-
-fn content_kind(role: PatchRegionInputArtifactRole) -> &'static str {
-    match role {
-        PatchRegionInputArtifactRole::ExpectedPatches => {
-            "application/vnd.marklab.expected-patch-set.v1+json"
-        }
-        PatchRegionInputArtifactRole::ExpectedRegions => {
-            "application/vnd.marklab.expected-region-set.v1+json"
-        }
-        PatchRegionInputArtifactRole::PatchContext => {
-            "application/vnd.marklab.patch-embedding-context.v1+json"
-        }
-        PatchRegionInputArtifactRole::Converter => "application/json",
-        PatchRegionInputArtifactRole::Assessment => {
-            "application/vnd.marklab.patch-region-assessment.v1+json"
-        }
-        PatchRegionInputArtifactRole::PatchFootprints => "",
+        ExpectedPatches => record::profile(Shared::ExpectedPatches),
+        PatchContext => record::profile(Shared::PatchContext),
+        PatchFootprints => record::profile(Shared::PatchFootprints),
+        Converter => record::profile(Shared::Converter),
+        ExpectedRegions => record::profile(Shared::ExpectedRegions),
+        Assessment => Profile::Payload(
+            "marklab.patch_region_assessment",
+            "application/vnd.marklab.patch-region-assessment.v1+json",
+        ),
     }
 }
 
@@ -496,19 +423,12 @@ fn validate_dependencies(
     ] {
         require_dependencies(required_record(catalog, role, id)?, role, &[])?;
     }
-    let mut footprint_dependencies = [
+    require_footprint_dependencies(
+        catalog,
+        PatchRegionInputArtifactRole::PatchFootprints,
+        link.patch_footprints_artifact_id(),
         link.expected_patches_artifact_id(),
         link.patch_context_artifact_id(),
-    ];
-    footprint_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            PatchRegionInputArtifactRole::PatchFootprints,
-            link.patch_footprints_artifact_id(),
-        )?,
-        PatchRegionInputArtifactRole::PatchFootprints,
-        &footprint_dependencies,
     )?;
     let mut expected = [
         link.expected_patches_artifact_id(),
@@ -529,99 +449,6 @@ fn validate_dependencies(
     )
 }
 
-fn require_dependencies(
-    record: &ArtifactRecord,
-    role: PatchRegionInputArtifactRole,
-    expected: &[ArtifactId],
-) -> Result<(), PatchRegionInputArtifactGraphError> {
-    if record.dependencies() != expected {
-        return Err(PatchRegionInputArtifactGraphError::DependencyMismatch { role });
-    }
-    Ok(())
-}
-
-fn require_json_payload<F>(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    role: PatchRegionInputArtifactRole,
-    compare: F,
-) -> Result<(), PatchRegionInputArtifactGraphError>
-where
-    F: FnOnce(&mut dyn marklab_project::ArtifactReadSeek) -> Result<(), CanonicalJsonReaderError>,
-{
-    store
-        .with_verified_reader(record, compare)
-        .map_err(|error| match error {
-            VerifiedReaderError::Store(error) => PatchRegionInputArtifactGraphError::Unavailable {
-                role,
-                reason: availability_failure(&error),
-            },
-            VerifiedReaderError::Callback(CanonicalJsonReaderError::Mismatch) => {
-                PatchRegionInputArtifactGraphError::PayloadIdentityMismatch { role }
-            }
-            VerifiedReaderError::Callback(CanonicalJsonReaderError::Read) => {
-                PatchRegionInputArtifactGraphError::Unavailable {
-                    role,
-                    reason: ArtifactAvailabilityFailure::StoreAccess,
-                }
-            }
-        })
-}
-
-fn require_available(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    role: PatchRegionInputArtifactRole,
-) -> Result<(), PatchRegionInputArtifactGraphError> {
-    store
-        .with_verified_reader(record, |_reader| Ok::<(), Infallible>(()))
-        .map_err(|error| match error {
-            VerifiedReaderError::Store(error) => PatchRegionInputArtifactGraphError::Unavailable {
-                role,
-                reason: availability_failure(&error),
-            },
-            VerifiedReaderError::Callback(error) => match error {},
-        })
-}
-
-fn validate_physical_footprints(
-    store: &LocalArtifactStore,
-    record: &ArtifactRecord,
-    expected: &ExpectedPatchSet,
-    context: &PatchEmbeddingContext,
-    footprints: &PatchFootprintSet,
-    budgets: EmbeddingColumnarBudgets,
-) -> Result<(), PatchRegionInputArtifactGraphError> {
-    let result = match record.content().kind() {
-        "application/vnd.marklab.patch-footprint-table.v1+arrow" => {
-            validate_patch_footprint_set_arrow_from_store(
-                store, record, expected, context, footprints, budgets,
-            )
-            .map(|_| ())
-        }
-        "application/vnd.marklab.patch-footprint-table.v1+parquet" => {
-            validate_patch_footprint_set_parquet_from_store(
-                store, record, expected, context, footprints, budgets,
-            )
-            .map(|_| ())
-        }
-        _ => {
-            return Err(PatchRegionInputArtifactGraphError::ContentKindMismatch {
-                role: PatchRegionInputArtifactRole::PatchFootprints,
-            })
-        }
-    };
-    result.map_err(|error| match error {
-        VerifiedReaderError::Store(error) => PatchRegionInputArtifactGraphError::Unavailable {
-            role: PatchRegionInputArtifactRole::PatchFootprints,
-            reason: availability_failure(&error),
-        },
-        VerifiedReaderError::Callback(reason) => {
-            PatchRegionInputArtifactGraphError::FootprintPhysical { reason }
-        }
-    })
-}
-
 fn binding_mismatch<T>(
     role: PatchRegionInputArtifactRole,
 ) -> Result<T, PatchRegionInputArtifactGraphError> {
@@ -635,7 +462,7 @@ mod tests {
     use marklab_project::{ArtifactId, ContentDigest};
 
     use super::{
-        validate_distinct_roles, PatchRegionInputArtifactGraphError, PatchRegionInputArtifactRole,
+        require_distinct_roles, PatchRegionInputArtifactGraphError, PatchRegionInputArtifactRole,
     };
 
     #[test]
@@ -651,7 +478,7 @@ mod tests {
             (PatchRegionInputArtifactRole::Assessment, id),
         ];
         assert_eq!(
-            validate_distinct_roles(&roles),
+            require_distinct_roles(&roles),
             Err(PatchRegionInputArtifactGraphError::RoleAlias)
         );
     }

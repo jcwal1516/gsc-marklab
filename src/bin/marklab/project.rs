@@ -7,14 +7,7 @@ use marklab::{
     spatial::ArbitraryWindowIppLikelihoodResult, workflow::MarkedPrePostNode, MarkedPatternResult,
     ResultDocument,
 };
-use marklab_bayes::{
-    BackendContract, BetaBinomialGroupGenderRegressionWorkerResult,
-    BetaBinomialGroupGenderSlideHierarchyWorkerResult, BetaBinomialGroupRegressionWorkerResult,
-    BetaBinomialHierarchyWorkerResult, DirichletMultinomialGroupWorkerResult,
-    GriddedLgcpFitWorkerResult, HierarchicalWorkerResult, HurdleBetaBinomialGroupWorkerResult,
-    NonproportionalOrdinalGroupSiteWorkerResult, OrdinalGroupSiteHierarchyWorkerResult,
-    OrdinalGroupWorkerResult, StudentTHierarchyWorkerResult, WorkerResult,
-};
+use marklab_bayes::BackendContract;
 use marklab_graph::{
     graph_sparse_radius_basis_workflow, graph_sparse_radius_diffusion_wavelet_workflow,
     graph_sparse_radius_fourier_energy_workflow, graph_sparse_radius_heat_stability_workflow,
@@ -37,7 +30,7 @@ use marklab_workflow::{
 };
 
 use super::{
-    bayes::{self, ArbitraryWindowIppFitResult, CliError, GriddedLgcpModelArgs},
+    bayes::{self, ArbitraryWindowIppFitResult, CliError},
     topology,
 };
 
@@ -78,6 +71,7 @@ mod causal_workflows;
 mod cell_patch_complementarity;
 mod cohort_cluster_covariate;
 mod cohort_energy;
+mod cohort_fingerprints;
 mod cohort_hierarchical_bootstrap;
 mod cohort_hierarchical_max_t;
 mod cohort_margin_inference;
@@ -90,6 +84,7 @@ mod embedding_spatial_dependence_envelope;
 mod gaussian_crossed_nested_hierarchy;
 mod graph_dirichlet_energy;
 mod graph_motif_summary;
+mod graph_signal;
 mod graph_smoothness_permutation;
 mod joint_location_embedding;
 mod joint_location_mark;
@@ -118,7 +113,7 @@ mod vector_semivariogram;
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_RESULT_BYTES: usize = 1024 * 1024;
 const MAXIMUM_WITNESS_RESULT_BYTES: usize = 32 * 1024 * 1024;
-const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.4";
+const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
 
 mod worker_contract;
 use marklab_core::backend::is_sha256;
@@ -158,6 +153,19 @@ use hierarchical_models::{
     run_nonproportional_ordinal_group_site, run_normal_mean, run_ordinal_group,
     run_ordinal_group_site_hierarchy, run_student_t_hierarchy,
 };
+
+/// Read a project input within the command's memory budget and the shared file limit.
+fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
+    let maximum = MAXIMUM_INPUT_BYTES.min(memory_bytes as u64);
+    crate::input_file::read_regular_file(
+        path,
+        maximum,
+        &format!(
+            "{label} must be a regular file within {maximum} bytes: {}",
+            path.display()
+        ),
+    )
+}
 
 pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {
     match command {
@@ -299,4 +307,32 @@ pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {
 
 pub(crate) fn execute(command: ProjectCommand) -> marklab::Result<()> {
     run_cli(command).map_err(bayes::into_marklab_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_input_respects_both_size_limits() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("input.csv");
+        std::fs::write(&path, b"abc").expect("fixture");
+        assert_eq!(read_bounded(&path, 3, "points").unwrap(), b"abc");
+        for (length, budget, limit) in [
+            (3, 2, 2),
+            (MAXIMUM_INPUT_BYTES + 1, usize::MAX, MAXIMUM_INPUT_BYTES),
+        ] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(length)
+                .unwrap();
+            assert!(matches!(
+                read_bounded(&path, budget, "points"), Err(CliError::Input(message))
+                    if message == format!("points must be a regular file within {limit} bytes: {}", path.display())
+            ));
+        }
+    }
 }

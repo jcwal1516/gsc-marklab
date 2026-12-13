@@ -1,9 +1,9 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{
@@ -116,13 +116,12 @@ impl SpatialVaryingCoefficientWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: SpatialVaryingCoefficientModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -162,13 +161,14 @@ fn validate_spec(spec: &mut SpatialVaryingCoefficientSpec) -> Result<(), BayesEr
             "spatial coefficient model requires 8-64 observations".into(),
         ));
     }
-    for name in [&spec.global_predictor_name, &spec.spatial_predictor_name] {
-        if name.is_empty() || name.trim() != name {
-            return Err(BayesError::InvalidSpec(
-                "spatial coefficient predictor names must be exact and nonempty".into(),
-            ));
-        }
-    }
+    require_identifier(
+        "spatial coefficient global_predictor_name",
+        &spec.global_predictor_name,
+    )?;
+    require_identifier(
+        "spatial coefficient spatial_predictor_name",
+        &spec.spatial_predictor_name,
+    )?;
     if spec.global_predictor_name == spec.spatial_predictor_name {
         return Err(BayesError::InvalidSpec(
             "global and spatial predictor names must differ".into(),
@@ -196,9 +196,11 @@ fn validate_spec(spec: &mut SpatialVaryingCoefficientSpec) -> Result<(), BayesEr
     spec.observations
         .sort_by(|left, right| left.x_um.total_cmp(&right.x_um));
     for (index, observation) in spec.observations.iter().enumerate() {
-        if observation.coordinate_id.is_empty()
-            || observation.coordinate_id.trim() != observation.coordinate_id
-            || !observation.x_um.is_finite()
+        require_identifier(
+            "spatial coefficient coordinate_id",
+            &observation.coordinate_id,
+        )?;
+        if !observation.x_um.is_finite()
             || !observation.outcome.is_finite()
             || !observation.global_predictor.is_finite()
             || !observation.spatial_predictor.is_finite()
@@ -299,12 +301,7 @@ impl SpatialVaryingCoefficientWorkerResult {
                 "spatial coefficient result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.sampling)
             || self.coefficient_field.len() != request.observations.len()
         {
             return Err(BayesError::WorkerContract(

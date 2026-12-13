@@ -97,7 +97,7 @@ pub(super) fn materialize_cell_embedding_table_parquet<R: Read + Seek + ?Sized>(
         graph.expected_cells_artifact_id,
         graph.provenance_artifact_id,
         graph.row_link_logical_digest,
-        statuses,
+        Some(statuses),
         values,
         budgets.maximum_retained_bytes(),
     )

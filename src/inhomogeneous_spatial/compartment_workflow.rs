@@ -3,10 +3,11 @@ use crate::result_vocabulary::{
     IntensityBoundaryCorrection, IntensityCrossFit, IntensityEstimator, SpatialRandomizationUnit,
 };
 use crate::workflow_codec::invalid;
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
@@ -32,13 +33,13 @@ const POLICY: &[u8] = b"serial;piecewise-constant-binary-compartment;leave-one-o
 
 /// Durable typed node for piecewise-compartment intensity-reweighted K/L.
 pub struct PiecewiseCompartmentSpatialAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<PiecewiseCompartmentSpatialAnalysis<'a>>,
+}
+
+struct PiecewiseCompartmentSpatialAnalysis<'a> {
     pattern: &'a Pattern,
     partition: &'a BinaryCompartmentPartition2D,
     config: &'a PiecewiseCompartmentSpatialConfig,
-    inputs: [ArtifactRef; 3],
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
 }
 
 impl<'a> PiecewiseCompartmentSpatialAnalysisNode<'a> {
@@ -53,63 +54,41 @@ impl<'a> PiecewiseCompartmentSpatialAnalysisNode<'a> {
         let pattern_ref = pattern_artifact(pattern)?;
         let partition_ref = partition_artifact(partition)?;
         let config_ref = config_artifact(config)?;
-        let inputs = [pattern_ref, partition_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        Ok(Self {
-            spec: NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?,
+        let configuration_digest = config_ref.digest();
+        let analysis = PiecewiseCompartmentSpatialAnalysis {
             pattern,
             partition,
             config,
-            inputs,
-            configuration_digest: config_ref.digest(),
-            implementation_identity: format!(
-                "marklab/{};adapter=piecewise-compartment-spatial-node-v3",
-                env!("CARGO_PKG_VERSION")
-            ),
-        })
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern_ref, partition_ref, config_ref],
+            configuration_digest,
+            adapter_identity("piecewise-compartment-spatial-node-v3"),
+        )?;
+        Ok(Self { node })
     }
 
     /// Bound workflow specification.
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for PiecewiseCompartmentSpatialAnalysisNode<'_> {
+impl NodeAnalysis for PiecewiseCompartmentSpatialAnalysis<'_> {
     type Output = PiecewiseCompartmentSpatialResult;
+    type Inputs = [ArtifactRef; 3];
 
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
-
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.pattern)?,
             partition_artifact(self.partition)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs.iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
-    }
-
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: POLICY,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(inputs, current)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -136,6 +115,8 @@ impl WorkflowNode for PiecewiseCompartmentSpatialAnalysisNode<'_> {
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(PiecewiseCompartmentSpatialAnalysisNode<'_> => PiecewiseCompartmentSpatialResult);
 
 pub(crate) fn encode_piecewise_compartment_result(
     output: &PiecewiseCompartmentSpatialResult,

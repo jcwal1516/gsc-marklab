@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_bayes::{
     sha256_hex, PredictionCalibrationMetrics, PredictionCalibrationRow, PredictionCalibrationSpec,
     PredictionCalibrationWorkerRequest, PredictionCalibrationWorkerResult,
@@ -7,6 +5,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::{CalibratePredictionsArgs, CalibrationMethod};
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
 #[derive(Debug, Deserialize)]
@@ -26,49 +25,29 @@ pub(super) fn run(args: CalibratePredictionsArgs) -> Result<(), CliError> {
         out,
     } = args;
     let input_bytes = embedding_spatial::read(&input)?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["patient_id", "split", "score", "label"])
-    {
-        return Err(CliError::Input("calibration CSV header differs".into()));
-    }
-    let rows = reader
-        .deserialize::<InputRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(PredictionCalibrationRow {
-                patient_id: row.patient_id,
-                split: row.split,
-                score: row.score,
-                label: row.label,
-            })
-        })
-        .collect::<Result<Vec<_>, csv::Error>>()?;
+    let rows = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(input_bytes.as_slice()),
+        &["patient_id", "split", "score", "label"],
+        "calibration CSV header differs",
+        None,
+        |row: InputRow| PredictionCalibrationRow {
+            patient_id: row.patient_id,
+            split: row.split,
+            score: row.score,
+            label: row.label,
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
     let worker_name = "marklab_scipy_prediction_calibration_worker.py";
-    let worker_path = worker_directory.join(worker_name);
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, worker_name)?;
     let request = PredictionCalibrationWorkerRequest::new(
         PredictionCalibrationSpec {
             rows,
             bins,
             timeout_seconds,
         },
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);

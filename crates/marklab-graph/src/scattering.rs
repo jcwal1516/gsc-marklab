@@ -89,9 +89,12 @@ pub fn graph_scattering_workflow(
         .perturbations
         .iter()
         .map(|perturbation| {
-            if perturbation.id.is_empty()
-                || perturbation.id.trim() != perturbation.id
-                || !perturbation_ids.insert(perturbation.id.as_str())
+            if !marklab_core::is_valid_identifier(&perturbation.id) {
+                return Err(GraphError::Invalid(crate::identifier_error(
+                    "scattering perturbation id",
+                )));
+            }
+            if !perturbation_ids.insert(perturbation.id.as_str())
                 || perturbation.signal_delta.len() != signal.len()
                 || perturbation
                     .signal_delta

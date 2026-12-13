@@ -18,6 +18,17 @@ pub struct SamplingSummary {
     pub completed_draws: u64,
 }
 
+impl SamplingSummary {
+    /// Match each chain's schedule as well as the total number of retained draws.
+    pub(crate) fn matches(&self, request: &crate::NutsSamplingSpec) -> bool {
+        self.chains == request.chains
+            && self.tune_per_chain == request.tune_per_chain
+            && self.draws_per_chain == request.draws_per_chain
+            && self.completed_draws
+                == u64::from(request.chains) * u64::from(request.draws_per_chain)
+    }
+}
+
 /// Posterior mean, standard deviation and central credible interval of one quantity.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -132,13 +143,7 @@ impl WorkerResult {
                 "worker result is not bound to the exact request bytes".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "worker sampling counts do not match the request".into(),
             ));
@@ -330,6 +335,22 @@ mod tests {
         let mut value = response("complete", 500.0);
         value["unexpected"] = serde_json::Value::Bool(true);
         assert!(serde_json::from_value::<WorkerResult>(value).is_err());
+    }
+
+    #[test]
+    fn worker_cannot_trade_chains_for_draws_or_misreport_the_total() {
+        let request = request();
+        for (chains, draws, completed) in [(4, 500, 2000), (2, 1000, 1999)] {
+            let mut value = response("complete", 500.0);
+            value["sampling"]["chains"] = chains.into();
+            value["sampling"]["draws_per_chain"] = draws.into();
+            value["sampling"]["completed_draws"] = completed.into();
+            let result: WorkerResult = serde_json::from_value(value).unwrap();
+            assert!(matches!(
+                result.validate(&request, "request"),
+                Err(BayesError::WorkerContract(message)) if message.contains("sampling counts")
+            ));
+        }
     }
 
     #[test]

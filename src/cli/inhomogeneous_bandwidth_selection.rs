@@ -6,17 +6,10 @@ use crate::{
         GaussianBandwidthSelectedSpatialAnalysisNode, GaussianBandwidthSelectionConfig,
         GaussianBandwidthSelectionLimits, InhomogeneousSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
     MarklabError, Result,
 };
 
-use super::{
-    project_runtime::native_runtime_provenance,
-    spatial_project::{prepare, write_output, PrepareRequest, PreparedSpatialProject},
-};
+use super::spatial_project::{prepare, PrepareRequest, SpatialAnalysis, SpatialCommand};
 
 #[derive(clap::Args, Debug)]
 pub struct Request {
@@ -91,31 +84,26 @@ pub struct Request {
 pub(super) fn run_project(request: Request) -> Result<()> {
     let integration_grid = [request.grid_x, request.grid_y];
 
-    let PreparedSpatialProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        window,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, window) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "gaussian-bandwidth-selected-spatial-store",
+        analysis: SpatialAnalysis::Inhomogeneous,
         source_change_message:
             "Gaussian bandwidth-selection source changed while its durable input was prepared",
     })?;
-    let analysis_limits = InhomogeneousSpatialLimits::new(
-        pattern.len(),
-        request.radii_um.len(),
-        request.maximum_probes,
-        request.maximum_intensity_evaluations,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        memory_bytes,
-    )
+    let analysis_limits = InhomogeneousSpatialLimits {
+        maximum_points: pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_probes: request.maximum_probes,
+        maximum_intensity_evaluations: request.maximum_intensity_evaluations,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let selection_limits = GaussianBandwidthSelectionLimits::new(
         request.maximum_bandwidth_candidates,
@@ -134,39 +122,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         selection_limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = GaussianBandwidthSelectedSpatialAnalysisNode::new(
-        &mut project,
-        NodeId::new("gaussian-bandwidth-selected-spatial")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "gaussian-bandwidth-selected-spatial",
+            schema: ("marklab.gaussian_bandwidth_selected_spatial", 1),
+            out: &request.out,
+        },
         &pattern,
         &window,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut durable,
-        &mut project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.gaussian_bandwidth_selected_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_selected_spatial_result(&run.output, &pattern, &window, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "gaussian-bandwidth-selected-spatial",
+        GaussianBandwidthSelectedSpatialAnalysisNode::new,
+        encode_selected_spatial_result,
     )
 }

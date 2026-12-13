@@ -19,6 +19,8 @@ mod arbitrary_window_lgcp_sbc;
 mod arbitrary_window_lgcp_sensitivity;
 pub(super) use arbitrary_window_ipp::{
     execute as execute_arbitrary_window_ipp, prepare as prepare_arbitrary_window_ipp,
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs,
+    ArbitraryWindowPriorArgs,
 };
 pub(super) use arbitrary_window_ipp_fit::{
     execute as execute_arbitrary_window_ipp_fit, prepare as prepare_arbitrary_window_ipp_fit,
@@ -27,6 +29,7 @@ pub(super) use arbitrary_window_ipp_fit::{
 pub(super) use arbitrary_window_lgcp_fit::{
     execute as execute_arbitrary_window_lgcp_fit, prepare as prepare_arbitrary_window_lgcp_fit,
     Arguments as ArbitraryWindowLgcpFitArgs, FitResult as ArbitraryWindowLgcpFitResult,
+    LgcpFieldArgs, LgcpPredictionArgs,
 };
 
 pub(crate) use arbitrary_window_ipp_spatial_ppc::{
@@ -44,6 +47,7 @@ mod replicated_conditional_multitype_mark_agreement;
 mod replicated_conditional_multitype_mark_numpyro;
 mod replicated_conditional_multitype_mark_sbc;
 mod replicated_conditional_multitype_mark_sensitivity;
+mod uncertain_multitype_mark;
 pub(super) use conditional_multitype_mark::{
     backend_contract as conditional_multitype_mark_backend_contract,
     execute as execute_conditional_multitype_mark, Args as ConditionalMultitypeMarkArgs,
@@ -160,7 +164,7 @@ mod unbalanced_fused_gromov;
 pub(super) use replicated_arbitrary_window_lgcp_inferred_kernel::{
     execute as execute_replicated_arbitrary_window_lgcp_inferred_kernel,
     prepare as prepare_replicated_arbitrary_window_lgcp_inferred_kernel,
-    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs, InferredKernelPriorArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpInferredKernelResult,
 };
 pub(crate) mod correlated_replicated_arbitrary_window_multitype_lgcp;
@@ -186,7 +190,8 @@ mod replicated_arbitrary_window_multitype_lgcp_sensitivity;
 pub(super) use replicated_arbitrary_window_lgcp_fit::{
     execute as execute_replicated_arbitrary_window_lgcp_fit,
     prepare as prepare_replicated_arbitrary_window_lgcp_fit,
-    Arguments as ReplicatedArbitraryWindowLgcpFitArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpFitArgs, ReplicatedLgcpInputArgs,
+    ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpFitResult,
 };
 pub(super) use replicated_arbitrary_window_multitype_lgcp::{
@@ -196,6 +201,7 @@ pub(super) use replicated_arbitrary_window_multitype_lgcp::{
     Output as ReplicatedArbitraryWindowMultitypeLgcpResult,
 };
 pub(crate) mod negative_binomial_hierarchy;
+mod regional;
 pub(crate) mod retrieval;
 mod sar;
 mod sar_fit;
@@ -203,7 +209,7 @@ mod sbc;
 mod sbi_sbc;
 mod simulation_ood;
 mod smc;
-mod smc_abc;
+pub(crate) mod smc_abc;
 pub(crate) mod sparse_car;
 pub(crate) mod spatial_varying_coefficient;
 mod strauss;
@@ -257,6 +263,40 @@ impl NutsArgs {
         }
     }
 }
+
+// Posterior sampling flags shared by the arbitrary-window, replicated-window and
+// conditional mark commands. Their help text differs from `NutsArgs`.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct PosteriorSamplingArgs {
+    /// Number of independent posterior sampling chains.
+    #[arg(long)]
+    pub(crate) chains: u32,
+    /// Warmup iterations per posterior sampling chain.
+    #[arg(long)]
+    pub(crate) tune: u32,
+    /// Posterior draws retained per chain after warmup.
+    #[arg(long)]
+    pub(crate) draws: u32,
+    /// Target NUTS acceptance probability.
+    #[arg(long)]
+    pub(crate) target_accept: f64,
+    /// Random seed for reproducible simulation or inference.
+    #[arg(long)]
+    pub(crate) seed: u64,
+}
+
+impl PosteriorSamplingArgs {
+    pub(crate) fn spec(&self) -> NutsSamplingSpec {
+        NutsSamplingSpec {
+            chains: self.chains,
+            tune_per_chain: self.tune,
+            draws_per_chain: self.draws,
+            target_accept: self.target_accept,
+            seed: self.seed,
+        }
+    }
+}
+
 pub(crate) mod gaussian_crossed_nested_hierarchy;
 mod nonproportional_ordinal_group_site;
 mod normal_mean;
@@ -265,6 +305,7 @@ mod ordinal_group_site_hierarchy;
 mod ordinal_site_heldout;
 mod worker_process;
 
+use crate::bounded_file::{BoundedFileError, BoundedReader};
 pub(crate) use crate::cli_error::{into_marklab_error, CliError};
 
 /// Keep migrated scientific validators in their original CLI error categories.
@@ -294,11 +335,133 @@ pub(super) use ordinal_group_site_hierarchy::{
 pub(super) use ordinal_site_heldout::{
     execute as execute_ordinal_site_heldout, prepare as prepare_ordinal_site_heldout,
 };
-pub(super) use worker_process::{publish_json, run_worker, worker_identity};
+pub(super) use worker_process::{publish_json, run_worker, worker_identity, Prepared};
 
 use normal_mean::{observations_digest, read_observations};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a user-supplied input of at most [`MAXIMUM_INPUT_BYTES`]; `invalid_message` is
+/// reported when `path` is not a regular file or is larger.
+pub(crate) fn read_input(
+    path: &std::path::Path,
+    invalid_message: &str,
+) -> Result<Vec<u8>, CliError> {
+    read_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
+}
+
+/// Parse the CSV input at `path` with `parse`, reading a regular file of at most
+/// [`MAXIMUM_INPUT_BYTES`] through a reader that fails once more bytes arrive, so a file that
+/// is swapped or grows after the check is rejected rather than read past the limit.
+///
+/// `invalid_message`, when given, is reported when `path` is not a regular file or holds more
+/// than the limit, including excess that arrives while `parse` runs; otherwise the message
+/// names the path or the limit.
+pub(crate) fn read_csv_input<T>(
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    parse: impl FnOnce(&mut csv::Reader<BoundedReader<std::fs::File>>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let stream = crate::bounded_file::open_stream(path, MAXIMUM_INPUT_BYTES)
+        .map_err(|error| input_error(path, invalid_message, error))?;
+    parse_bounded_csv(stream, MAXIMUM_INPUT_BYTES, path, invalid_message, parse)
+}
+
+/// [`exact_csv_rows`] of the CSV input at `path`, read as [`read_csv_input`] reads it.
+pub(crate) fn read_exact_csv<Row: serde::de::DeserializeOwned, T>(
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    columns: &[&str],
+    header_message: &str,
+    limit: Option<(usize, &str)>,
+    convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    read_csv_input(path, invalid_message, |reader| {
+        exact_csv_rows(reader, columns, header_message, limit, convert)
+    })
+}
+
+/// The rows of `reader` in file order, each deserialized as `Row` and converted by `convert`,
+/// once its header is exactly `columns` (else `header_message`). With
+/// `limit = Some((maximum, message))`, the row after the first `maximum` fails with `message`.
+pub(crate) fn exact_csv_rows<R: std::io::Read, Row: serde::de::DeserializeOwned, T>(
+    reader: &mut csv::Reader<R>,
+    columns: &[&str],
+    header_message: &str,
+    limit: Option<(usize, &str)>,
+    mut convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    if !reader.headers()?.iter().eq(columns.iter().copied()) {
+        return Err(CliError::Input(header_message.into()));
+    }
+    let mut rows = Vec::new();
+    for row in reader.deserialize() {
+        rows.push(convert(row?));
+        if let Some((maximum, message)) = limit {
+            if rows.len() > maximum {
+                return Err(CliError::Input(message.into()));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The rows of the CSV `bytes` in file order, each deserialized as `Row` and converted by
+/// `convert`; a malformed row fails as `{invalid}: {error}`.
+pub(crate) fn labelled_csv_rows<Row: serde::de::DeserializeOwned, T>(
+    bytes: &[u8],
+    invalid: &str,
+    mut convert: impl FnMut(Row) -> T,
+) -> Result<Vec<T>, CliError> {
+    csv::Reader::from_reader(bytes)
+        .deserialize()
+        .map(|row| row.map(&mut convert))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| CliError::Input(format!("{invalid}: {error}")))
+}
+
+/// Run `parse` over `stream`; once more than `limit` bytes have arrived, any outcome is the
+/// too-large input error rather than the CSV error the parser saw.
+fn parse_bounded_csv<R: std::io::Read, T>(
+    stream: BoundedReader<R>,
+    limit: u64,
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    parse: impl FnOnce(&mut csv::Reader<BoundedReader<R>>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let mut reader = csv::ReaderBuilder::new().from_reader(stream);
+    let parsed = parse(&mut reader);
+    if reader.get_ref().exceeded() {
+        return Err(input_error(
+            path,
+            invalid_message,
+            BoundedFileError::TooLarge { limit },
+        ));
+    }
+    parsed
+}
+
+fn input_error(
+    path: &std::path::Path,
+    invalid_message: Option<&str>,
+    error: BoundedFileError,
+) -> CliError {
+    match (error, invalid_message) {
+        (BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. }, Some(message)) => {
+            CliError::Input(message.into())
+        }
+        (BoundedFileError::NotRegular, None) => {
+            CliError::Input(format!("input must be a regular file: {}", path.display()))
+        }
+        (BoundedFileError::TooLarge { limit }, None) => {
+            CliError::Input(format!("input exceeds the {limit}-byte limit"))
+        }
+        (BoundedFileError::Io(source), _) => CliError::Io {
+            path: path.to_owned(),
+            source,
+        },
+    }
+}
 
 pub(crate) use cli_schema::{
     execute, BayesCommand, BetaBinomialGroupGenderRegressionModelArgs,
@@ -307,5 +470,44 @@ pub(crate) use cli_schema::{
     HierarchicalNormalModelArgs, HurdleBetaBinomialGroupModelArgs,
     NonproportionalOrdinalGroupSiteModelArgs, OrdinalGroupModelArgs,
     OrdinalGroupSiteHierarchyModelArgs, OrdinalSiteHeldoutComparisonModelArgs,
-    StudentTHierarchyModelArgs, TestCellPatchComplementarityArgs,
+    ProjectedEmbeddingVariogramsArgs, SmcAbcGrowthFrontArgs, StudentTHierarchyModelArgs,
+    TestCellPatchComplementarityArgs,
 };
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::*;
+
+    fn parse_records(
+        bytes: &[u8],
+        limit: u64,
+        invalid_message: Option<&str>,
+    ) -> Result<usize, CliError> {
+        parse_bounded_csv(
+            BoundedReader::new(Cursor::new(bytes.to_vec()), limit),
+            limit,
+            Path::new("input.csv"),
+            invalid_message,
+            |reader| Ok(reader.records().collect::<Result<Vec<_>, _>>()?.len()),
+        )
+    }
+
+    #[test]
+    fn csv_input_past_the_limit_reports_the_input_message_not_a_csv_error() {
+        let csv = b"id\na\nb\n";
+        assert_eq!(
+            parse_records(csv, 7, Some("fixture")).expect("at the limit"),
+            2
+        );
+        assert!(matches!(
+            parse_records(csv, 6, Some("fixture input exceeds 16 MiB")),
+            Err(CliError::Input(message)) if message == "fixture input exceeds 16 MiB"
+        ));
+        assert!(matches!(
+            parse_records(csv, 6, None),
+            Err(CliError::Input(message)) if message == "input exceeds the 6-byte limit"
+        ));
+    }
+}

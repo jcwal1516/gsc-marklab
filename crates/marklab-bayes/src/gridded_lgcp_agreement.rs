@@ -4,8 +4,7 @@ use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{
     compare_elements, compare_parameter, ElementwiseAgreement, ParameterAgreement,
 };
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
+use crate::agreement_refit::{refit_payload, refit_request};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
@@ -14,51 +13,17 @@ use crate::{
         GriddedLgcpFitWorkerRequest, GriddedLgcpFitWorkerResult, GriddedLgcpPosterior,
         GriddedLgcpPosteriorPredictive,
     },
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    json_sha256, BackendContract, BayesError, FitState, McseScalarSummary, PosteriorDiagnostics,
-    SamplingSummary, WorkerBackend,
+    BayesError, FitState, McseScalarSummary, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_gridded_lgcp_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_gridded_lgcp_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroGriddedLgcpWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: GriddedLgcpFitWorkerRequest,
-}
-
-impl NumpyroGriddedLgcpWorkerRequest {
-    pub fn new(
-        source_request: GriddedLgcpFitWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro LGCP environment and worker identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroGriddedLgcpWorkerRequest,
+    source: GriddedLgcpFitWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro LGCP environment and worker identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,42 +44,19 @@ pub struct NumpyroGriddedLgcpWorkerResult {
     patterns: Vec<crate::GriddedLgcpPredictivePattern>,
 }
 
-impl NumpyroGriddedLgcpWorkerResult {
-    pub fn into_validated_payload(
-        self,
-        request: &NumpyroGriddedLgcpWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<GriddedLgcpFitWorkerResult, BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || self.jax_version != JAX_VERSION
-            || self.source_request_sha256 != request.source_request_sha256
-        {
-            return Err(BayesError::WorkerContract(
-                "NumPyro gridded LGCP result identity mismatch".into(),
-            ));
-        }
-        let payload = GriddedLgcpFitWorkerResult {
-            format: self.format,
-            version: self.version,
-            backend: self.backend,
-            request_sha256: self.request_sha256,
-            fit_state: self.fit_state,
-            sampling: self.sampling,
-            posterior: self.posterior,
-            cells: self.cells,
-            diagnostics: self.diagnostics,
-            posterior_predictive: self.posterior_predictive,
-            patterns: self.patterns,
-        };
-        payload.validate_for_backend(
-            &request.source_request,
-            request_sha256,
-            RESULT_FORMAT,
-            &request.backend,
-        )?;
-        Ok(payload)
+refit_payload! {
+    reply: NumpyroGriddedLgcpWorkerResult,
+    request: NumpyroGriddedLgcpWorkerRequest,
+    fit: GriddedLgcpFitWorkerResult,
+    format: RESULT_FORMAT,
+    mismatch: "NumPyro gridded LGCP result identity mismatch",
+    summary: GriddedLgcpBackendSummary {
+        posterior: GriddedLgcpPosterior,
+        cells: Vec<GriddedLgcpCellPosterior>,
+        diagnostics: PosteriorDiagnostics,
+        posterior_predictive: GriddedLgcpPosteriorPredictive,
     }
+    worker_only: [patterns],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -151,18 +93,6 @@ pub struct GriddedLgcpAgreementComparison {
     pub maximum_standardized_difference: f64,
     pub minimum_parameter_tolerance: f64,
     pub minimum_field_tolerance: f64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct GriddedLgcpBackendSummary {
-    pub backend: WorkerBackend,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub sampling: SamplingSummary,
-    pub posterior: GriddedLgcpPosterior,
-    pub cells: Vec<GriddedLgcpCellPosterior>,
-    pub diagnostics: PosteriorDiagnostics,
-    pub posterior_predictive: GriddedLgcpPosteriorPredictive,
 }
 
 #[derive(Debug, Serialize)]
@@ -241,24 +171,11 @@ impl GriddedLgcpAgreementResult {
                 minimum_parameter_tolerance: policy.minimum_parameter_tolerance,
                 minimum_field_tolerance: policy.minimum_field_tolerance,
             },
-            pymc: summarize(pymc),
-            numpyro: summarize(numpyro),
+            pymc: GriddedLgcpBackendSummary::from_fit(pymc),
+            numpyro: GriddedLgcpBackendSummary::from_fit(numpyro),
             seed: source_request.sampling.seed,
             claim_status: verdict.claim_status,
         })
-    }
-}
-
-fn summarize(result: GriddedLgcpFitWorkerResult) -> GriddedLgcpBackendSummary {
-    GriddedLgcpBackendSummary {
-        backend: result.backend,
-        request_sha256: result.request_sha256,
-        fit_state: result.fit_state,
-        sampling: result.sampling,
-        posterior: result.posterior,
-        cells: result.cells,
-        diagnostics: result.diagnostics,
-        posterior_predictive: result.posterior_predictive,
     }
 }
 

@@ -1,12 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::TensorFactorSpec;
-use super::worker_assets;
+use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -29,7 +28,7 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "tensor_id": spec.tensor_id,
@@ -43,14 +42,6 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
-        spec.timeout_seconds,
-    )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
     let expected_format = match spec.decomposition.as_str() {
         "cp" => "marklab.bayesian_cp_factorization",
         "tucker" => "marklab.bayesian_tucker_factorization",
@@ -60,25 +51,34 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "experimental_synthetic_bayesian_{}_factorization",
         spec.decomposition
     );
-    if result["format"] != expected_format
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != expected_claim
-    {
-        return Err(CliError::Backend(
-            "tensor factor result identity mismatch".into(),
-        ));
-    }
+    let result = round_trip(
+        &assets,
+        &request,
+        spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "tensor factor result identity mismatch",
+        |result| {
+            result["format"] == expected_format
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == expected_claim
+        },
+    )?;
     publish_json(&out, &result)
 }
 
 fn validate_tensor_factor(spec: &TensorFactorSpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("tensor factor tensor_id", spec.tensor_id.as_str())).chain(
+            spec.mode_names
+                .iter()
+                .map(|mode| ("tensor factor mode name", mode.as_str())),
+        ),
+    )?;
     let mut modes = HashSet::new();
     let valid_modes = spec
         .mode_names
         .iter()
-        .all(|mode| !mode.trim().is_empty() && mode.trim() == mode && modes.insert(mode.as_str()));
+        .all(|mode| modes.insert(mode.as_str()));
     let total_entries = spec
         .shape
         .iter()
@@ -121,9 +121,7 @@ fn validate_tensor_factor(spec: &TensorFactorSpec) -> Result<(), CliError> {
     } else {
         usize::MAX
     };
-    if spec.tensor_id.trim().is_empty()
-        || spec.tensor_id.trim() != spec.tensor_id
-        || spec.mode_names.len() != 3
+    if spec.mode_names.len() != 3
         || spec.shape.len() != 3
         || !valid_modes
         || spec

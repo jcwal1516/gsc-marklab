@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 use super::{
     inference_design::{
@@ -6,7 +6,7 @@ use super::{
         validate_two_group_labels,
     },
     welch_contrast, CohortInferenceError, InferenceAlternative, InferenceDesign,
-    PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
+    InferenceNullFamily, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
 };
 
 const MAX_T_NAMESPACE: u64 = 0x6d61_785f_745f_7065;
@@ -167,7 +167,7 @@ pub fn hierarchical_gatekeeping_max_t(
     spec: &MaxTPermutationSpec,
     correction: MaxTCorrection,
 ) -> Result<HierarchicalMaxTResult, CohortInferenceError> {
-    validate_max_t_inputs(patients, spec)?;
+    let groups = IndependentGroups::new(patients, spec)?;
     validate_ordered_families(&patients[0].endpoints, families)?;
     let design = InferenceDesign::population_independence_with_alternative(
         patients.len(),
@@ -183,18 +183,9 @@ pub fn hierarchical_gatekeeping_max_t(
     let mut results = Vec::with_capacity(families.len());
     for (order, family) in families.iter().enumerate() {
         let end = offset + family.endpoints.len();
-        let local_patients = patients
-            .iter()
-            .map(|patient| PatientEndpointVector {
-                patient_id: patient.patient_id.clone(),
-                group: patient.group.clone(),
-                endpoints: patient.endpoints[offset..end].to_vec(),
-                values: patient.values[offset..end].to_vec(),
-            })
-            .collect::<Vec<_>>();
-        let local = execute_max_t(&local_patients, spec, design.clone(), correction)?;
+        let (local, critical_value) =
+            groups.test_family(offset..end, &design, spec.alpha, correction)?;
         let endpoints = local
-            .endpoints
             .into_iter()
             .map(|endpoint| HierarchicalMaxTEndpointResult {
                 rejected: opened && endpoint.adjusted_p_value <= spec.alpha,
@@ -210,22 +201,18 @@ pub fn hierarchical_gatekeeping_max_t(
             family: family.family.clone(),
             opened,
             all_endpoints_rejected,
-            critical_value: local.critical_value,
+            critical_value,
             endpoints,
         });
         opened = all_endpoints_rejected;
         offset = end;
     }
     let opened_family_count = results.iter().filter(|family| family.opened).count();
-    let group_a_count = patients
-        .iter()
-        .filter(|patient| patient.group == spec.group_a)
-        .count();
     Ok(HierarchicalMaxTResult {
         inference_design: design,
         correction,
-        group_a_count,
-        group_b_count: patients.len() - group_a_count,
+        group_a_count: groups.group_a_count,
+        group_b_count: patients.len() - groups.group_a_count,
         families: results,
         opened_family_count,
         alpha: spec.alpha,
@@ -244,20 +231,19 @@ fn validate_ordered_families(
         ));
     }
     let mut names = HashSet::with_capacity(families.len());
-    let mut flattened = Vec::with_capacity(endpoints.len());
     for family in families {
-        if family.family.is_empty()
-            || family.family.trim() != family.family
-            || !names.insert(family.family.as_str())
-            || family.endpoints.is_empty()
-        {
+        crate::require_identifier("ordered endpoint family name", &family.family)?;
+        if !names.insert(family.family.as_str()) || family.endpoints.is_empty() {
             return Err(CohortInferenceError::InvalidInput(
                 "ordered endpoint families require exact unique names and nonempty members".into(),
             ));
         }
-        flattened.extend(family.endpoints.iter().cloned());
     }
-    if flattened != endpoints {
+    if families
+        .iter()
+        .flat_map(|family| &family.endpoints)
+        .ne(endpoints)
+    {
         return Err(CohortInferenceError::InvalidInput(
             "ordered endpoint families must exactly partition the complete endpoint vector".into(),
         ));
@@ -270,17 +256,7 @@ pub fn max_t_multiple_endpoint_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    validate_max_t_inputs(patients, spec)?;
-    let design = InferenceDesign::population_independence_with_alternative(
-        patients.len(),
-        spec.permutations,
-        spec.seed,
-        MAX_T_NAMESPACE,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-    .declare_complete_endpoint_family_max_t();
-    execute_max_t(patients, spec, design, MaxTCorrection::SingleStep)
+    complete_family(patients, None, spec, MaxTCorrection::SingleStep)
 }
 
 /// Jointly test a complete scalar endpoint family using step-down whole-patient Max-T.
@@ -288,17 +264,7 @@ pub fn max_t_multiple_endpoint_step_down_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    validate_max_t_inputs(patients, spec)?;
-    let design = InferenceDesign::population_independence_with_alternative(
-        patients.len(),
-        spec.permutations,
-        spec.seed,
-        MAX_T_NAMESPACE,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-    .declare_complete_endpoint_family_max_t();
-    execute_max_t(patients, spec, design, MaxTCorrection::StepDown)
+    complete_family(patients, None, spec, MaxTCorrection::StepDown)
 }
 
 /// Jointly test an endpoint family while moving patient labels only within exact blocks.
@@ -307,26 +273,12 @@ pub fn max_t_multiple_endpoint_blocked_permutation(
     assignments: &[PatientExchangeabilityBlock],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    validate_max_t_inputs(patients, spec)?;
-    let observed_labels = patients
-        .iter()
-        .map(|patient| patient.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let patient_ids = patients
-        .iter()
-        .map(|patient| patient.patient_id.clone())
-        .collect::<Vec<_>>();
-    let design = compile_blocked_population_independence(
-        &patient_ids,
-        &observed_labels,
-        assignments,
-        spec.permutations,
-        spec.seed,
-        MAX_T_NAMESPACE,
-        InferenceAlternative::TwoSided,
-    )?
-    .declare_complete_endpoint_family_max_t();
-    execute_max_t(patients, spec, design, MaxTCorrection::SingleStep)
+    complete_family(
+        patients,
+        Some(assignments),
+        spec,
+        MaxTCorrection::SingleStep,
+    )
 }
 
 /// Apply step-down Max-T while moving patient labels only within exact blocks.
@@ -335,137 +287,224 @@ pub fn max_t_multiple_endpoint_blocked_step_down_permutation(
     assignments: &[PatientExchangeabilityBlock],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    validate_max_t_inputs(patients, spec)?;
-    let observed_labels = patients
-        .iter()
-        .map(|patient| patient.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let patient_ids = patients
-        .iter()
-        .map(|patient| patient.patient_id.clone())
-        .collect::<Vec<_>>();
-    let design = compile_blocked_population_independence(
-        &patient_ids,
-        &observed_labels,
-        assignments,
-        spec.permutations,
-        spec.seed,
-        MAX_T_NAMESPACE,
-        InferenceAlternative::TwoSided,
-    )?
-    .declare_complete_endpoint_family_max_t();
-    execute_max_t(patients, spec, design, MaxTCorrection::StepDown)
+    complete_family(patients, Some(assignments), spec, MaxTCorrection::StepDown)
 }
 
-fn validate_max_t_inputs(
+fn complete_family(
     patients: &[PatientEndpointVector],
+    assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &MaxTPermutationSpec,
-) -> Result<(), CohortInferenceError> {
-    validate_spec(spec)?;
-    validate_patients(patients, spec)?;
-    let endpoint_count = patients[0].endpoints.len();
-    let work = patients
-        .len()
-        .checked_mul(endpoint_count)
-        .and_then(|value| value.checked_mul(spec.permutations + 1))
-        .ok_or_else(work_limit_error)?;
-    if work > MAXIMUM_MAX_T_EVALUATIONS {
-        return Err(work_limit_error());
-    }
-    Ok(())
-}
-
-fn execute_max_t(
-    patients: &[PatientEndpointVector],
-    spec: &MaxTPermutationSpec,
-    design: InferenceDesign,
     correction: MaxTCorrection,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    let observed_labels = patients
-        .iter()
-        .map(|patient| patient.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = endpoint_contrasts(patients, &observed_labels)?;
-    let observed_statistics = observed
-        .iter()
-        .map(|contrast| contrast.studentized)
-        .collect::<Vec<_>>();
-    let observed_order = max_t_observed_order(&observed_statistics);
-    let mut exceedances = vec![0usize; observed.len()];
-    let mut null_maxima = Vec::with_capacity(spec.permutations);
-    for replicate in 0..spec.permutations {
-        let labels = design
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-            .iter()
-            .map(|source| observed_labels[*source])
-            .collect::<Vec<_>>();
-        let contrasts = endpoint_contrasts(patients, &labels)?;
-        let null_statistics = contrasts
-            .iter()
-            .map(|contrast| contrast.studentized.abs())
-            .collect::<Vec<_>>();
-        let maximum = null_statistics.iter().copied().fold(0.0_f64, f64::max);
-        if !maximum.is_finite() {
-            return Err(CohortInferenceError::NumericalFailure(
-                "Max-T null maximum is non-finite".into(),
-            ));
-        }
-        null_maxima.push(maximum);
-        match correction {
-            MaxTCorrection::SingleStep => {
-                for (index, contrast) in observed.iter().enumerate() {
-                    exceedances[index] += usize::from(maximum >= contrast.studentized.abs());
-                }
-            }
-            MaxTCorrection::StepDown => accumulate_step_down_exceedances(
-                &observed_statistics,
-                &observed_order,
-                &null_statistics,
-                &mut exceedances,
-            ),
-        }
-    }
-    let mut ordered_maxima = null_maxima.clone();
-    ordered_maxima.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
-    let critical_value = ordered_maxima[rank.saturating_sub(1).min(ordered_maxima.len() - 1)];
-    let mut adjusted_p_values = exceedances
-        .into_iter()
-        .map(|count| (count as f64 + 1.0) / (spec.permutations + 1) as f64)
-        .collect::<Vec<_>>();
-    if correction == MaxTCorrection::StepDown {
-        let mut previous = 0.0_f64;
-        for endpoint_index in &observed_order {
-            previous = previous.max(adjusted_p_values[*endpoint_index]);
-            adjusted_p_values[*endpoint_index] = previous;
-        }
-    }
-    let endpoints = patients[0]
-        .endpoints
-        .iter()
-        .zip(observed.iter().zip(adjusted_p_values))
-        .map(
-            |(endpoint, (contrast, adjusted_p_value))| MaxTEndpointResult {
-                endpoint: endpoint.clone(),
-                effect_group_a_minus_group_b: contrast.effect,
-                studentized_statistic: contrast.studentized,
-                adjusted_p_value,
-            },
+    let groups = IndependentGroups::new(patients, spec)?;
+    let design = match assignments {
+        Some(assignments) => compile_blocked_population_independence(
+            patients.iter().map(|p| p.patient_id.as_str()),
+            &groups.labels,
+            assignments,
+            spec.permutations,
+            spec.seed,
+            MAX_T_NAMESPACE,
+            InferenceAlternative::TwoSided,
+        )?,
+        None => InferenceDesign::population_independence_with_alternative(
+            patients.len(),
+            spec.permutations,
+            spec.seed,
+            MAX_T_NAMESPACE,
+            InferenceAlternative::TwoSided,
         )
-        .collect();
-
+        .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?,
+    }
+    .declare_complete_endpoint_family_max_t();
+    let (endpoints, critical_value) = groups.test_family(
+        0..patients[0].endpoints.len(),
+        &design,
+        spec.alpha,
+        correction,
+    )?;
     Ok(MaxTPermutationResult {
         inference_design: design,
         correction,
-        group_a_count: observed[0].group_a_count,
-        group_b_count: observed[0].group_b_count,
+        group_a_count: groups.group_a_count,
+        group_b_count: patients.len() - groups.group_a_count,
         endpoints,
         critical_value,
         alpha: spec.alpha,
         permutations_requested: spec.permutations,
         seed: spec.seed,
     })
+}
+
+struct IndependentGroups<'a> {
+    patients: &'a [PatientEndpointVector],
+    labels: Vec<bool>,
+    group_a_count: usize,
+}
+
+impl<'a> IndependentGroups<'a> {
+    fn new(
+        patients: &'a [PatientEndpointVector],
+        spec: &MaxTPermutationSpec,
+    ) -> Result<Self, CohortInferenceError> {
+        validate_two_group_labels(&spec.group_a, &spec.group_b)?;
+        validate_permutation_count(spec.permutations)?;
+        validate_alpha(spec.alpha, "Max-T")?;
+        if patients.is_empty() || patients.len() > MAXIMUM_PATIENTS {
+            return Err(CohortInferenceError::InvalidInput(format!(
+                "Max-T requires 1 to {MAXIMUM_PATIENTS} patient vectors"
+            )));
+        }
+        let endpoints = &patients[0].endpoints;
+        validate_endpoint_names(endpoints, "Max-T")?;
+        let mut patient_ids = HashSet::with_capacity(patients.len());
+        let mut group_a_count = 0usize;
+        let mut labels = Vec::with_capacity(patients.len());
+        for patient in patients {
+            crate::require_identifier("patient_id", &patient.patient_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str()) {
+                return Err(CohortInferenceError::InvalidInput(format!(
+                    "duplicate patient vector: {}",
+                    patient.patient_id
+                )));
+            }
+            if patient.group == spec.group_a {
+                labels.push(true);
+                group_a_count += 1;
+            } else if patient.group == spec.group_b {
+                labels.push(false);
+            } else {
+                return Err(CohortInferenceError::InvalidInput(format!(
+                    "patient {} has undeclared group {:?}",
+                    patient.patient_id, patient.group
+                )));
+            }
+            if patient.endpoints != *endpoints || patient.values.len() != endpoints.len() {
+                return Err(CohortInferenceError::InvalidInput(format!(
+                    "patient {} does not have the exact complete endpoint family",
+                    patient.patient_id
+                )));
+            }
+            if patient.values.iter().any(|value| !value.is_finite()) {
+                return Err(CohortInferenceError::InvalidInput(format!(
+                    "patient {} has a non-finite endpoint value",
+                    patient.patient_id
+                )));
+            }
+        }
+        if group_a_count < 2 || patients.len() - group_a_count < 2 {
+            return Err(CohortInferenceError::InvalidInput(
+                "each group must contain at least two patients".into(),
+            ));
+        }
+        validate_work(
+            patients.len(),
+            endpoints.len(),
+            spec.permutations,
+            "Max-T patient",
+        )?;
+        Ok(Self {
+            patients,
+            labels,
+            group_a_count,
+        })
+    }
+
+    fn test_family(
+        &self,
+        family: Range<usize>,
+        design: &InferenceDesign,
+        alpha: f64,
+        correction: MaxTCorrection,
+    ) -> Result<(Vec<MaxTEndpointResult>, f64), CohortInferenceError> {
+        let mut values = Vec::with_capacity(self.patients.len());
+        let mut contrast = |endpoint: usize, labels: &[bool]| {
+            values.clear();
+            values.extend(self.patients.iter().map(|p| p.values[endpoint]));
+            welch_contrast(&values, labels)
+        };
+        let observed = family
+            .clone()
+            .map(|endpoint| contrast(endpoint, &self.labels))
+            .collect::<Result<Vec<_>, _>>()?;
+        let statistics = observed.iter().map(|c| c.studentized).collect::<Vec<_>>();
+        let mut labels = vec![false; self.patients.len()];
+        let (adjusted, critical_value) =
+            adjust_max_t(&statistics, design, alpha, correction, |replicate, null| {
+                design.permute_labels_into(&self.labels, replicate, &mut labels)?;
+                for (statistic, endpoint) in null.iter_mut().zip(family.clone()) {
+                    *statistic = contrast(endpoint, &labels)?.studentized;
+                }
+                Ok(())
+            })?;
+        let endpoints = self.patients[0].endpoints[family]
+            .iter()
+            .zip(observed.into_iter().zip(adjusted))
+            .map(
+                |(endpoint, (contrast, adjusted_p_value))| MaxTEndpointResult {
+                    endpoint: endpoint.clone(),
+                    effect_group_a_minus_group_b: contrast.effect,
+                    studentized_statistic: contrast.studentized,
+                    adjusted_p_value,
+                },
+            )
+            .collect();
+        Ok((endpoints, critical_value))
+    }
+}
+
+/// Each replicate supplies one signed statistic per endpoint in the original family order.
+pub(super) fn adjust_max_t(
+    observed: &[f64],
+    design: &InferenceDesign,
+    alpha: f64,
+    correction: MaxTCorrection,
+    mut fill_null: impl FnMut(usize, &mut [f64]) -> Result<(), CohortInferenceError>,
+) -> Result<(Vec<f64>, f64), CohortInferenceError> {
+    let permutations = design.permutations();
+    let order = (correction == MaxTCorrection::StepDown).then(|| max_t_observed_order(observed));
+    let mut exceedances = vec![0usize; observed.len()];
+    let mut maxima = Vec::with_capacity(permutations);
+    let mut null = vec![0.0; observed.len()];
+    for replicate in 0..permutations {
+        fill_null(replicate, &mut null)?;
+        let maximum = null.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
+        // A zero-spread sign flip counts as an exceedance. Its critical value is checked below.
+        if !maximum.is_finite() && design.null_family() != InferenceNullFamily::PairedSignFlip {
+            return Err(CohortInferenceError::NumericalFailure(
+                "Max-T null maximum is non-finite".into(),
+            ));
+        }
+        maxima.push(maximum);
+        if let Some(order) = &order {
+            accumulate_step_down_exceedances(observed, order, &null, &mut exceedances);
+        } else {
+            for (count, statistic) in exceedances.iter_mut().zip(observed) {
+                *count += usize::from(maximum >= statistic.abs());
+            }
+        }
+    }
+    maxima.sort_by(f64::total_cmp);
+    let denominator = (permutations + 1) as f64;
+    let rank = ((1.0 - alpha) * denominator).ceil() as usize;
+    let critical_value = maxima[rank.saturating_sub(1).min(maxima.len() - 1)];
+    if !critical_value.is_finite() {
+        return Err(CohortInferenceError::NumericalFailure(
+            "paired Max-T critical value is infinite because too many sign-flip replicates have zero spread".into(),
+        ));
+    }
+    let mut adjusted = exceedances
+        .into_iter()
+        .map(|count| (count as f64 + 1.0) / denominator)
+        .collect::<Vec<_>>();
+    if let Some(order) = order {
+        let mut previous = 0.0_f64;
+        for index in order {
+            previous = previous.max(adjusted[index]);
+            adjusted[index] = previous;
+        }
+    }
+    Ok((adjusted, critical_value))
 }
 
 pub(crate) fn max_t_observed_order(observed_statistics: &[f64]) -> Vec<usize> {
@@ -479,7 +518,7 @@ pub(crate) fn max_t_observed_order(observed_statistics: &[f64]) -> Vec<usize> {
     order
 }
 
-pub(crate) fn accumulate_step_down_exceedances(
+fn accumulate_step_down_exceedances(
     observed_statistics: &[f64],
     observed_order: &[usize],
     null_statistics: &[f64],
@@ -499,7 +538,7 @@ pub(crate) fn accumulate_step_down_exceedances(
             tied_start -= 1;
         }
         for endpoint_index in &observed_order[tied_start..tied_end] {
-            running_maximum = running_maximum.max(null_statistics[*endpoint_index]);
+            running_maximum = running_maximum.max(null_statistics[*endpoint_index].abs());
         }
         let exceeds = running_maximum >= observed_statistic;
         for endpoint_index in &observed_order[tied_start..tied_end] {
@@ -509,103 +548,51 @@ pub(crate) fn accumulate_step_down_exceedances(
     }
 }
 
-fn validate_spec(spec: &MaxTPermutationSpec) -> Result<(), CohortInferenceError> {
-    validate_two_group_labels(&spec.group_a, &spec.group_b)?;
-    validate_permutation_count(spec.permutations)?;
-    if !(spec.alpha.is_finite() && spec.alpha > 0.0 && spec.alpha < 1.0) {
-        return Err(CohortInferenceError::InvalidInput(
-            "Max-T alpha must be finite and strictly between zero and one".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_patients(
-    patients: &[PatientEndpointVector],
-    spec: &MaxTPermutationSpec,
-) -> Result<(), CohortInferenceError> {
-    if patients.is_empty() || patients.len() > MAXIMUM_PATIENTS {
+pub(super) fn validate_alpha(alpha: f64, method: &str) -> Result<(), CohortInferenceError> {
+    if !(alpha.is_finite() && alpha > 0.0 && alpha < 1.0) {
         return Err(CohortInferenceError::InvalidInput(format!(
-            "Max-T requires 1 to {MAXIMUM_PATIENTS} patient vectors"
+            "{method} alpha must be finite and strictly between zero and one"
         )));
     }
-    let endpoints = &patients[0].endpoints;
-    if endpoints.is_empty() || endpoints.iter().any(|endpoint| endpoint.trim().is_empty()) {
-        return Err(CohortInferenceError::InvalidInput(
-            "Max-T requires non-empty endpoint names".into(),
-        ));
+    Ok(())
+}
+
+pub(super) fn validate_endpoint_names(
+    endpoints: &[String],
+    method: &str,
+) -> Result<(), CohortInferenceError> {
+    if endpoints.is_empty() {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{method} requires non-empty endpoint names"
+        )));
     }
-    let unique_endpoints = endpoints.iter().collect::<HashSet<_>>();
-    if unique_endpoints.len() != endpoints.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "Max-T endpoint names must be unique".into(),
-        ));
+    let subject = format!("{method} endpoint name");
+    for endpoint in endpoints {
+        crate::require_identifier(&subject, endpoint)?;
     }
-    let mut patient_ids = HashSet::with_capacity(patients.len());
-    let mut group_a_count = 0usize;
-    let mut group_b_count = 0usize;
-    for patient in patients {
-        if patient.patient_id.trim().is_empty() || patient.patient_id.trim() != patient.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
-        if !patient_ids.insert(patient.patient_id.as_str()) {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "duplicate patient vector: {}",
-                patient.patient_id
-            )));
-        }
-        if patient.group == spec.group_a {
-            group_a_count += 1;
-        } else if patient.group == spec.group_b {
-            group_b_count += 1;
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                patient.patient_id, patient.group
-            )));
-        }
-        if patient.endpoints != *endpoints || patient.values.len() != endpoints.len() {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} does not have the exact complete endpoint family",
-                patient.patient_id
-            )));
-        }
-        if patient.values.iter().any(|value| !value.is_finite()) {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has a non-finite endpoint value",
-                patient.patient_id
-            )));
-        }
-    }
-    if group_a_count < 2 || group_b_count < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "each group must contain at least two patients".into(),
-        ));
+    if endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len() {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{method} endpoint names must be unique"
+        )));
     }
     Ok(())
 }
 
-fn endpoint_contrasts(
-    patients: &[PatientEndpointVector],
-    labels: &[bool],
-) -> Result<Vec<super::numeric::WelchContrast>, CohortInferenceError> {
-    (0..patients[0].endpoints.len())
-        .map(|endpoint_index| {
-            let values = patients
-                .iter()
-                .map(|patient| patient.values[endpoint_index])
-                .collect::<Vec<_>>();
-            welch_contrast(&values, labels)
-        })
-        .collect()
-}
-
-fn work_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "Max-T patient-by-endpoint-by-permutation work exceeds the {MAXIMUM_MAX_T_EVALUATIONS}-evaluation limit"
-    ))
+pub(super) fn validate_work(
+    units: usize,
+    endpoints: usize,
+    permutations: usize,
+    unit: &str,
+) -> Result<(), CohortInferenceError> {
+    let work = units
+        .checked_mul(endpoints)
+        .and_then(|value| value.checked_mul(permutations + 1));
+    if work.is_none_or(|value| value > MAXIMUM_MAX_T_EVALUATIONS) {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{unit}-by-endpoint-by-permutation work exceeds the {MAXIMUM_MAX_T_EVALUATIONS}-evaluation limit"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,12 +1,12 @@
 use super::OrdinalSiteHeldoutComparisonModelArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 use clap::Args;
 use marklab_bayes::{
     ordinal_site_heldout_comparison, OrdinalGroupSitePatientData, OrdinalSiteHeldoutComparison,
     OrdinalSiteHeldoutSpec,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Debug, Args)]
 pub(crate) struct OrdinalSiteHeldoutComparisonArgs {
     #[command(flatten)]
@@ -43,19 +43,7 @@ pub(crate) fn prepare(
         maximum_optimizer_evaluations,
     } = model;
 
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "ordinal heldout input exceeds 16 MiB".into(),
-        ));
-    }
-    let bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(&input_path, "ordinal heldout input exceeds 16 MiB")?;
     let levels = ordered_levels
         .iter()
         .enumerate()

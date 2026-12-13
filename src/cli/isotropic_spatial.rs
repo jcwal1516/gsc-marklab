@@ -5,17 +5,10 @@ use crate::{
         IsotropicSpatialAnalysisNode, IsotropicSpatialConfig, IsotropicSpatialLimits,
         IsotropicSpatialResultDocument,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, LocalScheduler, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
     MarklabError, Result,
 };
 
-use super::{
-    project_runtime::{native_runtime_provenance, source_artifact},
-    spatial_project::{prepare, write_output, PrepareRequest, PreparedSpatialProject},
-};
+use super::spatial_project::{prepare, PrepareRequest, SpatialAnalysis, SpatialCommand};
 
 #[derive(clap::Args, Debug)]
 pub struct Request {
@@ -70,32 +63,27 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let PreparedSpatialProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        window,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, window) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         mask: &request.mask,
         memory_budget_mib: request.memory_budget_mib,
         store_id: "isotropic-spatial-store",
+        analysis: SpatialAnalysis::Isotropic,
         source_change_message:
             "isotropic spatial source changed while its durable input was prepared",
     })?;
-    let limits = IsotropicSpatialLimits::new(
-        pattern.len().max(1),
-        request.radii_um.len().max(1),
-        request.maximum_pair_visits,
-        request.maximum_visible_arc_evaluations,
-        request.maximum_arc_segment_tests,
-        request.maximum_arc_membership_queries,
-        request.maximum_csr_draws,
-        memory_bytes,
-    )
+    let limits = IsotropicSpatialLimits {
+        maximum_points: pattern.len().max(1),
+        maximum_radii: request.radii_um.len().max(1),
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_visible_arc_evaluations: request.maximum_visible_arc_evaluations,
+        maximum_arc_segment_tests: request.maximum_arc_segment_tests,
+        maximum_arc_membership_queries: request.maximum_arc_membership_queries,
+        maximum_csr_draws: request.maximum_csr_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = IsotropicSpatialConfig::new(
         request.radii_um,
@@ -105,57 +93,16 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let runtime = native_runtime_provenance()?;
-    let implementation_identity = format!(
-        "{};adapter=isotropic-spatial-analysis-node-v2",
-        runtime.implementation_identity()
-    );
-    let source_artifacts = vec![
-        source_artifact(
-            &request.cells,
-            "application/vnd.marklab.source.point-table;version=1",
-        )?,
-        source_artifact(
-            &request.mask,
-            "application/vnd.marklab.source.observation-window;version=1",
-        )?,
-    ];
-    let node = IsotropicSpatialAnalysisNode::new_with_implementation_identity(
-        &mut project,
-        NodeId::new("isotropic-spatial")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        &pattern,
-        &window,
+    project.run_with_sources(
+        SpatialCommand {
+            name: "isotropic-spatial",
+            schema: ("marklab.isotropic_spatial", 1),
+            out: &request.out,
+        },
+        (&pattern, &window),
+        (&request.cells, &request.mask),
         &config,
-        implementation_identity,
-        source_artifacts,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut durable,
-        &mut project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.isotropic_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        runtime,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = IsotropicSpatialResultDocument::new(run.output)
-        .and_then(|document| document.to_json_pretty())?
-        .into_bytes();
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "isotropic-spatial",
+        IsotropicSpatialAnalysisNode::new_with_sources,
+        |output| IsotropicSpatialResultDocument::new(output)?.to_json_pretty(),
     )
 }

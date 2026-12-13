@@ -440,11 +440,12 @@ fn validate_and_normalize(
     let mut ids = HashSet::with_capacity(spec.points.len());
     let mut points = Vec::with_capacity(spec.points.len());
     for point in &spec.points {
-        let id = point.id.trim();
-        if id.is_empty() || !ids.insert(id.to_owned()) {
-            return Err(Spatial3dError::Invalid(
-                "point IDs must be unique and nonempty".into(),
-            ));
+        let id = point.id.as_str();
+        if !marklab_core::is_valid_identifier(id) || !ids.insert(id.to_owned()) {
+            return Err(Spatial3dError::Invalid(format!(
+                "point IDs must be unique, and each {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
         }
         let coordinates_um = point.coordinates.map(|value| value * scale);
         if coordinates_um.iter().enumerate().any(|(axis, value)| {

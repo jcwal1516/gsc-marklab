@@ -13,7 +13,15 @@ import numpy as np
 from . import versions
 from .nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
 from .posterior import summary
-from .protocol import ContractError, exact, integer, number, obj, validate_backend
+from .protocol import (
+    ContractError,
+    envelope,
+    exact,
+    integer,
+    is_identifier,
+    number,
+    obj,
+)
 
 SOURCE_WORKER = "marklab_pymc_student_t_hierarchy_worker.py"
 
@@ -139,7 +147,7 @@ def model_priors(value: Any, path: str) -> dict[str, float]:
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     """Validate a PyMC Student-t hierarchy request and return the fit configuration."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -151,17 +159,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     config = model_priors(request["model"], "model")
     patients = request["patients"]
@@ -172,12 +171,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     for index, raw in enumerate(patients):
         row = obj(raw, {"patient_id", "observations"}, f"patients[{index}]")
         patient_id = row["patient_id"]
-        if (
-            not isinstance(patient_id, str)
-            or not patient_id
-            or patient_id.strip() != patient_id
-            or (patient_ids and patient_id <= patient_ids[-1])
-        ):
+        if not is_identifier(patient_id) or (patient_ids and patient_id <= patient_ids[-1]):
             raise ContractError("patient identities must be nonempty and strictly increasing")
         values = row["observations"]
         if not isinstance(values, list) or len(values) < 2:

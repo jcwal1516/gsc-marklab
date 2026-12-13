@@ -161,13 +161,6 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
     };
     if request.format != "marklab.mutual_information_request"
         || request.version != 1
-        || [
-            &request.coordinate_frame_id,
-            &request.first_name,
-            &request.second_name,
-        ]
-        .iter()
-        .any(|text| text.trim().is_empty())
         || !(1..=64).contains(&k)
         || n <= k
         || n > request.limits.maximum_cells
@@ -180,10 +173,20 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
              permutations (at most 9999) or limits are invalid",
         ));
     }
+    super::require_identifiers([
+        ("coordinate_frame_id", request.coordinate_frame_id.as_str()),
+        ("first_name", request.first_name.as_str()),
+        ("second_name", request.second_name.as_str()),
+    ])?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let mut ids = std::collections::HashSet::new();
     if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
+        ids.insert(cell.id.as_str())
             && [cell.x_um, cell.y_um, cell.first, cell.second]
                 .iter()
                 .all(|value| value.is_finite())

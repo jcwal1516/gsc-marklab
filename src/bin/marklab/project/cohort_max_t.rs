@@ -5,20 +5,20 @@ use std::{
     path::PathBuf,
 };
 
-use marklab_cohort::{
-    max_t_multiple_endpoint_blocked_permutation,
-    max_t_multiple_endpoint_blocked_step_down_permutation, max_t_multiple_endpoint_permutation,
-    max_t_multiple_endpoint_step_down_permutation, MaxTPermutationResult, MaxTPermutationSpec,
-    PatientEndpointVector, PatientExchangeabilityBlock,
-};
+use marklab_cohort::MaxTPermutationSpec;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
-use serde::{Deserialize, Serialize};
 
 use super::cli_schema::{CohortMaxTLimits, CohortMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
+};
+use crate::cli_error::require_identifier;
+use crate::cohort::{
+    input::{decode_max_t_patients, readable_decoder_error, MaxTInput},
+    max_t_permutation,
+    output::MaxTOutput,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-endpoint-vectors-csv;version=1";
@@ -71,9 +71,9 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
     }
     let input_path_json = serde_json::to_vec(&input_path)
         .map_err(|error| CliError::Input(format!("input path is not serializable: {error}")))?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "cohort Max-T input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    let parsed = read_patients(&input_bytes)?;
+    let parsed = decode_max_t_patients(input_bytes.as_slice()).map_err(readable_decoder_error)?;
     let requirements = preflight(&parsed, &group_a, &group_b, permutations, alpha, limits)?;
     let retained = retained_bytes(
         input_bytes.len(),
@@ -122,100 +122,6 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
     durable::publish("cohort-max-t", &output_path, &run.output, run.cache_status)
 }
 
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "cohort Max-T input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct EndpointCsvRecord {
-    patient_id: String,
-    group: String,
-    endpoint: String,
-    value: f64,
-    #[serde(default)]
-    block: Option<String>,
-}
-
-#[derive(Clone)]
-struct MaxTInput {
-    patients: Vec<PatientEndpointVector>,
-    blocks: Option<Vec<PatientExchangeabilityBlock>>,
-}
-
-fn read_patients(bytes: &[u8]) -> Result<MaxTInput, CliError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    let blocked = headers
-        .iter()
-        .eq(["patient_id", "group", "endpoint", "value", "block"]);
-    if !blocked
-        && !headers
-            .iter()
-            .eq(["patient_id", "group", "endpoint", "value"])
-    {
-        return Err(CliError::Input(
-            "CSV header must be exactly patient_id,group,endpoint,value or patient_id,group,endpoint,value,block"
-                .into(),
-        ));
-    }
-    let mut grouped = BTreeMap::<String, (String, Option<String>, BTreeMap<String, f64>)>::new();
-    for decoded in reader.deserialize::<EndpointCsvRecord>() {
-        let row = decoded.map_err(|error| CliError::Input(error.to_string()))?;
-        if blocked && row.block.is_none() {
-            return Err(CliError::Input(format!(
-                "patient {} is missing its Max-T block",
-                row.patient_id
-            )));
-        }
-        let entry = grouped
-            .entry(row.patient_id.clone())
-            .or_insert_with(|| (row.group.clone(), row.block.clone(), BTreeMap::new()));
-        if entry.0 != row.group {
-            return Err(CliError::Input(format!(
-                "patient {} has conflicting group labels",
-                row.patient_id
-            )));
-        }
-        if entry.1 != row.block {
-            return Err(CliError::Input(format!(
-                "patient {} has conflicting Max-T blocks",
-                row.patient_id
-            )));
-        }
-        if entry.2.insert(row.endpoint.clone(), row.value).is_some() {
-            return Err(CliError::Input(format!(
-                "patient {} has duplicate endpoint {:?}",
-                row.patient_id, row.endpoint
-            )));
-        }
-    }
-    let mut patients = Vec::with_capacity(grouped.len());
-    let mut blocks = blocked.then(|| Vec::with_capacity(grouped.len()));
-    for (patient_id, (group, block, endpoints)) in grouped {
-        if let Some(assignments) = &mut blocks {
-            assignments.push(
-                PatientExchangeabilityBlock::new(patient_id.clone(), block.unwrap_or_default())
-                    .map_err(|error| CliError::Input(error.to_string()))?,
-            );
-        }
-        patients.push(PatientEndpointVector {
-            patient_id,
-            group,
-            values: endpoints.values().copied().collect(),
-            endpoints: endpoints.into_keys().collect(),
-        });
-    }
-    Ok(MaxTInput { patients, blocks })
-}
-
 #[derive(Clone)]
 struct Requirements {
     patient_count: usize,
@@ -243,15 +149,10 @@ fn preflight(
         maximum_permutation_endpoint_evaluations,
         ..
     } = limits;
-    if group_a.trim().is_empty()
-        || group_b.trim().is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
-        return Err(CliError::Input(
-            "group labels must be non-empty, exact, and distinct".into(),
-        ));
+    require_identifier("group label", group_a)?;
+    require_identifier("group label", group_b)?;
+    if group_a == group_b {
+        return Err(CliError::Input("group labels must be distinct".into()));
     }
     if permutations == 0 || permutations > 1_000_000 {
         return Err(CliError::Input(
@@ -277,28 +178,26 @@ fn preflight(
     let endpoints = &patients[0].endpoints;
     if endpoints.is_empty()
         || endpoints.len() > maximum_endpoints
-        || endpoints.iter().any(|endpoint| endpoint.trim().is_empty())
         || endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len()
     {
         return Err(CliError::Input(format!(
             "cohort Max-T endpoints must be unique, complete, nonempty, and within maximum_endpoints {maximum_endpoints}"
         )));
     }
+    for endpoint in endpoints {
+        require_identifier("cohort Max-T endpoint name", endpoint)?;
+    }
     let mut patient_ids = HashSet::new();
     let mut group_a_count = 0;
     let mut group_b_count = 0;
+    // In the order and words of the direct command's check in `marklab_cohort`.
     for patient in patients {
-        if patient.patient_id.trim().is_empty()
-            || patient.patient_id.trim() != patient.patient_id
-            || !patient_ids.insert(patient.patient_id.as_str())
-            || patient.endpoints != *endpoints
-            || patient.values.len() != endpoints.len()
-            || patient.values.iter().any(|value| !value.is_finite())
-        {
-            return Err(CliError::Input(
-                "cohort Max-T vectors require unique exact patient IDs and complete finite endpoint families"
-                    .into(),
-            ));
+        require_identifier("cohort Max-T patient_id", &patient.patient_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str()) {
+            return Err(CliError::Input(format!(
+                "duplicate patient vector: {}",
+                patient.patient_id
+            )));
         }
         if patient.group == group_a {
             group_a_count += 1;
@@ -308,6 +207,18 @@ fn preflight(
             return Err(CliError::Input(format!(
                 "patient {} has undeclared group {:?}",
                 patient.patient_id, patient.group
+            )));
+        }
+        if patient.endpoints != *endpoints || patient.values.len() != endpoints.len() {
+            return Err(CliError::Input(format!(
+                "patient {} does not have the exact complete endpoint family",
+                patient.patient_id
+            )));
+        }
+        if patient.values.iter().any(|value| !value.is_finite()) {
+            return Err(CliError::Input(format!(
+                "patient {} has a non-finite endpoint value",
+                patient.patient_id
             )));
         }
     }
@@ -476,7 +387,7 @@ impl CohortMaxT {
         ))
     }
 
-    fn validate(&self, output: &Output) -> io::Result<()> {
+    fn validate(&self, output: &MaxTOutput) -> io::Result<()> {
         let correction = if self.step_down {
             "step_down_max_t"
         } else {
@@ -541,111 +452,15 @@ impl CohortMaxT {
         Ok(())
     }
 
-    fn execute(&self) -> Result<Output, NodeError> {
-        let result = match (&self.input.blocks, self.step_down) {
-            (Some(blocks), true) => max_t_multiple_endpoint_blocked_step_down_permutation(
-                &self.input.patients,
-                blocks,
-                &self.analysis,
-            ),
-            (Some(blocks), false) => max_t_multiple_endpoint_blocked_permutation(
-                &self.input.patients,
-                blocks,
-                &self.analysis,
-            ),
-            (None, true) => {
-                max_t_multiple_endpoint_step_down_permutation(&self.input.patients, &self.analysis)
-            }
-            (None, false) => {
-                max_t_multiple_endpoint_permutation(&self.input.patients, &self.analysis)
-            }
-        }
-        .map_err(NodeError::execution)?;
-        Ok(Output::from_result(
+    fn execute(&self) -> Result<MaxTOutput, NodeError> {
+        let result = max_t_permutation(&self.input, &self.analysis, self.step_down)
+            .map_err(NodeError::execution)?;
+        Ok(MaxTOutput::from_result(
             self.input_path.clone(),
             result,
             self.requirements.blocked,
         ))
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Output {
-    format: String,
-    version: u32,
-    input: PathBuf,
-    design: DesignSummary,
-    groups: GroupSummary,
-    endpoints: Vec<EndpointOutput>,
-    alpha: f64,
-    critical_value: f64,
-    permutations: usize,
-    seed: u64,
-}
-
-impl Output {
-    fn from_result(input: PathBuf, result: MaxTPermutationResult, blocked: bool) -> Self {
-        Self {
-            format: "marklab.cohort_max_t".into(),
-            version: 1,
-            input,
-            design: DesignSummary {
-                randomization_unit: "patient".into(),
-                correction: result.correction.as_str().into(),
-                blocked: blocked.then_some(true),
-                null_family: blocked.then_some("population_independence".into()),
-                block_count: blocked.then_some(result.inference_design.block_count()),
-            },
-            groups: GroupSummary {
-                group_a_patients: result.group_a_count,
-                group_b_patients: result.group_b_count,
-            },
-            endpoints: result
-                .endpoints
-                .into_iter()
-                .map(|endpoint| EndpointOutput {
-                    endpoint: endpoint.endpoint,
-                    effect_group_a_minus_group_b: endpoint.effect_group_a_minus_group_b,
-                    studentized_statistic: endpoint.studentized_statistic,
-                    adjusted_p_value: endpoint.adjusted_p_value,
-                })
-                .collect(),
-            alpha: result.alpha,
-            critical_value: result.critical_value,
-            permutations: result.permutations_requested,
-            seed: result.seed,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct DesignSummary {
-    randomization_unit: String,
-    correction: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    blocked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    null_family: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    block_count: Option<usize>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GroupSummary {
-    group_a_patients: usize,
-    group_b_patients: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct EndpointOutput {
-    endpoint: String,
-    effect_group_a_minus_group_b: f64,
-    studentized_statistic: f64,
-    adjusted_p_value: f64,
 }
 
 fn positive_unit_interval(value: f64) -> bool {

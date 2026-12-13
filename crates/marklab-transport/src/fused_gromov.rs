@@ -5,12 +5,11 @@ use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, same_plan, structural_objective, valid_structure,
-    valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_plan, structural_objective,
+    valid_structure, valid_support,
 };
 
 use marklab_core::backend::versions::POT_VERSION;
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::backend::{BackendContract, FitState, WorkerBackend, WorkerError};
 
@@ -69,13 +68,12 @@ impl FusedGromovWassersteinWorkerRequest {
         Ok(Self {
             format: "marklab.pot_fused_gromov_wasserstein_request",
             version: 1,
-            backend: BackendContract {
-                name: "pot",
-                version: POT_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pot",
+                POT_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             source: spec.source,
             target: spec.target,
             source_structure_row_major: spec.source_structure_row_major,
@@ -122,6 +120,7 @@ fn validate_spec(spec: &FusedGromovWassersteinSpec) -> Result<(), WorkerError> {
             "FGW dimensions or controls are invalid".into(),
         ));
     }
+    require_support_ids("FGW", &spec.source, &spec.target)?;
     let feature_dimension = spec.source.first().map_or(0, |row| row.features.len());
     if !(1..=128).contains(&feature_dimension)
         || !valid_support(&spec.source, feature_dimension, |_| true)

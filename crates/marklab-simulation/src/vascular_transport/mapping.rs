@@ -1,4 +1,5 @@
 use crate::SimulationError;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 use super::{
     MappedUptakeCell, MappedVesselSource, UptakeCell, VascularTransportSpec, VesselSource,
@@ -14,8 +15,12 @@ pub(super) fn validate_entities(
         }
     }
     for vessel in vessels {
-        if invalid_id(&vessel.vessel_id)
-            || !vessel.source_concentration_per_time.is_finite()
+        if !is_valid_identifier(&vessel.vessel_id) {
+            return Err(SimulationError::Invalid(format!(
+                "vessel_id {IDENTIFIER_RULE}"
+            )));
+        }
+        if !vessel.source_concentration_per_time.is_finite()
             || vessel.source_concentration_per_time < 0.0
         {
             return Err(SimulationError::Invalid("invalid vessel source".into()));
@@ -27,18 +32,16 @@ pub(super) fn validate_entities(
         }
     }
     for cell in cells {
-        if invalid_id(&cell.cell_id)
-            || !cell.linear_uptake_per_time.is_finite()
-            || cell.linear_uptake_per_time < 0.0
-        {
+        if !is_valid_identifier(&cell.cell_id) {
+            return Err(SimulationError::Invalid(format!(
+                "uptake cell_id {IDENTIFIER_RULE}"
+            )));
+        }
+        if !cell.linear_uptake_per_time.is_finite() || cell.linear_uptake_per_time < 0.0 {
             return Err(SimulationError::Invalid("invalid uptake cell".into()));
         }
     }
     Ok(())
-}
-
-fn invalid_id(value: &str) -> bool {
-    value.is_empty() || value.trim() != value
 }
 
 pub(super) fn map_vessels(

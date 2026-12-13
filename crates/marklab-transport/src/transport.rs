@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
 use marklab_core::backend::ClaimStatus;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
+use marklab_numerics::canonical_zero;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -265,6 +267,11 @@ fn validate_soft_assignment_spec(spec: &EntropicSoftAssignmentSpec) -> Result<()
                 .into(),
         ));
     }
+    if spec.source.len().checked_mul(spec.target.len()) != Some(spec.costs_row_major.len()) {
+        return Err(TransportError::Invalid(
+            "soft assignment cost matrix dimensions are invalid".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -281,22 +288,195 @@ fn real_plan_mass(
         .sum()
 }
 
+struct TransportGrid<'a> {
+    source: &'a [TransportMass],
+    target: &'a [TransportMass],
+    costs: &'a [f64],
+}
+
+#[derive(Clone, Copy)]
+enum Marginals {
+    Balanced,
+    Relaxed { tau_source: f64, tau_target: f64 },
+}
+
+struct ComputedPlan {
+    plan: Vec<TransportPlanEntry>,
+    source_marginals: Vec<f64>,
+    target_marginals: Vec<f64>,
+    transport_cost: f64,
+    entropy: f64,
+    negative_entropy: f64,
+}
+
+impl TransportGrid<'_> {
+    fn validate(
+        &self,
+        marginals: Marginals,
+        epsilon: f64,
+        tolerance: f64,
+        maximum_iterations: u32,
+    ) -> Result<(), TransportError> {
+        let rows = self.source.len();
+        let columns = self.target.len();
+        let relaxation_valid = match marginals {
+            Marginals::Balanced => true,
+            Marginals::Relaxed {
+                tau_source,
+                tau_target,
+            } => {
+                tau_source.is_finite()
+                    && tau_source > 0.0
+                    && tau_target.is_finite()
+                    && tau_target > 0.0
+            }
+        };
+        if !((1..=2_000).contains(&rows)
+            && (1..=2_000).contains(&columns)
+            && self.costs.len() == rows * columns
+            && epsilon.is_finite()
+            && epsilon > 0.0
+            && relaxation_valid
+            && tolerance.is_finite()
+            && tolerance > 0.0
+            && tolerance <= 1.0
+            && (1..=1_000_000).contains(&maximum_iterations))
+        {
+            return Err(TransportError::Invalid(
+                match marginals {
+                    Marginals::Balanced => {
+                        "transport dimensions, epsilon, tolerance, or iterations are invalid"
+                    }
+                    Marginals::Relaxed { .. } => {
+                        "unbalanced transport dimensions or controls are invalid"
+                    }
+                }
+                .into(),
+            ));
+        }
+        let model = match marginals {
+            Marginals::Balanced => "transport",
+            Marginals::Relaxed { .. } => "unbalanced transport",
+        };
+        require_support_ids(model, self.source, self.target)?;
+        let valid_support = |rows: &[TransportMass]| {
+            let mut ids = HashSet::new();
+            rows.iter()
+                .all(|row| ids.insert(row.id.as_str()) && row.mass.is_finite() && row.mass >= 0.0)
+        };
+        if !valid_support(self.source)
+            || !valid_support(self.target)
+            || self
+                .costs
+                .iter()
+                .any(|cost| !cost.is_finite() || *cost < 0.0)
+            || (matches!(marginals, Marginals::Relaxed { .. })
+                && (self.source.iter().all(|row| row.mass == 0.0)
+                    || self.target.iter().all(|row| row.mass == 0.0)))
+        {
+            return Err(TransportError::Invalid(format!(
+                "{model} identities, masses, or costs are invalid"
+            )));
+        }
+        if matches!(marginals, Marginals::Balanced) {
+            let source_total = self.source.iter().map(|row| row.mass).sum::<f64>();
+            let target_total = self.target.iter().map(|row| row.mass).sum::<f64>();
+            if source_total <= 0.0
+                || target_total <= 0.0
+                || (source_total - target_total).abs()
+                    > 1e-12 * (1.0 + source_total.abs().max(target_total.abs()))
+            {
+                return Err(TransportError::Invalid(
+                    "balanced transport requires equal positive total mass".into(),
+                ));
+            }
+        }
+        let work = rows as u64 * columns as u64 * u64::from(maximum_iterations);
+        if work > 250_000_000 {
+            return Err(TransportError::Invalid(
+                match marginals {
+                    Marginals::Balanced => "transport iteration work exceeds its bound",
+                    Marginals::Relaxed { .. } => "unbalanced transport work exceeds its bound",
+                }
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Keep zero-mass rows and columns in the output, but never evaluate their logarithms.
+    fn materialize(
+        &self,
+        invalid_mass: &'static str,
+        log_mass: impl Fn(usize, usize, f64) -> f64,
+    ) -> Result<ComputedPlan, TransportError> {
+        let mut plan = Vec::with_capacity(self.costs.len());
+        let mut source_marginals = vec![0.0; self.source.len()];
+        let mut target_marginals = vec![0.0; self.target.len()];
+        let mut transport_cost = 0.0;
+        let mut entropy = 0.0;
+        let mut negative_entropy = 0.0;
+        for (row, source) in self.source.iter().enumerate() {
+            for (column, target) in self.target.iter().enumerate() {
+                let cost = self.costs[row * self.target.len() + column];
+                let mass = if source.mass == 0.0 || target.mass == 0.0 {
+                    0.0
+                } else {
+                    log_mass(row, column, cost).exp()
+                };
+                if !mass.is_finite() || mass < 0.0 {
+                    return Err(TransportError::Numerical(invalid_mass.into()));
+                }
+                source_marginals[row] += mass;
+                target_marginals[column] += mass;
+                transport_cost += mass * cost;
+                if mass > 0.0 {
+                    entropy -= mass * mass.ln();
+                    negative_entropy += mass * (mass.ln() - 1.0);
+                }
+                plan.push(TransportPlanEntry {
+                    source_id: source.id.clone(),
+                    target_id: target.id.clone(),
+                    mass: canonical_zero(mass),
+                    cost,
+                });
+            }
+        }
+        Ok(ComputedPlan {
+            plan,
+            source_marginals,
+            target_marginals,
+            transport_cost,
+            entropy,
+            negative_entropy,
+        })
+    }
+}
+
+fn active_indices(support: &[TransportMass]) -> Vec<usize> {
+    support
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| (row.mass > 0.0).then_some(index))
+        .collect()
+}
+
 pub fn sinkhorn_ot(spec: SinkhornSpec) -> Result<SinkhornResult, TransportError> {
-    validate_spec(&spec)?;
+    let grid = TransportGrid {
+        source: &spec.source,
+        target: &spec.target,
+        costs: &spec.costs_row_major,
+    };
+    grid.validate(
+        Marginals::Balanced,
+        spec.epsilon,
+        spec.tolerance,
+        spec.maximum_iterations,
+    )?;
     let rows = spec.source.len();
     let columns = spec.target.len();
-    let active_rows = spec
-        .source
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| (row.mass > 0.0).then_some(index))
-        .collect::<Vec<_>>();
-    let active_columns = spec
-        .target
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| (row.mass > 0.0).then_some(index))
-        .collect::<Vec<_>>();
+    let active_rows = active_indices(&spec.source);
+    let active_columns = active_indices(&spec.target);
     let mut source_potential = vec![0.0; rows];
     let mut target_potential = vec![0.0; columns];
     let mut iterations = 0;
@@ -351,42 +531,19 @@ pub fn sinkhorn_ot(spec: SinkhornSpec) -> Result<SinkhornResult, TransportError>
         }
     }
 
-    let mut plan = Vec::with_capacity(rows * columns);
-    let mut source_marginals = vec![0.0; rows];
-    let mut target_marginals = vec![0.0; columns];
-    let mut transport_cost = 0.0;
-    let mut entropy = 0.0;
-    let mut negative_entropy = 0.0;
-    for row in 0..rows {
-        for column in 0..columns {
-            let mass = if spec.source[row].mass == 0.0 || spec.target[column].mass == 0.0 {
-                0.0
-            } else {
-                ((source_potential[row] + target_potential[column]
-                    - spec.costs_row_major[row * columns + column])
-                    / spec.epsilon)
-                    .exp()
-            };
-            if !mass.is_finite() || mass < 0.0 {
-                return Err(TransportError::Numerical(
-                    "transport plan contains invalid mass".into(),
-                ));
-            }
-            source_marginals[row] += mass;
-            target_marginals[column] += mass;
-            transport_cost += mass * spec.costs_row_major[row * columns + column];
-            if mass > 0.0 {
-                entropy -= mass * mass.ln();
-                negative_entropy += mass * (mass.ln() - 1.0);
-            }
-            plan.push(TransportPlanEntry {
-                source_id: spec.source[row].id.clone(),
-                target_id: spec.target[column].id.clone(),
-                mass: canonical_zero(mass),
-                cost: spec.costs_row_major[row * columns + column],
-            });
-        }
-    }
+    let ComputedPlan {
+        plan,
+        source_marginals,
+        target_marginals,
+        transport_cost,
+        entropy,
+        negative_entropy,
+    } = grid.materialize(
+        "transport plan contains invalid mass",
+        |row, column, cost| {
+            (source_potential[row] + target_potential[column] - cost) / spec.epsilon
+        },
+    )?;
     let maximum_residual = source_marginals
         .iter()
         .zip(&spec.source)
@@ -446,21 +603,24 @@ pub fn sinkhorn_ot(spec: SinkhornSpec) -> Result<SinkhornResult, TransportError>
 pub fn unbalanced_sinkhorn(
     spec: UnbalancedSinkhornSpec,
 ) -> Result<UnbalancedSinkhornResult, TransportError> {
-    validate_unbalanced_spec(&spec)?;
+    let grid = TransportGrid {
+        source: &spec.source,
+        target: &spec.target,
+        costs: &spec.costs_row_major,
+    };
+    grid.validate(
+        Marginals::Relaxed {
+            tau_source: spec.tau_source,
+            tau_target: spec.tau_target,
+        },
+        spec.epsilon,
+        spec.tolerance,
+        spec.maximum_iterations,
+    )?;
     let rows = spec.source.len();
     let columns = spec.target.len();
-    let active_rows = spec
-        .source
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| (row.mass > 0.0).then_some(index))
-        .collect::<Vec<_>>();
-    let active_columns = spec
-        .target
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| (row.mass > 0.0).then_some(index))
-        .collect::<Vec<_>>();
+    let active_rows = active_indices(&spec.source);
+    let active_columns = active_indices(&spec.target);
     let source_exponent = spec.tau_source / (spec.tau_source + spec.epsilon);
     let target_exponent = spec.tau_target / (spec.tau_target + spec.epsilon);
     let mut log_source_scaling = vec![0.0; rows];
@@ -507,41 +667,19 @@ pub fn unbalanced_sinkhorn(
         }
     }
 
-    let mut plan = Vec::with_capacity(rows * columns);
-    let mut source_marginals = vec![0.0; rows];
-    let mut target_marginals = vec![0.0; columns];
-    let mut transport_cost = 0.0;
-    let mut entropy = 0.0;
-    let mut negative_entropy = 0.0;
-    for row in 0..rows {
-        for column in 0..columns {
-            let mass = if spec.source[row].mass == 0.0 || spec.target[column].mass == 0.0 {
-                0.0
-            } else {
-                (log_source_scaling[row] + log_target_scaling[column]
-                    - spec.costs_row_major[row * columns + column] / spec.epsilon)
-                    .exp()
-            };
-            if !mass.is_finite() || mass < 0.0 {
-                return Err(TransportError::Numerical(
-                    "unbalanced plan contains invalid mass".into(),
-                ));
-            }
-            source_marginals[row] += mass;
-            target_marginals[column] += mass;
-            transport_cost += mass * spec.costs_row_major[row * columns + column];
-            if mass > 0.0 {
-                entropy -= mass * mass.ln();
-                negative_entropy += mass * (mass.ln() - 1.0);
-            }
-            plan.push(TransportPlanEntry {
-                source_id: spec.source[row].id.clone(),
-                target_id: spec.target[column].id.clone(),
-                mass: canonical_zero(mass),
-                cost: spec.costs_row_major[row * columns + column],
-            });
-        }
-    }
+    let ComputedPlan {
+        plan,
+        source_marginals,
+        target_marginals,
+        transport_cost,
+        entropy,
+        negative_entropy,
+    } = grid.materialize(
+        "unbalanced plan contains invalid mass",
+        |row, column, cost| {
+            log_source_scaling[row] + log_target_scaling[column] - cost / spec.epsilon
+        },
+    )?;
     let source_kl_divergence = generalized_kl(&source_marginals, &spec.source);
     let target_kl_divergence = generalized_kl(&target_marginals, &spec.target);
     let transported_mass = source_marginals.iter().sum::<f64>();
@@ -601,52 +739,18 @@ pub fn unbalanced_sinkhorn(
     })
 }
 
-fn validate_unbalanced_spec(spec: &UnbalancedSinkhornSpec) -> Result<(), TransportError> {
-    if !((1..=2_000).contains(&spec.source.len())
-        && (1..=2_000).contains(&spec.target.len())
-        && spec.costs_row_major.len() == spec.source.len() * spec.target.len()
-        && spec.epsilon.is_finite()
-        && spec.epsilon > 0.0)
-        || !(spec.tau_source.is_finite() && spec.tau_source > 0.0)
-        || !(spec.tau_target.is_finite() && spec.tau_target > 0.0)
-        || !(spec.tolerance.is_finite() && spec.tolerance > 0.0 && spec.tolerance <= 1.0)
-        || !(1..=1_000_000).contains(&spec.maximum_iterations)
-    {
-        return Err(TransportError::Invalid(
-            "unbalanced transport dimensions or controls are invalid".into(),
-        ));
-    }
-    let mut source_ids = HashSet::new();
-    let mut target_ids = HashSet::new();
-    if spec.source.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !source_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
-    }) || spec.target.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !target_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
-    }) || spec
-        .costs_row_major
-        .iter()
-        .any(|cost| !cost.is_finite() || *cost < 0.0)
-        || spec.source.iter().all(|row| row.mass == 0.0)
-        || spec.target.iter().all(|row| row.mass == 0.0)
-    {
-        return Err(TransportError::Invalid(
-            "unbalanced transport identities, masses, or costs are invalid".into(),
-        ));
-    }
-    let work =
-        spec.source.len() as u64 * spec.target.len() as u64 * u64::from(spec.maximum_iterations);
-    if work > 250_000_000 {
-        return Err(TransportError::Invalid(
-            "unbalanced transport work exceeds its bound".into(),
-        ));
+/// Reject the first source or target support ID that breaks the identifier rule.
+fn require_support_ids(
+    model: &str,
+    source: &[TransportMass],
+    target: &[TransportMass],
+) -> Result<(), TransportError> {
+    for (side, rows) in [("source", source), ("target", target)] {
+        if rows.iter().any(|row| !is_valid_identifier(&row.id)) {
+            return Err(TransportError::Invalid(format!(
+                "{model} {side} id {IDENTIFIER_RULE}"
+            )));
+        }
     }
     Ok(())
 }
@@ -663,63 +767,6 @@ fn generalized_kl(actual: &[f64], expected: &[TransportMass]) -> f64 {
             }
         })
         .sum()
-}
-
-fn validate_spec(spec: &SinkhornSpec) -> Result<(), TransportError> {
-    if !((1..=2_000).contains(&spec.source.len())
-        && (1..=2_000).contains(&spec.target.len())
-        && spec.costs_row_major.len() == spec.source.len() * spec.target.len()
-        && spec.epsilon.is_finite()
-        && spec.epsilon > 0.0)
-        || !(spec.tolerance.is_finite() && spec.tolerance > 0.0 && spec.tolerance <= 1.0)
-        || !(1..=1_000_000).contains(&spec.maximum_iterations)
-    {
-        return Err(TransportError::Invalid(
-            "transport dimensions, epsilon, tolerance, or iterations are invalid".into(),
-        ));
-    }
-    let mut source_ids = HashSet::new();
-    let mut target_ids = HashSet::new();
-    if spec.source.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !source_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
-    }) || spec.target.iter().any(|row| {
-        row.id.trim().is_empty()
-            || row.id.trim() != row.id
-            || !target_ids.insert(row.id.as_str())
-            || !row.mass.is_finite()
-            || row.mass < 0.0
-    }) || spec
-        .costs_row_major
-        .iter()
-        .any(|cost| !cost.is_finite() || *cost < 0.0)
-    {
-        return Err(TransportError::Invalid(
-            "transport identities, masses, or costs are invalid".into(),
-        ));
-    }
-    let source_total = spec.source.iter().map(|row| row.mass).sum::<f64>();
-    let target_total = spec.target.iter().map(|row| row.mass).sum::<f64>();
-    if source_total <= 0.0
-        || target_total <= 0.0
-        || (source_total - target_total).abs()
-            > 1e-12 * (1.0 + source_total.abs().max(target_total.abs()))
-    {
-        return Err(TransportError::Invalid(
-            "balanced transport requires equal positive total mass".into(),
-        ));
-    }
-    let work =
-        spec.source.len() as u64 * spec.target.len() as u64 * u64::from(spec.maximum_iterations);
-    if work > 250_000_000 {
-        return Err(TransportError::Invalid(
-            "transport iteration work exceeds its bound".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn marginal_residual(
@@ -774,10 +821,100 @@ fn log_sum_exp(values: impl Iterator<Item = f64>) -> f64 {
             .ln()
 }
 
-fn canonical_zero(value: f64) -> f64 {
-    if value == 0.0 {
-        0.0
-    } else {
-        value
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_assignment_rejects_incomplete_or_surplus_costs_before_adding_dustbins() {
+        for costs_row_major in [vec![], vec![0.0, 1.0]] {
+            let result = entropic_soft_assignment(EntropicSoftAssignmentSpec {
+                source: vec![TransportMass {
+                    id: "s".into(),
+                    mass: 1.0,
+                }],
+                target: vec![TransportMass {
+                    id: "t".into(),
+                    mass: 1.0,
+                }],
+                costs_row_major,
+                epsilon: 1.0,
+                dustbin_cost: 0.0,
+                tolerance: 1e-9,
+                maximum_iterations: 100,
+            });
+            assert!(matches!(result, Err(TransportError::Invalid(_))));
+        }
+    }
+
+    #[test]
+    fn sinkhorn_modes_restore_zero_mass_rows_and_columns() {
+        let support = |id: &str, mass| TransportMass {
+            id: id.into(),
+            mass,
+        };
+        let mut spec = SinkhornSpec {
+            source: vec![support("s0", 0.0), support("s1", 1.0)],
+            target: vec![support("t0", 1.0), support("t1", 0.0)],
+            costs_row_major: vec![2.0, 3.0, 0.0, 4.0],
+            epsilon: 1.0,
+            tolerance: 1e-12,
+            maximum_iterations: 100,
+        };
+        let balanced = sinkhorn_ot(spec.clone()).unwrap();
+        assert_eq!(balanced.source_dual_potentials[0], None);
+        assert_eq!(balanced.target_dual_potentials[1], None);
+
+        spec.target[0].mass = 8.0;
+        assert!(matches!(
+            sinkhorn_ot(spec.clone()),
+            Err(TransportError::Invalid(_))
+        ));
+        let relaxed = unbalanced_sinkhorn(UnbalancedSinkhornSpec {
+            source: spec.source,
+            target: spec.target,
+            costs_row_major: spec.costs_row_major,
+            epsilon: spec.epsilon,
+            tau_source: 1.0,
+            tau_target: 1.0,
+            tolerance: spec.tolerance,
+            maximum_iterations: spec.maximum_iterations,
+        })
+        .unwrap();
+        // One active zero-cost pair. With unit penalties, the relaxed mass is cbrt(1 * 8).
+        for (plan, expected) in [(balanced.plan, 1.0), (relaxed.plan, 2.0)] {
+            assert_eq!(plan.len(), 4);
+            assert_eq!(plan[0].mass, 0.0);
+            assert_eq!(plan[1].mass, 0.0);
+            assert!((plan[2].mass - expected).abs() < 1e-10);
+            assert_eq!(plan[3].mass, 0.0);
+        }
+    }
+
+    #[test]
+    fn support_ids_follow_the_identifier_rule() {
+        let spec = |source_id: String| SinkhornSpec {
+            source: vec![TransportMass {
+                id: source_id,
+                mass: 1.0,
+            }],
+            target: vec![TransportMass {
+                id: "t1".into(),
+                mass: 1.0,
+            }],
+            costs_row_major: vec![0.5],
+            epsilon: 0.1,
+            tolerance: 1e-9,
+            maximum_iterations: 100,
+        };
+        sinkhorn_ot(spec("s".repeat(255))).expect("255-byte source id");
+        for invalid in ["s".repeat(256), "s\u{7}1".into(), " s1".into()] {
+            match sinkhorn_ot(spec(invalid.clone())) {
+                Err(TransportError::Invalid(message)) => {
+                    assert_eq!(message, format!("transport source id {IDENTIFIER_RULE}"))
+                }
+                other => panic!("{invalid:?}: {other:?}"),
+            }
+        }
     }
 }

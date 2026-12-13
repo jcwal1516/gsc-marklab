@@ -1,9 +1,10 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
-use crate::workflow_codec::invalid;
-use std::io;
+use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
+use std::{borrow::Cow, io};
 
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
@@ -33,14 +34,13 @@ const RESULT_KIND: &str =
 const POLICY: &[u8] = b"serial;typed-categorical-rows;gaussian-2d-type-specific-leave-one-out;cell-centred-window-quadrature;epanechnikov;standard-border-radius-plus-pair-bandwidth-type-specific-inverse-intensity-ratio;independent-fixed-gridded-type-specific-inhomogeneous-binomial;erl";
 
 pub struct InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<InhomogeneousCategoricalCrossPairCorrelationAnalysis<'a>>,
+}
+
+struct InhomogeneousCategoricalCrossPairCorrelationAnalysis<'a> {
     input: &'a DeclaredScalarPatternInput<'a>,
     window: &'a ObservationWindow2D,
     config: &'a InhomogeneousCategoricalCrossPairCorrelationConfig,
-    inputs: [ArtifactRef; 4],
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
-    execution_policy: Vec<u8>,
 }
 
 impl<'a> InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
@@ -58,12 +58,7 @@ impl<'a> InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
-        let inputs = [pattern, declared, window_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
+        let configuration_digest = config_ref.digest();
         let cross_fit = config.intensity_config().cross_fit_folds().map_or_else(
             || "type-specific-leave-one-out".to_owned(),
             |folds| format!("type-specific-balanced-cell-id-rank-{folds}-fold"),
@@ -81,48 +76,52 @@ impl<'a> InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
                 "inhomogeneous-categorical-cross-g-node-v3-translation-rectangle-v2"
             };
         }
-        Ok(Self {
-            spec: NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?,
+        let execution_policy = if config.intensity_config().cross_fit_folds().is_some()
+            || correction != "standard_border"
+        {
+            Cow::Owned(format!("serial;typed-categorical-rows;gaussian-2d-{cross_fit};cell-centred-window-quadrature;epanechnikov;{correction}-type-specific-inverse-intensity;independent-fixed-gridded-type-specific-inhomogeneous-binomial;erl").into_bytes())
+        } else {
+            Cow::Borrowed(POLICY)
+        };
+        let kind = NodeKind {
+            kind: NODE_KIND,
+            version: 1,
+            execution_policy,
+        };
+        let analysis = InhomogeneousCategoricalCrossPairCorrelationAnalysis {
             input,
             window,
             config,
-            inputs,
-            configuration_digest: config_ref.digest(),
-            implementation_identity: format!(
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            kind,
+            analysis,
+            [pattern, declared, window_ref, config_ref],
+            configuration_digest,
+            format!(
                 "marklab/{};adapter={implementation_version};erl=finite-sample-v2;empty-kernel=zero",
                 env!("CARGO_PKG_VERSION"),
             ),
-            execution_policy: if config.intensity_config().cross_fit_folds().is_some()
-                || correction != "standard_border"
-            {
-                format!("serial;typed-categorical-rows;gaussian-2d-{cross_fit};cell-centred-window-quadrature;epanechnikov;{correction}-type-specific-inverse-intensity;independent-fixed-gridded-type-specific-inhomogeneous-binomial;erl").into_bytes()
-            } else {
-                POLICY.to_vec()
-            },
-        })
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'_> {
+impl NodeAnalysis for InhomogeneousCategoricalCrossPairCorrelationAnalysis<'_> {
     type Output = InhomogeneousCategoricalCrossPairCorrelationResult;
-
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
+    type Inputs = [ArtifactRef; 4];
 
     fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
         self.input.semantic_artifact_ids()
     }
 
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.input.pattern())?,
             self.input
@@ -131,20 +130,7 @@ impl WorkflowNode for InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs.iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
-    }
-
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: &self.execution_policy,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(inputs, current)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -166,6 +152,8 @@ impl WorkflowNode for InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'_> => InhomogeneousCategoricalCrossPairCorrelationResult);
 
 pub(crate) fn encode_result(
     output: &InhomogeneousCategoricalCrossPairCorrelationResult,
@@ -446,8 +434,4 @@ fn subset_pattern(pattern: &Pattern, rows: &[usize]) -> io::Result<Pattern> {
         );
     }
     Ok(subset)
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

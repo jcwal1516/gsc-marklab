@@ -7,6 +7,10 @@ use super::common::{AnalysisSection, StatusFlag};
 pub struct PrePostResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status_flags: Vec<StatusFlag>,
+    /// Patient the caller declared both sections sample, before and after treatment; absent
+    /// when the pair was not declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_patient_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curve_comparisons: Vec<CurveComparisonResult>,
     pub delta_xi_um: AnalysisSection<f64>,

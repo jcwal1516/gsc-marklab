@@ -1,15 +1,13 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
+use super::regional::{RegionalCsv, RegionalData};
+use super::weights::WeightSource;
 use clap::ValueEnum;
-use marklab_bayes::{
-    sar_gaussian_log_likelihood, validate_spatial_weights, DiagonalPolicy, NormalizationPolicy,
-    SarError, SarModelType, SarSpec, SpatialEdge, SpatialWeightsPolicy, SymmetryPolicy,
-    ValidatedSpatialWeights,
-};
+use marklab_bayes::{sar_gaussian_log_likelihood, SarError, SarModelType, SarSpec};
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::SarLikelihoodArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum CliSarModel {
@@ -24,30 +22,18 @@ pub(super) enum CliSarInterpretation {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegionRow {
-    region_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EdgeRow {
-    source_region: String,
-    target_region: String,
-    weight: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CoefficientRow {
     predictor: String,
     coefficient: f64,
 }
 
-pub(super) struct SarInput {
-    pub weights: ValidatedSpatialWeights,
-    pub predictor_names: Vec<String>,
-    pub response: Vec<f64>,
-    pub design: Vec<f64>,
+impl From<CliSarModel> for SarModelType {
+    fn from(model: CliSarModel) -> Self {
+        match model {
+            CliSarModel::Lag => Self::Lag,
+            CliSarModel::Error => Self::Error,
+        }
+    }
 }
 
 pub(super) fn run(args: SarLikelihoodArgs) -> Result<(), CliError> {
@@ -69,17 +55,14 @@ pub(super) fn run(args: SarLikelihoodArgs) -> Result<(), CliError> {
     let output_path = out;
     let input = read_input(&region_path, &edge_path, &data_path)?;
     let weights = input.weights;
-    let region_ids = weights.region_ids.clone();
+    let region_count = weights.region_ids.len();
     let weights_digest_sha256 = weights.digest_sha256.clone();
     let predictor_names = input.predictor_names;
     let response = input.response;
     let design = input.design;
     let (intercept, coefficients) = read_coefficients(&coefficient_path, &predictor_names)?;
     let result = sar_gaussian_log_likelihood(SarSpec {
-        model_type: match model {
-            CliSarModel::Lag => SarModelType::Lag,
-            CliSarModel::Error => SarModelType::Error,
-        },
+        model_type: model.into(),
         response,
         design,
         predictor_names: predictor_names.clone(),
@@ -124,7 +107,7 @@ pub(super) fn run(args: SarLikelihoodArgs) -> Result<(), CliError> {
             interpretation: match interpretation {
                 CliSarInterpretation::Descriptive => "descriptive",
             },
-            region_count: region_ids.len(),
+            region_count,
             weights_digest_sha256,
             rho,
             sigma,
@@ -140,184 +123,63 @@ pub(super) fn run(args: SarLikelihoodArgs) -> Result<(), CliError> {
 }
 
 pub(super) fn read_input(
-    region_path: &std::path::Path,
-    edge_path: &std::path::Path,
-    data_path: &std::path::Path,
-) -> Result<SarInput, CliError> {
-    let weights = validate_spatial_weights(
-        read_regions(region_path)?,
-        read_edges(edge_path)?,
-        SpatialWeightsPolicy {
-            symmetry: SymmetryPolicy::NotRequired,
-            diagonal: DiagonalPolicy::Zero,
-            normalization: NormalizationPolicy::RowStandardize,
-        },
-    )
-    .map_err(|error| CliError::Input(error.to_string()))?;
-    let (predictor_names, response, design) = read_data(data_path, &weights.region_ids)?;
-    Ok(SarInput {
-        weights,
-        predictor_names,
-        response,
-        design,
-    })
-}
-
-fn read_regions(path: &std::path::Path) -> Result<Vec<String>, CliError> {
-    validate_file(path)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["region_id"]) {
-        return Err(CliError::Input(
-            "SAR region headers must be exactly: region_id".into(),
-        ));
-    }
-    reader
-        .deserialize::<RegionRow>()
-        .map(|row| row.map(|row| row.region_id).map_err(CliError::from))
-        .collect()
-}
-
-fn read_edges(path: &std::path::Path) -> Result<Vec<SpatialEdge>, CliError> {
-    validate_file(path)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["source_region", "target_region", "weight"])
-    {
-        return Err(CliError::Input(
-            "SAR edge headers must be exactly: source_region,target_region,weight".into(),
-        ));
-    }
-    reader
-        .deserialize::<EdgeRow>()
-        .map(|row| {
-            row.map(|row| SpatialEdge {
-                source_region: row.source_region,
-                target_region: row.target_region,
-                weight: row.weight,
-            })
-            .map_err(CliError::from)
-        })
-        .collect()
-}
-
-type SarData = (Vec<String>, Vec<f64>, Vec<f64>);
-
-fn read_data(path: &std::path::Path, region_ids: &[String]) -> Result<SarData, CliError> {
-    validate_file(path)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    let headers = reader.headers()?.clone();
-    if headers.len() < 3
-        || headers.len() > 34
-        || headers.get(0) != Some("region_id")
-        || headers.get(1) != Some("y")
-    {
-        return Err(CliError::Input(
-            "SAR data must have region_id,y followed by 1-32 predictors".into(),
-        ));
-    }
-    let predictor_names = headers
-        .iter()
-        .skip(2)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if predictor_names.iter().enumerate().any(|(index, name)| {
-        name.is_empty()
-            || name.trim() != name
-            || name == "intercept"
-            || predictor_names[..index].contains(name)
-    }) {
-        return Err(CliError::Input(
-            "SAR predictor names must be exact, unique, and not intercept".into(),
-        ));
-    }
-    let mut rows = BTreeMap::new();
-    for record in reader.records() {
-        let record = record?;
-        let region_id = record[0].to_owned();
-        let values = record
-            .iter()
-            .skip(1)
-            .map(|value| {
-                value.parse::<f64>().map_err(|_| {
-                    CliError::Input("SAR response and predictors must be finite numbers".into())
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if values.iter().any(|value| !value.is_finite()) || rows.insert(region_id, values).is_some()
-        {
-            return Err(CliError::Input(
-                "SAR data require unique regions and finite values".into(),
-            ));
-        }
-    }
-    if rows.len() != region_ids.len() {
-        return Err(CliError::Input(
-            "SAR data must contain exactly one row per region".into(),
-        ));
-    }
-    let mut response = Vec::with_capacity(region_ids.len());
-    let mut design = Vec::with_capacity(region_ids.len() * predictor_names.len());
-    for region_id in region_ids {
-        let values = rows
-            .remove(region_id)
-            .ok_or_else(|| CliError::Input(format!("missing SAR region {region_id}")))?;
-        response.push(values[0]);
-        design.extend_from_slice(&values[1..]);
-    }
-    Ok((predictor_names, response, design))
+    regions: &std::path::Path,
+    edges: &std::path::Path,
+    data: &std::path::Path,
+) -> Result<RegionalData<Vec<f64>>, CliError> {
+    let weights = WeightSource::Sar.read(regions, edges)?;
+    let csv = RegionalCsv {
+        model: "SAR",
+        file_error: WeightSource::Sar.file_error(),
+        leading_columns: &["region_id", "y"],
+        maximum_predictors: 32,
+        invalid_number: "SAR response and predictors must be finite numbers",
+        invalid_row: "SAR data require unique regions and finite values",
+    };
+    csv.read(data, weights, |record| csv.values(record))
 }
 
 fn read_coefficients(
     path: &std::path::Path,
     predictor_names: &[String],
 ) -> Result<(f64, Vec<f64>), CliError> {
-    validate_file(path)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["predictor", "coefficient"]) {
-        return Err(CliError::Input(
-            "SAR coefficient headers must be exactly: predictor,coefficient".into(),
-        ));
-    }
-    let mut values = BTreeMap::new();
-    for row in reader.deserialize::<CoefficientRow>() {
-        let row = row?;
-        if row.predictor.is_empty()
-            || row.predictor.trim() != row.predictor
-            || !row.coefficient.is_finite()
-            || values.insert(row.predictor, row.coefficient).is_some()
-        {
+    super::read_csv_input(path, Some(WeightSource::Sar.file_error()), |reader| {
+        if !reader.headers()?.iter().eq(["predictor", "coefficient"]) {
             return Err(CliError::Input(
-                "SAR coefficients require exact unique names and finite values".into(),
+                "SAR coefficient headers must be exactly: predictor,coefficient".into(),
             ));
         }
-    }
-    if values.len() != predictor_names.len() + 1 {
-        return Err(CliError::Input(
-            "SAR coefficients must contain exactly intercept and every predictor".into(),
-        ));
-    }
-    let intercept = values
-        .remove("intercept")
-        .ok_or_else(|| CliError::Input("SAR intercept coefficient is missing".into()))?;
-    let coefficients = predictor_names
-        .iter()
-        .map(|predictor| {
-            values
-                .remove(predictor)
-                .ok_or_else(|| CliError::Input(format!("missing SAR coefficient for {predictor}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((intercept, coefficients))
-}
-
-fn validate_file(path: &std::path::Path) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "SAR input must be a regular file within the 16 MiB limit",
-    )
+        let mut values = BTreeMap::new();
+        for row in reader.deserialize::<CoefficientRow>() {
+            let row = row?;
+            if row.predictor.is_empty()
+                || row.predictor.trim() != row.predictor
+                || !row.coefficient.is_finite()
+                || values.insert(row.predictor, row.coefficient).is_some()
+            {
+                return Err(CliError::Input(
+                    "SAR coefficients require exact unique names and finite values".into(),
+                ));
+            }
+        }
+        if values.len() != predictor_names.len() + 1 {
+            return Err(CliError::Input(
+                "SAR coefficients must contain exactly intercept and every predictor".into(),
+            ));
+        }
+        let intercept = values
+            .remove("intercept")
+            .ok_or_else(|| CliError::Input("SAR intercept coefficient is missing".into()))?;
+        let coefficients = predictor_names
+            .iter()
+            .map(|predictor| {
+                values.remove(predictor).ok_or_else(|| {
+                    CliError::Input(format!("missing SAR coefficient for {predictor}"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((intercept, coefficients))
+    })
 }
 
 fn map_error(error: SarError) -> CliError {

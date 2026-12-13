@@ -23,35 +23,15 @@ pub struct ClassicalSpatialLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl ClassicalSpatialLimits {
-    /// Validate positive execution ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_pair_visits: usize,
-        maximum_csr_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, ClassicalSpatialError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_pair_visits,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(ClassicalSpatialError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_pair_visits,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    ClassicalSpatialLimits,
+    ClassicalSpatialError,
+    maximum_points,
+    maximum_radii,
+    maximum_pair_visits,
+    maximum_csr_draws,
+    maximum_retained_bytes,
+);
 
 /// Frozen radii, conditional-CSR design, and resource policy.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,34 +52,14 @@ impl ClassicalSpatialConfig {
         alpha: f64,
         limits: ClassicalSpatialLimits,
     ) -> Result<Self, ClassicalSpatialError> {
-        if radii_um.is_empty() || radii_um.len() > limits.maximum_radii {
-            return Err(ClassicalSpatialError::InvalidConfig {
-                reason: "radius count must be within the configured positive bound".into(),
-            });
-        }
-        if radii_um.iter().any(|radius| {
-            !radius.is_finite()
-                || *radius <= 0.0
-                || !(std::f64::consts::PI * radius * radius).is_finite()
-        }) || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(ClassicalSpatialError::InvalidConfig {
-                reason: "radii must be finite, positive, strictly increasing, and support finite pi-r-squared output".into(),
-            });
-        }
-        if simulations == 0 || !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
-            return Err(ClassicalSpatialError::InvalidConfig {
-                reason: "simulations must be positive and alpha must be finite in (0, 1)".into(),
-            });
-        }
-        let curve_count = simulations
-            .checked_add(1)
-            .ok_or(ClassicalSpatialError::SizeOverflow)?;
-        if curve_count as f64 * alpha < 1.0 {
-            return Err(ClassicalSpatialError::InvalidConfig {
-                reason: "(simulations + 1) * alpha must be at least one".into(),
-            });
-        }
+        crate::spatial_config::CsrCurve::Kl.validate(
+            &radii_um,
+            limits.maximum_radii,
+            simulations,
+            alpha,
+            |reason| ClassicalSpatialError::InvalidConfig { reason },
+            ClassicalSpatialError::SizeOverflow,
+        )?;
         Ok(Self {
             radii_um: radii_um.into_boxed_slice(),
             simulations,
@@ -167,6 +127,24 @@ pub struct ClassicalNullDesign {
     pub seed: u64,
     /// ERL family-wise alpha.
     pub alpha: f64,
+}
+
+impl ClassicalNullDesign {
+    pub(crate) fn conditional_csr(
+        pattern: &crate::Pattern,
+        simulations: usize,
+        seed: u64,
+        alpha: f64,
+    ) -> Self {
+        Self {
+            null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
+            randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
+            conditioned_point_count: pattern.len(),
+            simulations,
+            seed,
+            alpha,
+        }
+    }
 }
 
 /// Availability of the whole classical workflow.

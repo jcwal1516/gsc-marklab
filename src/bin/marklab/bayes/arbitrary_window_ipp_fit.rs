@@ -4,7 +4,6 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_fit::{
     ArbitraryWindowIppFitPredictive, ArbitraryWindowIppFitResult,
 };
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab::spatial::ArbitraryWindowIppWindowSummary;
@@ -22,56 +21,27 @@ use marklab_bayes::RectangularWindow;
 
 use super::arbitrary_window_ipp::prepare as prepare_inputs;
 use super::arbitrary_window_ipp::PreparedArbitraryWindowIpp;
+use super::arbitrary_window_ipp::{
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+};
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct FitArguments {
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    coefficient_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on events.
-    #[arg(long)]
-    maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    inputs: ArbitraryWindowInputArgs,
+    #[command(flatten)]
+    priors: ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ArbitraryWindowLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     maximum_draw_node_work: u64,
@@ -85,22 +55,16 @@ pub(crate) struct FitArguments {
 
 pub(super) fn run(arguments: FitArguments) -> Result<(), CliError> {
     let prepared = prepare(crate::bayes::ArbitraryWindowIppFitParameters {
-        events_path: arguments.events,
-        quadrature_path: arguments.quadrature,
-        window_path: arguments.window,
-        intercept_prior_mean: arguments.intercept_prior_mean,
-        intercept_prior_sd: arguments.intercept_prior_sd,
-        coefficient_prior_mean: arguments.coefficient_prior_mean,
-        coefficient_prior_sd: arguments.coefficient_prior_sd,
-        sampling: NutsSamplingSpec {
-            chains: arguments.chains,
-            tune_per_chain: arguments.tune,
-            draws_per_chain: arguments.draws,
-            target_accept: arguments.target_accept,
-            seed: arguments.seed,
-        },
-        maximum_events: arguments.maximum_events,
-        maximum_quadrature_nodes: arguments.maximum_quadrature_nodes,
+        events_path: arguments.inputs.events,
+        quadrature_path: arguments.inputs.quadrature,
+        window_path: arguments.inputs.window,
+        intercept_prior_mean: arguments.priors.intercept_prior_mean,
+        intercept_prior_sd: arguments.priors.intercept_prior_sd,
+        coefficient_prior_mean: arguments.priors.coefficient_prior_mean,
+        coefficient_prior_sd: arguments.priors.coefficient_prior_sd,
+        sampling: arguments.nuts.spec(),
+        maximum_events: arguments.limits.maximum_events,
+        maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
         maximum_draw_node_work: arguments.maximum_draw_node_work,
         timeout_seconds: arguments.timeout_seconds,
     })?;
@@ -189,17 +153,7 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
         )));
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_pymc_inhomogeneous_poisson_worker.py");
-    let lock = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let worker = worker_identity(repository, "marklab_pymc_inhomogeneous_poisson_worker.py")?;
     let request = InhomogeneousPoissonFitWorkerRequest::new(
         InhomogeneousPoissonFitSpec {
             window: RectangularWindow {
@@ -240,8 +194,8 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
             coefficient_prior_sd,
         },
         sampling,
-        sha256_hex(&lock),
-        sha256_hex(&worker),
+        worker.environment_lock_sha256.clone(),
+        worker.worker_sha256.clone(),
         timeout_seconds,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;

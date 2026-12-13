@@ -1,107 +1,50 @@
 use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::SCENARIOS;
 pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::{Calibration, Resources, WorkerRequest, WorkerResult, Output, validate_worker, assumptions};
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+};
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str =
+    "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_worker.py";
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
     /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
     #[arg(long)]
     pub(crate) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(crate) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(crate) comparison_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    pub(crate) reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(crate) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(crate) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(crate) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(crate) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(crate) pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    pub(crate) field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    pub(crate) field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(crate) jitter: f64,
+    #[command(flatten)]
+    pub(crate) levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    pub(crate) priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(crate) kernel: InferredKernelPriorArgs,
     /// Number of simulated replicates for each declared calibration scenario.
     #[arg(long)]
     pub(crate) replicates_per_scenario: u32,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(crate) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(crate) maximum_patterns: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    pub(crate) maximum_types: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(crate) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(crate) maximum_total_nodes: usize,
-    /// Upper bound on total node type rows.
-    #[arg(long)]
-    pub(crate) maximum_total_node_type_rows: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(crate) maximum_total_events: u64,
-    /// Upper bound on draw node type work.
-    #[arg(long)]
-    pub(crate) maximum_draw_node_type_work: u64,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: MultitypeLgcpLimitArgs,
     /// Upper bound on kernel cube work.
     #[arg(long)]
     pub(crate) maximum_kernel_cube_work: u64,
@@ -163,31 +106,11 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     }
     let fit = replicated_arbitrary_window_multitype_lgcp_inferred_kernel::prepare(FitArgs {
         input: args.input,
-        reference_group: args.reference_group,
-        comparison_group: args.comparison_group,
-        reference_type: args.reference_type,
-        intercept_prior_mean: args.intercept_prior_mean,
-        intercept_prior_sd: args.intercept_prior_sd,
-        group_effect_prior_sd: args.group_effect_prior_sd,
-        covariate_effect_prior_sd: args.covariate_effect_prior_sd,
-        patient_sd_prior_scale: args.patient_sd_prior_scale,
-        pattern_sd_prior_scale: args.pattern_sd_prior_scale,
-        field_amplitude_prior_scale: args.field_amplitude_prior_scale,
-        field_length_scale_prior_scale_um: args.field_length_scale_prior_scale_um,
-        jitter: args.jitter,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-        maximum_patients: args.maximum_patients,
-        maximum_patterns: args.maximum_patterns,
-        maximum_types: args.maximum_types,
-        maximum_nodes_per_pattern: args.maximum_nodes_per_pattern,
-        maximum_total_nodes: args.maximum_total_nodes,
-        maximum_total_node_type_rows: args.maximum_total_node_type_rows,
-        maximum_total_events: args.maximum_total_events,
-        maximum_draw_node_type_work: args.maximum_draw_node_type_work,
+        levels: args.levels,
+        priors: args.priors,
+        kernel: args.kernel,
+        nuts: args.nuts.clone(),
+        limits: args.limits,
         maximum_kernel_cube_work: args.maximum_kernel_cube_work,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
@@ -212,10 +135,10 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .checked_mul(rows)
         .ok_or_else(|| CliError::Input("SBC simulation work overflows".into()))?;
     let total_iterations = scenario_replicates
-        .checked_mul(u64::from(args.chains))
-        .and_then(|value| value.checked_mul(u64::from(args.tune) + u64::from(args.draws)))
+        .checked_mul(u64::from(args.nuts.chains))
+        .and_then(|value| value.checked_mul(u64::from(args.nuts.tune) + u64::from(args.nuts.draws)))
         .ok_or_else(|| CliError::Input("SBC iteration work overflows".into()))?;
-    let completed_draws = u64::from(args.chains) * u64::from(args.draws);
+    let completed_draws = u64::from(args.nuts.chains) * u64::from(args.nuts.draws);
     let ppc_pair_work = scenario_replicates
         .checked_mul(nodes)
         .and_then(|value| value.checked_mul(nodes))
@@ -256,16 +179,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(&directory.join(
-            "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_worker.py",
-        ))?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let source_request_sha256 = sha256_hex(fit.request_bytes());
     let request = WorkerRequest {
         format:
@@ -295,7 +209,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     let bytes = run_worker(
         &marklab::backend::python_backend_assets_root()?,
-        "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;

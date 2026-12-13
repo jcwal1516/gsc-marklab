@@ -78,3 +78,35 @@ fn unit(id: &str, cluster: &str, treatment: bool) -> CausalUnit {
         }],
     }
 }
+
+#[test]
+fn identifiers_follow_the_shared_rule_and_padded_references_are_rejected() {
+    let long = "a".repeat(255);
+    let mut accepted = spec(false);
+    accepted.units[0].unit_id = long.clone();
+    accepted.graph_edges[0].left_unit = long;
+    randomized_binary_interference(accepted).expect("255-byte unit_id");
+    for invalid in ["a".repeat(256), "a\u{7}1".to_owned(), " a1".to_owned()] {
+        let mut rejected = spec(false);
+        rejected.units[0].unit_id = invalid.clone();
+        assert_eq!(
+            randomized_binary_interference(rejected)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "invalid causal design: unit unit_id {}",
+                marklab_core::IDENTIFIER_RULE
+            ),
+            "{invalid:?}"
+        );
+    }
+    // A padded reference to a declared unit or cluster is rejected, never trimmed to a match.
+    let mut padded_edge = spec(false);
+    padded_edge.graph_edges[0].left_unit = "a1 ".into();
+    let error = randomized_binary_interference(padded_edge).unwrap_err();
+    assert!(error.to_string().contains("missing unit a1 "), "{error}");
+    let mut padded_cluster = spec(false);
+    padded_cluster.cluster_assignments[0].cluster_id = " a".into();
+    let error = randomized_binary_interference(padded_cluster).unwrap_err();
+    assert!(error.to_string().contains("cluster assignment"), "{error}");
+}

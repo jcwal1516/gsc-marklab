@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -25,36 +24,24 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
-    exact,
+    envelope,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {"format", "version", "backend", "model", "observations", "sampling", "resources"},
-        "request",
-    )
-    exact(request["format"], PYMC_REQUEST_FORMAT, "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        PYMC_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
+        integer_version=True,
     )
     prior_mean, prior_sd, known_sigma = normal_mean_model(request["model"], "model", "annealed_smc")
     observations_raw = request["observations"]
@@ -154,8 +141,7 @@ class AuditedIMH(pm.smc.kernels.IMH):
         }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-smc-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-smc-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -299,11 +285,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="maximum_output_bytes")
 
 
 if __name__ == "__main__":

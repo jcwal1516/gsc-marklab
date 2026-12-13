@@ -15,7 +15,9 @@ use super::cli_schema::EmbeddingCrossCovarianceByDistanceArgs;
 use super::cli_schema::ProjectedEmbeddingVariogramsArgs;
 use super::cli_schema::VectorSemivariogramArgs;
 use super::worker_identity;
-use super::{run_worker, MAXIMUM_INPUT_BYTES};
+use super::{read_input, run_worker};
+
+const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
 // A whole-slide float32 matrix can exceed the small CSV-input ceiling. Keep its
 // encoded bytes and the combined encoded/f64 spatial representation bounded.
@@ -107,27 +109,8 @@ pub(super) fn run_cross_covariance(
 pub(super) fn run_projected_variograms(
     args: ProjectedEmbeddingVariogramsArgs,
 ) -> Result<(), CliError> {
-    let ProjectedEmbeddingVariogramsArgs {
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-        out,
-    } = args;
-    let prepared = prepare_projected_variograms(
-        input,
-        bins,
-        components,
-        permutations,
-        seed,
-        maximum_pair_visits,
-        timeout_seconds,
-    )?;
-    let result = execute_projected_variograms(&prepared)?;
-    publish_json(&out, &result)
+    let result = execute_projected_variograms(&prepare_projected_variograms(&args)?)?;
+    publish_json(&args.out, &result)
 }
 
 pub(crate) struct PreparedProjectedVariograms {
@@ -140,31 +123,27 @@ pub(crate) struct PreparedProjectedVariograms {
     pub timeout_seconds: u64,
 }
 
+/// Read the inputs and build the worker request of `bayes projected-embedding-variograms` and
+/// `project projected-embedding-variograms`.
 pub(crate) fn prepare_projected_variograms(
-    input: PathBuf,
-    bins: PathBuf,
-    components: u32,
-    permutations: u32,
-    seed: u64,
-    maximum_pair_visits: u64,
-    timeout_seconds: u64,
+    args: &ProjectedEmbeddingVariogramsArgs,
 ) -> Result<PreparedProjectedVariograms, CliError> {
-    let input_bytes = read(&input)?;
-    let bin_bytes = read(&bins)?;
+    let input_bytes = read(&args.input)?;
+    let bin_bytes = read(&args.bins)?;
     let (points, feature_names) = read_projected_points(&input_bytes)?;
     let bins_value = read_bins(&bin_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_scipy_projected_variograms_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = ProjectedEmbeddingVariogramWorkerRequest::new(
         ProjectedEmbeddingVariogramSpec {
             points,
             feature_names,
             bins: bins_value,
-            components,
-            permutations,
-            seed,
-            maximum_pair_visits,
-            timeout_seconds,
+            components: args.components,
+            permutations: args.permutations,
+            seed: args.seed,
+            maximum_pair_visits: args.maximum_pair_visits,
+            timeout_seconds: args.timeout_seconds,
         },
         identity.environment_lock_sha256,
         identity.worker_sha256,
@@ -172,12 +151,12 @@ pub(crate) fn prepare_projected_variograms(
     let request_sha256 = json_sha256(&request)?;
     Ok(PreparedProjectedVariograms {
         request,
-        input_path: input,
+        input_path: args.input.clone(),
         input_sha256: sha256_hex(&input_bytes),
-        bins_path: bins,
+        bins_path: args.bins.clone(),
         bins_sha256: sha256_hex(&bin_bytes),
         request_sha256,
-        timeout_seconds,
+        timeout_seconds: args.timeout_seconds,
     })
 }
 
@@ -186,12 +165,7 @@ pub(crate) fn execute_projected_variograms(
 ) -> Result<marklab_embeddings::analysis::ProjectedEmbeddingVariogramResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
     let request_bytes = serde_json::to_vec(&prepared.request)?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_scipy_projected_variograms_worker.py",
-        &request_bytes,
-        prepared.timeout_seconds,
-    )?;
+    let result_bytes = run_worker(repository, WORKER, &request_bytes, prepared.timeout_seconds)?;
     let result: ProjectedEmbeddingVariogramWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     Ok(result.into_result(
@@ -206,9 +180,8 @@ pub(crate) fn execute_projected_variograms(
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
+    read_input(
         path,
-        MAXIMUM_INPUT_BYTES,
         "embedding spatial inputs must be regular files within the 16 MiB limit",
     )
 }
@@ -418,27 +391,18 @@ struct BinRow {
 }
 
 pub(crate) fn read_bins(bytes: &[u8]) -> Result<Vec<EmbeddingDistanceBin>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["bin_id", "lower_um", "upper_um"] {
-        return Err(CliError::Input(
-            "distance bin headers must be bin_id,lower_um,upper_um".into(),
-        ));
-    }
-    reader
-        .deserialize::<BinRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(EmbeddingDistanceBin {
-                bin_id: row.bin_id,
-                lower_um: row.lower_um,
-                upper_um: row.upper_um,
-                upper_inclusive: false,
-            })
-        })
-        .collect()
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["bin_id", "lower_um", "upper_um"],
+        "distance bin headers must be bin_id,lower_um,upper_um",
+        None,
+        |row: BinRow| EmbeddingDistanceBin {
+            bin_id: row.bin_id,
+            lower_um: row.lower_um,
+            upper_um: row.upper_um,
+            upper_inclusive: false,
+        },
+    )
 }
 
 #[derive(Deserialize)]
@@ -450,28 +414,17 @@ struct WeightRow {
 }
 
 pub(crate) fn read_weights(bytes: &[u8]) -> Result<Vec<EmbeddingPairWeight>, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    if reader.headers()?.iter().collect::<Vec<_>>()
-        != ["left_object_id", "right_object_id", "weight"]
-    {
-        return Err(CliError::Input(
-            "pair weight headers must be left_object_id,right_object_id,weight".into(),
-        ));
-    }
-    reader
-        .deserialize::<WeightRow>()
-        .map(|row| {
-            let row = row?;
-            Ok(EmbeddingPairWeight {
-                left_object_id: row.left_object_id,
-                right_object_id: row.right_object_id,
-                weight: row.weight,
-            })
-        })
-        .collect()
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes),
+        &["left_object_id", "right_object_id", "weight"],
+        "pair weight headers must be left_object_id,right_object_id,weight",
+        None,
+        |row: WeightRow| EmbeddingPairWeight {
+            left_object_id: row.left_object_id,
+            right_object_id: row.right_object_id,
+            weight: row.weight,
+        },
+    )
 }
 
 fn map_embedding_error(error: EmbeddingSpatialError) -> CliError {

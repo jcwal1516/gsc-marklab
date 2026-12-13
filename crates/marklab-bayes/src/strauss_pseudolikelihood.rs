@@ -1,8 +1,8 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::backend_versions::SCIPY_BACKEND;
 use crate::ClaimStatus;
 use crate::{
@@ -144,13 +144,12 @@ impl StraussPseudolikelihoodWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: StraussPseudolikelihoodModelIr {
                 family: "strauss_inhibitory_point_process",
                 conditional_intensity: "beta_times_gamma_power_inclusive_radius_neighbor_count",
@@ -223,9 +222,8 @@ fn validate_spec(spec: &StraussPseudolikelihoodSpec, timeout: u64) -> Result<(),
     }
     let mut ids = std::collections::HashSet::new();
     for point in &spec.points {
-        if point.point_id.is_empty()
-            || point.point_id.trim() != point.point_id
-            || !point.x_um.is_finite()
+        require_identifier("Strauss pseudolikelihood point_id", &point.point_id)?;
+        if !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || !ids.insert(point.point_id.as_str())
             || !(spec.window.xmin_um..spec.window.xmax_um).contains(&point.x_um)

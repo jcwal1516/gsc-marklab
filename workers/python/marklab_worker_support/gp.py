@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from .protocol import ContractError
+from .protocol import ContractError, is_identifier
 
 
 def matern32(left: np.ndarray, right: np.ndarray, amplitude: float, length: float) -> np.ndarray:
@@ -45,13 +45,8 @@ def condition(
 
 
 def append_id(ids: list[str], value: Any, label: str) -> None:
-    """Append a trimmed, non-empty ID that is strictly greater than the previous one."""
-    if (
-        not isinstance(value, str)
-        or not value
-        or value.strip() != value
-        or (ids and value <= ids[-1])
-    ):
+    """Append an identifier (``protocol.is_identifier``) strictly greater than the previous one."""
+    if not is_identifier(value) or (ids and value <= ids[-1]):
         raise ContractError(f"{label} IDs must be exact and strictly increasing")
     ids.append(value)
 

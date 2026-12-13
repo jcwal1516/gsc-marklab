@@ -19,16 +19,17 @@ from marklab_worker_support import versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
+    is_identifier,
     obj,
     read_request,
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_mask, inactive_names
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 10,000 patient rows. Each CSV
 # byte becomes at most 6 JSON bytes (\u00XX escapes; numbers grow less), and each row adds at
@@ -60,7 +61,7 @@ MODEL_GROUPS = [
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -73,17 +74,9 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "ridge_alphas",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.scipy_cell_patch_complementarity_request", "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_cell_patch_complementarity_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     names = obj(request["feature_names"], FEATURE_GROUPS, "request.feature_names")
     for group in FEATURE_GROUPS:
@@ -95,7 +88,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     patient_keys = {"patient_id", "outer_fold", "inner_fold", "target", *FEATURE_GROUPS}
     for index, raw in enumerate(patients):
         patient = obj(raw, patient_keys, f"request.patients[{index}]")
-        if not isinstance(patient["patient_id"], str) or not patient["patient_id"]:
+        if not is_identifier(patient["patient_id"]):
             raise ContractError("patient identity is invalid")
         for group in FEATURE_GROUPS:
             if not isinstance(patient[group], list) or len(patient[group]) != len(names[group]):
@@ -149,13 +142,21 @@ def fit_predict(
 ) -> np.ndarray:
     """Fit ridge regression on training rows and predict the test rows.
 
-    Features are standardized with training means and population SDs (constant features keep
-    scale 1) and the outcome is centred; the coefficients minimize ``||y - X b||^2 + alpha *
-    ||b||^2`` (ordinary least squares when ``alpha`` is zero). The intercept is the training mean.
+    Features are standardized with training means and population SDs and the outcome is
+    centred; the coefficients minimize ``||y - X b||^2 + alpha * ||b||^2`` (ordinary least
+    squares when ``alpha`` is zero). The intercept is the training mean.
+    A feature inactive on the training rows (shared rule) standardizes to zero for every row and
+    is left out of the fit. With no active feature the fit is the intercept-only null model.
     """
     center = np.mean(x_train, axis=0)
+    inactive = inactive_mask(x_train, center)
+    if inactive.all():
+        return np.full(len(x_test), float(np.mean(y_train)))
+    if inactive.any():
+        x_train, x_test, center = x_train[:, ~inactive], x_test[:, ~inactive], center[~inactive]
     scale = np.std(x_train, axis=0, ddof=0)
-    scale = np.where(scale > 1e-14, scale, 1.0)
+    if not np.all(scale > 0.0):
+        raise ContractError("a varying complementarity feature has no representable spread")
     train = (x_train - center) / scale
     test = (x_test - center) / scale
     y_center = float(np.mean(y_train))
@@ -175,6 +176,7 @@ def fit_predict(
 def evaluate_model(
     request: dict[str, Any],
     model_x: np.ndarray,
+    feature_names: list[str],
     y: np.ndarray,
     outer: np.ndarray,
     inner: np.ndarray,
@@ -182,7 +184,7 @@ def evaluate_model(
     """Nested cross-validation: choose the ridge penalty by inner-fold RMSE in each outer fold.
 
     Ties in inner RMSE go to the smaller penalty. Returns the outer-fold predictions and the
-    per-fold selections.
+    per-fold selections, which list the features inactive on that fold's outer training rows.
     """
     predictions = np.empty(len(y), dtype=np.float64)
     selections: list[dict[str, Any]] = []
@@ -206,12 +208,19 @@ def evaluate_model(
                 validation_count += int(np.count_nonzero(inner_validation))
             scores.append((math.sqrt(squared_error / validation_count), float(alpha)))
         inner_rmse, selected_alpha = min(scores, key=lambda item: (item[0], item[1]))
+        outer_x = model_x[outer_train]
         predictions[outer_test] = fit_predict(
-            model_x[outer_train], y[outer_train], model_x[outer_test], selected_alpha
+            outer_x, y[outer_train], model_x[outer_test], selected_alpha
         )
-        selections.append(
-            {"outer_fold": outer_fold, "ridge_alpha": selected_alpha, "inner_rmse": inner_rmse}
-        )
+        inactive = inactive_mask(outer_x, np.mean(outer_x, axis=0))
+        selection = {
+            "outer_fold": outer_fold,
+            "ridge_alpha": selected_alpha,
+            "inner_rmse": inner_rmse,
+        }
+        if inactive.any():
+            selection["inactive_features"] = inactive_names(feature_names, inactive)
+        selections.append(selection)
     return predictions, selections
 
 
@@ -226,7 +235,9 @@ def run(request: dict[str, Any]) -> list[dict[str, Any]]:
     inner = np.asarray([patient["inner_fold"] for patient in patients], dtype=np.int64)
     models: list[dict[str, Any]] = []
     for model_id, columns, feature_names in model_columns(request["feature_names"]):
-        predictions, selections = evaluate_model(request, x[:, columns], y, outer, inner)
+        predictions, selections = evaluate_model(
+            request, x[:, columns], feature_names, y, outer, inner
+        )
         residual = predictions - y
         design = np.column_stack([np.ones(len(predictions)), predictions])
         calibration = linalg.lstsq(design, y, check_finite=True)[0]

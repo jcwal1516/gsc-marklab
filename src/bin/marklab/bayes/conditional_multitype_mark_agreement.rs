@@ -2,7 +2,6 @@ pub(crate) use marklab_bayes::protocol::conditional_multitype_mark_agreement::{
     compare, validate_numpyro, FitView, NumpyroResult, Output,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -11,63 +10,31 @@ use marklab_bayes::FitState;
 
 use super::conditional_multitype_mark;
 use super::conditional_multitype_mark::Args as FitArgs;
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+
+const WORKER: &str = "marklab_numpyro_conditional_multitype_mark_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
     /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
     #[arg(long)]
     input: PathBuf,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    radius_um: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for interaction.
-    #[arg(long)]
-    interaction_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on points.
-    #[arg(long)]
-    maximum_points: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on neighbor visits.
-    #[arg(long)]
-    maximum_neighbor_visits: u64,
-    /// Upper bound on edges.
-    #[arg(long)]
-    maximum_edges: usize,
-    /// Upper bound on draw parameter work.
-    #[arg(long)]
-    maximum_draw_parameter_work: u64,
+    #[command(flatten)]
+    model: ConditionalMarkModelArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: usize,
@@ -105,20 +72,9 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     }
     let prepared = conditional_multitype_mark::prepare(FitArgs {
         input: args.input,
-        reference_type: args.reference_type,
-        radius_um: args.radius_um,
-        intercept_prior_sd: args.intercept_prior_sd,
-        interaction_prior_sd: args.interaction_prior_sd,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-        maximum_points: args.maximum_points,
-        maximum_types: args.maximum_types,
-        maximum_neighbor_visits: args.maximum_neighbor_visits,
-        maximum_edges: args.maximum_edges,
-        maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+        model: args.model,
+        nuts: args.nuts,
+        limits: args.limits,
         maximum_working_bytes: args.maximum_working_bytes,
         maximum_tree_depth: args.pymc_maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
@@ -186,16 +142,7 @@ fn execute_numpyro(
     timeout: u64,
 ) -> Result<(NumpyroResult, String, BackendContract), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_file(&directory.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_file(
-            &directory.join("marklab_numpyro_conditional_multitype_mark_worker.py"),
-        )?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
     let request = serde_json::json!({
         "format": "marklab.numpyro_conditional_multitype_mark_request",
         "version": 1,
@@ -207,11 +154,6 @@ fn execute_numpyro(
     });
     let bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&bytes);
-    let output = run_worker(
-        repository,
-        "marklab_numpyro_conditional_multitype_mark_worker.py",
-        &bytes,
-        timeout,
-    )?;
+    let output = run_worker(repository, WORKER, &bytes, timeout)?;
     Ok((serde_json::from_slice(&output)?, request_sha, backend))
 }

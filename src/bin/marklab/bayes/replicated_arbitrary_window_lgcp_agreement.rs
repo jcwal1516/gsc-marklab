@@ -2,96 +2,43 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_agreeme
     compare, AgreementResult, NumpyroRequest, NumpyroResult,
 };
 
-use crate::input_file::read_file;
 use std::path::PathBuf;
 
 use marklab_bayes::json_sha256;
-use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
 use super::replicated_arbitrary_window_lgcp_fit::ResultDocument;
 use super::replicated_arbitrary_window_lgcp_fit::WorkerRequest;
+use super::replicated_arbitrary_window_lgcp_fit::{
+    ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+};
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
+const WORKER: &str = "marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py";
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
+    #[command(flatten)]
+    inputs: ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    field: LgcpFieldArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     maximum_draw_node_work: u64,
@@ -132,37 +79,13 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             "NumPyro replicated LGCP tree-depth bound is invalid".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
     let prepared = replicated_arbitrary_window_lgcp_fit::prepare(
         crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-            input: arguments.input,
-            reference_group: arguments.reference_group,
-            comparison_group: arguments.comparison_group,
-            intercept_prior_mean: arguments.intercept_prior_mean,
-            intercept_prior_sd: arguments.intercept_prior_sd,
-            group_effect_prior_sd: arguments.group_effect_prior_sd,
-            covariate_effect_prior_sd: arguments.covariate_effect_prior_sd,
-            patient_sd_prior_scale: arguments.patient_sd_prior_scale,
-            pattern_sd_prior_scale: arguments.pattern_sd_prior_scale,
-            field_amplitude: arguments.field_amplitude,
-            field_length_scale_um: arguments.field_length_scale_um,
-            jitter: arguments.jitter,
-            chains: sampling.chains,
-            tune: sampling.tune_per_chain,
-            draws: sampling.draws_per_chain,
-            target_accept: sampling.target_accept,
-            seed: sampling.seed,
-            maximum_patients: arguments.maximum_patients,
-            maximum_patterns: arguments.maximum_patterns,
-            maximum_nodes_per_pattern: arguments.maximum_nodes_per_pattern,
-            maximum_total_nodes: arguments.maximum_total_nodes,
-            maximum_total_events: arguments.maximum_total_events,
+            inputs: arguments.inputs,
+            priors: arguments.priors,
+            field: arguments.field,
+            nuts: arguments.nuts,
+            limits: arguments.limits,
             maximum_draw_node_work: arguments.maximum_draw_node_work,
             timeout_seconds: arguments.timeout_seconds,
             out: std::path::PathBuf::new(),
@@ -231,32 +154,18 @@ fn execute_numpyro(
     timeout_seconds: u64,
 ) -> Result<NumpyroResult, CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker =
-        read_file(&directory.join("marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py"))?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = NumpyroRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "numpyro",
-            version: NUMPYRO_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
-        },
+        backend: identity.contract("numpyro", NUMPYRO_VERSION),
         jax_version: JAX_VERSION,
         source_request_sha256: source_sha256,
         source_request: source,
         maximum_tree_depth,
     };
     let bytes = serde_json::to_vec(&request)?;
-    let output = run_worker(
-        repository,
-        "marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py",
-        &bytes,
-        timeout_seconds,
-    )?;
+    let output = run_worker(repository, WORKER, &bytes, timeout_seconds)?;
     serde_json::from_slice(&output).map_err(Into::into)
 }
 
@@ -267,17 +176,9 @@ fn validate_numpyro(
     maximum_tree_depth: u32,
     pymc: &ResultDocument,
 ) -> Result<(), CliError> {
-    let directory = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let lock = read_file(&directory.join("uv.lock"))?;
-    let worker =
-        read_file(&directory.join("marklab_numpyro_replicated_arbitrary_window_lgcp_worker.py"))?;
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
-    };
+    let repository = marklab::backend::python_backend_assets_root()?;
+    let identity = worker_identity(&repository, WORKER)?;
+    let backend = identity.contract("numpyro", NUMPYRO_VERSION);
     let request = NumpyroRequest {
         format: "marklab.numpyro_replicated_arbitrary_window_lgcp_request",
         version: 1,

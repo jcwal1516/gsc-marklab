@@ -24,14 +24,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     validate_backend,
     worker_digests,
@@ -119,12 +120,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         row = obj(value, {"observation_id", "x_um", "value"}, f"observations[{index}]")
         row_id = row["observation_id"]
         coordinate = number(row["x_um"], "observation coordinate")
-        if (
-            not isinstance(row_id, str)
-            or not row_id
-            or row_id.strip() != row_id
-            or (observation_ids and row_id <= observation_ids[-1])
-        ):
+        if not is_identifier(row_id) or (observation_ids and row_id <= observation_ids[-1]):
             raise ContractError("observation IDs must be exact and strictly increasing")
         bits = np.float64(coordinate).view(np.uint64).item()
         if bits in coordinate_bits:
@@ -140,12 +136,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     for index, value in enumerate(predictions):
         row = obj(value, {"prediction_id", "x_um"}, f"predictions[{index}]")
         row_id = row["prediction_id"]
-        if (
-            not isinstance(row_id, str)
-            or not row_id
-            or row_id.strip() != row_id
-            or (prediction_ids and row_id <= prediction_ids[-1])
-        ):
+        if not is_identifier(row_id) or (prediction_ids and row_id <= prediction_ids[-1]):
             raise ContractError("prediction IDs must be exact and strictly increasing")
         prediction_ids.append(row_id)
         x_new.append(number(row["x_um"], "prediction coordinate"))
@@ -229,8 +220,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-vigp-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-vigp-v1", indexed=True)
 
 
 def run_start(config: dict[str, Any], start_index: int) -> dict[str, Any]:

@@ -204,41 +204,15 @@ impl CellEmbeddingTable {
             .len()
             .checked_mul(dimension_usize)
             .ok_or(EmbeddingError::SizeOverflow)?;
-        let value_bytes = component_count
-            .checked_mul(size_of::<f32>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let row_overhead = rows
-            .len()
-            .checked_mul(size_of::<CellId>() + size_of::<EmbeddingStatus>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let identifier_bytes = expected.cells().iter().try_fold(0_usize, |total, cell| {
-            total
-                .checked_add(cell.as_str().len())
-                .ok_or(EmbeddingError::SizeOverflow)
-        })?;
-        let required = value_bytes
-            .checked_add(row_overhead)
-            .and_then(|value| value.checked_add(identifier_bytes))
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        if required > maximum_retained_bytes {
-            return Err(EmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
-
+        let value_bytes =
+            check_table_budget(expected.cells(), component_count, maximum_retained_bytes)?;
         let mut values = Vec::new();
         values.try_reserve_exact(component_count).map_err(|_| {
             EmbeddingError::AllocationFailed {
                 requested: value_bytes,
             }
         })?;
-        let mut statuses = Vec::new();
-        statuses
-            .try_reserve_exact(rows.len())
-            .map_err(|_| EmbeddingError::AllocationFailed {
-                requested: rows.len().saturating_mul(size_of::<EmbeddingStatus>()),
-            })?;
+        let mut statuses = reserve_statuses(rows.len())?;
         let mut accumulator = EmbeddingQcAccumulator::new(
             expected_cells_artifact_id,
             provenance_artifact_id,
@@ -274,15 +248,12 @@ impl CellEmbeddingTable {
                     }
                     accumulator.push(&cell_id, status, Some(&values[start..]))?;
                 }
-                (EmbeddingStatus::MissingVector, None) => {
-                    values.resize(values.len() + dimension_usize, 0.0);
-                    accumulator.push(&cell_id, status, None)?;
-                }
-                (EmbeddingStatus::ExtractionFailed, None) => {
-                    values.resize(values.len() + dimension_usize, 0.0);
-                    accumulator.push(&cell_id, status, None)?;
-                }
-                (EmbeddingStatus::QcRejected, None) => {
+                (
+                    EmbeddingStatus::MissingVector
+                    | EmbeddingStatus::ExtractionFailed
+                    | EmbeddingStatus::QcRejected,
+                    None,
+                ) => {
                     values.resize(values.len() + dimension_usize, 0.0);
                     accumulator.push(&cell_id, status, None)?;
                 }
@@ -312,93 +283,23 @@ impl CellEmbeddingTable {
         expected_cells_artifact_id: ArtifactId,
         provenance_artifact_id: ArtifactId,
         row_link_digest: ContentDigest,
-        mut values: Vec<f32>,
+        values: Vec<f32>,
         maximum_retained_bytes: usize,
     ) -> Result<Self, EmbeddingError> {
-        if dimension == 0 {
-            return Err(EmbeddingError::ZeroDimension);
-        }
-        let dimension_usize =
-            usize::try_from(dimension).map_err(|_| EmbeddingError::SizeOverflow)?;
-        let component_count = expected
-            .cells()
-            .len()
-            .checked_mul(dimension_usize)
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        if values.len() != component_count {
-            return Err(EmbeddingError::DimensionMismatch {
-                expected: component_count,
-                observed: values.len(),
-            });
-        }
-        let value_bytes = component_count
-            .checked_mul(size_of::<f32>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let row_overhead = expected
-            .cells()
-            .len()
-            .checked_mul(size_of::<CellId>() + size_of::<EmbeddingStatus>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let identifier_bytes = expected.cells().iter().try_fold(0_usize, |total, cell| {
-            total
-                .checked_add(cell.as_str().len())
-                .ok_or(EmbeddingError::SizeOverflow)
-        })?;
-        let required = value_bytes
-            .checked_add(row_overhead)
-            .and_then(|value| value.checked_add(identifier_bytes))
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        if required > maximum_retained_bytes {
-            return Err(EmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
-        let mut accumulator = EmbeddingQcAccumulator::new(
+        Self::from_physical_values(
+            dimension,
+            expected,
             expected_cells_artifact_id,
             provenance_artifact_id,
             row_link_digest,
-            dimension,
-            expected.cells().len(),
-        )?;
-        for (row, (cell_id, vector)) in expected
-            .cells()
-            .iter()
-            .zip(values.chunks_exact_mut(dimension_usize))
-            .enumerate()
-        {
-            for (column, value) in vector.iter_mut().enumerate() {
-                if !value.is_finite() {
-                    return Err(EmbeddingError::NonFiniteComponent { row, column });
-                }
-                *value = canonical_positive_zero(*value);
-            }
-            accumulator.push(cell_id, EmbeddingStatus::Present, Some(vector))?;
-        }
-        let mut statuses = Vec::new();
-        statuses
-            .try_reserve_exact(expected.cells().len())
-            .map_err(|_| EmbeddingError::AllocationFailed {
-                requested: expected
-                    .cells()
-                    .len()
-                    .saturating_mul(size_of::<EmbeddingStatus>()),
-            })?;
-        statuses.resize(expected.cells().len(), EmbeddingStatus::Present);
-        let qc_summary = accumulator.finish()?;
-        Ok(Self {
-            cells: clone_cells(expected.cells())?,
-            statuses: statuses.into_boxed_slice(),
+            None,
             values,
-            dimension,
-            qc_summary,
-            expected_cells_artifact_id,
-            provenance_artifact_id,
-            row_link_digest,
-        })
+            maximum_retained_bytes,
+        )
     }
 
-    #[cfg(feature = "parquet")]
+    // Columnar readers supply the stored statuses. An all-present matrix can defer
+    // allocating its status vector until every component has passed validation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_physical_values(
         dimension: u32,
@@ -406,20 +307,23 @@ impl CellEmbeddingTable {
         expected_cells_artifact_id: ArtifactId,
         provenance_artifact_id: ArtifactId,
         row_link_digest: ContentDigest,
-        statuses: Vec<EmbeddingStatus>,
+        statuses: Option<Vec<EmbeddingStatus>>,
         mut values: Vec<f32>,
         maximum_retained_bytes: usize,
     ) -> Result<Self, EmbeddingError> {
         if dimension == 0 {
             return Err(EmbeddingError::ZeroDimension);
         }
-        if statuses.len() != expected.cells().len() {
+        let cells = expected.cells();
+        if statuses
+            .as_ref()
+            .is_some_and(|rows| rows.len() != cells.len())
+        {
             return Err(EmbeddingError::RowSetMismatch);
         }
         let dimension_usize =
             usize::try_from(dimension).map_err(|_| EmbeddingError::SizeOverflow)?;
-        let component_count = expected
-            .cells()
+        let component_count = cells
             .len()
             .checked_mul(dimension_usize)
             .ok_or(EmbeddingError::SizeOverflow)?;
@@ -429,44 +333,23 @@ impl CellEmbeddingTable {
                 observed: values.len(),
             });
         }
-        let value_bytes = component_count
-            .checked_mul(size_of::<f32>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let row_overhead = expected
-            .cells()
-            .len()
-            .checked_mul(size_of::<CellId>() + size_of::<EmbeddingStatus>())
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        let identifier_bytes = expected.cells().iter().try_fold(0_usize, |total, cell| {
-            total
-                .checked_add(cell.as_str().len())
-                .ok_or(EmbeddingError::SizeOverflow)
-        })?;
-        let required = value_bytes
-            .checked_add(row_overhead)
-            .and_then(|value| value.checked_add(identifier_bytes))
-            .ok_or(EmbeddingError::SizeOverflow)?;
-        if required > maximum_retained_bytes {
-            return Err(EmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        check_table_budget(cells, component_count, maximum_retained_bytes)?;
 
         let mut accumulator = EmbeddingQcAccumulator::new(
             expected_cells_artifact_id,
             provenance_artifact_id,
             row_link_digest,
             dimension,
-            expected.cells().len(),
+            cells.len(),
         )?;
-        for (row, ((cell_id, status), vector)) in expected
-            .cells()
+        for (row, (cell_id, vector)) in cells
             .iter()
-            .zip(statuses.iter().copied())
             .zip(values.chunks_exact_mut(dimension_usize))
             .enumerate()
         {
+            let status = statuses
+                .as_ref()
+                .map_or(EmbeddingStatus::Present, |rows| rows[row]);
             for (column, value) in vector.iter_mut().enumerate() {
                 if !value.is_finite() {
                     return Err(EmbeddingError::NonFiniteComponent { row, column });
@@ -483,9 +366,17 @@ impl CellEmbeddingTable {
                 (status == EmbeddingStatus::Present).then_some(&*vector),
             )?;
         }
+        let statuses = match statuses {
+            Some(statuses) => statuses,
+            None => {
+                let mut statuses = reserve_statuses(cells.len())?;
+                statuses.resize(cells.len(), EmbeddingStatus::Present);
+                statuses
+            }
+        };
         let qc_summary = accumulator.finish()?;
         Ok(Self {
-            cells: clone_cells(expected.cells())?,
+            cells: clone_cells(cells)?,
             statuses: statuses.into_boxed_slice(),
             values,
             dimension,
@@ -551,6 +442,47 @@ impl CellEmbeddingTable {
             && self.provenance_artifact_id == provenance_artifact_id
             && self.row_link_digest == row_link_digest
     }
+}
+
+// Check the full retained table and return the size of the component buffer.
+fn check_table_budget(
+    cells: &[CellId],
+    component_count: usize,
+    maximum_retained_bytes: usize,
+) -> Result<usize, EmbeddingError> {
+    let value_bytes = component_count
+        .checked_mul(size_of::<f32>())
+        .ok_or(EmbeddingError::SizeOverflow)?;
+    let row_overhead = cells
+        .len()
+        .checked_mul(size_of::<CellId>() + size_of::<EmbeddingStatus>())
+        .ok_or(EmbeddingError::SizeOverflow)?;
+    let identifier_bytes = cells.iter().try_fold(0_usize, |total, cell| {
+        total
+            .checked_add(cell.as_str().len())
+            .ok_or(EmbeddingError::SizeOverflow)
+    })?;
+    let required = value_bytes
+        .checked_add(row_overhead)
+        .and_then(|value| value.checked_add(identifier_bytes))
+        .ok_or(EmbeddingError::SizeOverflow)?;
+    if required > maximum_retained_bytes {
+        return Err(EmbeddingError::RetainedByteBudgetExceeded {
+            required,
+            maximum: maximum_retained_bytes,
+        });
+    }
+    Ok(value_bytes)
+}
+
+fn reserve_statuses(rows: usize) -> Result<Vec<EmbeddingStatus>, EmbeddingError> {
+    let mut statuses = Vec::new();
+    statuses
+        .try_reserve_exact(rows)
+        .map_err(|_| EmbeddingError::AllocationFailed {
+            requested: rows.saturating_mul(size_of::<EmbeddingStatus>()),
+        })?;
+    Ok(statuses)
 }
 
 fn clone_cells(cells: &[CellId]) -> Result<Box<[CellId]>, EmbeddingError> {

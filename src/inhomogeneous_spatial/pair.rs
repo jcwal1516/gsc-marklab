@@ -2,23 +2,15 @@ use marklab_numerics::summation::NeumaierSum;
 
 use crate::{
     classical::SpatialGeometryPlan2D, common::finite::canonical_zero,
-    spatial::ClassicalSpatialLimits,
+    spatial::ClassicalSpatialLimits, spatial_config::GeometryLimits,
 };
 
 use super::{
-    analysis::{dependency, Counters},
+    analysis::{dependency, Counters, Evaluation},
     types::{
-        InhomogeneousSpatialConfig, InhomogeneousSpatialError, InhomogeneousSpatialPoint,
-        InhomogeneousSpatialPointStatus,
+        InhomogeneousSpatialError, InhomogeneousSpatialPoint, InhomogeneousSpatialPointStatus,
     },
 };
-
-pub(super) struct Evaluation {
-    pub(super) points: Vec<InhomogeneousSpatialPoint>,
-    pub(super) values: Vec<f64>,
-    pub(super) eligible: Vec<bool>,
-    pub(super) pair_visits: usize,
-}
 
 pub(super) fn evaluate_curve(
     plan: &SpatialGeometryPlan2D,
@@ -26,7 +18,7 @@ pub(super) fn evaluate_curve(
     radii_um: &[f64],
     maximum_pair_visits: usize,
     counters: &mut Counters,
-) -> Result<Evaluation, InhomogeneousSpatialError> {
+) -> Result<Evaluation<InhomogeneousSpatialPoint>, InhomogeneousSpatialError> {
     let width = radii_um
         .len()
         .checked_add(1)
@@ -167,16 +159,9 @@ pub(super) fn evaluate_curve(
 }
 
 pub(super) fn geometry_limits(
-    config: &InhomogeneousSpatialConfig,
+    limits: impl GeometryLimits,
 ) -> Result<ClassicalSpatialLimits, InhomogeneousSpatialError> {
-    ClassicalSpatialLimits::new(
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_pair_visits,
-        config.limits.maximum_null_draws,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(dependency)
+    limits.geometry_limits().checked().map_err(dependency)
 }
 
 fn zeroed_vec<T: Default + Clone>(length: usize) -> Result<Vec<T>, InhomogeneousSpatialError> {

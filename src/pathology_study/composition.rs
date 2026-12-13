@@ -8,7 +8,10 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::common::*;
-use crate::{geom::window::StudyTile, ObservationWindow2D, ObservationWindowError, Result};
+use crate::{
+    common::bounded_label, geom::window::StudyTile, ObservationWindow2D, ObservationWindowError,
+    Result,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -329,7 +332,7 @@ fn validate(recipe: &Recipe<CompositionDesign>) -> Result<()> {
     let mut ids = BTreeSet::new();
     for b in &d.balances {
         let both = b.numerator.iter().chain(&b.denominator).collect::<Vec<_>>();
-        if !text(&b.name)
+        if !bounded_label(&b.name)
             || !ids.insert(&b.name)
             || b.numerator.is_empty()
             || b.denominator.is_empty()
@@ -356,7 +359,7 @@ fn validate(recipe: &Recipe<CompositionDesign>) -> Result<()> {
     }
     let mut ids = BTreeSet::new();
     for g in &m.grids {
-        if !text(&g.id)
+        if !bounded_label(&g.id)
             || !ids.insert(&g.id)
             || !g.width_um.is_finite()
             || g.width_um <= 0.0

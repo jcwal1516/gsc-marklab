@@ -6,7 +6,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    embedding_spatial::{FiniteNeumaierError, FiniteNeumaierSum},
+    embedding_spatial::{
+        validate_feature_names, BinAnalysis, FiniteNeumaierError, FiniteNeumaierSum,
+    },
     EmbeddingDistanceBin,
 };
 
@@ -212,7 +214,9 @@ pub fn cross_modal_covariance_by_distance(
 ) -> Result<CrossModalCovarianceResult, CrossModalCovarianceError> {
     let a_dimension = validate_modality(&mut spec.a_rows, &spec.a_feature_names, "A")?;
     let b_dimension = validate_modality(&mut spec.b_rows, &spec.b_feature_names, "B")?;
-    validate_bins(&mut spec.bins)?;
+    BinAnalysis::CrossModal
+        .validate_bins(&mut spec.bins)
+        .map_err(CrossModalCovarianceError::Invalid)?;
     if !(20..=10_000).contains(&spec.permutations)
         || spec.maximum_pairs == 0
         || spec.pairs.is_empty()
@@ -357,27 +361,28 @@ fn validate_modality(
             "modality {label} dimensions are invalid"
         )));
     }
-    let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
-        return Err(CrossModalCovarianceError::Invalid(format!(
-            "modality {label} feature names are invalid"
-        )));
-    }
+    validate_feature_names(
+        feature_names,
+        format_args!("modality {label}"),
+        "are invalid",
+    )
+    .map_err(CrossModalCovarianceError::Invalid)?;
     rows.sort_by(|left, right| left.object_id.cmp(&right.object_id));
     let mut identifiers = HashSet::new();
     for row in rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.source_section.is_empty()
-            || row.source_section.trim() != row.source_section
-            || row.compartment.is_empty()
-            || row.compartment.trim() != row.compartment
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("source_section", &row.source_section),
+            ("compartment", &row.compartment),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(CrossModalCovarianceError::Invalid(format!(
+                    "modality {label} {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || row.embedding.len() != feature_names.len()
             || row.embedding.iter().any(|value| !value.is_finite())
         {
@@ -387,34 +392,6 @@ fn validate_modality(
         }
     }
     Ok(feature_names.len())
-}
-
-fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), CrossModalCovarianceError> {
-    if !(1..=256).contains(&bins.len()) {
-        return Err(CrossModalCovarianceError::Invalid(
-            "distance bin count is invalid".into(),
-        ));
-    }
-    let mut identifiers = HashSet::new();
-    for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
-            || !bins[index].lower_um.is_finite()
-            || !bins[index].upper_um.is_finite()
-            || bins[index].lower_um < 0.0
-            || bins[index].lower_um >= bins[index].upper_um
-            || (index > 0 && bins[index].lower_um.to_bits() != bins[index - 1].upper_um.to_bits())
-        {
-            return Err(CrossModalCovarianceError::Invalid(
-                "distance bins must be exact, unique, contiguous, and increasing".into(),
-            ));
-        }
-    }
-    let final_bin = bins.len() - 1;
-    for (index, bin) in bins.iter_mut().enumerate() {
-        bin.upper_inclusive = index == final_bin;
-    }
-    Ok(())
 }
 
 fn resolve_pairs(

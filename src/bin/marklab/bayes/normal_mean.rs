@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use marklab_bayes::{
     sha256_hex, NormalMeanInputIdentity, NormalMeanSpec, NormalMeanWorkerRequest, NutsSamplingSpec,
@@ -9,9 +6,9 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
-use super::{cli_schema::NormalMeanArgs, publish_json, run_worker, CliError};
-
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+use super::worker_identity;
+use super::Prepared;
+use super::{cli_schema::NormalMeanArgs, publish_json, CliError};
 
 pub(super) fn run(args: NormalMeanArgs) -> Result<(), CliError> {
     let NormalMeanArgs {
@@ -37,13 +34,9 @@ pub(super) fn run(args: NormalMeanArgs) -> Result<(), CliError> {
     publish_json(&output_path, &fit)
 }
 
-pub(crate) struct PreparedNormalMean {
-    pub(crate) request: NormalMeanWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: NormalMeanInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_worker.py";
+
+pub(crate) type PreparedNormalMean = Prepared<NormalMeanWorkerRequest, NormalMeanInputIdentity>;
 
 pub(crate) fn prepare_normal_mean(
     input_path: PathBuf,
@@ -55,17 +48,7 @@ pub(crate) fn prepare_normal_mean(
 ) -> Result<PreparedNormalMean, CliError> {
     let observations = read_observations(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path.clone(),
-        source,
-    })?;
-    let worker_path = worker_directory.join("marklab_pymc_worker.py");
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = NormalMeanWorkerRequest::new(
         &NormalMeanSpec {
             prior_mean,
@@ -74,36 +57,20 @@ pub(crate) fn prepare_normal_mean(
             observations: observations.clone(),
         },
         sampling,
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
         timeout_seconds,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedNormalMean {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity: NormalMeanInputIdentity {
-            path: input_path.display().to_string(),
-            observation_count: observations.len(),
-            observations_sha256: observations_digest(&observations),
-        },
-        timeout_seconds,
-    })
+    let input_identity = NormalMeanInputIdentity {
+        path: input_path.display().to_string(),
+        observation_count: observations.len(),
+        observations_sha256: observations_digest(&observations),
+    };
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute_normal_mean(prepared: &PreparedNormalMean) -> Result<WorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let worker_result: WorkerResult = serde_json::from_slice(&result_bytes)?;
-    worker_result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(worker_result)
+    prepared.execute_worker(WORKER, WorkerResult::validate)
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,35 +80,14 @@ struct ObservationRow {
 }
 
 pub(super) fn read_observations(path: &Path) -> Result<Vec<f64>, CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CliError::Input(format!(
-            "input must be a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(format!(
-            "input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq(["observation"]) {
-        return Err(CliError::Input(
-            "normal-mean CSV headers must be exactly: observation".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        observations.push(row?.observation);
-        if observations.len() > 100_000 {
-            return Err(CliError::Input("observation count exceeds 100000".into()));
-        }
-    }
-    Ok(observations)
+    super::read_exact_csv(
+        path,
+        None,
+        &["observation"],
+        "normal-mean CSV headers must be exactly: observation",
+        Some((100_000, "observation count exceeds 100000")),
+        |row: ObservationRow| row.observation,
+    )
 }
 
 pub(super) fn observations_digest(observations: &[f64]) -> String {

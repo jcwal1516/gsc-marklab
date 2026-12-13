@@ -1,0 +1,117 @@
+//! Bayesian model command tests, built as one test binary.
+//!
+//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
+//! file here is not declared. Shared files from `tests/support/` are declared once, in `support`.
+
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    pub mod adaptive_window_spde_fixture;
+    pub mod joint_location_embedding_fixture;
+    pub mod worker_sources;
+}
+
+mod bayes_adaptive_window_spde_cli;
+mod bayes_advanced_cluster_cli;
+mod bayes_anisotropic_gp3d_cli;
+mod bayes_apply_abstention_cli;
+mod bayes_arbitrary_window_ipp_fit_cli;
+mod bayes_arbitrary_window_ipp_spatial_ppc_cli;
+mod bayes_arbitrary_window_lgcp_fit_cli;
+mod bayes_berman_turner_refinement_cli;
+mod bayes_beta_binomial_group_gender_regression_cli;
+mod bayes_beta_binomial_group_gender_slide_hierarchy_cli;
+mod bayes_beta_binomial_group_regression_cli;
+mod bayes_beta_binomial_hierarchy_cli;
+mod bayes_bym2_fit_cli;
+mod bayes_bym_fit_cli;
+mod bayes_car_density_cli;
+mod bayes_cell_patch_complementarity_cli;
+mod bayes_conditional_multitype_mark_cli;
+mod bayes_correlated_replicated_arbitrary_window_multitype_lgcp_cli;
+mod bayes_cross_modal_covariance_cli;
+mod bayes_dirichlet_multinomial_group_cli;
+mod bayes_distance_to_resource_cli;
+mod bayes_embedding_cross_covariance_cli;
+mod bayes_embedding_spatial_dependence_envelope_cli;
+mod bayes_entropic_soft_assignment_cli;
+mod bayes_fused_gromov_wasserstein_cli;
+mod bayes_gaussian_crossed_nested_hierarchy_cli;
+mod bayes_geyer_saturation_cli;
+mod bayes_gmrf_density_cli;
+mod bayes_gp_regression_cli;
+mod bayes_graph_dirichlet_energy_cli;
+mod bayes_graph_smoothness_permutation_cli;
+mod bayes_gridded_lgcp_build_cli;
+mod bayes_gridded_lgcp_fit_cli;
+mod bayes_gridded_lgcp_posterior_predictive_cli;
+mod bayes_gridded_lgcp_spatial_ppc_cli;
+mod bayes_grouped_conformal_cli;
+mod bayes_hierarchical_normal_cli;
+mod bayes_hmc_normal_cli;
+mod bayes_hurdle_beta_binomial_group_cli;
+mod bayes_inhomogeneous_poisson_fit_cli;
+mod bayes_inhomogeneous_poisson_likelihood_cli;
+mod bayes_joint_continuous_mark_build_cli;
+mod bayes_joint_embedding_factor_build_cli;
+mod bayes_joint_location_mark_build_cli;
+mod bayes_joint_replicated_location_embedding_fit_cli;
+mod bayes_joint_replicated_location_mark_fit_cli;
+mod bayes_kernel_mark_correlation_cli;
+mod bayes_late_fusion_cli;
+mod bayes_local_embedding_roughness_cli;
+mod bayes_matern_cluster_process_cli;
+mod bayes_meta_analysis_cli;
+mod bayes_mixture_of_experts_cli;
+mod bayes_model_comparison_cli;
+mod bayes_multi_output_gp_cli;
+mod bayes_multiscale_embedding_kernel_cli;
+mod bayes_multitype_papangelou_cli;
+mod bayes_negative_binomial_hierarchy_cli;
+mod bayes_nngp_density_cli;
+mod bayes_nonproportional_ordinal_group_site_cli;
+mod bayes_nonstationary_adaptive_window_spde_cli;
+mod bayes_normal_mean_cli;
+mod bayes_normal_mean_prior_sensitivity_cli;
+mod bayes_normal_mean_sbc_cli;
+mod bayes_normal_mean_smc_cli;
+mod bayes_ood_score_cli;
+mod bayes_ordinal_group_cli;
+mod bayes_ordinal_group_site_hierarchy_cli;
+mod bayes_partial_fgw_cli;
+mod bayes_partial_ot_cli;
+mod bayes_point_process_ppc_diagnostics_cli;
+mod bayes_poisson_inla_cli;
+mod bayes_poisson_laplace_cli;
+mod bayes_prediction_calibration_cli;
+mod bayes_predictive_process_cli;
+mod bayes_predictive_stacking_cli;
+mod bayes_projected_embedding_variograms_cli;
+mod bayes_psis_loo_cli;
+mod bayes_region_retrieval_cli;
+mod bayes_replicated_arbitrary_window_lgcp_fit_cli;
+mod bayes_replicated_arbitrary_window_lgcp_inferred_kernel_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_fit_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration_cli;
+mod bayes_replicated_arbitrary_window_multitype_lgcp_prior_calibration_cli;
+mod bayes_replicated_conditional_multitype_mark_cli;
+mod bayes_replicated_lgcp_build_cli;
+mod bayes_sar_fit_cli;
+mod bayes_sar_likelihood_cli;
+mod bayes_sinkhorn_ot_cli;
+mod bayes_sparse_car_cli;
+mod bayes_spatial_varying_coefficient_cli;
+mod bayes_spde_suite_cli;
+mod bayes_strauss_birth_death_cli;
+mod bayes_strauss_pseudolikelihood_cli;
+mod bayes_strauss_statistics_cli;
+mod bayes_student_t_hierarchy_cli;
+mod bayes_thomas_minimum_contrast_cli;
+mod bayes_thomas_process_cli;
+mod bayes_unbalanced_fgw_cli;
+mod bayes_unbalanced_sinkhorn_cli;
+mod bayes_uncertain_multitype_mark_cli;
+mod bayes_validate_weights_cli;
+mod bayes_variational_gp_cli;
+mod bayes_vector_semivariogram_cli;

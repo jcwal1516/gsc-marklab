@@ -15,22 +15,29 @@ import numpy as np
 from scipy.optimize import OptimizeResult, minimize
 
 from .protocol import ContractError
+from .standardization import inactive_mask, inactive_names
 
 ObjectiveAndGradient = Callable[[np.ndarray], tuple[float, np.ndarray]]
 
 
 def observed_feature_standardization(
     values: np.ndarray, observed: np.ndarray, label: str
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return per-feature means and population SDs computed from the observed entries only."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return per-feature means, population SDs and inactive flags from observed entries only.
+
+    A feature inactive on its observed entries (shared rule) keeps its reported moments but is
+    standardized to zero and left out of the fit by the caller. At least one must be active.
+    """
     features = range(values.shape[1])
     means = np.asarray([values[:, feature][observed[:, feature]].mean() for feature in features])
     scales = np.asarray(
         [values[:, feature][observed[:, feature]].std(ddof=0) for feature in features]
     )
-    if not np.isfinite(scales).all() or np.any(scales <= 0.0):
+    inactive = inactive_mask(values, means, observed)
+    active_scales = scales[~inactive]
+    if inactive.all() or not np.isfinite(active_scales).all() or np.any(active_scales <= 0.0):
         raise ContractError(f"every {label} feature must vary")
-    return means, scales
+    return means, scales, inactive
 
 
 def align_factor_signs(loadings: np.ndarray, scores: np.ndarray) -> int:
@@ -171,9 +178,11 @@ class PairedViews:
     scales_y: np.ndarray
     standardized_x: np.ndarray
     standardized_y: np.ndarray
+    inactive_x: np.ndarray
+    inactive_y: np.ndarray
 
-    def standardization_record(self) -> dict[str, Any]:
-        return {
+    def standardization_record(self, design: dict[str, Any]) -> dict[str, Any]:
+        record = {
             "fit_split": "train_only",
             "fit_row_count": int(self.train.sum()),
             "mean_x": self.means_x.tolist(),
@@ -181,10 +190,30 @@ class PairedViews:
             "mean_y": self.means_y.tolist(),
             "scale_y": self.scales_y.tolist(),
         }
+        inactive = {
+            design[key]["id"]: inactive_names(design[key]["feature_names"], flags)
+            for key, flags in (("modality_x", self.inactive_x), ("modality_y", self.inactive_y))
+            if flags.any()
+        }
+        if inactive:
+            record["inactive_features"] = inactive
+        return record
+
+    def active_views(self) -> tuple[np.ndarray, np.ndarray]:
+        """Standardized views restricted to their active features."""
+        x, y = self.standardized_x, self.standardized_y
+        return (
+            x[:, ~self.inactive_x] if self.inactive_x.any() else x,
+            y[:, ~self.inactive_y] if self.inactive_y.any() else y,
+        )
 
 
-def standardize_paired_rows(rows: Sequence[dict[str, Any]]) -> PairedViews:
-    """Split paired rows into train/test and standardize both views on the training rows."""
+def standardize_paired_rows(rows: Sequence[dict[str, Any]], latent_dimensions: int) -> PairedViews:
+    """Split paired rows into train/test and standardize both views on the training rows.
+
+    A feature inactive on the training rows (shared rule) standardizes to zero for every row
+    and is left out of the fit; each view needs at least ``latent_dimensions`` active features.
+    """
     x = np.asarray([row["x"] for row in rows], dtype=float)
     y = np.asarray([row["y"] for row in rows], dtype=float)
     train = np.asarray([row["split"] == "train" for row in rows], dtype=bool)
@@ -195,8 +224,17 @@ def standardize_paired_rows(rows: Sequence[dict[str, Any]]) -> PairedViews:
     means_y = y[train].mean(axis=0)
     scales_x = x[train].std(axis=0, ddof=0)
     scales_y = y[train].std(axis=0, ddof=0)
-    if np.any(scales_x <= 0.0) or np.any(scales_y <= 0.0):
+    inactive_x = inactive_mask(x[train], means_x)
+    inactive_y = inactive_mask(y[train], means_y)
+    if (
+        inactive_x.all()
+        or inactive_y.all()
+        or np.any(scales_x[~inactive_x] <= 0.0)
+        or np.any(scales_y[~inactive_y] <= 0.0)
+    ):
         raise ContractError("training features must vary")
+    if min((~inactive_x).sum(), (~inactive_y).sum()) < latent_dimensions:
+        raise ContractError("each view needs at least latent_dimensions varying training features")
     return PairedViews(
         x=x,
         y=y,
@@ -206,6 +244,16 @@ def standardize_paired_rows(rows: Sequence[dict[str, Any]]) -> PairedViews:
         means_y=means_y,
         scales_x=scales_x,
         scales_y=scales_y,
-        standardized_x=(x - means_x) / scales_x,
-        standardized_y=(y - means_y) / scales_y,
+        standardized_x=_standardized(x, means_x, scales_x, inactive_x),
+        standardized_y=_standardized(y, means_y, scales_y, inactive_y),
+        inactive_x=inactive_x,
+        inactive_y=inactive_y,
     )
+
+
+def _standardized(values, means, scales, inactive):
+    if not inactive.any():
+        return (values - means) / scales
+    result = np.zeros_like(values)
+    result[:, ~inactive] = (values[:, ~inactive] - means[~inactive]) / scales[~inactive]
+    return result

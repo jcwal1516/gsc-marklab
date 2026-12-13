@@ -2,61 +2,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{
-    compare_elements, compare_parameter, ParameterAgreement, PatientAgreement,
+    compare_parameter, MatchedPatients, ParameterAgreement, PatientAgreement,
 };
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
+use crate::agreement_refit::{refit_payload, refit_request};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    json_sha256, BackendContract, BayesError, BetaBinomialGroupPatientPosterior,
-    BetaBinomialGroupPosteriorPredictive, BetaBinomialGroupRegressionInputIdentity,
-    BetaBinomialGroupRegressionModelIr, BetaBinomialGroupRegressionPosterior,
-    BetaBinomialGroupRegressionWorkerRequest, BetaBinomialGroupRegressionWorkerResult, FitState,
-    McseScalarSummary, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
+    BayesError, BetaBinomialGroupPatientPosterior, BetaBinomialGroupPosteriorPredictive,
+    BetaBinomialGroupRegressionInputIdentity, BetaBinomialGroupRegressionModelIr,
+    BetaBinomialGroupRegressionPosterior, BetaBinomialGroupRegressionWorkerRequest,
+    BetaBinomialGroupRegressionWorkerResult, FitState, McseScalarSummary, PosteriorDiagnostics,
+    SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_beta_binomial_group_regression_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_beta_binomial_group_regression_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroBetaBinomialGroupRegressionWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: BetaBinomialGroupRegressionWorkerRequest,
-}
-
-impl NumpyroBetaBinomialGroupRegressionWorkerRequest {
-    pub fn new(
-        source_request: BetaBinomialGroupRegressionWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro beta-binomial group identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroBetaBinomialGroupRegressionWorkerRequest,
+    source: BetaBinomialGroupRegressionWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro beta-binomial group identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,40 +42,17 @@ pub struct NumpyroBetaBinomialGroupRegressionWorkerResult {
     posterior_predictive: BetaBinomialGroupPosteriorPredictive,
 }
 
-impl NumpyroBetaBinomialGroupRegressionWorkerResult {
-    pub fn into_validated_payload(
-        self,
-        request: &NumpyroBetaBinomialGroupRegressionWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<BetaBinomialGroupRegressionWorkerResult, BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || self.jax_version != JAX_VERSION
-            || self.source_request_sha256 != request.source_request_sha256
-        {
-            return Err(BayesError::WorkerContract(
-                "NumPyro beta-binomial group result identity mismatch".into(),
-            ));
-        }
-        let payload = BetaBinomialGroupRegressionWorkerResult {
-            format: self.format,
-            version: self.version,
-            backend: self.backend,
-            request_sha256: self.request_sha256,
-            fit_state: self.fit_state,
-            sampling: self.sampling,
-            posterior: self.posterior,
-            patients: self.patients,
-            diagnostics: self.diagnostics,
-            posterior_predictive: self.posterior_predictive,
-        };
-        payload.validate_for_backend(
-            &request.source_request,
-            request_sha256,
-            RESULT_FORMAT,
-            &request.backend,
-        )?;
-        Ok(payload)
+refit_payload! {
+    reply: NumpyroBetaBinomialGroupRegressionWorkerResult,
+    request: NumpyroBetaBinomialGroupRegressionWorkerRequest,
+    fit: BetaBinomialGroupRegressionWorkerResult,
+    format: RESULT_FORMAT,
+    mismatch: "NumPyro beta-binomial group result identity mismatch",
+    summary: BetaBinomialGroupBackendSummary {
+        posterior: BetaBinomialGroupRegressionPosterior,
+        patients: Vec<BetaBinomialGroupPatientPosterior>,
+        diagnostics: PosteriorDiagnostics,
+        posterior_predictive: BetaBinomialGroupPosteriorPredictive,
     }
 }
 
@@ -161,18 +104,6 @@ pub struct BetaBinomialGroupAgreementComparison {
 }
 
 #[derive(Debug, Serialize)]
-pub struct BetaBinomialGroupBackendSummary {
-    pub backend: WorkerBackend,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub sampling: SamplingSummary,
-    pub posterior: BetaBinomialGroupRegressionPosterior,
-    pub patients: Vec<BetaBinomialGroupPatientPosterior>,
-    pub diagnostics: PosteriorDiagnostics,
-    pub posterior_predictive: BetaBinomialGroupPosteriorPredictive,
-}
-
-#[derive(Debug, Serialize)]
 pub struct BetaBinomialGroupAgreementResult {
     pub format: &'static str,
     pub version: u32,
@@ -196,11 +127,18 @@ impl BetaBinomialGroupAgreementResult {
         policy: BetaBinomialGroupAgreementPolicy,
     ) -> Result<Self, BayesError> {
         let policy = policy.validate()?;
-        if pymc.patients.len() != numpyro.patients.len() {
-            return Err(BayesError::WorkerContract(
-                "beta-binomial group backend patient dimensions differ".into(),
-            ));
-        }
+        let patients = MatchedPatients::new(
+            "beta-binomial group",
+            &pymc.patients,
+            &numpyro.patients,
+            policy.maximum_standardized_difference,
+            |left, right| {
+                left.patient_id == right.patient_id
+                    && left.group == right.group
+                    && left.successes == right.successes
+                    && left.trials == right.trials
+            },
+        )?;
         let probability = |left: &McseScalarSummary, right: &McseScalarSummary| {
             compare_parameter(
                 left,
@@ -248,7 +186,10 @@ impl BetaBinomialGroupAgreementResult {
             policy.maximum_standardized_difference,
             policy.minimum_concentration_tolerance,
         );
-        let patient_probabilities = compare_patients(&pymc, &numpyro, policy)?;
+        let patient_probabilities = patients.compare(
+            |patient| patient.posterior_probability,
+            policy.minimum_patient_tolerance,
+        );
         let agrees = [
             &intercept_log_odds,
             &group_log_odds_effect,
@@ -270,8 +211,8 @@ impl BetaBinomialGroupAgreementResult {
             input,
             fit_state: verdict.fit_state,
             agreement_status: verdict.agreement_status,
-            pymc: summarize(pymc),
-            numpyro: summarize(numpyro),
+            pymc: BetaBinomialGroupBackendSummary::from_fit(pymc),
+            numpyro: BetaBinomialGroupBackendSummary::from_fit(numpyro),
             comparison: BetaBinomialGroupAgreementComparison {
                 intercept_log_odds,
                 group_log_odds_effect,
@@ -291,44 +232,4 @@ impl BetaBinomialGroupAgreementResult {
             claim_status: verdict.claim_status,
         })
     }
-}
-
-fn summarize(result: BetaBinomialGroupRegressionWorkerResult) -> BetaBinomialGroupBackendSummary {
-    BetaBinomialGroupBackendSummary {
-        backend: result.backend,
-        request_sha256: result.request_sha256,
-        fit_state: result.fit_state,
-        sampling: result.sampling,
-        posterior: result.posterior,
-        patients: result.patients,
-        diagnostics: result.diagnostics,
-        posterior_predictive: result.posterior_predictive,
-    }
-}
-
-fn compare_patients(
-    pymc: &BetaBinomialGroupRegressionWorkerResult,
-    numpyro: &BetaBinomialGroupRegressionWorkerResult,
-    policy: BetaBinomialGroupAgreementPolicy,
-) -> Result<PatientAgreement, BayesError> {
-    let patients = || pymc.patients.iter().zip(&numpyro.patients);
-    if patients().any(|(left, right)| {
-        left.patient_id != right.patient_id
-            || left.group != right.group
-            || left.successes != right.successes
-            || left.trials != right.trials
-    }) {
-        return Err(BayesError::WorkerContract(
-            "beta-binomial group backend patient identities differ".into(),
-        ));
-    }
-    Ok(PatientAgreement {
-        patient_count: pymc.patients.len(),
-        agreement: compare_elements(
-            patients()
-                .map(|(left, right)| (left.posterior_probability, right.posterior_probability)),
-            policy.maximum_standardized_difference,
-            policy.minimum_patient_tolerance,
-        ),
-    })
 }

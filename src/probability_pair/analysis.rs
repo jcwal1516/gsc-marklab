@@ -2,7 +2,6 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
     ProbabilityContributionMode,
 };
-use marklab_cohort::{InferenceAlternative, InferenceDesign};
 use marklab_project::ContentDigest;
 
 use marklab_numerics::summation::NeumaierSum;
@@ -11,19 +10,13 @@ use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::window_summary,
-    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan, MarkPairPlanError},
+    mark_pair_plan::{build_mark_pair_plan, MarkPairPlan, PermutationBudget},
     marks::DeclaredScalarPatternInput,
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::CurveEvaluation, labels::RandomLabeling},
     ObservationWindow2D,
 };
 
 use super::types::*;
-
-struct Evaluation {
-    points: Vec<ProbabilityPairPoint>,
-    values: Vec<f64>,
-    eligible: Vec<bool>,
-}
 
 /// Estimate positive-positive binary mark connection from exact expected probability contributions.
 pub fn probability_mark_connection(
@@ -61,99 +54,44 @@ pub fn probability_mark_connection(
         return Err(ProbabilityPairError::NoEffectiveNegativeMass);
     }
 
-    let plan = build_mark_pair_plan(
-        input,
-        window,
+    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)?;
+    let work = plan.permutation_work(
+        probabilities,
         &config.radii_um,
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_directed_pairs,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(pair_plan_error)?;
-    let required_evaluations = plan
-        .pairs
-        .len()
-        .checked_mul(config.permutations)
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    if required_evaluations > config.limits.maximum_permutation_pair_evaluations {
-        return Err(ProbabilityPairError::PermutationPairLimitExceeded {
-            required: required_evaluations,
-            maximum: config.limits.maximum_permutation_pair_evaluations,
-        });
-    }
-    let matrix_value_bytes = config
-        .permutations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    let matrix_descriptor_bytes = config
-        .permutations
-        .checked_mul(std::mem::size_of::<Vec<f64>>())
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    let radius_work_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(
-            2 * std::mem::size_of::<ProbabilityPairPoint>()
-                + 4 * std::mem::size_of::<f64>()
-                + 2 * std::mem::size_of::<usize>()
-                + 2 * std::mem::size_of::<bool>(),
-        )
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    let permutation_work_bytes = probabilities
-        .len()
-        .checked_mul(
-            4 * std::mem::size_of::<usize>()
-                + std::mem::size_of::<f32>()
-                + std::mem::size_of::<bool>(),
-        )
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    let erl_bytes = erl_workspace_bytes(config.permutations, config.radii_um.len())
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    let retained_bytes = plan
-        .retained_bytes
-        .checked_add(matrix_value_bytes)
-        .and_then(|value| value.checked_add(matrix_descriptor_bytes))
-        .and_then(|value| value.checked_add(radius_work_bytes))
-        .and_then(|value| value.checked_add(permutation_work_bytes))
-        .and_then(|value| value.checked_add(erl_bytes))
-        .ok_or(ProbabilityPairError::SizeOverflow)?;
-    if retained_bytes > config.limits.maximum_retained_bytes {
-        return Err(ProbabilityPairError::RetainedByteLimitExceeded {
-            required: retained_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-
-    let mut observed = evaluate(probabilities, &plan, &config.radii_um)?;
-    let design = InferenceDesign::random_labeling(
-        probabilities.len(),
-        config.permutations,
-        config.seed,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(dependency)?;
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.permutations)
-        .map_err(|_| ProbabilityPairError::AllocationFailed)?;
-    for replicate in 0..config.permutations {
-        let indices = design.permuted_indices(replicate).map_err(dependency)?;
-        let mut permuted = Vec::new();
-        permuted
-            .try_reserve_exact(indices.len())
-            .map_err(|_| ProbabilityPairError::AllocationFailed)?;
-        permuted.extend(indices.iter().map(|index| probabilities[*index]));
-        simulated.push(evaluate(&permuted, &plan, &config.radii_um)?.values);
-    }
-    let connection = attach_envelope(
-        &mut observed.points,
-        &observed.values,
-        &simulated,
-        &observed.eligible,
-        config.alpha,
+        PermutationBudget {
+            permutations: config.permutations,
+            curves_per_permutation: 1,
+            bytes_per_radius: 2 * size_of::<ProbabilityPairPoint>()
+                + 4 * size_of::<f64>()
+                + 2 * size_of::<usize>()
+                + 2 * size_of::<bool>(),
+            maximum_pair_evaluations: config.limits.maximum_permutation_pair_evaluations,
+            maximum_retained_bytes: config.limits.maximum_retained_bytes,
+        },
     )?;
+
+    let (curve, summary) = RandomLabeling {
+        permutations: config.permutations,
+        seed: config.seed,
+        alpha: config.alpha,
+    }
+    .infer(
+        probabilities,
+        |probabilities| evaluate(probabilities, &plan, &config.radii_um),
+        |point, lower, upper| {
+            point.connection_inference_eligible = true;
+            point.lower_connection = Some(canonical_zero(lower));
+            point.upper_connection = Some(canonical_zero(upper));
+        },
+        || ProbabilityPairError::AllocationFailed,
+        |reason| ProbabilityPairError::Dependency { reason },
+    )?;
+    let connection = summary.map(|s| ProbabilityPairComponentInference {
+        p_global: canonical_zero(s.p_global),
+        erl_depth: canonical_zero(s.erl_depth),
+        critical_depth: canonical_zero(s.critical_depth),
+        eligible_radius_count: s.eligible_radius_count,
+    });
     let denominator = probabilities
         .len()
         .checked_mul(probabilities.len().saturating_sub(1))
@@ -175,11 +113,11 @@ pub fn probability_mark_connection(
             geometry_digest: plan.geometry.logical_digest(),
             pair_plan_digest: plan.digest,
             edge_correction: EdgeCorrection::StandardBorderReducedSample,
-            estimated_storage_bytes: retained_bytes,
+            estimated_storage_bytes: work.retained_bytes,
         },
         configuration_digest: configuration_digest(config),
         limits: config.limits,
-        curve: observed.points,
+        curve,
         inference: ProbabilityPairInferenceSummary {
             null_model: MarkNullModel::RandomLabeling,
             permutation_unit: MarkPermutationUnit::CompleteProbabilityRow,
@@ -190,7 +128,7 @@ pub fn probability_mark_connection(
             permutations_requested: config.permutations,
             seed: config.seed,
             alpha: config.alpha,
-            permutation_pair_evaluations: required_evaluations,
+            permutation_pair_evaluations: work.pair_evaluations,
         },
     })
 }
@@ -199,7 +137,7 @@ fn evaluate(
     probabilities: &[f32],
     plan: &MarkPairPlan,
     radii_um: &[f64],
-) -> Result<Evaluation, ProbabilityPairError> {
+) -> Result<CurveEvaluation<ProbabilityPairPoint>, ProbabilityPairError> {
     let mut shell_counts = vec![0_usize; radii_um.len()];
     let mut shell_mass = vec![0.0_f64; radii_um.len()];
     for pair in &plan.pairs {
@@ -215,20 +153,14 @@ fn evaluate(
         shell_mass[shell] +=
             f64::from(probabilities[pair.source]) * f64::from(probabilities[pair.target]);
     }
-    let mut points = Vec::new();
-    let mut values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(radii_um.len())
-        .and_then(|()| values.try_reserve_exact(radii_um.len()))
-        .and_then(|()| eligible.try_reserve_exact(radii_um.len()))
+    let mut curve = CurveEvaluation::try_with_capacity(radii_um.len())
         .map_err(|_| ProbabilityPairError::AllocationFailed)?;
     for (index, radius_um) in radii_um.iter().copied().enumerate() {
         let connection = (shell_counts[index] > 0)
             .then(|| canonical_zero(shell_mass[index] / shell_counts[index] as f64));
-        values.push(connection.unwrap_or(0.0));
-        eligible.push(connection.is_some());
-        points.push(ProbabilityPairPoint {
+        curve.values.push(connection.unwrap_or(0.0));
+        curve.eligible.push(connection.is_some());
+        curve.points.push(ProbabilityPairPoint {
             radius_um,
             shell_lower_um: if index == 0 { 0.0 } else { radii_um[index - 1] },
             status: if connection.is_some() {
@@ -244,39 +176,7 @@ fn evaluate(
             upper_connection: None,
         });
     }
-    Ok(Evaluation {
-        points,
-        values,
-        eligible,
-    })
-}
-
-fn attach_envelope(
-    points: &mut [ProbabilityPairPoint],
-    observed: &[f64],
-    simulations: &[Vec<f64>],
-    eligible: &[bool],
-    alpha: f64,
-) -> Result<Option<ProbabilityPairComponentInference>, ProbabilityPairError> {
-    if !eligible.iter().any(|value| *value) {
-        return Ok(None);
-    }
-    let envelope =
-        GlobalEnvelope::from_curves_with_eligibility(observed, simulations, alpha, eligible)
-            .map_err(dependency)?;
-    for (index, point) in points.iter_mut().enumerate() {
-        if eligible[index] {
-            point.connection_inference_eligible = true;
-            point.lower_connection = Some(canonical_zero(envelope.lower[index]));
-            point.upper_connection = Some(canonical_zero(envelope.upper[index]));
-        }
-    }
-    Ok(Some(ProbabilityPairComponentInference {
-        p_global: canonical_zero(envelope.p_global),
-        erl_depth: canonical_zero(envelope.erl_depth),
-        critical_depth: canonical_zero(envelope.critical_depth),
-        eligible_radius_count: eligible.iter().filter(|value| **value).count(),
-    }))
+    Ok(curve)
 }
 
 fn effective_masses(probabilities: &[f32]) -> (f64, f64, f64) {
@@ -325,24 +225,4 @@ pub(crate) fn configuration_digest(config: &ProbabilityPairConfig) -> ContentDig
             .to_vec(),
     ]);
     ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
-}
-
-fn pair_plan_error(error: MarkPairPlanError) -> ProbabilityPairError {
-    match error {
-        MarkPairPlanError::DirectedPairLimitExceeded { maximum } => {
-            ProbabilityPairError::DirectedPairLimitExceeded { maximum }
-        }
-        MarkPairPlanError::RetainedByteLimitExceeded { required, maximum } => {
-            ProbabilityPairError::RetainedByteLimitExceeded { required, maximum }
-        }
-        MarkPairPlanError::AllocationFailed => ProbabilityPairError::AllocationFailed,
-        MarkPairPlanError::SizeOverflow => ProbabilityPairError::SizeOverflow,
-        MarkPairPlanError::Dependency(reason) => ProbabilityPairError::Dependency { reason },
-    }
-}
-
-fn dependency(error: impl std::fmt::Display) -> ProbabilityPairError {
-    ProbabilityPairError::Dependency {
-        reason: error.to_string(),
-    }
 }

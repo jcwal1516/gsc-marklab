@@ -267,3 +267,108 @@ fn ensemble_fitting_rejects_unusable_settings() {
         }
     }
 }
+
+/// Drop one column of a row-major table.
+fn without_column(features: &[f64], columns: usize, dropped: usize) -> Vec<f64> {
+    features
+        .chunks_exact(columns)
+        .flat_map(|row| {
+            row.iter()
+                .enumerate()
+                .filter(move |(column, _)| *column != dropped)
+                .map(|(_, value)| *value)
+        })
+        .collect()
+}
+
+#[test]
+fn an_inactive_column_has_a_zero_coefficient_and_ignores_held_out_values() {
+    // Row-space (10 × 14) and full-rank (30 × 4) problems. Column 2 varies by 1e-13 relative on
+    // the training rows, inside the shared 1e-12 rule, so it is inactive.
+    for (rows, columns) in [(10, 14), (30, 4)] {
+        let features = table(rows, columns, |i, j| {
+            if j == 2 {
+                3.0 * (1.0 + 1e-13 * (i % 2) as f64)
+            } else {
+                (1.3 * i as f64 + 0.7 * j as f64).sin() + 0.1 * j as f64 * (i % 3) as f64
+            }
+        });
+        let labels = (0..rows)
+            .map(|i| (2.1 * i as f64).sin() + features[i * columns] > 0.0)
+            .collect::<Vec<_>>();
+        let model = LogisticProblem::new(&features, columns, &labels, ClassWeight::Balanced)
+            .unwrap()
+            .fit(0.5)
+            .unwrap();
+        let saved = serde_json::to_value(&model).unwrap();
+        assert_eq!(saved["coefficients"][2].as_f64(), Some(0.0));
+
+        let reduced = LogisticProblem::new(
+            &without_column(&features, columns, 2),
+            columns - 1,
+            &labels,
+            ClassWeight::Balanced,
+        )
+        .unwrap()
+        .fit(0.5)
+        .unwrap();
+        let test = table(3, columns, |t, j| (0.9 * t as f64 + 0.4 * j as f64).cos());
+        for mut row in test.chunks_exact(columns).map(<[f64]>::to_vec) {
+            let margin = model.margin(&row).unwrap();
+            for held_out in [-1e6, -3.0, 0.0, 3.0, 7.5, 1e6] {
+                row[2] = held_out;
+                assert_eq!(model.margin(&row).unwrap().to_bits(), margin.to_bits());
+            }
+            let expected = reduced.margin(&without_column(&row, columns, 2)).unwrap();
+            if rows > columns {
+                // Full rank: the same arithmetic plus exact zeros.
+                assert_eq!(margin.to_bits(), expected.to_bits());
+            } else {
+                // Row space: the Householder reflectors differ, so rounding differs.
+                assert!(
+                    (margin - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+                    "{margin} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fit_whose_columns_are_all_inactive_is_intercept_only() {
+    // Row-space (6 × 9) and full-rank (8 × 2) problems whose columns are all constant on the
+    // training rows: exactly constant, or varying by 1e-14 inside the shared 1e-12 rule.
+    // The first `rows / 3 + 1` rows are positive, so the intercept is the logit of that fraction.
+    // Exactly constant columns gave this same model before the inactive-feature rule.
+    for (rows, columns) in [(6, 9), (8, 2)] {
+        let positives = rows / 3 + 1;
+        let labels = (0..rows).map(|i| i < positives).collect::<Vec<_>>();
+        let logit = (positives as f64 / (rows - positives) as f64).ln();
+        let mut models = Vec::new();
+        for wobble in [0.0, 1e-14] {
+            let features = table(rows, columns, |i, j| {
+                if j == 0 {
+                    4.0
+                } else {
+                    -1.0 + wobble * i as f64
+                }
+            });
+            let model = LogisticProblem::new(&features, columns, &labels, ClassWeight::Uniform)
+                .unwrap()
+                .fit(0.5)
+                .unwrap();
+            let saved = serde_json::to_value(&model).unwrap();
+            let coefficients = saved["coefficients"].as_array().unwrap();
+            assert_eq!(coefficients.len(), columns);
+            assert!(coefficients.iter().all(|value| value.as_f64() == Some(0.0)));
+            let intercept = saved["intercept"].as_f64().unwrap();
+            assert!((intercept - logit).abs() < 1e-9, "{intercept} vs {logit}");
+            for held_out in [-1e6, 0.0, 3.0, 1e6] {
+                let row = vec![held_out; columns];
+                assert_eq!(model.margin(&row).unwrap().to_bits(), intercept.to_bits());
+            }
+            models.push(model);
+        }
+        assert_eq!(models[0], models[1]);
+    }
+}

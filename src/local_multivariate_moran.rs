@@ -9,7 +9,11 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{geom::spatial_index::SpatialIndex2D, ObservationWindow2D};
+use crate::{
+    common::{bounded_label, finite::coordinate_key, identifier_error},
+    geom::spatial_index::SpatialIndex2D,
+    ObservationWindow2D,
+};
 
 /// One complete spatially indexed multivariate mark row.
 #[derive(Clone, Debug, PartialEq)]
@@ -286,7 +290,7 @@ fn validate(
     let mut names = HashSet::new();
     if feature_names
         .iter()
-        .any(|name| !valid_text(name) || !names.insert(name.as_str()))
+        .any(|name| !bounded_label(name) || !names.insert(name.as_str()))
     {
         return Err(LocalMultivariateMoranError::Invalid(
             "feature names must be unique, trimmed, non-control text".into(),
@@ -295,10 +299,12 @@ fn validate(
     let mut ids = HashSet::new();
     let mut coordinates = HashSet::new();
     for (row, point) in points.iter().enumerate() {
-        if !valid_text(&point.point_id)
-            || !valid_text(&point.permutation_stratum)
-            || !ids.insert(point.point_id.as_str())
-        {
+        if !bounded_label(&point.point_id) {
+            return Err(LocalMultivariateMoranError::Invalid(identifier_error(
+                format_args!("point row {row} point_id"),
+            )));
+        }
+        if !bounded_label(&point.permutation_stratum) || !ids.insert(point.point_id.as_str()) {
             return Err(LocalMultivariateMoranError::Invalid(format!(
                 "point row {row} has an invalid or duplicate identity/stratum"
             )));
@@ -311,7 +317,7 @@ fn validate(
                 "point row {row} is nonfinite or outside the exact observation window"
             )));
         }
-        if !coordinates.insert((point.x_um.to_bits(), point.y_um.to_bits())) {
+        if !coordinates.insert(coordinate_key(point.x_um, point.y_um)) {
             return Err(LocalMultivariateMoranError::Geometry(format!(
                 "point row {row} duplicates a physical coordinate"
             )));
@@ -455,13 +461,6 @@ fn weights_digest(
     Ok(ContentDigest::from_framed(fields.iter().map(Vec::as_slice)))
 }
 
-fn valid_text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +523,36 @@ mod tests {
             .locations
             .iter()
             .all(|row| row.raw_p_value <= row.adjusted_p_value));
+    }
+
+    #[test]
+    fn signed_zero_positions_are_one_physical_coordinate() {
+        let (mut points, features, window) = fixture();
+        points[1].x_um = -0.0;
+        points[0].y_um = 0.5;
+        points[1].y_um = 0.5;
+        let error = local_multivariate_moran_permutation(
+            &points,
+            &features,
+            &window,
+            1.1,
+            31,
+            7103,
+            LocalMultivariateMoranLimits {
+                maximum_points: 4,
+                maximum_dimension: 2,
+                maximum_directed_edges: 6,
+                maximum_permutation_edge_evaluations: 186,
+                memory_budget_bytes: 8 * 1024 * 1024,
+            },
+        )
+        .expect_err("(0, y) and (-0, y) are the same position");
+        assert_eq!(
+            error.to_string(),
+            LocalMultivariateMoranError::Geometry(
+                "point row 1 duplicates a physical coordinate".into()
+            )
+            .to_string()
+        );
     }
 }

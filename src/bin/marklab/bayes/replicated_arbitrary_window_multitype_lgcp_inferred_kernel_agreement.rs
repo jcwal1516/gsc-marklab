@@ -1,6 +1,5 @@
 pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::{FitView, NumpyroView, Output, WorkerRequest, validate_numpyro, compare};
 
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
@@ -8,14 +7,20 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+};
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Output as FitOutput;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::AgreementStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -51,81 +56,16 @@ struct AgreementFitArgs {
     /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
     #[arg(long)]
     input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total node type rows.
-    #[arg(long)]
-    maximum_total_node_type_rows: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
-    /// Upper bound on draw node type work.
-    #[arg(long)]
-    maximum_draw_node_type_work: u64,
+    #[command(flatten)]
+    levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    kernel: InferredKernelPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: MultitypeLgcpLimitArgs,
     /// Upper bound on kernel cube work.
     #[arg(long)]
     maximum_kernel_cube_work: u64,
@@ -141,31 +81,11 @@ impl AgreementFitArgs {
     fn into_fit(self) -> FitArgs {
         FitArgs {
             input: self.input,
-            reference_group: self.reference_group,
-            comparison_group: self.comparison_group,
-            reference_type: self.reference_type,
-            intercept_prior_mean: self.intercept_prior_mean,
-            intercept_prior_sd: self.intercept_prior_sd,
-            group_effect_prior_sd: self.group_effect_prior_sd,
-            covariate_effect_prior_sd: self.covariate_effect_prior_sd,
-            patient_sd_prior_scale: self.patient_sd_prior_scale,
-            pattern_sd_prior_scale: self.pattern_sd_prior_scale,
-            field_amplitude_prior_scale: self.field_amplitude_prior_scale,
-            field_length_scale_prior_scale_um: self.field_length_scale_prior_scale_um,
-            jitter: self.jitter,
-            chains: self.chains,
-            tune: self.tune,
-            draws: self.draws,
-            target_accept: self.target_accept,
-            seed: self.seed,
-            maximum_patients: self.maximum_patients,
-            maximum_patterns: self.maximum_patterns,
-            maximum_types: self.maximum_types,
-            maximum_nodes_per_pattern: self.maximum_nodes_per_pattern,
-            maximum_total_nodes: self.maximum_total_nodes,
-            maximum_total_node_type_rows: self.maximum_total_node_type_rows,
-            maximum_total_events: self.maximum_total_events,
-            maximum_draw_node_type_work: self.maximum_draw_node_type_work,
+            levels: self.levels,
+            priors: self.priors,
+            kernel: self.kernel,
+            nuts: self.nuts,
+            limits: self.limits,
             maximum_kernel_cube_work: self.maximum_kernel_cube_work,
             maximum_tree_depth: self.maximum_tree_depth,
             timeout_seconds: self.timeout_seconds,
@@ -194,7 +114,11 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let timeout = args.fit.timeout_seconds;
     let prepared =
         replicated_arbitrary_window_multitype_lgcp_inferred_kernel::prepare(args.fit.into_fit())?;
-    let pymc: FitOutput = serde_json::from_slice(&read_bounded(&args.pymc_result)?)?;
+    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC inferred multitype result is absent or oversized",
+    )?)?;
     prepared.validate_result(&pymc)?;
     let pymc_view: FitView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
     let (result, backend, request_sha) =
@@ -256,26 +180,9 @@ fn execute_numpyro(
     timeout: u64,
 ) -> Result<(serde_json::Value, BackendContract, String), CliError> {
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let workers = repository.join("workers/python");
     let worker_name =
         "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py";
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&fs::read(workers.join("uv.lock")).map_err(
-            |source| CliError::Io {
-                path: workers.join("uv.lock"),
-                source,
-            },
-        )?),
-        worker_sha256: sha256_hex(&fs::read(workers.join(worker_name)).map_err(|source| {
-            CliError::Io {
-                path: workers.join(worker_name),
-                source,
-            }
-        })?),
-    };
+    let backend = worker_identity(repository, worker_name)?.contract("numpyro", NUMPYRO_VERSION);
     let request = WorkerRequest {
         format:
             "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
@@ -290,12 +197,4 @@ fn execute_numpyro(
     let request_sha = sha256_hex(&bytes);
     let output = run_worker(repository, worker_name, &bytes, timeout)?;
     Ok((serde_json::from_slice(&output)?, backend, request_sha))
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_RESULT_BYTES,
-        "PyMC inferred multitype result is absent or oversized",
-    )
 }

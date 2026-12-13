@@ -1,11 +1,13 @@
 use super::cli_schema::FitStraussPseudolikelihoodArgs;
+use super::worker_identity;
 use super::{publish_json, run_worker, CliError};
 use marklab_bayes::{
     sha256_hex, RectangularWindow, StraussPoint, StraussPseudolikelihoodInputIdentity,
     StraussPseudolikelihoodSpec, StraussPseudolikelihoodWorkerRequest,
     StraussPseudolikelihoodWorkerResult,
 };
-use std::fs;
+
+const WORKER: &str = "marklab_scipy_strauss_pseudolikelihood_worker.py";
 
 pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> {
     let FitStraussPseudolikelihoodArgs {
@@ -44,40 +46,17 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
     let iterations = maximum_iterations;
     let visits = maximum_neighbor_visits;
     let timeout = timeout_seconds;
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
-    if bytes.len() > 16 * 1_048_576 {
-        return Err(CliError::Input(
-            "Strauss pseudolikelihood input exceeds 16 MiB".into(),
-        ));
-    }
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    if reader.headers()?.iter().collect::<Vec<_>>() != ["point_id", "x_um", "y_um"] {
-        return Err(CliError::Input(
-            "Strauss point headers must be exactly: point_id,x_um,y_um".into(),
-        ));
-    }
-    let mut points = Vec::<StraussPoint>::new();
-    for row in reader.deserialize() {
-        points.push(row?);
-    }
+    let bytes = super::read_input(&input, "Strauss pseudolikelihood input exceeds 16 MiB")?;
+    let points: Vec<StraussPoint> = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes.as_slice()),
+        &["point_id", "x_um", "y_um"],
+        "Strauss point headers must be exactly: point_id,x_um,y_um",
+        None,
+        std::convert::identity,
+    )?;
     let point_count = points.len() as u32;
     let repo = &marklab::backend::python_backend_assets_root()?;
-    let dir = repo.join("workers/python");
-    let lock = fs::read(dir.join("uv.lock")).map_err(|source| CliError::Io {
-        path: dir.join("uv.lock"),
-        source,
-    })?;
-    let worker_path = dir.join("marklab_scipy_strauss_pseudolikelihood_worker.py");
-    let worker = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repo, WORKER)?;
     let request = StraussPseudolikelihoodWorkerRequest::new(
         StraussPseudolikelihoodSpec {
             points,
@@ -99,18 +78,13 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
             maximum_iterations: iterations,
             maximum_neighbor_visits: visits,
         },
-        sha256_hex(&lock),
-        sha256_hex(&worker),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
         timeout,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(
-        repo,
-        "marklab_scipy_strauss_pseudolikelihood_worker.py",
-        &request_bytes,
-        timeout,
-    )?;
+    let result_bytes = run_worker(repo, WORKER, &request_bytes, timeout)?;
     let result: StraussPseudolikelihoodWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&request, &request_sha)?;
     publish_json(

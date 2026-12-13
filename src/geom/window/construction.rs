@@ -3,7 +3,8 @@ use std::io::Write;
 use geo::{Coord, LineString, MultiPolygon as GeoMultiPolygon, Polygon as GeoPolygon};
 use geojson::{GeoJson, Geometry, Value};
 use marklab_data::{
-    CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit, SpatialAxis,
+    CoordinateError, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
+    CoordinateUnit, SpatialAxis,
 };
 use marklab_project::{ContentDigest, ContentDigestWriter};
 use rstar::RTree;
@@ -156,10 +157,33 @@ impl ObservationWindow2D {
         Ok(self)
     }
 
+    /// Parse one GeoJSON window and bind it to `frame_id` of `registry`.
+    pub(crate) fn framed_from_geojson_str(
+        text: &str,
+        limits: ObservationWindowLimits,
+        registry: &CoordinateRegistry,
+        frame_id: CoordinateFrameId,
+    ) -> Result<Self, ObservationWindowError> {
+        Self::from_geojson_str(text, limits)?.with_coordinate_frame(registry, frame_id)
+    }
+
     /// Exact installed frame bound to this domain, if one was declared.
     pub fn coordinate_frame_id(&self) -> Option<&CoordinateFrameId> {
         self.descriptor.coordinate_frame_id.as_ref()
     }
+}
+
+/// Registry declaring `frame_id` as its only frame: `[X, Y]` in physical micrometres.
+pub(crate) fn single_frame_registry(
+    frame_id: &CoordinateFrameId,
+) -> Result<CoordinateRegistry, CoordinateError> {
+    let frame = CoordinateFrame::new(
+        frame_id.clone(),
+        vec![SpatialAxis::X, SpatialAxis::Y],
+        CoordinateUnit::Micrometer,
+        CoordinateSpace::Physical,
+    )?;
+    CoordinateRegistry::new(vec![frame], Vec::new(), Vec::new(), Vec::new())
 }
 
 fn to_geo_multipolygon(polygons: &[Polygon]) -> GeoMultiPolygon<f64> {

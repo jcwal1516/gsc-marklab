@@ -1,14 +1,16 @@
 use std::path::Path;
 
-use crate::errors::{MarklabError, Result};
+use crate::{
+    errors::{MarklabError, Result},
+    io::{read_bounded_text, MAXIMUM_SPECIFICATION_BYTES},
+};
 
 use super::model::AnalysisConfig;
 
 impl AnalysisConfig {
     pub fn from_toml_path(path: impl AsRef<Path>) -> Result<Self> {
         let path_ref = path.as_ref();
-        let text = std::fs::read_to_string(path_ref)
-            .map_err(|source| MarklabError::io(path_ref, source))?;
+        let text = read_bounded_text(path_ref, MAXIMUM_SPECIFICATION_BYTES, "configuration")?;
         let config = deserialize_toml(&text)?;
         config.validate()?;
         Ok(config)
@@ -39,12 +41,12 @@ impl AnalysisConfig {
 fn deserialize_toml(text: &str) -> Result<AnalysisConfig> {
     let deserializer = toml::de::Deserializer::new(text);
     serde_path_to_error::deserialize(deserializer).map_err(|error| {
-        let path = error.path().to_string();
         let detail = error.inner();
-        if path.is_empty() {
+        // The root path has no segments and displays as ".", which names nothing.
+        if error.path().iter().next().is_none() {
             MarklabError::Config(detail.to_string())
         } else {
-            MarklabError::Config(format!("{path}: {detail}"))
+            MarklabError::Config(format!("{}: {detail}", error.path()))
         }
     })
 }

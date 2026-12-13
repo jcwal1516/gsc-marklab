@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, File},
     io::{BufReader, Read},
     path::{Path, PathBuf},
 };
@@ -15,7 +14,11 @@ use marklab_prediction::{
 use serde::{Deserialize, Serialize};
 
 use super::feature_table::{read_feature_table, write_new_json, FeatureTable};
-use crate::{MarklabError, Result};
+use crate::{
+    bounded_file::{self, BoundedFileError, BoundedReader},
+    common::{bounded_label, identifier_error},
+    MarklabError, Result,
+};
 
 const MODEL_FORMAT: &str = "marklab.classifier";
 const MAXIMUM_MODEL_BYTES: u64 = 1024 * 1024 * 1024;
@@ -109,6 +112,11 @@ struct ClassifierModel {
     training: LabelSummary,
     settings: LogisticEnsembleSpec,
     ensemble: LogisticEnsemble,
+    /// Feature columns inactive on the training rows of every member, in column order. Every
+    /// member's coefficient of each is exactly zero. Absent when there is none, as in models
+    /// written before the key existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inactive_features: Vec<String>,
 }
 
 struct Labelled {
@@ -231,6 +239,9 @@ struct FinalFit {
     selected_c: f64,
     heldout_mean_auroc: Vec<f64>,
     members: usize,
+    /// The model's `inactive_features`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inactive_features: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -300,6 +311,11 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
             .map_err(logistic_error)?;
 
     let schema = schema_of(&table);
+    let inactive_features: Vec<String> = final_fit
+        .inactive_columns
+        .iter()
+        .map(|&column| table.columns[column].clone())
+        .collect();
     let model = ClassifierModel {
         format: MODEL_FORMAT.to_owned(),
         version: 1,
@@ -308,6 +324,7 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
         training: summary.clone(),
         settings: config.model.clone(),
         ensemble: final_fit.ensemble,
+        inactive_features: inactive_features.clone(),
     };
     let positive = summary.positive;
     let negative = summary.negative;
@@ -372,6 +389,7 @@ pub(super) fn run_fit(args: FitArgs) -> Result<()> {
             selected_c: model.ensemble.selected_c(),
             heldout_mean_auroc: final_fit.heldout_mean_auroc,
             members: model.ensemble.members(),
+            inactive_features,
         },
     };
     write_new_json(&args.model, &model)?;
@@ -460,17 +478,16 @@ fn schema_of(table: &FeatureTable) -> FeatureSchema {
 }
 
 fn read_model(path: &Path) -> Result<ClassifierModel> {
-    let io_error = |source| MarklabError::io(path, source);
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        bail!("{}: a model must be a regular file", path.display());
-    }
-    let file = File::open(path).map_err(io_error)?;
-    if file.metadata().map_err(io_error)?.len() > MAXIMUM_MODEL_BYTES {
-        bail!("{}: a model may be at most 1 GiB", path.display());
-    }
-    let reader = BufReader::new(file.take(MAXIMUM_MODEL_BYTES));
-    let model: ClassifierModel = serde_json::from_reader(reader)
-        .map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))?;
+    let reader =
+        bounded_file::open_stream(path, MAXIMUM_MODEL_BYTES).map_err(|error| match error {
+            BoundedFileError::NotRegular => MarklabError::Validation(format!(
+                "{}: a model must be a regular file",
+                path.display()
+            )),
+            BoundedFileError::TooLarge { .. } => model_too_large(path),
+            BoundedFileError::Io(source) => MarklabError::io(path, source),
+        })?;
+    let model = parse_model(path, reader)?;
     if model.format != MODEL_FORMAT || model.version != 1 {
         bail!("{}: not a version 1 `{MODEL_FORMAT}` file", path.display());
     }
@@ -480,7 +497,43 @@ fn read_model(path: &Path) -> Result<ClassifierModel> {
             path.display()
         );
     }
+    if !model.inactive_features.is_empty() {
+        let column_of: HashMap<&str, usize> = model
+            .features
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(column, name)| (name.as_str(), column))
+            .collect();
+        let mut listed = BTreeSet::new();
+        for name in &model.inactive_features {
+            let ignored = column_of.get(name.as_str()).is_some_and(|&column| {
+                listed.insert(column) && model.ensemble.ignores_column(column)
+            });
+            if !ignored {
+                bail!(
+                    "{}: every inactive feature must be a distinct feature column with a zero \
+                     coefficient in every member",
+                    path.display()
+                );
+            }
+        }
+    }
     Ok(model)
+}
+
+/// Parse a model, reporting a source that grew past its limit as too large rather than as the
+/// JSON error its truncation would cause.
+fn parse_model(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<ClassifierModel> {
+    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
+    if reader.exceeded() {
+        return Err(model_too_large(path));
+    }
+    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
+}
+
+fn model_too_large(path: &Path) -> MarklabError {
+    MarklabError::Validation(format!("{}: a model may be at most 1 GiB", path.display()))
 }
 
 fn logistic_error(error: LogisticError) -> MarklabError {
@@ -491,19 +544,23 @@ fn validate_target(target: &Target) -> Result<()> {
     if target
         .subset
         .as_ref()
-        .is_some_and(|subset| subset.value.trim().is_empty())
+        .is_some_and(|subset| !bounded_label(&subset.value))
     {
-        bail!("classifier configuration: the subset value must not be empty");
+        return Err(MarklabError::Validation(identifier_error(
+            "classifier configuration: the subset value",
+        )));
     }
-    let mut values = target.positive.iter().chain(&target.negative);
-    if target.positive.is_empty()
-        || target.negative.is_empty()
-        || values.any(|value| value.trim().is_empty() || value.trim() != value)
-    {
+    if target.positive.is_empty() || target.negative.is_empty() {
         bail!(
             "classifier configuration: positive and negative must each list at least one label \
-             value without surrounding spaces"
+             value"
         );
+    }
+    let mut values = target.positive.iter().chain(&target.negative);
+    if values.any(|value| !bounded_label(value)) {
+        return Err(MarklabError::Validation(identifier_error(
+            "classifier configuration: every positive and negative label value",
+        )));
     }
     if target
         .positive
@@ -550,12 +607,12 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
         summary.rows += 1;
         let line = record.position().map_or(0, |position| position.line());
         if let (Some(index), Some(subset)) = (subset_column, target.subset.as_ref()) {
-            if record[index].trim() != subset.value {
+            if label_cell(&record, index, line, &subset.column)? != subset.value {
                 summary.outside_subset += 1;
                 continue;
             }
         }
-        let label = record[label_column].trim();
+        let label = label_cell(&record, label_column, line, &target.label_column)?;
         if label.is_empty() {
             summary.missing_label += 1;
             continue;
@@ -571,19 +628,19 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
                 target.label_column
             );
         };
-        let id = record[id_column].trim();
+        let id = label_cell(&record, id_column, line, &target.id_column)?;
         if id.is_empty() {
             bail!("label table line {line}: the ID is empty");
         }
         if !seen.insert(id.to_owned()) {
             bail!("label table line {line}: ID `{id}` appears more than once");
         }
-        let group = match group_column {
-            Some(index) if record[index].trim().is_empty() => {
-                bail!("label table line {line}: ID `{id}` has no group");
-            }
-            Some(index) => Some(record[index].trim().to_owned()),
-            None => None,
+        let group = match (group_column, target.group_column.as_deref()) {
+            (Some(index), Some(column)) => match label_cell(&record, index, line, column)? {
+                "" => bail!("label table line {line}: ID `{id}` has no group"),
+                group => Some(group.to_owned()),
+            },
+            _ => None,
         };
         if positive {
             summary.positive += 1;
@@ -601,4 +658,201 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
         bail!("label table: no row has a listed label value");
     }
     Ok((labelled, summary))
+}
+
+/// One label-table cell: empty when missing, otherwise an identifier compared exactly and never
+/// trimmed.
+fn label_cell<'a>(
+    record: &'a csv::StringRecord,
+    index: usize,
+    line: u64,
+    column: &str,
+) -> Result<&'a str> {
+    let value = &record[index];
+    if !value.is_empty() && !bounded_label(value) {
+        return Err(MarklabError::Validation(identifier_error(format_args!(
+            "label table line {line}: `{column}` value"
+        ))));
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::{parse_model, read_model};
+    use crate::bounded_file::BoundedReader;
+
+    #[test]
+    fn a_model_that_grows_past_the_limit_is_too_large_not_a_json_error() {
+        // The size check passed; the source then yields more than the limit, and truncating it
+        // at the limit would leave invalid JSON.
+        let source = br#"{"format":"marklab.classifier","version":1}"#.to_vec();
+        let reader = BoundedReader::new(Cursor::new(source), 12);
+
+        let Err(error) = parse_model(Path::new("model.json"), reader) else {
+            panic!("a source over the limit must be rejected");
+        };
+        let error = error.to_string();
+
+        assert!(
+            error.contains("model.json: a model may be at most 1 GiB"),
+            "{error}"
+        );
+    }
+
+    /// A model written by `classifier fit` before models could list inactive features: eight
+    /// isolates whose two feature columns both vary.
+    const MODEL_WITHOUT_INACTIVE_FEATURES: &str = r#"{
+  "format": "marklab.classifier",
+  "version": 1,
+  "features": {
+    "modality": "maldi_tof",
+    "unit": "isolate",
+    "provenance": {
+      "binning": {
+        "bins": 2,
+        "max_mz": 2010.0,
+        "min_mz": 2000.0
+      },
+      "steps": []
+    },
+    "columns": [
+      "bin_0",
+      "bin_1"
+    ]
+  },
+  "target": {
+    "id_column": "code",
+    "group_column": null,
+    "subset": {
+      "column": "species",
+      "value": "Escherichia coli"
+    },
+    "label_column": "Ceftriaxone",
+    "positive": [
+      "R",
+      "I"
+    ],
+    "negative": [
+      "S"
+    ]
+  },
+  "training": {
+    "rows": 8,
+    "outside_subset": 0,
+    "missing_label": 0,
+    "labelled": 8,
+    "positive": 4,
+    "negative": 4,
+    "groups": 8,
+    "unlabelled_feature_rows": 2
+  },
+  "settings": {
+    "c_values": [
+      0.1,
+      1.0,
+      10.0
+    ],
+    "class_weight": "balanced",
+    "folds": 2,
+    "inner_folds": 2,
+    "seed": 3,
+    "significance": 0.2
+  },
+  "ensemble": {
+    "selected_c": 0.1,
+    "members": [
+      {
+        "mean": [
+          53.75,
+          70.0
+        ],
+        "scale": [
+          1.479019945774904,
+          20.0
+        ],
+        "coefficients": [
+          0.02797512178582069,
+          0.1814401962838535
+        ],
+        "intercept": 0.00003112892873210431
+      },
+      {
+        "mean": [
+          54.0,
+          70.0
+        ],
+        "scale": [
+          1.5811388300841898,
+          20.0
+        ],
+        "coefficients": [
+          8.833415441708398e-34,
+          0.1818635999686387
+        ],
+        "intercept": -1.399285419828708e-16
+      }
+    ],
+    "platt": {
+      "slope": 8.801319495880497,
+      "intercept": -0.027854914654090415
+    },
+    "significance": 0.2,
+    "positive_margins": [
+      [
+        0.16728534929028474,
+        0.20511461841642037
+      ],
+      [
+        0.18186359996863857,
+        0.18186359996863857
+      ]
+    ],
+    "negative_margins": [
+      [
+        -0.21450967784049005,
+        -0.1388511395882188
+      ],
+      [
+        -0.18186359996863885,
+        -0.18186359996863885
+      ]
+    ]
+  }
+}
+"#;
+
+    #[test]
+    fn a_model_without_inactive_features_loads_and_is_written_with_the_same_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.json");
+        std::fs::write(&path, MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();
+        let model = read_model(&path).unwrap();
+        // `classifier fit` writes a model as `write_new_json` does.
+        let mut written = serde_json::to_vec_pretty(&model).unwrap();
+        written.push(b'\n');
+        assert_eq!(
+            String::from_utf8(written).unwrap(),
+            MODEL_WITHOUT_INACTIVE_FEATURES
+        );
+
+        // A listed inactive feature must be a model column with a zero coefficient in every
+        // member; `bin_0`'s coefficients are not zero.
+        for listed in ["bin_0", "bin_9"] {
+            let mut model: serde_json::Value =
+                serde_json::from_str(MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();
+            model["inactive_features"] = serde_json::json!([listed]);
+            std::fs::write(&path, model.to_string()).unwrap();
+            let Err(error) = read_model(&path) else {
+                panic!("`{listed}` cannot be an inactive feature");
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("zero coefficient in every member"),
+                "{error}"
+            );
+        }
+    }
 }

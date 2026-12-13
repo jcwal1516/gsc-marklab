@@ -2,10 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{compare_parameter, ParameterAgreement};
+use crate::agreement_refit::refit_request;
 pub use crate::backend_versions::JAX_VERSION;
-pub use crate::backend_versions::NUMPYRO_VERSION;
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
 use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
@@ -15,50 +13,17 @@ use crate::{
         GaussianHierarchyWorkerRequest, HierarchicalPosteriorPredictive, HierarchicalWorkerResult,
         PartialPoolingSummary,
     },
-    json_sha256, BackendContract, BayesError, FitState, PosteriorDiagnostics, SamplingSummary,
-    WorkerBackend,
+    BayesError, FitState, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str = "marklab.numpyro_hierarchical_worker_request";
 const RESULT_FORMAT: &str = "marklab.numpyro_hierarchical_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroHierarchyWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: GaussianHierarchyWorkerRequest,
-}
-
-impl NumpyroHierarchyWorkerRequest {
-    pub fn new(
-        source_request: GaussianHierarchyWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro environment and worker identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroHierarchyWorkerRequest,
+    source: GaussianHierarchyWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro environment and worker identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,12 +61,7 @@ impl NumpyroHierarchyWorkerResult {
             ));
         }
         let source = &request.source_request;
-        let expected_draws =
-            u64::from(source.sampling.chains) * u64::from(source.sampling.draws_per_chain);
-        if self.sampling.chains != source.sampling.chains
-            || self.sampling.tune_per_chain != source.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != source.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&source.sampling)
             || self.partial_pooling.len() != source.patients.len()
         {
             return Err(BayesError::WorkerContract(

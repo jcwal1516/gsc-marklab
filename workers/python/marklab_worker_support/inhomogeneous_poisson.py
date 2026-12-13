@@ -8,7 +8,16 @@ from typing import Any
 import numpy as np
 
 from . import versions
-from .protocol import MIB, ContractError, exact, integer, number, obj, validate_backend
+from .protocol import (
+    MIB,
+    ContractError,
+    envelope,
+    exact,
+    integer,
+    is_identifier,
+    number,
+    obj,
+)
 
 SOURCE_WORKER = "marklab_pymc_inhomogeneous_poisson_worker.py"
 
@@ -18,7 +27,7 @@ def close(left: float, right: float) -> bool:
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -38,17 +47,9 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
+        integer_version=True,
     )
     model = obj(
         request["model"],
@@ -130,9 +131,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         x = number(event["x_um"], "event.x")
         y = number(event["y_um"], "event.y")
         if (
-            not isinstance(event_id, str)
-            or not event_id
-            or event_id.strip() != event_id
+            not is_identifier(event_id)
             or event_id <= prior_id
             or not xmin <= x < xmax
             or not ymin <= y < ymax

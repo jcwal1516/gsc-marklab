@@ -1,14 +1,15 @@
 use std::path::Path;
 
+use crate::common::{bounded_label, identifier_error};
 use crate::errors::{MarklabError, Result};
 
 pub(super) fn validate_cell_id(path: &Path, row_number: usize, cell_id: &str) -> Result<()> {
-    if cell_id.trim().is_empty() {
+    if !bounded_label(cell_id) {
         return Err(validation_error(
             path,
             row_number,
             Some(cell_id),
-            "cell_id is required",
+            &identifier_error("cell_id"),
         ));
     }
     Ok(())
@@ -61,7 +62,9 @@ pub(super) fn validation_error(
 ) -> MarklabError {
     let cell_id_context = match cell_id {
         Some(cell_id) if cell_id.trim().is_empty() => ", cell_id <blank>".to_string(),
-        Some(cell_id) => format!(", cell_id {}", cell_id.trim()),
+        // Never echo an invalid ID: it may be oversized or carry control characters.
+        Some(cell_id) if !bounded_label(cell_id) => ", cell_id <invalid>".to_string(),
+        Some(cell_id) => format!(", cell_id {cell_id}"),
         None => String::new(),
     };
     MarklabError::Schema(format!(

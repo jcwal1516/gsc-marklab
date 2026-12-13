@@ -7,6 +7,7 @@ import itertools
 import json
 import math
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +20,13 @@ import numpy as np
 import numpyro
 
 import marklab_numpyro_conditional_multitype_mark_worker as fit_worker
-from marklab_worker_support import versions
+from marklab_worker_support import numpyro_sbc, versions
 from marklab_worker_support.conditional_mark import (
     affinity_contrast,
     distinct_pairs,
     free_matrices,
     free_pairs,
-    policy_met,
+    sbc_parameter_ranks,
     sbc_parameter_summaries,
     validate_single_request,
 )
@@ -33,22 +34,18 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
     number,
     obj,
     read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
+    seeder,
     worker_digests,
     write_result,
 )
-from marklab_worker_support.sbc import calibration_passes, rank_and_coverage
 
 REQUEST_FORMAT = "marklab.numpyro_conditional_multitype_mark_sbc_request"
 RESULT_FORMAT = "marklab.numpyro_conditional_multitype_mark_sbc_result"
@@ -56,7 +53,7 @@ PYMC_WORKER = "marklab_pymc_conditional_multitype_mark_worker.py"
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -68,23 +65,14 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = request["source_request_sha256"]
     if not isinstance(source_sha, str) or len(source_sha) != 64:
         raise ContractError("source request digest is invalid")
-    pymc_worker_sha = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     config = validate_single_request(request["source_request"], lock_sha, pymc_worker_sha)
     if len(config["observed"]) > 10 or len(config["type_ids"]) > 4:
         raise ContractError("exact SBC requires at most ten sites and four types")
@@ -169,8 +157,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     return config
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-conditional-multitype-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-conditional-multitype-sbc-v1")
 
 
 def parameter_names(type_ids: list[str]) -> list[str]:
@@ -190,14 +177,13 @@ def state_table(config: dict[str, Any]) -> np.ndarray:
 
 
 def simulate(
-    config: dict[str, Any], states: np.ndarray, replicate: int
-) -> tuple[dict[str, float], np.ndarray, np.ndarray]:
+    config: dict[str, Any], rng: np.random.Generator, states: np.ndarray
+) -> tuple[dict[str, float], tuple[np.ndarray, np.ndarray]]:
     """Draw parameters from the prior and one exact labelling from the joint Gibbs field.
 
     The labelling has probability proportional to
     ``exp(sum_i intercept[y_i] + sum_edges potential[y_left, y_right])`` over all states.
     """
-    rng = np.random.default_rng(seed_for(config["seed"], "simulate", replicate))
     type_ids = config["type_ids"]
     types = len(type_ids)
     intercept_free = rng.normal(0.0, config["intercept_sd"], types - 1)
@@ -224,7 +210,7 @@ def simulate(
         truth[f"affinity:{type_ids[left]}|{type_ids[right]}"] = float(
             affinity_contrast(potential, left, right)
         )
-    return truth, observed, counts
+    return truth, (observed, counts)
 
 
 def posterior_parameter_draws(
@@ -244,60 +230,35 @@ def posterior_parameter_draws(
     return draws
 
 
-def run_sbc(
-    config: dict[str, Any], states: np.ndarray
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    completed: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    names = parameter_names(config["type_ids"])
+def fit(
+    config: dict[str, Any], data: tuple[np.ndarray, np.ndarray], seed: int
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Refit one simulated labelling; return the parameter draws by name and the diagnostics."""
+    observed, counts = data
     depth = config["request"]["resources"]["maximum_tree_depth"]
-    for replicate in range(config["replicates"]):
-        try:
-            truth, observed, counts = simulate(config, states, replicate)
-            fit_config = dict(config)
-            fit_config["observed"] = observed
-            fit_config["neighbor_counts"] = counts
-            samples, extra = sample_nuts(
-                fit_worker.make_model(fit_config),
-                config,
-                depth,
-                seed_for(config["seed"], "fit", replicate),
-            )
-            draws_by_name = posterior_parameter_draws(samples, config["type_ids"])
-            diagnostics = nuts_diagnostics(
-                samples, ["intercept_free", "potential_free"], extra, depth
-            )
-            if not policy_met(config, diagnostics):
-                failures.append({"replicate": replicate, "reason": failure_reason(diagnostics)})
-                continue
-            parameters = []
-            for name in names:
-                rank, covered = rank_and_coverage(draws_by_name[name], truth[name])
-                parameters.append(
-                    {"parameter": name, "truth": truth[name], "rank": rank, "covered": covered}
-                )
-            simulated_counts = np.bincount(observed, minlength=len(config["type_ids"]))
-            completed.append(
-                {
-                    "replicate": replicate,
-                    "simulated_type_counts": simulated_counts.tolist(),
-                    "parameters": parameters,
-                    **diagnostics,
-                }
-            )
-        except Exception as error:
-            reason = f"{type(error).__name__}:{str(error)[:400]}"
-            failures.append({"replicate": replicate, "reason": reason})
-    return completed, failures
+    fit_config = dict(config)
+    fit_config["observed"] = observed
+    fit_config["neighbor_counts"] = counts
+    samples, extra = sample_nuts(fit_worker.make_model(fit_config), config, depth, seed)
+    draws_by_name = posterior_parameter_draws(samples, config["type_ids"])
+    diagnostics = nuts_diagnostics(samples, ["intercept_free", "potential_free"], extra, depth)
+    return draws_by_name, diagnostics
 
 
-def failure_reason(diagnostics: dict[str, Any]) -> str:
-    return (
-        f"diagnostics_failed:r_hat={diagnostics['r_hat']:.17g},"
-        f"bulk={diagnostics['ess_bulk']:.17g},tail={diagnostics['ess_tail']:.17g},"
-        f"ebfmi={diagnostics['minimum_ebfmi']:.17g},divergences={diagnostics['divergences']},"
-        f"depth_hits={diagnostics['max_tree_depth_hits']}"
-    )
+def ranks(
+    config: dict[str, Any],
+    draws_by_name: dict[str, np.ndarray],
+    truth: dict[str, float],
+    data: tuple[np.ndarray, np.ndarray],
+    index: int,
+) -> dict[str, Any]:
+    """The simulated type counts and the rank of every parameter's true value."""
+    observed, _ = data
+    type_ids = config["type_ids"]
+    return {
+        "simulated_type_counts": np.bincount(observed, minlength=len(type_ids)).tolist(),
+        "parameters": sbc_parameter_ranks(parameter_names(type_ids), draws_by_name, truth),
+    }
 
 
 def main() -> int:
@@ -306,38 +267,33 @@ def main() -> int:
     raw = read_request(16 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha)
     states = state_table(config)
-    completed, failures = run_sbc(config, states)
+    completed, failures = numpyro_sbc.calibrate(
+        config, seed_for, partial(simulate, states=states), fit, ranks
+    )
     diagnostics = sbc_parameter_summaries(
         completed,
         parameter_names(config["type_ids"]),
         config["chains"] * config["draws"],
         config["rank_bins"],
     )
-    passes = calibration_passes(
-        diagnostics,
-        failures,
-        config["minimum_rank_p"],
-        config["minimum_coverage"],
-        config["maximum_coverage"],
-    )
     log_types = math.log(len(config["type_ids"]))
-    result = {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_sha, worker_sha),
-        "jax_version": jax.__version__,
-        "input_sha256": config["input_sha"],
-        "request_sha256": sha256_hex(raw),
-        "source_request_sha256": config["source_request_sha256"],
-        "fit_state": "complete" if passes else "nonconverged",
-        "enumeration_oracle": {
+    result = numpyro_sbc.result(
+        RESULT_FORMAT,
+        raw,
+        lock_sha,
+        worker_sha,
+        config,
+        completed,
+        failures,
+        diagnostics,
+        diagnostics,
+        input_sha256=config["input_sha"],
+        source_request_sha256=config["source_request_sha256"],
+        enumeration_oracle={
             "state_count": len(states),
             "zero_parameter_log_normalizer": float(len(config["observed"]) * log_types),
         },
-        "replicates": completed,
-        "failures": failures,
-        "diagnostics": diagnostics,
-    }
+    )
     write_result(result, max_bytes=config["maximum_output_bytes"])
     return 0
 

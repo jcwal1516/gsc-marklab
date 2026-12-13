@@ -33,6 +33,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_names, scatter_rows
 
 
 def main() -> None:
@@ -46,9 +47,19 @@ def main() -> None:
     values = np.asarray([row["values"] for row in rows], dtype=float)
     observed = np.asarray([row["observed"] for row in rows], dtype=bool)
     n, p = values.shape
-    means, scales = observed_feature_standardization(values, observed, "multiresolution")
-    standardized = (values - means) / scales
-    training = np.where(observed, standardized, 0.0)
+    means, scales, inactive = observed_feature_standardization(values, observed, "multiresolution")
+    # Inactive features are left out of the fit: zero loadings, and masked entries predicted at
+    # the observed mean (standardized value zero) with zero posterior standard deviation.
+    active = ~inactive
+    fit_values, fit_observed, fit_means, fit_scales = values, observed, means, scales
+    if inactive.any():
+        fit_values, fit_observed = values[:, active], observed[:, active]
+        fit_means, fit_scales = means[active], scales[active]
+    fit_column = np.cumsum(active) - 1
+    if any(scale["factors"] > fit_values.shape[1] for scale in request["scales"]):
+        raise ContractError("multiresolution factors exceed the varying features")
+    standardized = (fit_values - fit_means) / fit_scales
+    training = np.where(fit_observed, standardized, 0.0)
     bases = [np.asarray(scale["basis_columns"], dtype=float).T for scale in request["scales"]]
     coefficient_shapes = []
     loading_shapes = []
@@ -67,7 +78,7 @@ def main() -> None:
         residual -= basis @ coefficients @ loadings.T
     initial = np.concatenate(initial_parts)
     bases_jax = [jnp.asarray(basis) for basis in bases]
-    observed_jax = jnp.asarray(observed)
+    observed_jax = jnp.asarray(fit_observed)
     standardized_jax = jnp.asarray(standardized)
 
     def unpack(parameters):
@@ -165,6 +176,8 @@ def main() -> None:
         coefficients = coefficients[:, order]
         loadings = loadings[:, order]
         align_factor_signs(loadings, coefficients)
+        if inactive.any():
+            loadings = scatter_rows(loadings, active)
         scale_contributions.append(
             {
                 "scale_id": scale["scale_id"],
@@ -181,11 +194,15 @@ def main() -> None:
         for feature in range(p):
             if observed[row, feature]:
                 continue
-            gradient = entry_gradient(reconstruction, jnp.asarray(fit.x), (row, feature))
-            variance_standardized = delta_method_variance(
-                gradient, covariance, request["noise_standard_deviation"] ** 2
-            )
-            prediction_value = prediction[row, feature] * scales[feature] + means[feature]
+            if inactive[feature]:
+                prediction_value, variance_standardized = means[feature], 0.0
+            else:
+                column = int(fit_column[feature])
+                gradient = entry_gradient(reconstruction, jnp.asarray(fit.x), (row, column))
+                variance_standardized = delta_method_variance(
+                    gradient, covariance, request["noise_standard_deviation"] ** 2
+                )
+                prediction_value = prediction[row, column] * scales[feature] + means[feature]
             target = values[row, feature]
             errors.append((prediction_value - target) ** 2)
             masked_predictions.append(
@@ -210,6 +227,11 @@ def main() -> None:
             "fit_entries": "observed_only",
             "means": means.tolist(),
             "scales": scales.tolist(),
+            **(
+                {"inactive_features": inactive_names(request["feature_names"], inactive)}
+                if inactive.any()
+                else {}
+            ),
         },
         "scale_contributions": scale_contributions,
         "alignment": {"order": "descending_within_scale_energy", "sign": "max_loading_positive"},

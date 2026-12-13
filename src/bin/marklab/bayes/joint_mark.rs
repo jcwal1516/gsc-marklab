@@ -6,7 +6,6 @@ use marklab_bayes::{
     JointLocationGridRow, JointMarkError, RectangularWindow,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: BuildJointLocationMarkModelArgs) -> Result<(), CliError> {
     let BuildJointLocationMarkModelArgs {
         points,
@@ -35,14 +34,8 @@ pub(super) fn run(args: BuildJointLocationMarkModelArgs) -> Result<(), CliError>
     let lps = location_prior_sd;
     let mcps = mark_coefficient_prior_sd;
     let mfps = mark_field_prior_sd;
-    let pb = fs::read(&pp).map_err(|source| CliError::Io {
-        path: pp.clone(),
-        source,
-    })?;
-    let gb = fs::read(&gp).map_err(|source| CliError::Io {
-        path: gp.clone(),
-        source,
-    })?;
+    let pb = super::read_input(&pp, "joint-mark input must be a regular file within 16 MiB")?;
+    let gb = super::read_input(&gp, "joint-mark input must be a regular file within 16 MiB")?;
     let points = read::<JointCategoricalPoint, 8>(
         &pb,
         [
@@ -95,16 +88,13 @@ fn read<T: for<'a> serde::Deserialize<'a>, const N: usize>(
     b: &[u8],
     h: [&str; N],
 ) -> Result<Vec<T>, CliError> {
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(b);
-    if r.headers()?.iter().collect::<Vec<_>>() != h {
-        return Err(CliError::Input(
-            "joint mark CSV headers differ from exact contract".into(),
-        ));
-    }
-    Ok(r.deserialize().collect::<Result<Vec<_>, _>>()?)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(b),
+        &h,
+        "joint mark CSV headers differ from exact contract",
+        None,
+        std::convert::identity,
+    )
 }
 #[derive(Serialize)]
 struct Output {
@@ -149,14 +139,8 @@ pub(super) fn run_continuous(args: BuildJointContinuousMarkModelArgs) -> Result<
     let length = shared_field_length_scale_um;
     let loading_sd = mark_loading_prior_sd;
     let private_sd = private_field_prior_sd;
-    let pb = fs::read(&pp).map_err(|source| CliError::Io {
-        path: pp.clone(),
-        source,
-    })?;
-    let gb = fs::read(&gp).map_err(|source| CliError::Io {
-        path: gp.clone(),
-        source,
-    })?;
+    let pb = super::read_input(&pp, "joint-mark input must be a regular file within 16 MiB")?;
+    let gb = super::read_input(&gp, "joint-mark input must be a regular file within 16 MiB")?;
     let points = read::<marklab_bayes::JointContinuousPoint, 7>(
         &pb,
         [

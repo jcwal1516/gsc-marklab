@@ -20,7 +20,13 @@ before entry. The command does not extract images, align cells to patches, pool 
 choose an endpoint.
 
 For each inner training set, Marklab fits feature means and population standard deviations,
-then builds either a linear kernel or an RBF kernel:
+then builds either a linear kernel or an RBF kernel. A feature is inactive in a fit when every
+training value lies within `1e-12 × max |x|` of its training mean; the rule is relative to the
+feature's own magnitude, so it does not depend on the feature's unit. It standardizes to
+zero for training and held-out patients alike and is left out of the kernel, so `mean_d`
+below runs over the active features of the block. A fit without any active feature, inner or
+outer, is not an error: every kernel is zero, so it is the intercept-only null model that
+predicts `mean(y_train)`, and every feature is listed in that fold's `inactive_features`:
 
 ```text
 linear: K_m(i,j) = mean_d z_m(i,d) z_m(j,d)
@@ -52,7 +58,9 @@ inside the training folds. Ties use a deterministic ordering. Patient input orde
 change the result.
 
 The output reports patient predictions, outer-fold weights, ridge penalties, inner RMSE,
-inactive blocks, and pooled held-out RMSE and MAE for each model. These are point estimates
+inactive blocks, and pooled held-out RMSE and MAE for each model. An outer fold whose training
+patients hold a feature constant also lists it, as `modality.feature`, in
+`inactive_features`; the key is absent when there is none. These are point estimates
 for the supplied folds. Weights are neither Bayesian posterior probabilities nor causal
 importance; correlated kernels can exchange weight with little prediction change. A
 synthetic success does not establish added value on tissue cohorts. Compare the reported

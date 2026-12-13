@@ -1,13 +1,13 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
-    validation::{diagnostics_satisfy_policy, is_exact_name, is_sha256},
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -116,9 +116,15 @@ impl HurdleBetaBinomialGroupWorkerRequest {
             spec.abundance_group_effect_prior_sd,
             spec.concentration_prior_sd,
         ];
-        if !is_exact_name(&spec.reference_group)
-            || !is_exact_name(&spec.comparison_group)
-            || spec.reference_group == spec.comparison_group
+        require_identifier(
+            "hurdle beta-binomial reference_group",
+            &spec.reference_group,
+        )?;
+        require_identifier(
+            "hurdle beta-binomial comparison_group",
+            &spec.comparison_group,
+        )?;
+        if spec.reference_group == spec.comparison_group
             || !spec.presence_intercept_prior_mean.is_finite()
             || !spec.abundance_intercept_prior_mean.is_finite()
             || scales
@@ -141,8 +147,8 @@ impl HurdleBetaBinomialGroupWorkerRequest {
         let mut positive_counts = BTreeMap::<&str, usize>::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !patient_ids.insert(patient.patient_id.as_str())
+            require_identifier("hurdle beta-binomial patient_id", &patient.patient_id)?;
+            if !patient_ids.insert(patient.patient_id.as_str())
                 || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
                 || patient.trials == 0
                 || patient.successes > patient.trials
@@ -197,13 +203,12 @@ impl HurdleBetaBinomialGroupWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: HurdleBetaBinomialGroupModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -312,13 +317,7 @@ impl HurdleBetaBinomialGroupWorkerResult {
                 "hurdle beta-binomial result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "hurdle beta-binomial sampling counts mismatch".into(),
             ));
@@ -330,7 +329,7 @@ impl HurdleBetaBinomialGroupWorkerResult {
             &posterior.positive_abundance_intercept_log_odds,
             &posterior.positive_abundance_group_log_odds_effect,
         ] {
-            validate_summary(summary, None)?;
+            validate_summary(summary, SummarySupport::Real)?;
         }
         for summary in [
             &posterior.reference_presence_probability,
@@ -340,16 +339,21 @@ impl HurdleBetaBinomialGroupWorkerResult {
             &posterior.reference_unconditional_expected_proportion,
             &posterior.comparison_unconditional_expected_proportion,
         ] {
-            validate_summary(summary, Some((0.0, 1.0)))?;
+            validate_summary(summary, SummarySupport::Unit)?;
         }
         for summary in [
             &posterior.presence_probability_difference_comparison_minus_reference,
             &posterior.positive_abundance_difference_comparison_minus_reference,
             &posterior.unconditional_expected_proportion_difference,
         ] {
-            validate_summary(summary, Some((-1.0, 1.0)))?;
+            validate_summary(summary, SummarySupport::Difference)?;
         }
-        validate_summary(&posterior.concentration, Some((0.0, f64::INFINITY)))?;
+        validate_summary(
+            &posterior.concentration,
+            SummarySupport::Nonnegative {
+                maximum: f64::INFINITY,
+            },
+        )?;
         if posterior.concentration.mean <= 0.0
             || !(0.0..1.0).contains(&posterior.overdispersion_mean)
         {
@@ -456,32 +460,12 @@ impl HurdleBetaBinomialGroupWorkerResult {
     }
 }
 
-fn validate_summary(
-    summary: &ScalarSummary,
-    support: Option<(f64, f64)>,
-) -> Result<(), BayesError> {
-    if ![
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]
-    .iter()
-    .all(|value| value.is_finite())
-        || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || support.is_some_and(|(lower, upper)| {
-            summary.mean < lower
-                || summary.mean > upper
-                || summary.interval_lower < lower
-                || summary.interval_upper > upper
-        })
-    {
-        return Err(BayesError::WorkerContract(
-            "hurdle beta-binomial posterior summary is invalid".into(),
-        ));
-    }
-    Ok(())
+fn validate_summary(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
+    validate_scalar_summary(
+        summary,
+        support,
+        "hurdle beta-binomial posterior summary is invalid",
+    )
 }
 
 #[derive(Clone, Debug, Serialize)]

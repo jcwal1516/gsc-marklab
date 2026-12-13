@@ -2,6 +2,7 @@ mod admission;
 mod arrow;
 mod driver;
 mod error;
+pub(crate) mod logical;
 mod read_context;
 pub use driver::*;
 pub use read_context::*;

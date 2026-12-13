@@ -74,7 +74,7 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
     let config = &selected;
     let fitted = fit_intensity(pattern, window, config, &mut counters)?;
 
-    let geometry_limits = geometry_limits(config)?;
+    let geometry_limits = geometry_limits(config.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;
@@ -87,25 +87,19 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
     )?;
     let observed_pair_visits = observed.pair_visits;
 
-    let mut simulated = Vec::new();
-    simulated
-        .try_reserve_exact(config.simulations)
-        .map_err(|_| InhomogeneousSpatialError::AllocationFailed)?;
-    let mut jointly_eligible = observed.eligible.clone();
-    let mut support_redraws = 0_usize;
-    for simulation in 0..config.simulations {
-        let first_seed = derive_seed(
-            config.seed,
-            SeedEndpoint::InhomogeneousSpatialNull,
-            simulation,
-        );
-        let mut draw = 0_usize;
-        let evaluated = loop {
-            let seed = if draw == 0 {
-                first_seed
-            } else {
-                derive_seed(first_seed, SeedEndpoint::InhomogeneousSupportRedraw, draw)
-            };
+    let envelope = null_envelope(
+        &mut observed,
+        config.simulations,
+        config.alpha,
+        policy.support,
+        capture,
+        |simulation, draw| {
+            let seed = null_draw_seed(
+                config.seed,
+                SeedEndpoint::InhomogeneousSpatialNull,
+                simulation,
+                draw,
+            );
             let (x, y) = sample_fixed_grid_pattern(
                 window,
                 pattern.len(),
@@ -131,67 +125,15 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
             };
             let plan =
                 SpatialGeometryPlan2D::new(&x, &y, window, geometry_limits).map_err(dependency)?;
-            let evaluated = evaluate_curve(
+            evaluate_curve(
                 &plan,
                 &intensities,
                 &config.radii_um,
                 config.limits.maximum_pair_visits,
                 &mut counters,
-            )?;
-            draw += 1;
-            match policy.support {
-                Some(support)
-                    if !super::study_fit::covers_observed_support(
-                        &observed.eligible,
-                        &evaluated.eligible,
-                    ) =>
-                {
-                    if draw >= support.maximum_draws_per_simulation {
-                        return Err(InhomogeneousSpatialError::SupportRedrawsExhausted {
-                            simulation,
-                            draws: draw,
-                        });
-                    }
-                    support_redraws += 1;
-                }
-                _ => break evaluated,
-            }
-        };
-        for (joint, current) in jointly_eligible.iter_mut().zip(&evaluated.eligible) {
-            *joint &= *current;
-        }
-        simulated.push(evaluated.values);
-    }
-
-    let (p_global, erl_depth, critical_depth, eligible_radius_count) =
-        if jointly_eligible.iter().any(|value| *value) {
-            let envelope = GlobalEnvelope::from_curves_with_eligibility(
-                &observed.values,
-                &simulated,
-                config.alpha,
-                &jointly_eligible,
             )
-            .map_err(dependency)?;
-            for (index, point) in observed.points.iter_mut().enumerate() {
-                if jointly_eligible[index] {
-                    point.inference_eligible = true;
-                    point.lower_l = Some(canonical_zero(envelope.lower[index]));
-                    point.upper_l = Some(canonical_zero(envelope.upper[index]));
-                }
-            }
-            (
-                Some(canonical_zero(envelope.p_global)),
-                Some(canonical_zero(envelope.erl_depth)),
-                Some(canonical_zero(envelope.critical_depth)),
-                jointly_eligible.iter().filter(|value| **value).count(),
-            )
-        } else {
-            (None, None, None, 0)
-        };
-    if let Some(capture) = capture {
-        capture.simulated = simulated;
-        capture.jointly_eligible = jointly_eligible;
-    }
+        },
+    )?;
     let intensity = into_intensity_summary(pattern, window, config, fitted)?;
     Ok(InhomogeneousSpatialResult {
         case_id: pattern.meta.case_id.clone(),
@@ -213,17 +155,182 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
                 InhomogeneousNullModel::FixedGriddedInhomogeneousBinomial
             },
             randomization_unit: SpatialRandomizationUnit::WholeLocationPatternConditionedOnCount,
-            p_global,
-            erl_depth,
-            critical_depth,
-            eligible_radius_count,
+            p_global: envelope.p_global,
+            erl_depth: envelope.erl_depth,
+            critical_depth: envelope.critical_depth,
+            eligible_radius_count: envelope.eligible_radius_count,
             simulations_completed: config.simulations,
             seed: config.seed,
             alpha: config.alpha,
             null_draws: counters.null_draws,
-            support_redraws: policy.support.map(|_| support_redraws),
+            support_redraws: envelope.support_redraws,
         },
     })
+}
+
+/// One evaluated curve: result points, envelope values and per-radius inference eligibility.
+pub(super) struct Evaluation<P> {
+    pub(super) points: Vec<P>,
+    pub(super) values: Vec<f64>,
+    pub(super) eligible: Vec<bool>,
+    pub(super) pair_visits: usize,
+}
+
+/// A curve point that carries the global-envelope bounds of its radius.
+pub(super) trait EnvelopePoint {
+    fn attach_bounds(&mut self, lower: f64, upper: f64);
+}
+
+impl EnvelopePoint for InhomogeneousSpatialPoint {
+    fn attach_bounds(&mut self, lower: f64, upper: f64) {
+        self.inference_eligible = true;
+        self.lower_l = Some(lower);
+        self.upper_l = Some(upper);
+    }
+}
+
+impl EnvelopePoint for super::InhomogeneousPairCorrelationPoint {
+    fn attach_bounds(&mut self, lower: f64, upper: f64) {
+        self.inference_eligible = true;
+        self.lower_g = Some(lower);
+        self.upper_g = Some(upper);
+    }
+}
+
+impl EnvelopePoint for super::InhomogeneousCategoricalCrossPairCorrelationPoint {
+    fn attach_bounds(&mut self, lower: f64, upper: f64) {
+        self.inference_eligible = true;
+        self.lower_cross_g = Some(lower);
+        self.upper_cross_g = Some(upper);
+    }
+}
+
+/// Global-envelope summary of the null simulations.
+pub(super) struct NullEnvelope {
+    pub(super) p_global: Option<f64>,
+    pub(super) erl_depth: Option<f64>,
+    pub(super) critical_depth: Option<f64>,
+    pub(super) eligible_radius_count: usize,
+    /// Redraws under a declared support rule; `None` without one.
+    pub(super) support_redraws: Option<usize>,
+}
+
+pub(super) enum NullLoopError<E> {
+    Allocation,
+    Simulation(E),
+    SupportRedrawsExhausted { simulation: usize, draws: usize },
+    Envelope(String),
+}
+
+impl From<NullLoopError<InhomogeneousSpatialError>> for InhomogeneousSpatialError {
+    fn from(error: NullLoopError<InhomogeneousSpatialError>) -> Self {
+        match error {
+            NullLoopError::Allocation => Self::AllocationFailed,
+            NullLoopError::Simulation(error) => error,
+            NullLoopError::SupportRedrawsExhausted { simulation, draws } => {
+                Self::SupportRedrawsExhausted { simulation, draws }
+            }
+            NullLoopError::Envelope(reason) => Self::Dependency(reason),
+        }
+    }
+}
+
+/// Seed of one null draw: the simulation's own seed first, then redraw seeds derived from it.
+pub(super) fn null_draw_seed(
+    seed: u64,
+    endpoint: SeedEndpoint,
+    simulation: usize,
+    draw: usize,
+) -> u64 {
+    let first_seed = derive_seed(seed, endpoint, simulation);
+    if draw == 0 {
+        first_seed
+    } else {
+        derive_seed(first_seed, SeedEndpoint::InhomogeneousSupportRedraw, draw)
+    }
+}
+
+/// Run the null simulations in order and attach the global envelope to `observed`.
+///
+/// `simulate(simulation, draw)` samples and evaluates one null pattern. Under a declared
+/// `support` rule a simulated curve that does not cover the observed support is redrawn with the
+/// next `draw`, up to the rule's limit; without one every simulation takes its first draw. The
+/// simulated curves and joint eligibility move into `capture` after the envelope is computed.
+pub(super) fn null_envelope<P: EnvelopePoint, E>(
+    observed: &mut Evaluation<P>,
+    simulations: usize,
+    alpha: f64,
+    support: Option<super::study_fit::SupportPolicy>,
+    capture: Option<&mut super::NullCurveCapture>,
+    mut simulate: impl FnMut(usize, usize) -> Result<Evaluation<P>, E>,
+) -> Result<NullEnvelope, NullLoopError<E>> {
+    let mut simulated = Vec::new();
+    simulated
+        .try_reserve_exact(simulations)
+        .map_err(|_| NullLoopError::Allocation)?;
+    let mut jointly_eligible = observed.eligible.clone();
+    let mut support_redraws = 0_usize;
+    for simulation in 0..simulations {
+        let mut draw = 0_usize;
+        let evaluated = loop {
+            let evaluated = simulate(simulation, draw).map_err(NullLoopError::Simulation)?;
+            draw += 1;
+            match support {
+                Some(support)
+                    if !super::study_fit::covers_observed_support(
+                        &observed.eligible,
+                        &evaluated.eligible,
+                    ) =>
+                {
+                    if draw >= support.maximum_draws_per_simulation {
+                        return Err(NullLoopError::SupportRedrawsExhausted {
+                            simulation,
+                            draws: draw,
+                        });
+                    }
+                    support_redraws += 1;
+                }
+                _ => break evaluated,
+            }
+        };
+        for (joint, current) in jointly_eligible.iter_mut().zip(&evaluated.eligible) {
+            *joint &= *current;
+        }
+        simulated.push(evaluated.values);
+    }
+    let mut envelope = NullEnvelope {
+        p_global: None,
+        erl_depth: None,
+        critical_depth: None,
+        eligible_radius_count: 0,
+        support_redraws: support.map(|_| support_redraws),
+    };
+    if jointly_eligible.iter().any(|value| *value) {
+        let global = GlobalEnvelope::from_curves_with_eligibility(
+            &observed.values,
+            &simulated,
+            alpha,
+            &jointly_eligible,
+        )
+        .map_err(|error| NullLoopError::Envelope(error.to_string()))?;
+        for (index, point) in observed.points.iter_mut().enumerate() {
+            if jointly_eligible[index] {
+                point.attach_bounds(
+                    canonical_zero(global.lower[index]),
+                    canonical_zero(global.upper[index]),
+                );
+            }
+        }
+        envelope.p_global = Some(canonical_zero(global.p_global));
+        envelope.erl_depth = Some(canonical_zero(global.erl_depth));
+        envelope.critical_depth = Some(canonical_zero(global.critical_depth));
+        envelope.eligible_radius_count = jointly_eligible.iter().filter(|value| **value).count();
+    }
+    if let Some(capture) = capture {
+        capture.simulated = simulated;
+        capture.jointly_eligible = jointly_eligible;
+    }
+    Ok(envelope)
 }
 
 impl Counters {

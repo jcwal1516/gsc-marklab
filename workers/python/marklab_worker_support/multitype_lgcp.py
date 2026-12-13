@@ -23,7 +23,15 @@ import numpy as np
 
 from . import versions
 from .posterior import summary, two_sided_tail
-from .protocol import ContractError, exact, integer, number, obj, validate_backend
+from .protocol import (
+    ContractError,
+    envelope,
+    exact,
+    integer,
+    is_identifier,
+    number,
+    obj,
+)
 
 FIXED_KERNEL_REQUEST_FORMAT = "marklab.pymc_replicated_arbitrary_window_multitype_lgcp_request"
 INFERRED_KERNEL_REQUEST_FORMAT = (
@@ -32,11 +40,11 @@ INFERRED_KERNEL_REQUEST_FORMAT = (
 
 
 def identities(value: Any, path: str, low: int, high: int) -> list[str]:
-    """Require ``low..high`` distinct non-empty identity strings of at most 256 characters."""
+    """Require ``low..high`` distinct identifiers (``protocol.is_identifier``)."""
     if (
         not isinstance(value, list)
         or not low <= len(value) <= high
-        or any(not isinstance(item, str) or not item or len(item) > 256 for item in value)
+        or not all(is_identifier(item) for item in value)
         or len(set(value)) != len(value)
     ):
         raise ContractError(f"{path} identities are invalid")
@@ -52,7 +60,7 @@ def source_request_digest(value: Any) -> str:
 
 def validate_fixed_kernel_request(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     """Validate the PyMC fixed-kernel request and return the fitting configuration."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -73,17 +81,8 @@ def validate_fixed_kernel_request(request: Any, lock_sha: str, worker_sha: str) 
             "diagnostic_policy",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], FIXED_KERNEL_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        FIXED_KERNEL_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_sha, worker_sha),
     )
     input_sha = request["input_sha256"]
     if not isinstance(input_sha, str) or len(input_sha) != 64:
@@ -286,7 +285,7 @@ def validate_inferred_kernel_request(
     fixed-kernel worker. The fixed-kernel field amplitude and length scale become the half-normal
     prior scales of the inferred kernel.
     """
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -298,17 +297,8 @@ def validate_inferred_kernel_request(
             "kernel_priors",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], INFERRED_KERNEL_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        INFERRED_KERNEL_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_sha, worker_sha),
     )
     source_backend = obj(
         request["source_backend"],

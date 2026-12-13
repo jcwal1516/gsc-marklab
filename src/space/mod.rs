@@ -124,13 +124,6 @@ fn resource(message: impl Into<String>) -> SpaceError {
     SpaceError::Resource(message.into())
 }
 
-fn label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
-}
-
 fn worker_threads() -> usize {
     #[cfg(feature = "parallel")]
     {

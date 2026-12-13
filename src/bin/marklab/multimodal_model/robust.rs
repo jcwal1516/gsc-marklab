@@ -1,12 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::{DropoutRobustSpec, JointPathologySpec};
-use super::worker_assets;
+use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -34,7 +33,7 @@ pub(super) fn run_joint_pathology(input: PathBuf, out: PathBuf) -> Result<(), Cl
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "project_id": spec.project_id,
@@ -50,39 +49,56 @@ pub(super) fn run_joint_pathology(input: PathBuf, out: PathBuf) -> Result<(), Cl
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "joint pathology result identity mismatch",
+        |result| {
+            result["format"] == "marklab.joint_pathology_model_fit"
+                && result["model_ir"]["format"] == "marklab.joint_pathology_model_ir"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_joint_pathology_model"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.joint_pathology_model_fit"
-        || result["model_ir"]["format"] != "marklab.joint_pathology_model_ir"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_joint_pathology_model"
-    {
-        return Err(CliError::Backend(
-            "joint pathology result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
+    require_identifiers(
+        std::iter::once(("joint pathology project_id", spec.project_id.as_str()))
+            .chain(
+                spec.patients
+                    .iter()
+                    .map(|patient| ("joint pathology patient id", patient.as_str())),
+            )
+            .chain(
+                spec.regions
+                    .iter()
+                    .map(|region| ("joint pathology region_id", region.region_id.as_str())),
+            )
+            .chain(
+                [
+                    &spec.model_spec.morphology,
+                    &spec.model_spec.ihc,
+                    &spec.model_spec.omics,
+                    &spec.model_spec.clone,
+                    &spec.model_spec.clinical,
+                ]
+                .into_iter()
+                .flat_map(|block| &block.feature_names)
+                .map(|name| ("joint pathology feature name", name.as_str())),
+            ),
+    )?;
     let mut patients = HashSet::new();
-    let valid_patients = spec.patients.iter().all(|patient| {
-        !patient.trim().is_empty() && patient.trim() == patient && patients.insert(patient.as_str())
-    });
+    let valid_patients = spec
+        .patients
+        .iter()
+        .all(|patient| patients.insert(patient.as_str()));
     let mut regions = HashSet::new();
     let valid_regions = spec.regions.iter().all(|region| {
-        !region.region_id.trim().is_empty()
-            && region.region_id.trim() == region.region_id
-            && regions.insert(region.region_id.as_str())
-            && patients.contains(region.patient_id.as_str())
+        regions.insert(region.region_id.as_str()) && patients.contains(region.patient_id.as_str())
     });
     let mut observed_regions = HashSet::new();
     let valid_region_observations = spec.region_observations.iter().all(|observation| {
@@ -119,14 +135,13 @@ fn validate_joint_pathology(spec: &JointPathologySpec) -> Result<(), CliError> {
             && block.likelihood == *likelihood
             && !block.feature_names.is_empty()
             && block.feature_names.len() <= 32
-            && block.feature_names.iter().all(|name| {
-                !name.trim().is_empty() && name.trim() == name && names.insert(name.as_str())
-            })
+            && block
+                .feature_names
+                .iter()
+                .all(|name| names.insert(name.as_str()))
     }) && spec.model_spec.clone.feature_names.len() == 1
         && spec.model_spec.clinical.feature_names.len() == 1;
-    if spec.project_id.trim().is_empty()
-        || spec.project_id.trim() != spec.project_id
-        || !(4..=64).contains(&spec.patients.len())
+    if !(4..=64).contains(&spec.patients.len())
         || !valid_patients
         || !(spec.patients.len()..=256).contains(&spec.regions.len())
         || !valid_regions
@@ -185,7 +200,7 @@ pub(super) fn run_dropout_robust(input: PathBuf, out: PathBuf) -> Result<(), Cli
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "design": spec.design,
@@ -198,50 +213,62 @@ pub(super) fn run_dropout_robust(input: PathBuf, out: PathBuf) -> Result<(), Cli
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "modality dropout result identity mismatch",
+        |result| {
+            result["format"] == "marklab.modality_robust_inference_model"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_modality_dropout_robustness"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.modality_robust_inference_model"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_modality_dropout_robustness"
-    {
-        return Err(CliError::Backend(
-            "modality dropout result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
+    require_identifiers(
+        spec.design
+            .modalities
+            .iter()
+            .map(|modality| ("dropout design modality id", modality.id.as_str()))
+            .chain(
+                spec.design
+                    .modalities
+                    .iter()
+                    .flat_map(|modality| &modality.feature_names)
+                    .map(|feature| ("dropout design feature name", feature.as_str())),
+            )
+            .chain(
+                spec.rows
+                    .iter()
+                    .map(|row| ("dropout row entity_id", row.entity_id.as_str())),
+            )
+            .chain(
+                spec.dropout_patterns
+                    .iter()
+                    .map(|pattern| ("dropout pattern_id", pattern.pattern_id.as_str())),
+            ),
+    )?;
     let train_count = spec.rows.iter().filter(|row| row.split == "train").count();
     let test_count = spec.rows.iter().filter(|row| row.split == "test").count();
     let mut modality_ids = HashSet::new();
     let valid_modalities = spec.design.modalities.iter().all(|modality| {
         let mut features = HashSet::new();
-        !modality.id.trim().is_empty()
-            && modality.id.trim() == modality.id
-            && modality_ids.insert(modality.id.as_str())
+        modality_ids.insert(modality.id.as_str())
             && modality.measurement_status == "measured"
             && modality.likelihood == "gaussian"
             && (1..=64).contains(&modality.feature_names.len())
-            && modality.feature_names.iter().all(|feature| {
-                !feature.trim().is_empty()
-                    && feature.trim() == feature
-                    && features.insert(feature.as_str())
-            })
+            && modality
+                .feature_names
+                .iter()
+                .all(|feature| features.insert(feature.as_str()))
     });
     let mut entities = HashSet::new();
     let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
+        entities.insert(row.entity_id.as_str())
             && matches!(row.split.as_str(), "train" | "test")
             && row.views.len() == spec.design.modalities.len()
             && row
@@ -268,9 +295,7 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
-        !pattern.pattern_id.trim().is_empty()
-            && pattern.pattern_id.trim() == pattern.pattern_id
-            && pattern_ids.insert(pattern.pattern_id.as_str())
+        pattern_ids.insert(pattern.pattern_id.as_str())
             && !retained.is_empty()
             && retained.len() == pattern.retained_modalities.len()
             && retained.len() < spec.design.modalities.len()
@@ -297,6 +322,7 @@ fn validate_dropout_robust(spec: &DropoutRobustSpec) -> Result<(), CliError> {
         || !(2..=8).contains(&spec.design.modalities.len())
         || !valid_modalities
         || !valid_rows
+        || spec.rows.len() > MAXIMUM_PATIENT_ROWS
         || train_count < 12
         || test_count < 4
         || !(1..=maximum_latent).contains(&spec.latent_dimensions)

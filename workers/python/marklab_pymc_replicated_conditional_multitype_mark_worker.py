@@ -18,6 +18,7 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
+from marklab_worker_support import pymc_nuts
 from marklab_worker_support.conditional_mark import (
     HIERARCHY_PARAMETERS,
     policy_met,
@@ -25,18 +26,14 @@ from marklab_worker_support.conditional_mark import (
     replicated_posterior,
     validate_replicated_request,
 )
-from marklab_worker_support.diagnostics import (
-    mcse_extremes,
-    pymc_sampler_diagnostics,
-    rank_convergence,
-)
+from marklab_worker_support.nuts_contract import pymc_nuts_diagnostics
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -45,10 +42,7 @@ from marklab_worker_support.protocol import (
 RESULT_FORMAT = "marklab.pymc_replicated_conditional_multitype_mark_result"
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed(
-        "marklab-pymc-replicated-conditional-multitype-mark-v1", seed, purpose, index
-    )
+seed_for = seeder("marklab-pymc-replicated-conditional-multitype-mark-v1", indexed=True)
 
 
 def flatten(trace: Any, name: str) -> np.ndarray:
@@ -130,22 +124,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         logits = owner_intercept + neighbour_terms
         pm.Categorical("observed_type", logit_p=logits, observed=config["observed"])
         prior = pm.sample_prior_predictive(draws=500, random_seed=seed_for(config["seed"], "prior"))
-        posterior = pm.sample(
-            draws=config["draws"],
-            tune=config["tune"],
-            chains=config["chains"],
-            cores=1,
-            blas_cores=1,
-            random_seed=[
-                seed_for(config["seed"], "chain", index) for index in range(config["chains"])
-            ],
-            target_accept=config["target_accept"],
-            nuts_sampler="pymc",
-            nuts={"max_treedepth": config["maximum_tree_depth"]},
-            progressbar=False,
-            quiet=True,
-            compute_convergence_checks=False,
-        )
+        posterior = pymc_nuts.nuts(config, seed_for)
 
     draws = {name: flatten(posterior, name) for name in HIERARCHY_PARAMETERS}
     summarized = replicated_posterior(config, draws)
@@ -157,20 +136,10 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         and np.isfinite(draws["group_intercept"]).all()
         and summarized.finite
     )
-    r_hat, bulk, tail = rank_convergence(posterior, HIERARCHY_PARAMETERS)
-    mcse_mean, mcse_sd = mcse_extremes(posterior, HIERARCHY_PARAMETERS)
-    ebfmi, divergences, depth_hits = pymc_sampler_diagnostics(posterior["sample_stats"])
     diagnostics = {
         "prior_predictive_finite": prior_finite,
         "posterior_finite": posterior_finite,
-        "r_hat": r_hat,
-        "ess_bulk": bulk,
-        "ess_tail": tail,
-        "mcse_mean": mcse_mean,
-        "mcse_sd": mcse_sd,
-        "minimum_ebfmi": ebfmi,
-        "divergences": divergences,
-        "max_tree_depth_hits": depth_hits,
+        **pymc_nuts_diagnostics(posterior, HIERARCHY_PARAMETERS),
         "constraints_valid": True,
         "identifiability_checks_passed": True,
     }

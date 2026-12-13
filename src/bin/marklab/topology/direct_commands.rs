@@ -2,22 +2,23 @@ use marklab_bayes::is_worker_timeout;
 use std::path::PathBuf;
 
 use marklab_topology::{
-    connectivity_transition, sha256_hex, AlphaPersistenceResult, AlphaPersistenceSpec,
+    connectivity_transition, AlphaPersistenceResult, AlphaPersistenceSpec,
     AlphaPersistenceWorkerRequest, ConnectivityTransitionSpec,
 };
 
-use super::{publish_json, read_input, read_required, run_worker, CliError};
+use super::{publish_json, read_input, CliError};
+use crate::cli_error::require_identifiers;
+use crate::worker_process::{round_trip, run_python_worker, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::GUDHI_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
 
 pub(super) fn run_validation(out: PathBuf) -> Result<(), CliError> {
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_topology_validation_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_topology_validation_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.topology_validation_request",
         "version": 1,
@@ -26,23 +27,22 @@ pub(super) fn run_validation(out: PathBuf) -> Result<(), CliError> {
             "version": GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND,
             "python_version": PYTHON_VERSION,
             "license": "MIT_GPLv3_CGAL_plus_BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         }
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(&repository, &worker_path, &request_bytes, 30)?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.topology_validation"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["exact_fixture_status"] != "passed"
-        || result["claim_status"] != "synthetic_exact_topology_validation_only"
-    {
-        return Err(CliError::Backend(
-            "topology validation result identity mismatch".into(),
-        ));
-    }
+    let result = round_trip(
+        &assets,
+        &request,
+        30,
+        WorkerBackend::jax_cpu("GUDHI/scikit-image/SciPy worker"),
+        "topology validation result identity mismatch",
+        |result| {
+            result["format"] == "marklab.topology_validation"
+                && result["exact_fixture_status"] == "passed"
+                && result["claim_status"] == "synthetic_exact_topology_validation_only"
+        },
+    )?;
     publish_json(&out, &result)
 }
 
@@ -117,11 +117,10 @@ pub(super) fn run_stability(input: PathBuf, out: PathBuf) -> Result<(), CliError
             "topology stability candidate pixels must be unique".into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_topology_stability_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_topology_stability_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.topology_stability_request",
         "version": 1,
@@ -130,8 +129,8 @@ pub(super) fn run_stability(input: PathBuf, out: PathBuf) -> Result<(), CliError
             "version": GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND,
             "python_version": PYTHON_VERSION,
             "license": "MIT_GPLv3_CGAL_plus_BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "base_mask": spec.base_mask,
         "pixel_size_um": spec.pixel_size_um,
@@ -140,24 +139,18 @@ pub(super) fn run_stability(input: PathBuf, out: PathBuf) -> Result<(), CliError
         "repetitions": spec.repetitions,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("GUDHI/scikit-image/SciPy worker"),
+        "topology stability result identity mismatch",
+        |result| {
+            result["format"] == "marklab.topology_stability"
+                && result["results"].as_array().map(Vec::len) == Some(spec.repetitions)
+                && result["claim_status"] == "experimental_declared_segmentation_perturbations"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.topology_stability"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["results"].as_array().map(Vec::len) != Some(spec.repetitions)
-        || result["claim_status"] != "experimental_declared_segmentation_perturbations"
-    {
-        return Err(CliError::Backend(
-            "topology stability result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -192,6 +185,16 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
     let mut spec: PersistenceComparisonSpec = serde_json::from_slice(&bytes)?;
     spec.diagrams
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
+    require_identifiers(spec.diagrams.iter().flat_map(|diagram| {
+        [
+            (
+                "persistence comparison patient_id",
+                diagram.patient_id.as_str(),
+            ),
+            ("persistence comparison group", diagram.group.as_str()),
+            ("persistence comparison stratum", diagram.stratum.as_str()),
+        ]
+    }))?;
     if spec.diagrams.len() < 4
         || spec.diagrams.len() > 1_000
         || spec.metric != "bottleneck_linf"
@@ -201,10 +204,7 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
         || spec.maximum_exact_assignments > 1_000_000
         || !is_worker_timeout(spec.timeout_seconds)
         || spec.diagrams.iter().enumerate().any(|(index, diagram)| {
-            diagram.patient_id.trim().is_empty()
-                || diagram.group.trim().is_empty()
-                || diagram.stratum.trim().is_empty()
-                || (index > 0 && spec.diagrams[index - 1].patient_id == diagram.patient_id)
+            (index > 0 && spec.diagrams[index - 1].patient_id == diagram.patient_id)
                 || diagram.finite_pairs.iter().any(|pair| {
                     !pair.birth.is_finite() || !pair.death.is_finite() || pair.death < pair.birth
                 })
@@ -225,40 +225,32 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
             "persistence comparison requires exact nonempty groups A and B".into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_gudhi_persistence_comparison_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_gudhi_persistence_comparison_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.gudhi_persistence_comparison_request",
         "version": 1,
         "backend": {
             "name": "gudhi", "version": GUDHI_VERSION, "python_version": PYTHON_VERSION,
-            "license": "MIT", "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "license": "MIT", "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "diagrams": spec.diagrams, "metric": spec.metric, "coefficient": spec.coefficient,
         "maximum_exact_assignments": spec.maximum_exact_assignments
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("GUDHI worker"),
+        "persistence comparison result identity mismatch",
+        |result| {
+            result["format"] == "marklab.persistence_distribution_comparison"
+                && result["claim_status"] == "experimental_whole_patient_topology_comparison"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.persistence_distribution_comparison"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_whole_patient_topology_comparison"
-    {
-        return Err(CliError::Backend(
-            "persistence comparison result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -309,11 +301,10 @@ pub(super) fn run_raster_morphology(input: PathBuf, out: PathBuf) -> Result<(), 
             "raster morphology dimensions, conventions, radii, or timeout are invalid".into(),
         ));
     }
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_skimage_raster_morphology_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_skimage_raster_morphology_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.skimage_raster_morphology_request",
         "version": 1,
@@ -323,8 +314,8 @@ pub(super) fn run_raster_morphology(input: PathBuf, out: PathBuf) -> Result<(), 
             "scipy_version": SCIPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker),
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256,
         },
         "mask": spec.mask,
         "pixel_size_um": spec.pixel_size_um,
@@ -332,38 +323,41 @@ pub(super) fn run_raster_morphology(input: PathBuf, out: PathBuf) -> Result<(), 
         "crofton_directions": spec.crofton_directions,
         "radii_um": spec.radii_um,
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("scikit-image worker"),
+        "raster morphology result identity mismatch",
+        |result| {
+            result["format"] == "marklab.raster_morphology"
+                && result["claim_status"] == "experimental_supplied_binary_raster"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.raster_morphology"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_supplied_binary_raster"
-    {
-        return Err(CliError::Backend(
-            "raster morphology result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 pub(super) fn run_alpha_persistence(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let bytes = read_input(&input)?;
     let spec: AlphaPersistenceSpec = serde_json::from_slice(&bytes)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_gudhi_alpha_persistence_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_gudhi_alpha_persistence_worker.py",
+    )?;
     let timeout_seconds = spec.timeout_seconds;
-    let request = AlphaPersistenceWorkerRequest::new(spec, sha256_hex(&lock), sha256_hex(&worker))
-        .map_err(|error| CliError::Input(error.to_string()))?;
+    let request = AlphaPersistenceWorkerRequest::new(
+        spec,
+        assets.environment_lock_sha256,
+        assets.worker_sha256,
+    )
+    .map_err(|error| CliError::Input(error.to_string()))?;
     let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(&repository, &worker_path, &request_bytes, timeout_seconds)?;
+    let response = run_python_worker(
+        &assets.repository,
+        &assets.worker_path,
+        &request_bytes,
+        timeout_seconds,
+        WorkerBackend::jax_cpu("GUDHI worker"),
+    )?;
     let result = AlphaPersistenceResult::parse_and_validate(&response, &request, &request_bytes)
         .map_err(|error| CliError::Backend(error.to_string()))?;
     publish_json(&out, &result)

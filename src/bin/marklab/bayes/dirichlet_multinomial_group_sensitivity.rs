@@ -22,54 +22,19 @@ pub(super) fn run(args: DirichletMultinomialGroupSensitivityArgs) -> Result<(), 
         material_standardized_shift,
         "Dirichlet-multinomial sensitivity multipliers or material-shift threshold are invalid",
     )?;
-    let scenarios = [
-        (
-            "baseline",
-            model.logit_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "logit_sd_lower",
-            model.logit_prior_sd * lower_scale_multiplier,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "logit_sd_upper",
-            model.logit_prior_sd * upper_scale_multiplier,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd,
-        ),
-        (
-            "group_effect_sd_lower",
-            model.logit_prior_sd,
-            model.group_effect_prior_sd * lower_scale_multiplier,
-            model.concentration_prior_sd,
-        ),
-        (
-            "group_effect_sd_upper",
-            model.logit_prior_sd,
-            model.group_effect_prior_sd * upper_scale_multiplier,
-            model.concentration_prior_sd,
-        ),
-        (
-            "concentration_sd_lower",
-            model.logit_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd * lower_scale_multiplier,
-        ),
-        (
-            "concentration_sd_upper",
-            model.logit_prior_sd,
-            model.group_effect_prior_sd,
-            model.concentration_prior_sd * upper_scale_multiplier,
-        ),
-    ];
     let (input_identity, runs) = cross_backend::sensitivity(
-        scenarios,
+        cross_backend::scale_scenarios(
+            ["logit_sd", "group_effect_sd", "concentration_sd"],
+            [
+                model.logit_prior_sd,
+                model.group_effect_prior_sd,
+                model.concentration_prior_sd,
+            ],
+            lower_scale_multiplier,
+            upper_scale_multiplier,
+        ),
         "Dirichlet-multinomial input changed across sensitivity scenarios",
-        |(_scenario_id, logit_sd, group_sd, concentration_sd)| {
+        |[logit_sd, group_sd, concentration_sd]| {
             dirichlet_multinomial_group::prepare(DirichletMultinomialGroupModelArgs {
                 logit_prior_sd: logit_sd,
                 group_effect_prior_sd: group_sd,
@@ -77,10 +42,10 @@ pub(super) fn run(args: DirichletMultinomialGroupSensitivityArgs) -> Result<(), 
                 ..model.clone()
             })
         },
-        |(scenario_id, logit_sd, group_sd, concentration_sd), _prepared, result| {
+        |scenario_id, [logit_sd, group_sd, concentration_sd], _prepared, result| {
             DirichletMultinomialGroupSensitivityScenarioRun {
                 scenario: DirichletMultinomialGroupSensitivityScenario {
-                    scenario_id: scenario_id.into(),
+                    scenario_id,
                     logit_prior_sd: logit_sd,
                     group_effect_prior_sd: group_sd,
                     concentration_prior_sd: concentration_sd,

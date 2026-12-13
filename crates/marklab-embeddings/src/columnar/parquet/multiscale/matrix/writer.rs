@@ -12,12 +12,13 @@ use crate::{PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingTable};
 
 use super::profile::{schema, writer_properties, COLUMN_COUNT};
 use crate::columnar::{
+    arrow::physical::validity_bytes,
     multiscale::{
         enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
         matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable,
     },
     parquet::{
-        profile::{MAXIMUM_FOOTER_BYTES, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
+        profile::{PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
             estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter,
             WRITER_FIXED_RETAINED_BYTES,
@@ -75,8 +76,8 @@ fn write_matrix_parquet(
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
+        let footer = ParquetDigestingWriter::profile_footer(writer)?;
+        sink.write_footer(&footer)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {
@@ -189,7 +190,7 @@ fn writer_estimates(table: &dyn MultiscaleMatrixTable) -> Result<WriterEstimates
     let group_components = group_rows
         .checked_mul(dimension)
         .ok_or(ColumnarError::SizeOverflow)?;
-    let level_bytes = bitmap_bytes(group_components)?
+    let level_bytes = validity_bytes(group_components)?
         .checked_mul(4)
         .ok_or(ColumnarError::SizeOverflow)?;
     let page_overhead = group_rows
@@ -246,11 +247,4 @@ fn text_bytes(
                 .ok_or(ColumnarError::SizeOverflow)?,
         ))
     })
-}
-
-fn bitmap_bytes(values: usize) -> Result<usize, ColumnarError> {
-    values
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)
 }

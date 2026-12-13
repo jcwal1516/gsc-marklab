@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{
+    check_prior_scale_runs, named_parameters, parameter_shifts, patient_rms_shifts,
+    SensitivityKind, SensitivityVerdict,
+};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -70,33 +73,23 @@ impl BetaBinomialGroupGenderSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<BetaBinomialGroupGenderSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 9
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "group/gender sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.intercept_prior_sd,
-                    run.scenario.group_effect_prior_sd,
-                    run.scenario.gender_effect_prior_sd,
-                    run.scenario.concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "group/gender sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "group/gender",
+            material_standardized_shift,
+            9,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.intercept_prior_sd,
+                        scenario.group_effect_prior_sd,
+                        scenario.gender_effect_prior_sd,
+                        scenario.concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
         let baseline_parameters = parameter_summaries(&baseline.posterior);
         if baseline_parameters
@@ -111,25 +104,17 @@ impl BetaBinomialGroupGenderSensitivityResult {
                 "group/gender baseline cannot scale sensitivity".into(),
             ));
         }
-        let baseline_patients = baseline
-            .patients
-            .iter()
-            .map(|patient| {
-                (
-                    patient.patient_id.clone(),
-                    patient.group.clone(),
-                    patient.gender.clone(),
-                    patient.posterior_probability.mean,
-                    patient.posterior_probability.sd,
-                )
-            })
-            .collect::<Vec<_>>();
         let all_complete = runs
             .iter()
             .all(|run| run.result.fit_state == FitState::Complete);
         let mut material_shift_scenarios = Vec::new();
-        let mut scenarios = Vec::with_capacity(runs.len());
+        let mut scenarios: Vec<BetaBinomialGroupGenderSensitivityScenarioResult> =
+            Vec::with_capacity(runs.len());
         for run in runs {
+            // The baseline is the first run, then the first output owns its patient rows.
+            let baseline_patients = scenarios
+                .first()
+                .map_or(&run.result.patients, |base| &base.patients);
             let current = parameter_summaries(&run.result.posterior);
             if current.len() != baseline_parameters.len()
                 || run.result.patients.len() != baseline_patients.len()
@@ -138,30 +123,18 @@ impl BetaBinomialGroupGenderSensitivityResult {
                     "group/gender sensitivity dimensions differ".into(),
                 ));
             }
-            let mut shifts = BTreeMap::new();
-            for (name, (baseline_mean, baseline_sd)) in &baseline_parameters {
-                let (mean, _) = current.get(name).ok_or_else(|| {
-                    BayesError::WorkerContract(
-                        "group/gender sensitivity parameter identities differ".into(),
-                    )
-                })?;
-                shifts.insert(name.clone(), (mean - baseline_mean) / baseline_sd);
-            }
-            let mut patient_squared = 0.0;
-            for (patient, (id, group, gender, mean, sd)) in
-                run.result.patients.iter().zip(&baseline_patients)
-            {
-                if patient.patient_id != id.as_str()
-                    || patient.group != group.as_str()
-                    || patient.gender != gender.as_str()
-                {
-                    return Err(BayesError::WorkerContract(
-                        "group/gender sensitivity patient identities differ".into(),
-                    ));
-                }
-                patient_squared += ((patient.posterior_probability.mean - mean) / sd).powi(2);
-            }
-            let patient_shift = (patient_squared / baseline_patients.len() as f64).sqrt();
+            let shifts = parameter_shifts("group/gender", &baseline_parameters, &current)?;
+            let [patient_shift] = patient_rms_shifts(
+                "group/gender",
+                baseline_patients,
+                &run.result.patients,
+                |base, row| {
+                    base.patient_id == row.patient_id
+                        && base.group == row.group
+                        && base.gender == row.gender
+                },
+                |row| [row.posterior_probability],
+            )?;
             let maximum = shifts
                 .values()
                 .map(|value| value.abs())
@@ -214,52 +187,23 @@ impl BetaBinomialGroupGenderSensitivityResult {
 
 fn parameter_summaries(
     posterior: &BetaBinomialGroupGenderRegressionPosterior,
-) -> BTreeMap<String, (f64, f64)> {
-    [
-        ("intercept_log_odds", &posterior.intercept_log_odds),
-        ("group_log_odds_effect", &posterior.group_log_odds_effect),
-        ("gender_log_odds_effect", &posterior.gender_log_odds_effect),
-        (
-            "reference_group_reference_gender_probability",
-            &posterior.reference_group_reference_gender_probability,
-        ),
-        (
-            "comparison_group_reference_gender_probability",
-            &posterior.comparison_group_reference_gender_probability,
-        ),
-        (
-            "reference_group_comparison_gender_probability",
-            &posterior.reference_group_comparison_gender_probability,
-        ),
-        (
-            "comparison_group_comparison_gender_probability",
-            &posterior.comparison_group_comparison_gender_probability,
-        ),
-        (
-            "reference_gender_probability_difference",
-            &posterior.reference_gender_probability_difference,
-        ),
-        (
-            "comparison_gender_probability_difference",
-            &posterior.comparison_gender_probability_difference,
-        ),
-        (
-            "marginal_reference_group_probability",
-            &posterior.marginal_reference_group_probability,
-        ),
-        (
-            "marginal_comparison_group_probability",
-            &posterior.marginal_comparison_group_probability,
-        ),
-        (
-            "marginal_probability_difference_comparison_minus_reference",
-            &posterior.marginal_probability_difference_comparison_minus_reference,
-        ),
-        ("group_odds_ratio", &posterior.group_odds_ratio),
-        ("gender_odds_ratio", &posterior.gender_odds_ratio),
-        ("concentration", &posterior.concentration),
-    ]
-    .into_iter()
-    .map(|(name, summary)| (name.into(), (summary.mean, summary.sd)))
-    .collect()
+) -> BTreeMap<&'static str, (f64, f64)> {
+    named_parameters!(
+        posterior,
+        intercept_log_odds,
+        group_log_odds_effect,
+        gender_log_odds_effect,
+        reference_group_reference_gender_probability,
+        comparison_group_reference_gender_probability,
+        reference_group_comparison_gender_probability,
+        comparison_group_comparison_gender_probability,
+        reference_gender_probability_difference,
+        comparison_gender_probability_difference,
+        marginal_reference_group_probability,
+        marginal_comparison_group_probability,
+        marginal_probability_difference_comparison_minus_reference,
+        group_odds_ratio,
+        gender_odds_ratio,
+        concentration,
+    )
 }

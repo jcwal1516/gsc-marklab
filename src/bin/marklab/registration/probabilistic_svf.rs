@@ -1,13 +1,14 @@
 use marklab_bayes::is_worker_timeout;
 use std::path::PathBuf;
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 
 use super::{
-    super::topology::{publish_json, read_input, read_required, run_worker},
+    super::topology::{publish_json, read_input},
     RegistrationImage,
 };
 use marklab_bayes::backend_versions::JAX_VERSION;
@@ -33,11 +34,10 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
     let bytes = read_input(&input)?;
     let spec: ProbabilisticSvfSpec = serde_json::from_slice(&bytes)?;
     validate_probabilistic_svf(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_jax_probabilistic_svf_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_jax_probabilistic_svf_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.jax_probabilistic_svf_request",
         "version": 1,
@@ -48,8 +48,8 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "fixed": spec.fixed,
         "moving": spec.moving,
@@ -61,34 +61,36 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "probabilistic SVF result identity mismatch",
+        |result| {
+            result["format"] == "marklab.probabilistic_diffeomorphic_registration"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_probabilistic_diffeomorphism"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.probabilistic_diffeomorphic_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_probabilistic_diffeomorphism"
-    {
-        return Err(CliError::Backend(
-            "probabilistic SVF result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_probabilistic_svf(spec: &ProbabilisticSvfSpec) -> Result<(), CliError> {
+    require_identifiers([
+        (
+            "probabilistic SVF registration fixed frame",
+            spec.fixed.frame.as_str(),
+        ),
+        (
+            "probabilistic SVF registration moving frame",
+            spec.moving.frame.as_str(),
+        ),
+    ])?;
     let height = spec.fixed.pixels.len();
     let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
     let valid_image = |image: &RegistrationImage| {
-        !image.frame.trim().is_empty()
-            && image.frame.trim() == image.frame
-            && image.spacing_um == spec.fixed.spacing_um
+        image.spacing_um == spec.fixed.spacing_um
             && image
                 .spacing_um
                 .iter()

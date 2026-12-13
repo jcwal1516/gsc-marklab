@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import MCMC, NUTS
+from numpyro.infer import NUTS
 
 from marklab_worker_support.diagnostics import (
     divergence_count,
@@ -28,15 +28,15 @@ from marklab_worker_support.diagnostics import (
     rank_convergence,
     tree_depth_hits,
 )
+from marklab_worker_support.numpyro_nuts import run_chains
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -85,8 +85,7 @@ def validate(
     )
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-replicated-inferred-kernel-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-replicated-inferred-kernel-v1")
 
 
 def make_model(config: dict[str, Any]) -> Callable[[], None]:
@@ -185,22 +184,11 @@ def fit(
         target_accept_prob=config["target_accept"],
         max_tree_depth=maximum_tree_depth,
     )
-    sampler = MCMC(
+    sampler, samples = run_chains(
         kernel,
-        num_warmup=config["tune"],
-        num_samples=config["draws"],
-        num_chains=config["chains"],
-        chain_method="sequential",
-        progress_bar=False,
-    )
-    sampler.run(
+        config,
         jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
-        extra_fields=("diverging", "num_steps", "energy"),
     )
-    samples = {
-        name: np.asarray(value, dtype=np.float64)
-        for name, value in sampler.get_samples(group_by_chain=True).items()
-    }
     posterior = az.from_dict({"posterior": samples})
     r_hat, bulk, tail = rank_convergence(posterior, MONITORED)
     mcse_mean, mcse_sd = mcse_extremes(posterior, MONITORED)
@@ -269,8 +257,8 @@ def fit(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock, worker = worker_digests(__file__)
-    pymc_worker = file_sha256(Path(__file__).with_name(INFERRED_KERNEL_WORKER))
-    fixed_worker = file_sha256(Path(__file__).with_name(FIXED_KERNEL_WORKER))
+    pymc_worker = worker_digests(Path(__file__).with_name(INFERRED_KERNEL_WORKER))[1]
+    fixed_worker = worker_digests(Path(__file__).with_name(FIXED_KERNEL_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate(json.loads(raw), lock, worker, pymc_worker, fixed_worker)
     write_result(fit(config, sha256_hex(raw), request["source_request_sha256"], lock, worker))

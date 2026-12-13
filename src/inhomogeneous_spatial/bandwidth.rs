@@ -128,16 +128,11 @@ pub(super) fn score_candidate(
 fn selection_analysis_limits(
     config: &GaussianBandwidthSelectionConfig,
 ) -> Result<InhomogeneousSpatialLimits, InhomogeneousSpatialError> {
-    let limits = config.analysis_limits;
-    InhomogeneousSpatialLimits::new(
-        limits.maximum_points,
-        limits.maximum_radii,
-        limits.maximum_probes,
-        config.selection_limits.maximum_intensity_evaluations,
-        limits.maximum_pair_visits,
-        limits.maximum_null_draws,
-        limits.maximum_retained_bytes,
-    )
+    InhomogeneousSpatialLimits {
+        maximum_intensity_evaluations: config.selection_limits.maximum_intensity_evaluations,
+        ..config.analysis_limits
+    }
+    .checked()
 }
 
 pub(super) fn candidate_config(

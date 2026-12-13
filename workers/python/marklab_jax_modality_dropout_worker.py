@@ -25,6 +25,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_mask, inactive_names, scatter_rows
 
 
 def main() -> None:
@@ -44,10 +45,28 @@ def main() -> None:
     ]
     means = [view[train_indices].mean(axis=0) for view in raw_views]
     scales = [view[train_indices].std(axis=0, ddof=0) for view in raw_views]
-    if any(np.any(scale <= 0.0) or not np.isfinite(scale).all() for scale in scales):
+    # Features inactive on the training rows (shared rule) standardize to zero for every row
+    # and are left out of the fit; their encoder and decoder entries are reported as zero.
+    inactive_flags = [
+        inactive_mask(view[train_indices], mean)
+        for view, mean in zip(raw_views, means, strict=True)
+    ]
+    if any(
+        inactive.all() or np.any(scale[~inactive] <= 0.0) or not np.isfinite(scale[~inactive]).all()
+        for scale, inactive in zip(scales, inactive_flags, strict=True)
+    ):
         raise ContractError("every dropout-training feature must vary")
+    if any((~inactive).sum() < request["latent_dimensions"] for inactive in inactive_flags):
+        raise ContractError("each view needs at least latent_dimensions varying training features")
     views = [
-        (view - mean) / scale for view, mean, scale in zip(raw_views, means, scales, strict=True)
+        (
+            (view[:, ~inactive] - mean[~inactive]) / scale[~inactive]
+            if inactive.any()
+            else (view - mean) / scale
+        )
+        for view, mean, scale, inactive in zip(
+            raw_views, means, scales, inactive_flags, strict=True
+        )
     ]
     training_concat = np.concatenate([view[train_indices] for view in views], axis=1)
     left, singular, _ = np.linalg.svd(training_concat, full_matrices=False)
@@ -131,7 +150,15 @@ def main() -> None:
         predictions = []
         for modality in missing:
             standardized_prediction = partial_latent @ decoders[modality]
-            prediction = standardized_prediction * scales[modality] + means[modality]
+            inactive = inactive_flags[modality]
+            if inactive.any():
+                prediction = np.tile(means[modality], (len(test_indices), 1))
+                prediction[:, ~inactive] = (
+                    standardized_prediction * scales[modality][~inactive]
+                    + means[modality][~inactive]
+                )
+            else:
+                prediction = standardized_prediction * scales[modality] + means[modality]
             target = raw_views[modality][test_indices]
             squared_errors.extend(((prediction - target) ** 2).ravel().tolist())
             predictions.append(
@@ -166,15 +193,32 @@ def main() -> None:
         "dropout_patterns": request["dropout_patterns"],
         "standardization": [
             {
-                "modality_id": modality_id,
+                "modality_id": modality["id"],
                 "means": mean.tolist(),
                 "scales": scale.tolist(),
                 "fit_split": "train",
+                **(
+                    {"inactive_features": inactive_names(modality["feature_names"], inactive)}
+                    if inactive.any()
+                    else {}
+                ),
             }
-            for modality_id, mean, scale in zip(modality_ids, means, scales, strict=True)
+            for modality, mean, scale, inactive in zip(
+                request["design"]["modalities"], means, scales, inactive_flags, strict=True
+            )
         ],
-        "encoder_maps": [np.asarray(value).tolist() for value in encoders],
-        "decoder_maps": [np.asarray(value).tolist() for value in decoders],
+        "encoder_maps": [
+            (scatter_rows(value, ~inactive) if inactive.any() else np.asarray(value)).tolist()
+            for value, inactive in zip(encoders, inactive_flags, strict=True)
+        ],
+        "decoder_maps": [
+            (
+                scatter_rows(np.asarray(value).T, ~inactive).T
+                if inactive.any()
+                else np.asarray(value)
+            ).tolist()
+            for value, inactive in zip(decoders, inactive_flags, strict=True)
+        ],
         "pattern_validation": pattern_validation,
         "diagnostics": {
             "objective": "weighted_reconstruction_plus_full_partial_consistency",

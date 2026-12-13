@@ -3,6 +3,7 @@ use std::{borrow::Cow, io};
 use marklab_embeddings::analysis::{
     embedding_cross_covariance_by_distance, EmbeddingCrossCovarianceSpec,
 };
+use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaierSum};
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use super::cli_schema::EmbeddingCrossCovarianceByDistanceProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.embedding-points-csv;version=1";
@@ -51,8 +52,8 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
     }
 
     let sources = Source::identify_all([input_path, bins_path], &[INPUT_KIND, BINS_KIND])?;
-    let input_bytes = read_bounded(sources[0].path(), memory_bytes)?;
-    let bins_bytes = read_bounded(sources[1].path(), memory_bytes)?;
+    let input_bytes = super::read_bounded(sources[0].path(), memory_bytes, "embedding source")?;
+    let bins_bytes = super::read_bounded(sources[1].path(), memory_bytes, "embedding source")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(bins_bytes.len())
@@ -118,18 +119,6 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "embedding source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 
@@ -424,8 +413,8 @@ fn validate_matrix(
     if values.len() != dimension || values.iter().any(|row| row.len() != dimension) {
         return Err(invalid("decoded cross-covariance matrix dimension differs"));
     }
-    let mut trace = StableSum::default();
-    let mut squared_norm = StableSum::default();
+    let mut trace = FiniteNeumaierSum::default();
+    let mut squared_norm = FiniteNeumaierSum::default();
     let mut diagonal_magnitude = 0.0;
     for (row_index, row) in values.iter().enumerate() {
         for (column_index, &value) in row.iter().enumerate() {
@@ -434,14 +423,14 @@ fn validate_matrix(
                     "decoded cross-covariance matrix is non-finite or asymmetric",
                 ));
             }
-            squared_norm.add(value * value)?;
+            squared_norm.add(value * value).map_err(matrix_sum_error)?;
         }
         let diagonal = row[row_index];
-        trace.add(diagonal)?;
+        trace.add(diagonal).map_err(matrix_sum_error)?;
         diagonal_magnitude += diagonal.abs();
     }
-    let trace = trace.total()?;
-    let frobenius_norm = squared_norm.total()?.sqrt();
+    let trace = trace.total().map_err(matrix_sum_error)?;
+    let frobenius_norm = squared_norm.total().map_err(matrix_sum_error)?.sqrt();
     if !frobenius_norm.is_finite()
         || !within_roundoff(
             summary.trace.unwrap_or(f64::NAN),
@@ -470,41 +459,13 @@ fn within_roundoff(left: f64, right: f64, scale: f64, operations: usize) -> bool
         && (left - right).abs() <= f64::EPSILON * 8.0 * operations.max(1) as f64 * scale.max(1.0)
 }
 
-#[derive(Default)]
-struct StableSum {
-    sum: f64,
-    correction: f64,
-}
-
-impl StableSum {
-    fn add(&mut self, value: f64) -> io::Result<()> {
-        if !value.is_finite() {
-            return Err(invalid("decoded matrix contribution is non-finite"));
-        }
-        let next = self.sum + value;
-        if !next.is_finite() {
-            return Err(invalid("decoded matrix sum overflowed"));
-        }
-        if self.sum.abs() >= value.abs() {
-            self.correction += (self.sum - next) + value;
-        } else {
-            self.correction += (value - next) + self.sum;
-        }
-        if !self.correction.is_finite() {
-            return Err(invalid("decoded matrix correction overflowed"));
-        }
-        self.sum = next;
-        Ok(())
-    }
-
-    fn total(self) -> io::Result<f64> {
-        let total = self.sum + self.correction;
-        if total.is_finite() {
-            Ok(total)
-        } else {
-            Err(invalid("decoded matrix total overflowed"))
-        }
-    }
+fn matrix_sum_error(error: FiniteNeumaierError) -> io::Error {
+    invalid(match error {
+        FiniteNeumaierError::NonFiniteInput => "decoded matrix contribution is non-finite",
+        FiniteNeumaierError::SumOverflow => "decoded matrix sum overflowed",
+        FiniteNeumaierError::CorrectionOverflow => "decoded matrix correction overflowed",
+        FiniteNeumaierError::TotalOverflow => "decoded matrix total overflowed",
+    })
 }
 
 fn retained_bytes(

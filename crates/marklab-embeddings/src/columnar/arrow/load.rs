@@ -283,7 +283,8 @@ pub(crate) fn read_patch_footprint_set_arrow_reader<R: Read + Seek + ?Sized>(
     )?;
     enforce_retained_budget(held, budgets)?;
     let mut rows = try_capacity(count)?;
-    collect(source, record, 7, held, budgets, |start, batch| {
+    let buffers = super::columns::buffer_count::<PatchFootprint>();
+    collect(source, record, buffers, held, budgets, |start, batch| {
         for local in 0..batch.rows {
             let id = &context.expected.ids()[start + local];
             if batch.text(1, 2, local)? != id.as_str() {
@@ -625,7 +626,8 @@ pub(crate) fn read_patch_region_link_arrow_reader<R: Read + Seek + ?Sized>(
     )?;
     enforce_retained_budget(held, budgets)?;
     let mut rows = try_capacity(count)?;
-    collect(source, record, 13, held, budgets, |_, batch| {
+    let buffers = super::columns::buffer_count::<PatchRegionDeclaration>();
+    collect(source, record, buffers, held, budgets, |_, batch| {
         for local in 0..batch.rows {
             let patch = batch.text(1, 2, local)?;
             let region = batch.text(4, 5, local)?;

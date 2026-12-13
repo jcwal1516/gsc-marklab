@@ -3,6 +3,7 @@ use crate::result_vocabulary::{
     WindowCoordinateFrame, WindowCoordinateUnit, WindowMembershipPolicy,
 };
 use crate::workflow_codec::unit_interval;
+use marklab_core::backend::is_sha256 as valid_digest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -335,13 +336,6 @@ fn same_calculated_float(actual: f64, expected: f64) -> bool {
         return false;
     }
     (actual - expected).abs() <= 16.0 * f64::EPSILON * actual.abs().max(expected.abs())
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn schema<T>(message: &str) -> Result<T> {

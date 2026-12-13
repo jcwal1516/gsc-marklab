@@ -4,7 +4,10 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    embedding_spatial::{find_bin, FiniteNeumaierError, FiniteNeumaierSum},
+    embedding_spatial::{
+        find_bin, stable_squared_distance, validate_feature_names, BinAnalysis,
+        FiniteNeumaierError, FiniteNeumaierSum,
+    },
     EmbeddingDistanceBin,
 };
 
@@ -207,7 +210,8 @@ pub fn build_embedding_kernel(
                 for right in &training[(left + 1)..] {
                     let distance = match spec.kind {
                         EmbeddingKernelKind::Rbf => {
-                            squared_distance(&training[left].embedding, &right.embedding)?.sqrt()
+                            stable_squared_distance(&training[left].embedding, &right.embedding)?
+                                .sqrt()
                         }
                         EmbeddingKernelKind::Laplacian => {
                             l1_distance(&training[left].embedding, &right.embedding)?
@@ -236,7 +240,7 @@ pub fn build_embedding_kernel(
     };
     if spec.kind == EmbeddingKernelKind::Cosine {
         for row in &spec.rows {
-            let norm = squared_centered_norm(&row.embedding, &center)?.sqrt();
+            let norm = stable_squared_distance(&row.embedding, &center)?.sqrt();
             if norm <= 1e-14 {
                 return Err(EmbeddingKernelError::Invalid(format!(
                     "cosine kernel row {} has zero centered norm",
@@ -281,7 +285,9 @@ pub fn build_embedding_kernel(
 pub fn kernel_mark_correlation(
     mut spec: KernelMarkCorrelationSpec,
 ) -> Result<KernelMarkCorrelationResult, EmbeddingKernelError> {
-    validate_bins(&mut spec.bins)?;
+    BinAnalysis::Kernel
+        .validate_bins(&mut spec.bins)
+        .map_err(EmbeddingKernelError::Invalid)?;
     if !spec.global_reference_tolerance.is_finite()
         || spec.global_reference_tolerance < 0.0
         || spec.maximum_pair_visits == 0
@@ -431,26 +437,28 @@ fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKern
             "kernel object count or embedding dimension is invalid".into(),
         ));
     }
-    let mut features = HashSet::new();
-    if spec.feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
-        return Err(EmbeddingKernelError::Invalid(
-            "kernel feature names must be unique exact embedding_* names".into(),
-        ));
-    }
+    validate_feature_names(
+        &spec.feature_names,
+        "kernel",
+        "must be unique exact embedding_* names",
+    )
+    .map_err(EmbeddingKernelError::Invalid)?;
     let mut identifiers = HashSet::new();
     let mut unit_splits = HashMap::new();
     let mut split_counts = HashMap::<&str, usize>::new();
     for row in &spec.rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.biological_unit.is_empty()
-            || row.biological_unit.trim() != row.biological_unit
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("biological_unit", &row.biological_unit),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(EmbeddingKernelError::Invalid(format!(
+                    "kernel {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || !matches!(row.split.as_str(), "train" | "validation" | "test")
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
@@ -483,34 +491,6 @@ fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKern
     Ok(())
 }
 
-fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingKernelError> {
-    if !(1..=256).contains(&bins.len()) {
-        return Err(EmbeddingKernelError::Invalid(
-            "distance bin count is invalid".into(),
-        ));
-    }
-    let mut identifiers = HashSet::new();
-    for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
-            || !bins[index].lower_um.is_finite()
-            || !bins[index].upper_um.is_finite()
-            || bins[index].lower_um < 0.0
-            || bins[index].lower_um >= bins[index].upper_um
-            || (index > 0 && bins[index].lower_um.to_bits() != bins[index - 1].upper_um.to_bits())
-        {
-            return Err(EmbeddingKernelError::Invalid(
-                "distance bins must be unique, contiguous, and increasing".into(),
-            ));
-        }
-    }
-    let final_bin = bins.len() - 1;
-    for (index, bin) in bins.iter_mut().enumerate() {
-        bin.upper_inclusive = index == final_bin;
-    }
-    Ok(())
-}
-
 fn evaluate_kernel(
     left: &[f64],
     right: &[f64],
@@ -520,12 +500,12 @@ fn evaluate_kernel(
         EmbeddingKernelKind::Linear => centered_dot(left, right, &artifact.center)?,
         EmbeddingKernelKind::Cosine => {
             centered_dot(left, right, &artifact.center)?
-                / (squared_centered_norm(left, &artifact.center)?.sqrt()
-                    * squared_centered_norm(right, &artifact.center)?.sqrt())
+                / (stable_squared_distance(left, &artifact.center)?.sqrt()
+                    * stable_squared_distance(right, &artifact.center)?.sqrt())
         }
         EmbeddingKernelKind::Rbf => {
             let scale = artifact.scale.expect("RBF scale is fitted");
-            (-squared_distance(left, right)? / (2.0 * scale * scale)).exp()
+            (-stable_squared_distance(left, right)? / (2.0 * scale * scale)).exp()
         }
         EmbeddingKernelKind::Laplacian => {
             (-l1_distance(left, right)? / artifact.scale.expect("Laplacian scale is fitted")).exp()
@@ -544,22 +524,6 @@ fn centered_dot(left: &[f64], right: &[f64], center: &[f64]) -> Result<f64, Embe
     let mut sum = StableSum::default();
     for ((left, right), center) in left.iter().zip(right).zip(center) {
         sum.add((left - center) * (right - center))?;
-    }
-    Ok(sum.total()?)
-}
-
-fn squared_centered_norm(values: &[f64], center: &[f64]) -> Result<f64, EmbeddingKernelError> {
-    let mut sum = StableSum::default();
-    for (value, center) in values.iter().zip(center) {
-        sum.add((value - center) * (value - center))?;
-    }
-    Ok(sum.total()?)
-}
-
-fn squared_distance(left: &[f64], right: &[f64]) -> Result<f64, EmbeddingKernelError> {
-    let mut sum = StableSum::default();
-    for (left, right) in left.iter().zip(right) {
-        sum.add((left - right) * (left - right))?;
     }
     Ok(sum.total()?)
 }

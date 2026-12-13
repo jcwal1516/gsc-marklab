@@ -1,11 +1,10 @@
-use std::io::Write;
-
 use marklab_data::{CoordinateFrameId, SlideId};
 use marklab_project::{ArtifactRef, ContentDigest, ContentDigestWriter};
 
 use super::{AssayMarkValues, MarkTable, ScalarMarkColumn, ScalarMarkColumnValues};
 use crate::{
-    measurement_status_wire::name as measurement_status_name, scalar_mark::DeclaredScalarInputError,
+    measurement_status_wire::name as measurement_status_name,
+    scalar_mark::{identity::write_part, DeclaredScalarInputError},
 };
 
 const MARK_TABLE_KIND: &str = "application/vnd.marklab.scalar-mark-table;version=1";
@@ -258,14 +257,4 @@ fn write_column(
         }
     }
     Ok(())
-}
-
-fn write_part(
-    writer: &mut ContentDigestWriter,
-    bytes: &[u8],
-) -> Result<(), DeclaredScalarInputError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
-        .map_err(|_| DeclaredScalarInputError::LogicalIdentityOverflow)
 }

@@ -2,13 +2,13 @@ use std::path::PathBuf;
 
 use marklab_cohort::{
     BlockedEnergyDistanceResult, BlockedFunctionalPermutationResult, BlockedMmdPermutationResult,
-    EnergyDistanceResult, FunctionalPermutationResult, InferenceNullFamily,
-    InferencePermutationUnit, MaxTPermutationResult, MmdKernel, MmdPermutationResult,
+    EnergyDistanceResult, EnergyMetric, FunctionalPermutationResult, InferenceNullFamily,
+    InferencePermutationUnit, MaxTPermutationResult, MmdEstimator, MmdKernel, MmdPermutationResult,
     PairedMaxTPermutationResult, PairedPatientPermutationResult, PatientPermutationResult,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{CliAlternative, CliEnergyMetric, CliFunctionalStatistic, CliMmdEstimator};
+use super::{CliAlternative, CliFunctionalStatistic};
 
 #[derive(Debug, Serialize)]
 pub(super) struct PermutationOutput {
@@ -294,12 +294,7 @@ impl FunctionalPermutationOutput {
             format: "marklab.cohort_functional_permutation",
             version: 1,
             input,
-            design: PopulationDesignSummary {
-                randomization_unit: "patient",
-                blocked: false,
-                null_family: None,
-                block_count: None,
-            },
+            design: PopulationDesignSummary::new(None),
             groups: FunctionalGroupSummary {
                 group_a_patients: result.group_a_count,
                 group_b_patients: result.group_b_count,
@@ -323,61 +318,74 @@ impl FunctionalPermutationOutput {
     ) -> Self {
         let (result, design) = blocked.into_parts();
         let mut output = Self::from_result(input, statistic, result);
-        output.design = PopulationDesignSummary {
-            randomization_unit: "patient",
-            blocked: true,
-            null_family: Some("population_independence"),
-            block_count: Some(design.block_count()),
-        };
+        output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output
     }
 }
 
-#[derive(Debug, Serialize)]
-struct PopulationDesignSummary {
-    randomization_unit: &'static str,
-    blocked: bool,
+/// Patient-population design of the functional, MMD and energy outputs; `null_family` and
+/// `block_count` appear only for a blocked design.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PopulationDesignSummary {
+    pub(crate) randomization_unit: String,
+    pub(crate) blocked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    null_family: Option<&'static str>,
+    pub(crate) null_family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    block_count: Option<usize>,
+    pub(crate) block_count: Option<usize>,
 }
 
-#[derive(Debug, Serialize)]
-struct FunctionalGroupSummary {
-    group_a_patients: usize,
-    group_b_patients: usize,
+impl PopulationDesignSummary {
+    /// The design of a patient-label permutation, blocked when `block_count` is given.
+    fn new(block_count: Option<usize>) -> Self {
+        Self {
+            randomization_unit: "patient".into(),
+            blocked: block_count.is_some(),
+            null_family: block_count.map(|_| "population_independence".into()),
+            block_count,
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct MaxTOutput {
-    format: &'static str,
-    version: u32,
-    input: PathBuf,
-    design: MaxTDesignSummary,
-    groups: FunctionalGroupSummary,
-    endpoints: Vec<MaxTEndpointOutput>,
-    alpha: f64,
-    critical_value: f64,
-    permutations: usize,
-    seed: u64,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FunctionalGroupSummary {
+    pub(crate) group_a_patients: usize,
+    pub(crate) group_b_patients: usize,
+}
+
+/// The `marklab.cohort_max_t` result of the direct and the project Max-T command.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaxTOutput {
+    pub(crate) format: String,
+    pub(crate) version: u32,
+    pub(crate) input: PathBuf,
+    pub(crate) design: MaxTDesignSummary,
+    pub(crate) groups: FunctionalGroupSummary,
+    pub(crate) endpoints: Vec<MaxTEndpointOutput>,
+    pub(crate) alpha: f64,
+    pub(crate) critical_value: f64,
+    pub(crate) permutations: usize,
+    pub(crate) seed: u64,
 }
 
 impl MaxTOutput {
-    pub(super) fn from_result(
+    pub(crate) fn from_result(
         input: PathBuf,
         result: MaxTPermutationResult,
         blocked: bool,
     ) -> Self {
         Self {
-            format: "marklab.cohort_max_t",
+            format: "marklab.cohort_max_t".into(),
             version: 1,
             input,
             design: MaxTDesignSummary {
-                randomization_unit: "patient",
-                correction: result.correction.as_str(),
+                randomization_unit: "patient".into(),
+                correction: result.correction.as_str().into(),
                 blocked: blocked.then_some(true),
-                null_family: blocked.then_some("population_independence"),
+                null_family: blocked.then_some("population_independence".into()),
                 block_count: blocked.then_some(result.inference_design.block_count()),
             },
             groups: FunctionalGroupSummary {
@@ -402,74 +410,63 @@ impl MaxTOutput {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct MaxTDesignSummary {
-    randomization_unit: &'static str,
-    correction: &'static str,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaxTDesignSummary {
+    pub(crate) randomization_unit: String,
+    pub(crate) correction: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    blocked: Option<bool>,
+    pub(crate) blocked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    null_family: Option<&'static str>,
+    pub(crate) null_family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    block_count: Option<usize>,
+    pub(crate) block_count: Option<usize>,
 }
 
-#[derive(Debug, Serialize)]
-struct MaxTEndpointOutput {
-    endpoint: String,
-    effect_group_a_minus_group_b: f64,
-    studentized_statistic: f64,
-    adjusted_p_value: f64,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaxTEndpointOutput {
+    pub(crate) endpoint: String,
+    pub(crate) effect_group_a_minus_group_b: f64,
+    pub(crate) studentized_statistic: f64,
+    pub(crate) adjusted_p_value: f64,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct MmdOutput {
-    format: &'static str,
-    version: u32,
-    input: PathBuf,
-    design: PopulationDesignSummary,
-    groups: FunctionalGroupSummary,
-    feature_count: usize,
-    kernel: MmdKernelOutput,
-    estimator: CliMmdEstimator,
-    mmd_squared: f64,
-    p_value: f64,
-    permutations: usize,
-    seed: u64,
+/// The `marklab.cohort_mmd` result of the direct and the project MMD command.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MmdOutput {
+    pub(crate) format: String,
+    pub(crate) version: u32,
+    pub(crate) input: PathBuf,
+    pub(crate) design: PopulationDesignSummary,
+    pub(crate) groups: FunctionalGroupSummary,
+    pub(crate) feature_count: usize,
+    pub(crate) kernel: MmdKernelOutput,
+    pub(crate) estimator: String,
+    pub(crate) mmd_squared: f64,
+    pub(crate) p_value: f64,
+    pub(crate) permutations: usize,
+    pub(crate) seed: u64,
 }
 
 impl MmdOutput {
-    pub(super) fn from_result(
-        input: PathBuf,
-        estimator: CliMmdEstimator,
-        result: MmdPermutationResult,
-    ) -> Self {
+    pub(crate) fn from_result(input: PathBuf, result: MmdPermutationResult) -> Self {
         Self {
-            format: "marklab.cohort_mmd",
+            format: "marklab.cohort_mmd".into(),
             version: 1,
             input,
-            design: PopulationDesignSummary {
-                randomization_unit: "patient",
-                blocked: false,
-                null_family: None,
-                block_count: None,
-            },
+            design: PopulationDesignSummary::new(None),
             groups: FunctionalGroupSummary {
                 group_a_patients: result.group_a_count,
                 group_b_patients: result.group_b_count,
             },
             feature_count: result.feature_count,
-            kernel: match result.kernel {
-                MmdKernel::Linear => MmdKernelOutput {
-                    kind: "linear",
-                    bandwidth: None,
-                },
-                MmdKernel::Rbf { bandwidth } => MmdKernelOutput {
-                    kind: "rbf",
-                    bandwidth: Some(bandwidth),
-                },
+            kernel: MmdKernelOutput {
+                kind: mmd_kernel_name(result.kernel).into(),
+                bandwidth: mmd_kernel_bandwidth(result.kernel),
             },
-            estimator,
+            estimator: mmd_estimator_name(result.estimator).into(),
             mmd_squared: result.mmd_squared,
             p_value: result.p_value,
             permutations: result.permutations_requested,
@@ -477,66 +474,76 @@ impl MmdOutput {
         }
     }
 
-    pub(super) fn from_blocked_result(
+    pub(crate) fn from_blocked_result(
         input: PathBuf,
-        estimator: CliMmdEstimator,
         blocked: BlockedMmdPermutationResult,
     ) -> Self {
         let (result, design) = blocked.into_parts();
-        let mut output = Self::from_result(input, estimator, result);
-        output.design = PopulationDesignSummary {
-            randomization_unit: "patient",
-            blocked: true,
-            null_family: Some("population_independence"),
-            block_count: Some(design.block_count()),
-        };
+        let mut output = Self::from_result(input, result);
+        output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output
     }
 }
 
-#[derive(Debug, Serialize)]
-struct MmdKernelOutput {
-    kind: &'static str,
-    bandwidth: Option<f64>,
+/// The MMD kernel; `bandwidth` is serialized as `null` for the linear kernel.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MmdKernelOutput {
+    pub(crate) kind: String,
+    pub(crate) bandwidth: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct EnergyOutput {
-    format: &'static str,
-    version: u32,
-    input: PathBuf,
-    design: PopulationDesignSummary,
-    groups: FunctionalGroupSummary,
-    feature_count: usize,
-    metric: CliEnergyMetric,
-    energy_distance: f64,
-    p_value: f64,
-    permutations: usize,
-    seed: u64,
+pub(crate) fn mmd_kernel_name(kernel: MmdKernel) -> &'static str {
+    match kernel {
+        MmdKernel::Linear => "linear",
+        MmdKernel::Rbf { .. } => "rbf",
+    }
+}
+
+pub(crate) fn mmd_kernel_bandwidth(kernel: MmdKernel) -> Option<f64> {
+    match kernel {
+        MmdKernel::Linear => None,
+        MmdKernel::Rbf { bandwidth } => Some(bandwidth),
+    }
+}
+
+pub(crate) fn mmd_estimator_name(estimator: MmdEstimator) -> &'static str {
+    match estimator {
+        MmdEstimator::Unbiased => "unbiased",
+        MmdEstimator::Biased => "biased",
+    }
+}
+
+/// The `marklab.cohort_energy` result of the direct and the project energy command.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnergyOutput {
+    pub(crate) format: String,
+    pub(crate) version: u32,
+    pub(crate) input: PathBuf,
+    pub(crate) design: PopulationDesignSummary,
+    pub(crate) groups: FunctionalGroupSummary,
+    pub(crate) feature_count: usize,
+    pub(crate) metric: String,
+    pub(crate) energy_distance: f64,
+    pub(crate) p_value: f64,
+    pub(crate) permutations: usize,
+    pub(crate) seed: u64,
 }
 
 impl EnergyOutput {
-    pub(super) fn from_result(
-        input: PathBuf,
-        metric: CliEnergyMetric,
-        result: EnergyDistanceResult,
-    ) -> Self {
+    pub(crate) fn from_result(input: PathBuf, result: EnergyDistanceResult) -> Self {
         Self {
-            format: "marklab.cohort_energy",
+            format: "marklab.cohort_energy".into(),
             version: 1,
             input,
-            design: PopulationDesignSummary {
-                randomization_unit: "patient",
-                blocked: false,
-                null_family: None,
-                block_count: None,
-            },
+            design: PopulationDesignSummary::new(None),
             groups: FunctionalGroupSummary {
                 group_a_patients: result.group_a_count,
                 group_b_patients: result.group_b_count,
             },
             feature_count: result.feature_count,
-            metric,
+            metric: energy_metric_name(result.metric).into(),
             energy_distance: result.energy_distance,
             p_value: result.p_value,
             permutations: result.permutations_requested,
@@ -544,19 +551,19 @@ impl EnergyOutput {
         }
     }
 
-    pub(super) fn from_blocked_result(
+    pub(crate) fn from_blocked_result(
         input: PathBuf,
-        metric: CliEnergyMetric,
         blocked: BlockedEnergyDistanceResult,
     ) -> Self {
         let (result, design) = blocked.into_parts();
-        let mut output = Self::from_result(input, metric, result);
-        output.design = PopulationDesignSummary {
-            randomization_unit: "patient",
-            blocked: true,
-            null_family: Some("population_independence"),
-            block_count: Some(design.block_count()),
-        };
+        let mut output = Self::from_result(input, result);
+        output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output
+    }
+}
+
+pub(crate) fn energy_metric_name(metric: EnergyMetric) -> &'static str {
+    match metric {
+        EnergyMetric::Euclidean => "euclidean",
     }
 }

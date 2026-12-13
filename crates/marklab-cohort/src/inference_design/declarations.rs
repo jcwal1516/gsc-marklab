@@ -11,17 +11,17 @@ pub struct PatientExchangeabilityBlock {
 }
 
 impl PatientExchangeabilityBlock {
-    /// Validate bounded nonempty patient and block labels.
+    /// Validate patient and block labels by the identifier rule.
     pub fn new(
         patient_id: impl Into<String>,
         block: impl Into<String>,
     ) -> Result<Self, InferenceDesignError> {
         let patient_id = patient_id.into();
         let block = block.into();
-        if !valid_block_text(&patient_id) {
+        if !marklab_core::is_valid_identifier(&patient_id) {
             return Err(InferenceDesignError::InvalidPatientIdentity);
         }
-        if !valid_block_text(&block) {
+        if !marklab_core::is_valid_identifier(&block) {
             return Err(InferenceDesignError::InvalidBlockLabel);
         }
         Ok(Self { patient_id, block })
@@ -128,11 +128,11 @@ pub struct InferenceDesign {
 /// Failure to compile one explicit blocked-permutation schedule.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum InferenceDesignError {
-    /// Patient identity is empty, untrimmed, contains controls, or exceeds the bound.
-    #[error("patient exchangeability identity must be 1-256 trimmed non-control bytes")]
+    /// Patient identity breaks the identifier rule.
+    #[error("patient exchangeability identity {}", marklab_core::IDENTIFIER_RULE)]
     InvalidPatientIdentity,
-    /// Block label is empty, untrimmed, contains controls, or exceeds the bound.
-    #[error("exchangeability block must be 1-256 trimmed non-control bytes")]
+    /// Block label breaks the identifier rule.
+    #[error("exchangeability block {}", marklab_core::IDENTIFIER_RULE)]
     InvalidBlockLabel,
     /// No units were supplied.
     #[error("inference design requires at least one unit")]
@@ -172,10 +172,4 @@ pub enum InferenceDesignError {
         /// Declared replicate count.
         permutations: usize,
     },
-}
-pub(super) fn valid_block_text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }

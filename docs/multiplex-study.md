@@ -39,13 +39,17 @@ The `--project` directory remembers finished work: the inputs, the design, cache
 results and a log of every run. To stop after the first three slides, add
 `--through-slides 3` (no report is written at that point); run the same command again
 without it to finish. On a re-run, unchanged slides and patient results are reused, and a
-changed slide is recomputed together with everything that depends on it. Use a new output
-directory each time you repeat a complete run.
+changed slide is recomputed together with everything that depends on it. Results are reused
+only by the marklab build that produced them: after marklab is rebuilt or upgraded, a re-run
+recomputes every slide and keeps the earlier records. Use a new output directory each time you
+repeat a complete run.
 
 ## Recipe
 
-The recipe (version 1) has `format`, `version`, `study_id`, `channels`, `design`, `slides`
-and optional `limits`. Unknown fields are errors. The example recipe is a working template.
+The recipe (version 1 or 2) has `format`, `version`, `study_id`, `channels`, `design`,
+`slides` and optional `limits`. Unknown fields are errors. The example recipe is a working
+template. Version 2 adds [file-backed slides](#file-backed-slides-version-2); a version 1
+recipe is read exactly as before.
 
 **Channels** are the markers. Each has a stable ID, a label, a kind, its unit, whether it
 was measured or predicted (`measured`, imported prediction or morphology prediction), and
@@ -65,6 +69,44 @@ micrometres, and the value of each channel for each cell. Cell IDs must be uniqu
 the whole study, so prefix IDs from different slides with the slide name. Marklab never
 guesses scale, alignment, cell type, patient or sampling unit from a file name or from the
 coordinates.
+
+### File-backed slides (version 2)
+
+In a version 2 recipe a slide can name a native cell table (CSV or Parquet, with the
+[`analyze` columns](../README.md#quick-start)) and a GeoJSON mask instead of carrying its
+cells inline. Inline and file-backed slides can be mixed in one recipe:
+
+```json
+{"slide_id": "S1", "patient_id": "P1", "group": "reference", "coordinate_frame_id": "S1-um",
+ "cells": {"path": "s1.csv", "mask": "s1.geojson",
+           "columns": {"CD3": "local_dab_od", "positive": "mark",
+                       "compartment": "histologic_compartment"}}}
+```
+
+- `columns` maps every declared channel, and only those, to a native column of its kind.
+  Yes/no: `mark`. Numeric: `mark_probability`, `tumor_probability`, `nucleus_area_um2`,
+  `local_dab_od`, `local_hematoxylin_od`. Categorical: `histologic_compartment`,
+  `slide_region`, `block_id`, `stain_batch`; a value must be one of the channel's declared
+  levels. An empty or absent value is `null`. Numeric columns are 32-bit in the table.
+- The table needs `cell_id` on every row and the other required native columns (`x_um`,
+  `y_um`, `mark`, `case_id`, `timepoint`, `protein`, `valid_tumor`, `valid_ihc`).
+- The mask is the slide's window, under the same window limits as an inline window. Rows
+  are kept exactly as `analyze` keeps them: inside the mask, with valid tumour and IHC
+  calls, a valid internal control where one is recorded, and no artifact or nonviable flag.
+- Cell IDs become `"{length}:{slide_id}:{cell_id}"`, where length is the slide ID's UTF-8
+  byte count, as the Python client writes them. Kept rows are sorted by that ID; a repeated
+  `cell_id` is an error.
+- A table holds one slide: one `case_id`/`timepoint`/`protein` group among its kept rows and
+  at most one `slide_id` value. The recipe's `slide_id` and `patient_id` are the ones used;
+  the table's `case_id` is not compared with them.
+- `marklab study run` and `marklab space` resolve the two paths relative to the recipe file;
+  an absolute path is read as given. In the library, `execute_multiplex_study_file` resolves
+  them the same way; `analyze_multiplex_study` and `execute_multiplex_study` read the recipe's
+  contents, not its location, so give them absolute paths.
+- Kept cells count toward the cells-per-slide, total-cell and memory limits as they are
+  read. A table can be at most 1 GiB and a mask 16 MiB.
+- A file-backed slide's identity includes the table's and mask's contents, so editing either
+  file reruns that slide in a resumed project.
 
 **Design** fixes, before the run: which channels to test, the neighbor radius, the neighbor
 weights (strict binary, binary including isolates, or row-standardized), the seed, the number of permutations and the

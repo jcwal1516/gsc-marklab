@@ -12,16 +12,18 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use self::{
     resources::{
-        anchor_input_bytes, declaration_input_bytes, enforce_retained, enforce_working,
-        output_bytes_from_counts, retained_bytes,
+        anchor_input_bytes, declaration_input_bytes, output_bytes_from_counts, retained_bytes,
     },
     validation::{
         validate_anchor_order, validate_common, validate_declaration_order, CommonBindings,
     },
 };
 use super::{
-    context::PatchEmbeddingContext, error::MultiscaleEmbeddingError, expected::ExpectedPatchSet,
+    context::PatchEmbeddingContext,
+    error::MultiscaleEmbeddingError,
+    expected::ExpectedPatchSet,
     footprint::PatchFootprintSet,
+    records::codec::{require_retained, require_working},
 };
 use crate::ExpectedCellSet;
 
@@ -99,7 +101,7 @@ impl CellPatchLink {
         let first_peak = input_bytes
             .checked_add(scratch_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        enforce_working(first_peak, maximum_working_bytes)?;
+        require_working(first_peak, maximum_working_bytes)?;
 
         let counted = contained::run(
             &anchors,
@@ -115,11 +117,11 @@ impl CellPatchLink {
             counted.edge_count,
             counted.edge_text_bytes,
         )?;
-        enforce_retained(output_bytes, maximum_retained_bytes)?;
+        require_retained(output_bytes, maximum_retained_bytes)?;
         let peak = first_peak
             .checked_add(output_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        enforce_working(peak, maximum_working_bytes)?;
+        require_working(peak, maximum_working_bytes)?;
 
         let materialized = contained::run(
             &anchors,
@@ -178,7 +180,7 @@ impl CellPatchLink {
         )?;
         validate_declaration_order(expected_cells, &declarations)?;
         let input_bytes = declaration_input_bytes(&declarations)?;
-        enforce_working(input_bytes, maximum_working_bytes)?;
+        require_working(input_bytes, maximum_working_bytes)?;
         let counted = interpolation::run(&declarations, expected_patches, None)?;
         let output_bytes = output_bytes_from_counts(
             common.owning_slide_id.as_str().len(),
@@ -187,11 +189,11 @@ impl CellPatchLink {
             counted.edge_count,
             counted.edge_text_bytes,
         )?;
-        enforce_retained(output_bytes, maximum_retained_bytes)?;
+        require_retained(output_bytes, maximum_retained_bytes)?;
         let peak = input_bytes
             .checked_add(output_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        enforce_working(peak, maximum_working_bytes)?;
+        require_working(peak, maximum_working_bytes)?;
         let materialized =
             interpolation::run(&declarations, expected_patches, Some(counted.edge_count))?;
         verify_pass_counts(

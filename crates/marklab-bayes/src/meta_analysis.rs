@@ -1,9 +1,9 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
@@ -86,11 +86,7 @@ impl MetaAnalysisWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        if spec.covariate_name.is_empty() || spec.covariate_name.trim() != spec.covariate_name {
-            return Err(BayesError::InvalidSpec(
-                "covariate name must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        require_identifier("meta-analysis covariate_name", &spec.covariate_name)?;
         if !spec.new_site_covariate.is_finite() || !spec.global_prior_mean.is_finite() {
             return Err(BayesError::InvalidSpec(
                 "new-site covariate and global prior mean must be finite".into(),
@@ -115,9 +111,8 @@ impl MetaAnalysisWorkerRequest {
         spec.sites
             .sort_by(|left, right| left.site_id.cmp(&right.site_id));
         for (index, site) in spec.sites.iter().enumerate() {
-            if site.site_id.is_empty()
-                || site.site_id.trim() != site.site_id
-                || !site.effect.is_finite()
+            require_identifier("meta-analysis site_id", &site.site_id)?;
+            if !site.effect.is_finite()
                 || !site.standard_error.is_finite()
                 || site.standard_error <= 0.0
                 || !site.covariate.is_finite()
@@ -154,13 +149,12 @@ impl MetaAnalysisWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: MetaAnalysisModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -268,12 +262,7 @@ impl MetaAnalysisWorkerResult {
                 "meta-analysis result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.sampling)
             || self.site_effects.len() != request.sites.len()
         {
             return Err(BayesError::WorkerContract(

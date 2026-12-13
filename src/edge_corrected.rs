@@ -9,6 +9,7 @@ pub(crate) mod inference;
 use std::collections::BTreeMap;
 
 use crate::{
+    classical::{ClassicalSpatialLimits, SpatialGeometryPlan2D},
     cross_pair_correlation::{
         CategoricalCrossPairCorrelationConfig, CategoricalCrossPairCorrelationError,
     },
@@ -16,9 +17,13 @@ use crate::{
     mark_pair_plan::MarkPairPlan,
     marks::DeclaredScalarPatternInput,
     pair_correlation::epanechnikov_weight,
-    spatial::{IsotropicSpatialError, TranslationSpatialError},
-    translation_spatial::edge::TranslationOverlapBudget,
-    ObservationWindow2D,
+    spatial::{
+        IsotropicSpatialError, IsotropicSpatialLimits, TranslationSpatialError,
+        TranslationSpatialLimits,
+    },
+    spatial_config::GeometryLimits,
+    translation_spatial::edge::{preflight_overlap_complexity, TranslationOverlapBudget},
+    ObservationWindow2D, Pattern,
 };
 
 pub(crate) struct PairGeometry {
@@ -31,6 +36,10 @@ pub(crate) struct PairGeometry {
 
 pub(crate) trait EdgeWeighting {
     type Error: std::fmt::Display;
+    type Limits: GeometryLimits;
+    fn check_window(window: &ObservationWindow2D, limits: Self::Limits) -> Result<(), Self::Error>;
+    fn point_limit(observed: usize, maximum: usize) -> Self::Error;
+    fn storage_limit(required: usize, maximum: usize) -> Self::Error;
     const NAME: &'static str;
     const EVALUATIONS_PER_PAIR: usize;
     fn charge_pair(&mut self) -> Result<(), Self::Error>;
@@ -48,6 +57,16 @@ pub(crate) trait EdgeWeighting {
 
 impl EdgeWeighting for IsotropicArcBudget {
     type Error = IsotropicSpatialError;
+    type Limits = IsotropicSpatialLimits;
+    fn check_window(_: &ObservationWindow2D, _: Self::Limits) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn point_limit(observed: usize, maximum: usize) -> Self::Error {
+        IsotropicSpatialError::PointLimitExceeded { observed, maximum }
+    }
+    fn storage_limit(required: usize, maximum: usize) -> Self::Error {
+        IsotropicSpatialError::RetainedByteLimitExceeded { required, maximum }
+    }
     const NAME: &'static str = "isotropic";
     const EVALUATIONS_PER_PAIR: usize = 2;
     fn charge_pair(&mut self) -> Result<(), Self::Error> {
@@ -96,6 +115,16 @@ impl EdgeWeighting for IsotropicArcBudget {
 
 impl EdgeWeighting for TranslationOverlapBudget {
     type Error = TranslationSpatialError;
+    type Limits = TranslationSpatialLimits;
+    fn check_window(window: &ObservationWindow2D, limits: Self::Limits) -> Result<(), Self::Error> {
+        preflight_overlap_complexity(window, limits)
+    }
+    fn point_limit(observed: usize, maximum: usize) -> Self::Error {
+        TranslationSpatialError::PointLimitExceeded { observed, maximum }
+    }
+    fn storage_limit(required: usize, maximum: usize) -> Self::Error {
+        TranslationSpatialError::RetainedByteLimitExceeded { required, maximum }
+    }
     const NAME: &'static str = "translation";
     const EVALUATIONS_PER_PAIR: usize = 1;
     fn charge_pair(&mut self) -> Result<(), Self::Error> {
@@ -132,6 +161,54 @@ impl EdgeWeighting for TranslationOverlapBudget {
     fn invalid(reason: String) -> Self::Error {
         TranslationSpatialError::InvalidPattern { reason }
     }
+}
+
+pub(crate) struct PreparedGeometry {
+    pub(crate) limits: ClassicalSpatialLimits,
+    pub(crate) estimated_storage_bytes: usize,
+    pub(crate) logical_digest: String,
+}
+
+/// Check the observed pattern before allocating its geometry. Translation must bound
+/// its polygon overlap work before the estimator computes its own storage requirement.
+pub(crate) fn prepare_geometry<C: EdgeWeighting>(
+    pattern: &Pattern,
+    window: &ObservationWindow2D,
+    limits: C::Limits,
+    estimate: impl FnOnce() -> Result<usize, C::Error>,
+) -> Result<PreparedGeometry, C::Error> {
+    let points = pattern.len();
+    if pattern.x_um.len() != points
+        || pattern.y_um.len() != points
+        || pattern.valid.len() != points
+        || pattern.valid.iter().any(|value| *value != 1)
+    {
+        return Err(C::invalid(
+            "coordinate and validity arrays must match complete rows".into(),
+        ));
+    }
+    let classical = limits.geometry_limits();
+    if points > classical.maximum_points {
+        return Err(C::point_limit(points, classical.maximum_points));
+    }
+    C::check_window(window, limits)?;
+    let estimated_storage_bytes = estimate()?;
+    if estimated_storage_bytes > classical.maximum_retained_bytes {
+        return Err(C::storage_limit(
+            estimated_storage_bytes,
+            classical.maximum_retained_bytes,
+        ));
+    }
+    let limits = classical
+        .checked()
+        .map_err(|error| C::invalid(error.to_string()))?;
+    let plan = SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, limits)
+        .map_err(|error| C::invalid(error.to_string()))?;
+    Ok(PreparedGeometry {
+        limits,
+        estimated_storage_bytes,
+        logical_digest: plan.logical_digest().to_string(),
+    })
 }
 
 pub(crate) struct CurveWork {

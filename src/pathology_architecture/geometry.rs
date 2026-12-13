@@ -4,7 +4,11 @@ use geo::{
 };
 use rstar::{PointDistance, RTree, RTreeObject, AABB};
 
-use crate::{common::finite::canonical_zero, geom::window::PROFILE_BUFFER_ANGLE, Result};
+use crate::{
+    common::finite::canonical_zero,
+    geom::window::{segment_envelope, PROFILE_BUFFER_ANGLE},
+    Result,
+};
 
 use super::{charge, invalid};
 
@@ -22,16 +26,7 @@ impl RTreeObject for Segment {
     type Envelope = AABB<Point>;
 
     fn envelope(&self) -> Self::Envelope {
-        AABB::from_corners(
-            [
-                self.start[0].min(self.end[0]),
-                self.start[1].min(self.end[1]),
-            ],
-            [
-                self.start[0].max(self.end[0]),
-                self.start[1].max(self.end[1]),
-            ],
-        )
+        segment_envelope(self.start, self.end)
     }
 }
 

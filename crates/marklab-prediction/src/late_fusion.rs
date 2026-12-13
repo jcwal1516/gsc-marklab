@@ -1,10 +1,10 @@
 use marklab_core::backend::is_worker_timeout;
+use marklab_core::is_valid_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 use marklab_numerics::{clipped_logit, sigmoid};
@@ -78,8 +78,12 @@ impl LateFusionWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut ids = HashSet::new();
         for patient in &spec.patients {
-            if patient.patient_id.is_empty()
-                || !ids.insert(patient.patient_id.as_str())
+            if !is_valid_identifier(&patient.patient_id) {
+                return Err(WorkerError::InvalidSpec(crate::identifier_error(
+                    "late-fusion patient_id",
+                )));
+            }
+            if !ids.insert(patient.patient_id.as_str())
                 || !matches!(
                     patient.split.as_str(),
                     "meta_train" | "calibration" | "test"
@@ -112,13 +116,12 @@ impl LateFusionWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_late_fusion_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             base_prediction_source: "patient_level_out_of_fold",
             patients: spec.patients,
             modalities: spec.modalities,
@@ -209,10 +212,7 @@ impl LateFusionWorkerResult {
             .collect::<Vec<_>>();
         if self.format != "marklab.scipy_late_fusion_worker_result"
             || self.version != 1
-            || self.backend.name != "scipy"
-            || self.backend.version != SCIPY_VERSION
-            || self.backend.environment_lock_sha256 != request.backend.environment_lock_sha256
-            || self.backend.worker_sha256 != request.backend.worker_sha256
+            || !self.backend.matches(&request.backend)
             || self.request_sha256 != request_sha256
             || self.model.feature_names != expected_features
             || self.model.coefficients.len() != expected_features.len()

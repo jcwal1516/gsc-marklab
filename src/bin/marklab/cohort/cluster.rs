@@ -7,8 +7,7 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    publication::publish_json, validate_input_file, CliAlternative, ClusterPermutationArgs,
-    CohortError,
+    open_input_file, publication::publish_json, CliAlternative, ClusterPermutationArgs, CohortError,
 };
 
 #[derive(Debug, Deserialize)]
@@ -45,11 +44,9 @@ pub(super) fn run(args: ClusterPermutationArgs) -> Result<(), CohortError> {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<ClusterPatientEndpoint>, CohortError> {
-    validate_input_file(path)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     if !reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

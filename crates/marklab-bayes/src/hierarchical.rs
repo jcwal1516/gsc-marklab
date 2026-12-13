@@ -1,11 +1,11 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
     all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{
@@ -71,11 +71,7 @@ impl GaussianHierarchySpec {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut observations = 0_usize;
         for (index, patient) in self.patients.iter().enumerate() {
-            if patient.patient_id.is_empty() || patient.patient_id.trim() != patient.patient_id {
-                return Err(BayesError::InvalidSpec(
-                    "patient IDs must be non-empty without surrounding whitespace".into(),
-                ));
-            }
+            require_identifier("hierarchical patient_id", &patient.patient_id)?;
             if index > 0 && self.patients[index - 1].patient_id == patient.patient_id {
                 return Err(BayesError::InvalidSpec(format!(
                     "duplicate patient group {}",
@@ -187,13 +183,12 @@ impl GaussianHierarchyWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: GaussianHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -333,13 +328,7 @@ impl HierarchicalWorkerResult {
                 "hierarchical backend or request identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "hierarchical sampling counts mismatch".into(),
             ));
@@ -571,6 +560,39 @@ mod tests {
             180,
         );
         assert!(matches!(result, Err(BayesError::InvalidSpec(_))));
+    }
+
+    #[test]
+    fn hierarchy_request_applies_the_identifier_rule_to_patient_ids() {
+        let request = |first: &str| {
+            GaussianHierarchyWorkerRequest::new(
+                GaussianHierarchySpec {
+                    global_prior_mean: 0.0,
+                    global_prior_sd: 5.0,
+                    between_patient_sd_prior: 2.0,
+                    known_sigma: 1.0,
+                    patients: vec![
+                        patient(first, &[1.0, 2.0]),
+                        patient("p-2", &[2.0, 3.0]),
+                        patient("p-3", &[3.0, 4.0]),
+                    ],
+                },
+                sampling(),
+                "lock".into(),
+                "worker".into(),
+                180,
+            )
+        };
+        assert!(request(&"p".repeat(255)).is_ok());
+        for invalid in [" p-1".to_owned(), "p\u{7}1".to_owned(), "p".repeat(256)] {
+            match request(&invalid) {
+                Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                    message,
+                    format!("hierarchical patient_id {}", marklab_core::IDENTIFIER_RULE)
+                ),
+                other => panic!("{invalid:?}: {other:?}"),
+            }
+        }
     }
 
     fn patient(patient_id: &str, observations: &[f64]) -> HierarchicalPatientData {

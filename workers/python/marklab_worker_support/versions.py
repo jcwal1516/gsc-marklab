@@ -21,6 +21,7 @@ PYTENSOR = "3.2.4"
 SBI = "0.26.1"
 SCIPY = "1.18.1"
 SCIKIT_IMAGE = "0.26.0"
+SHAPELY = "2.1.2"
 SIMPLEITK = "2.5.5"
 TORCH = "2.13.0"
 
@@ -40,6 +41,7 @@ PINS = {
     "sbi": SBI,
     "scipy": SCIPY,
     "scikit_image": SCIKIT_IMAGE,
+    "shapely": SHAPELY,
     "simpleitk": SIMPLEITK,
     "torch": TORCH,
 }

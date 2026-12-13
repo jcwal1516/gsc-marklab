@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -32,18 +31,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 REQUEST_KEYS = {
@@ -85,16 +81,13 @@ RESOURCE_KEYS = {
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
-    request = obj(request, REQUEST_KEYS, "request")
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+    request = envelope(
+        request,
+        REQUEST_KEYS,
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_sha, worker_sha),
+        backend_path="request.backend",
+        integer_version=True,
     )
 
     model = obj(request["model"], MODEL_KEYS, "request.model")
@@ -194,8 +187,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-gp-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-gp-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -296,11 +288,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["output_limit"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
-use crate::workflow_codec::invalid;
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -52,32 +52,22 @@ impl<'a> CompartmentInterfaceAnalysisNode<'a> {
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let partition_ref = partition_artifact(partition)?;
         let config_ref = config_artifact(input, partition, limits)?;
-        let inputs = [pattern, declared, partition_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=compartment-interface-profile-node-v1",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: CompartmentInterfaceAnalysis {
-                    input,
-                    partition,
-                    limits,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let configuration_digest = config_ref.digest();
+        let analysis = CompartmentInterfaceAnalysis {
+            input,
+            partition,
+            limits,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern, declared, partition_ref, config_ref],
+            configuration_digest,
+            adapter_identity("compartment-interface-profile-node-v1"),
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {
@@ -116,9 +106,7 @@ impl NodeAnalysis for CompartmentInterfaceAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.partition, self.limits).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -315,8 +303,4 @@ impl<'a> SummaryCheck<'a> {
             && value.mean_absolute_distance_um.to_bits()
                 == ((self.absolute_sum + self.correction) / self.count as f64).to_bits()
     }
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

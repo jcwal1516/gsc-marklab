@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_simulation::{
     simulate_mechanistic_tissue, Agent, AgentCompetitionSpec, MechanisticTissueSpec,
@@ -7,7 +7,7 @@ use marklab_simulation::{
 };
 use serde::Deserialize;
 
-use crate::{MarklabError, Result};
+use crate::{cli::project_output::write_new_file, MarklabError, Result};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,11 +152,7 @@ pub(crate) fn run(input_path: PathBuf, output_path: PathBuf) -> Result<()> {
             .maximum_reinitialization_distance_visits_per_interval,
     })
     .map_err(map)?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-    }
-    fs::write(&output_path, serde_json::to_vec_pretty(&result)?)
-        .map_err(|source| MarklabError::io(&output_path, source))
+    write_new_file(&output_path, &serde_json::to_vec_pretty(&result)?)
 }
 
 fn map(error: SimulationError) -> MarklabError {

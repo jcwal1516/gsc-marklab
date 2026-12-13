@@ -2,7 +2,11 @@ use std::collections::BTreeSet;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{
+    bounded_label,
+    finite::{canonical_zero, coordinate_key},
+    identifier_error,
+};
 
 use crate::{geom::spatial_index::SpatialIndex2D, ObservationWindow2D, Pattern};
 
@@ -568,11 +572,13 @@ pub(super) fn cross_fit_plan(
             "cross-fitted Cell IDs are not row aligned".into(),
         ));
     }
+    if ids.iter().any(|id| !bounded_label(id)) {
+        return Err(InhomogeneousSpatialError::Dependency(identifier_error(
+            "every cross-fitted Cell ID",
+        )));
+    }
     let mut unique = BTreeSet::new();
-    if ids
-        .iter()
-        .any(|id| id.trim().is_empty() || id.trim() != id || !unique.insert(id.as_str()))
-    {
+    if !ids.iter().all(|id| unique.insert(id.as_str())) {
         return Err(InhomogeneousSpatialError::Dependency(
             "cross-fitted Cell IDs must be exact nonempty and unique".into(),
         ));
@@ -679,7 +685,7 @@ pub(super) fn sample_fixed_grid_pattern(
         let x_um = probe.min_x_um + unit_interval(state) * (probe.max_x_um - probe.min_x_um);
         state = crate::common::seeds::splitmix64(state);
         let y_um = probe.min_y_um + unit_interval(state) * (probe.max_y_um - probe.min_y_um);
-        let key = (canonical_bits(x_um), canonical_bits(y_um));
+        let key = coordinate_key(x_um, y_um);
         if window.contains(x_um, y_um) && unique.insert(key) {
             x.push(x_um);
             y.push(y_um);
@@ -724,12 +730,4 @@ pub(super) fn probe_storage_bytes(probe_count: usize) -> Option<usize> {
 
 fn unit_interval(value: u64) -> f64 {
     (value >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64))
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
 }

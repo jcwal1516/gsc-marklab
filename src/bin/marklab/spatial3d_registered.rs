@@ -222,11 +222,10 @@ fn prepare_spec(
     let patient = PatientId::new(&spec.patient_id).map_err(invalid)?;
     let specimen = SpecimenId::new(&spec.specimen_id).map_err(invalid)?;
     let timepoint = TimepointId::new(&spec.timepoint_id).map_err(invalid)?;
-    if spec.anatomical_site.trim().is_empty() || spec.anatomical_site.trim() != spec.anatomical_site
-    {
-        return Err(RegisteredSerialVoxelKError::Invalid(
-            "anatomical_site must be nonempty without surrounding whitespace".into(),
-        ));
+    if !marklab_core::is_valid_identifier(&spec.anatomical_site) {
+        return Err(RegisteredSerialVoxelKError::Invalid(identifier_error(
+            "anatomical_site",
+        )));
     }
     let volume_frame_id = CoordinateFrameId::new(&spec.volume_frame_id).map_err(invalid)?;
     let volume_frame = CoordinateFrame::new(
@@ -492,4 +491,10 @@ fn validate_section_window_planes(
 
 fn invalid(error: impl std::fmt::Display) -> RegisteredSerialVoxelKError {
     RegisteredSerialVoxelKError::Invalid(error.to_string())
+}
+
+/// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
+/// field that breaks `marklab_core::is_valid_identifier`.
+fn identifier_error(subject: &str) -> String {
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }

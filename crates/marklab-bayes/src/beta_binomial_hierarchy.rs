@@ -1,13 +1,13 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_mcse_summary, SummarySupport,
+    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary, SummarySupport,
 };
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
@@ -109,8 +109,8 @@ impl BetaBinomialHierarchyWorkerRequest {
         let mut ids = BTreeSet::new();
         let mut total_trials = 0_u64;
         for patient in &patients {
-            if !is_exact_name(&patient.patient_id)
-                || !ids.insert(patient.patient_id.as_str())
+            require_identifier("beta-binomial hierarchy patient_id", &patient.patient_id)?;
+            if !ids.insert(patient.patient_id.as_str())
                 || patient.trials == 0
                 || patient.successes > patient.trials
             {
@@ -139,13 +139,12 @@ impl BetaBinomialHierarchyWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: BetaBinomialHierarchyModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -251,13 +250,7 @@ impl BetaBinomialHierarchyWorkerResult {
                 "beta-binomial hierarchy result identity or dimensions mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "beta-binomial hierarchy sampling counts mismatch".into(),
             ));

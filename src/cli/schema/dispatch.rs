@@ -16,7 +16,12 @@ pub(crate) fn run(command: Commands) -> Result<()> {
             out,
             threads,
         } => batch::run(manifest, config, out, threads),
-        Commands::Prepost { pre, post, out } => prepost::run(pre, post, out),
+        Commands::Prepost {
+            pre,
+            post,
+            out,
+            patient_id,
+        } => prepost::run(pre, post, patient_id, out),
         Commands::ProfilePlan { workload, out } => profile::run(&workload, out),
         Commands::Simulate { command } => match command {
             SimulateCommands::RandomLabeling { n, p, seed, out } => simulate::run(n, p, seed, out),
@@ -100,9 +105,12 @@ pub(crate) fn run_project(command: ProjectCommands) -> Result<()> {
 pub(crate) fn run_multimodal(command: MultimodalCommands) -> Result<()> {
     match command {
         MultimodalCommands::Analyze(request) => multimodal::analyze::run(request),
-        MultimodalCommands::Prepost { pre, post, out } => {
-            multimodal::commands::prepost(pre, post, out)
-        }
+        MultimodalCommands::Prepost {
+            pre,
+            post,
+            out,
+            patient_id,
+        } => multimodal::commands::prepost(pre, post, prepost::declared_patient(patient_id)?, out),
         MultimodalCommands::Batch { manifest, out } => multimodal::commands::batch(manifest, out),
     }
 }

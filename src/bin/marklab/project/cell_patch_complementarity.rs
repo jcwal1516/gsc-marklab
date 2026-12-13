@@ -2,25 +2,26 @@ use std::{borrow::Cow, io, path::PathBuf};
 
 use marklab_bayes::{sha256_hex, WorkerBackend};
 use marklab_embeddings::analysis::{
-    expected_model_features, CellPatchComplementaritySpec, CellPatchComplementarityWorkerRequest,
+    expected_model_features, CellPatchComplementarityWorkerRequest,
     CellPatchComplementarityWorkerResult, ComplementarityFeatureNames, ComplementarityModelResult,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::cli_schema::TestCellPatchComplementarityProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
-use crate::bayes::complementarity::{self, IncrementComparison};
+use crate::bayes::complementarity::{self, Output, SPLIT_POLICY, WORKER as WORKER_NAME};
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.cell-patch-complementarity-csv;version=1";
 const LOCK_KIND: &str = "application/vnd.marklab.python-lock;version=1";
 const WORKER_KIND: &str = "application/vnd.marklab.python-worker;version=1";
-const WORKER_NAME: &str = "marklab_scipy_cell_patch_complementarity_worker.py";
+const FORMAT: &str = "marklab.cell_patch_complementarity";
+const CLAIM_STATUS: &str = "experimental_synthetic_predictive_design";
 
 pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), CliError> {
     let TestCellPatchComplementarityProjectArgs {
@@ -45,9 +46,10 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
     let repository = marklab::backend::python_backend_assets_root()?;
     let lock_path = repository.join("workers/python/uv.lock");
     let worker_path = repository.join("workers/python").join(WORKER_NAME);
-    let input_bytes = read_bounded(&input_path, memory_bytes, "input")?;
-    let lock_bytes = read_bounded(&lock_path, memory_bytes, "environment lock")?;
-    let worker_bytes = read_bounded(&worker_path, memory_bytes, "worker")?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "complementarity input")?;
+    let lock_bytes =
+        super::read_bounded(&lock_path, memory_bytes, "complementarity environment lock")?;
+    let worker_bytes = super::read_bounded(&worker_path, memory_bytes, "complementarity worker")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(lock_bytes.len())
@@ -63,20 +65,14 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         Source::from_bytes(lock_path, LOCK_KIND, &lock_bytes)?,
         Source::from_bytes(worker_path, WORKER_KIND, &worker_bytes)?,
     ];
-    let (patients, feature_names) = complementarity::read_patients(&input_bytes)?;
-    let request = CellPatchComplementarityWorkerRequest::new(
-        CellPatchComplementaritySpec {
-            patients,
-            feature_names,
-            outer_folds,
-            inner_folds,
-            ridge_alphas,
-            timeout_seconds,
-        },
-        sha256_hex(&lock_bytes),
-        sha256_hex(&worker_bytes),
-    )
-    .map_err(map_bayes_error)?;
+    let request = complementarity::request(
+        complementarity::read_patients(&input_bytes)?,
+        &repository,
+        outer_folds,
+        inner_folds,
+        ridge_alphas,
+        timeout_seconds,
+    )?;
     preflight_permutations(request.patients.len(), permutations)?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
@@ -154,22 +150,6 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(
-    path: &std::path::Path,
-    memory_bytes: usize,
-    label: &str,
-) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "complementarity {label} must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 
@@ -267,33 +247,25 @@ fn execute(prepared: &Prepared) -> Result<Output, NodeError> {
         prepared.request.resources.timeout_seconds,
     )
     .map_err(|error| NodeError::execution(invalid_owned(error.to_string())))?;
-    let worker: CellPatchComplementarityWorkerResult =
-        serde_json::from_slice(&result_bytes).map_err(NodeError::execution)?;
-    worker
-        .validate(&prepared.request, &prepared.request_sha256)
-        .map_err(|error| NodeError::execution(invalid_owned(error.to_string())))?;
-    let comparisons =
-        complementarity::comparisons(&worker.models, prepared.permutations, prepared.seed)
-            .map_err(|error| NodeError::execution(invalid_owned(error)))?;
-    Ok(Output {
-        format: "marklab.cell_patch_complementarity".into(),
-        version: 1,
-        backend: worker.backend,
-        input_sha256: prepared.input_sha256.clone(),
-        patient_count: prepared.request.patients.len() as u32,
-        outer_folds: prepared.request.outer_folds,
-        inner_folds: prepared.request.inner_folds,
-        split_policy: "nested_patient_held_out_preprocessing_and_tuning".into(),
-        claim_status: "experimental_synthetic_predictive_design".into(),
-        models: worker.models,
-        comparisons,
-        request_sha256: worker.request_sha256,
+    complementarity::output(
+        &result_bytes,
+        &prepared.request,
+        &prepared.request_sha256,
+        prepared.input_sha256.clone(),
+        (prepared.permutations, prepared.seed),
+        (FORMAT, CLAIM_STATUS),
+    )
+    .map_err(|error| match error {
+        CliError::Json(error) => NodeError::execution(error),
+        CliError::Model(error) => NodeError::execution(invalid_owned(error.to_string())),
+        CliError::Backend(message) => NodeError::execution(invalid_owned(message)),
+        error => NodeError::execution(invalid_owned(error.to_string())),
     })
 }
 
 fn validate(prepared: &Prepared, output: &Output) -> io::Result<()> {
     let request = &prepared.request;
-    if output.format != "marklab.cell_patch_complementarity"
+    if output.format != FORMAT
         || output.version != 1
         || output.backend.name != "scipy"
         || output.backend.version != request.backend.version
@@ -304,8 +276,8 @@ fn validate(prepared: &Prepared, output: &Output) -> io::Result<()> {
         || output.patient_count as usize != request.patients.len()
         || output.outer_folds != request.outer_folds
         || output.inner_folds != request.inner_folds
-        || output.split_policy != "nested_patient_held_out_preprocessing_and_tuning"
-        || output.claim_status != "experimental_synthetic_predictive_design"
+        || output.split_policy != SPLIT_POLICY
+        || output.claim_status != CLAIM_STATUS
         || output.request_sha256 != prepared.request_sha256
         || output.models.len() != 6
         || output.comparisons.len() != 6
@@ -359,27 +331,6 @@ struct WorkerValidationView<'a> {
     backend: &'a WorkerBackend,
     request_sha256: &'a str,
     models: &'a [ComplementarityModelResult],
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Output {
-    format: String,
-    version: u32,
-    backend: WorkerBackend,
-    input_sha256: String,
-    patient_count: u32,
-    outer_folds: u32,
-    inner_folds: u32,
-    split_policy: String,
-    claim_status: String,
-    models: Vec<ComplementarityModelResult>,
-    comparisons: Vec<IncrementComparison>,
-    request_sha256: String,
-}
-
-fn map_bayes_error(error: marklab_bayes::BayesError) -> CliError {
-    CliError::Input(error.to_string())
 }
 
 fn invalid(message: &str) -> io::Error {

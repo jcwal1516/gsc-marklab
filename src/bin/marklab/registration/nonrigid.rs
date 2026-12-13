@@ -1,13 +1,14 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
+use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 
 use super::{
-    super::topology::{publish_json, read_input, read_required, run_worker},
+    super::topology::{publish_json, read_input},
     RegistrationImage,
 };
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -31,11 +32,10 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
     let bytes = read_input(&input)?;
     let spec: NonrigidSpec = serde_json::from_slice(&bytes)?;
     validate_nonrigid(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_simpleitk_nonrigid_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_simpleitk_nonrigid_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.simpleitk_nonrigid_request",
         "version": 1,
@@ -46,8 +46,8 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "fixed": spec.fixed,
         "moving": spec.moving,
@@ -59,36 +59,38 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
         "smoothing_sigmas_um": spec.smoothing_sigmas_um,
         "maximum_iterations": spec.maximum_iterations
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SimpleITK worker"),
+        "nonrigid registration result identity mismatch",
+        |result| {
+            result["format"] == "marklab.multiresolution_nonrigid_registration"
+                && result["claim_status"] == "experimental_synthetic_nonrigid_registration"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.multiresolution_nonrigid_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_nonrigid_registration"
-    {
-        return Err(CliError::Backend(
-            "nonrigid registration result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_nonrigid(spec: &NonrigidSpec) -> Result<(), CliError> {
+    require_identifiers([
+        (
+            "nonrigid registration fixed frame",
+            spec.fixed.frame.as_str(),
+        ),
+        (
+            "nonrigid registration moving frame",
+            spec.moving.frame.as_str(),
+        ),
+    ])?;
     let height = spec.fixed.pixels.len();
     let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
     let valid_image = |image: &RegistrationImage| {
-        !image.frame.trim().is_empty()
-            && image.frame.trim() == image.frame
-            && image
-                .spacing_um
-                .iter()
-                .all(|value| value.is_finite() && *value > 0.0)
+        image
+            .spacing_um
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
             && image.pixels.len() == height
             && image
                 .pixels

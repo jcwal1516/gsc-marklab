@@ -1,14 +1,14 @@
 use crate::result_vocabulary::{EdgeCorrection, VariogramInferenceStatus, VariogramMultiplicity};
-use crate::workflow_codec::invalid;
-use crate::workflow_node::{NodeAnalysis, TypedNode};
-use std::{collections::BTreeSet, io, str::FromStr};
+use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use std::{borrow::Cow, collections::BTreeSet, io, str::FromStr};
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::measurement_status_wire::parse as parse_measurement_status;
+use crate::measurement_status_wire::{name as status_name, parse as parse_measurement_status};
 use crate::{
     autocorrelation::{
         ScalarVariogramBin, ScalarVariogramConditioning, ScalarVariogramEnvelopeRow,
@@ -71,42 +71,33 @@ impl<'input, 'pattern, 'window> ScalarVariogramAnalysisNode<'input, 'pattern, 'w
                 "scalar variogram retained-byte limit exceeded",
             )));
         }
-        for artifact in [&pattern, &declared, &window_ref] {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
         let configuration =
             configuration_bytes(mark_id, bins, design, limits, maximum_retained_bytes);
         let execution_policy = execution_policy(design, limits, maximum_retained_bytes);
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_mark_id = mark_id.clone();
-        let node_bins = bins.to_vec().into_boxed_slice();
-        let node_design = design.clone();
-        let node_inputs = [pattern, declared, window_ref];
-        let node_configuration_digest = ContentDigest::from_bytes(&configuration);
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={ADAPTER_REVISION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: ScalarVariogramAnalysis {
-                    input,
-                    window,
-                    mark_id: node_mark_id,
-                    bins: node_bins,
-                    design: node_design,
-                    limits,
-                    maximum_retained_bytes,
-                },
-                inputs: node_inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Owned(execution_policy),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let kind = NodeKind {
+            kind: NODE_KIND,
+            version: 1,
+            execution_policy: Cow::Owned(execution_policy),
+        };
+        let analysis = ScalarVariogramAnalysis {
+            input,
+            window,
+            mark_id: mark_id.clone(),
+            bins: bins.to_vec().into_boxed_slice(),
+            design: design.clone(),
+            limits,
+            maximum_retained_bytes,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            kind,
+            analysis,
+            [pattern, declared, window_ref],
+            ContentDigest::from_bytes(&configuration),
+            adapter_identity(ADAPTER_REVISION),
+        )?;
+        Ok(Self { node })
     }
 
     /// Return the exact versioned source-node specification.
@@ -559,15 +550,6 @@ impl TryFrom<ScalarVariogramWire> for ScalarVariogramInferenceResult {
     }
 }
 
-fn status_name(status: MeasurementStatus) -> &'static str {
-    match status {
-        MeasurementStatus::Measured => "measured",
-        MeasurementStatus::ImportedPrediction => "imported_prediction",
-        MeasurementStatus::MorphologyPrediction => "morphology_prediction",
-        MeasurementStatus::DerivedSummary => "derived_summary",
-    }
-}
-
 fn parse_status(value: &str) -> io::Result<MeasurementStatus> {
     parse_measurement_status(value)
         .ok_or_else(|| invalid("invalid scalar variogram measurement status"))
@@ -590,8 +572,4 @@ fn parse_conditioning(value: &str) -> io::Result<ScalarVariogramConditioning> {
 
 fn to_usize(value: u64) -> io::Result<usize> {
     usize::try_from(value).map_err(|_| invalid("scalar variogram count exceeds usize"))
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

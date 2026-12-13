@@ -88,9 +88,13 @@ pub fn connectivity_transition(
     }
     spec.points.sort_by(|left, right| left.id.cmp(&right.id));
     for (index, point) in spec.points.iter().enumerate() {
-        if point.id.trim().is_empty()
-            || point.id.trim() != point.id
-            || (index > 0 && spec.points[index - 1].id == point.id)
+        if !marklab_core::is_valid_identifier(&point.id) {
+            return Err(TopologyError::Invalid(format!(
+                "connectivity point id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if (index > 0 && spec.points[index - 1].id == point.id)
             || point.coordinates_um.iter().any(|value| !value.is_finite())
             || (0..2).any(|axis| {
                 point.coordinates_um[axis] < spec.window.minimum_um[axis]

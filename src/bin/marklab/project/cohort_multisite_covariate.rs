@@ -16,8 +16,9 @@ use super::cli_schema::{
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.multisite-covariate-patient-rows-csv;version=1";
@@ -64,7 +65,7 @@ pub(super) fn run(args: CohortMultisiteCovariateContrastProjectArgs) -> Result<(
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "multisite-covariate input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let records = read_covariate_records_from_bytes(&input_bytes)
         .map_err(|error| CliError::Input(error.to_string()))?;
@@ -149,18 +150,6 @@ fn validate_declared_limits(
     Ok(())
 }
 
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "multisite-covariate input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
-
 #[derive(Clone)]
 struct SiteRequirements {
     site_id: String,
@@ -193,14 +182,11 @@ fn preflight(
         maximum_ols_work,
         ..
     } = limits;
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    require_identifier("multisite covariate group", group_a)?;
+    require_identifier("multisite covariate group", group_b)?;
+    if group_a == group_b {
         return Err(CliError::Input(
-            "multisite-covariate groups must be distinct exact non-empty labels".into(),
+            "multisite-covariate groups must be distinct".into(),
         ));
     }
     if !alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5 {
@@ -220,17 +206,13 @@ fn preflight(
         )));
     }
     let covariate_names = records[0].covariate_names.clone();
-    if covariate_names.is_empty()
-        || covariate_names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 128
-                || name.trim() != name
-                || name.chars().any(char::is_control)
-        })
-    {
+    if covariate_names.is_empty() {
         return Err(CliError::Input(
             "multisite nuisance names must be 1-32 exact unique bounded names".into(),
         ));
+    }
+    for name in &covariate_names {
+        require_identifier("multisite nuisance name", name)?;
     }
     if covariate_names.len() > maximum_covariates {
         return Err(CliError::Input(format!(
@@ -240,11 +222,9 @@ fn preflight(
     }
     let mut sites = BTreeMap::<&str, (usize, usize, usize)>::new();
     for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || record.site_id.is_empty()
-            || record.site_id.trim() != record.site_id
-            || !record.endpoint.is_finite()
+        require_identifier("multisite patient_id", &record.patient_id)?;
+        require_identifier("multisite site_id", &record.site_id)?;
+        if !record.endpoint.is_finite()
             || record.covariate_names != covariate_names
             || record.covariates.len() != covariate_names.len()
             || record.covariates.iter().any(|value| !value.is_finite())

@@ -109,14 +109,6 @@ pub fn validate_numpyro(
                     && scalar_valid(&result.latent_effect, false)
                     && scalar_valid(&result.expected_count, true)
             });
-    let draws = u64::from(request.source_request.source_request.sampling.chains)
-        * u64::from(
-            request
-                .source_request
-                .source_request
-                .sampling
-                .draws_per_chain,
-        );
     let predictive = &result.posterior_predictive;
     if result.format != "marklab.numpyro_arbitrary_window_lgcp_result"
         || result.version != 1
@@ -127,20 +119,9 @@ pub fn validate_numpyro(
         || result.request_sha256 != request_sha256
         || result.source_request_sha256 != request.source_request_sha256
         || result.covariance_sha256 != request.source_request.covariance_sha256
-        || result.sampling.chains != request.source_request.source_request.sampling.chains
-        || result.sampling.tune_per_chain
-            != request
-                .source_request
-                .source_request
-                .sampling
-                .tune_per_chain
-        || result.sampling.draws_per_chain
-            != request
-                .source_request
-                .source_request
-                .sampling
-                .draws_per_chain
-        || result.sampling.completed_draws != draws
+        || !result
+            .sampling
+            .matches(&request.source_request.source_request.sampling)
         || !scalar_valid(&result.posterior.intercept, false)
         || !scalar_valid(&result.posterior.coefficient, false)
         || !nodes_valid

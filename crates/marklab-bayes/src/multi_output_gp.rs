@@ -1,12 +1,14 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -99,16 +101,8 @@ impl MultiOutputGpWorkerRequest {
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
         sampling.validate()?;
-        for (name, label) in [
-            (&spec.output_a_name, "output A name"),
-            (&spec.output_b_name, "output B name"),
-        ] {
-            if name.is_empty() || name.trim() != name {
-                return Err(BayesError::InvalidSpec(format!(
-                    "{label} must be exact and non-empty"
-                )));
-            }
-        }
+        require_identifier("multi-output output_a_name", &spec.output_a_name)?;
+        require_identifier("multi-output output_b_name", &spec.output_b_name)?;
         if spec.output_a_name == spec.output_b_name {
             return Err(BayesError::InvalidSpec(
                 "multi-output names must differ".into(),
@@ -145,13 +139,12 @@ impl MultiOutputGpWorkerRequest {
         let mut output_a_values = BTreeSet::new();
         let mut output_b_values = BTreeSet::new();
         for row in &spec.observations {
-            if row.coordinate_id.is_empty()
-                || row.coordinate_id.trim() != row.coordinate_id
-                || !row.x_um.is_finite()
+            require_identifier("multi-output coordinate_id", &row.coordinate_id)?;
+            if !row.x_um.is_finite()
                 || !row.output_a.is_finite()
                 || !row.output_b.is_finite()
                 || !ids.insert(row.coordinate_id.as_str())
-                || !coordinates.insert(row.x_um.to_bits())
+                || !coordinates.insert(position_key([row.x_um]))
             {
                 return Err(BayesError::InvalidSpec(
                     "multi-output rows require exact unique IDs/coordinates and finite values"
@@ -168,11 +161,8 @@ impl MultiOutputGpWorkerRequest {
         }
         let mut prediction_ids = BTreeSet::new();
         for row in &spec.predictions {
-            if row.prediction_id.is_empty()
-                || row.prediction_id.trim() != row.prediction_id
-                || !row.x_um.is_finite()
-                || !prediction_ids.insert(row.prediction_id.as_str())
-            {
+            require_identifier("multi-output prediction_id", &row.prediction_id)?;
+            if !row.x_um.is_finite() || !prediction_ids.insert(row.prediction_id.as_str()) {
                 return Err(BayesError::InvalidSpec(
                     "prediction IDs must be exact and unique with finite coordinates".into(),
                 ));
@@ -201,13 +191,12 @@ impl MultiOutputGpWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: MultiOutputGpModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -318,13 +307,7 @@ impl MultiOutputGpWorkerResult {
                 "multi-output GP result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "multi-output GP sampling counts mismatch".into(),
             ));
@@ -499,4 +482,58 @@ pub struct MultiOutputGpFit {
     pub posterior_predictive: MultiOutputPosteriorPredictive,
     pub seed: u64,
     pub request_sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_output_gp_treats_signed_zero_as_one_coordinate() {
+        let observations = [0.0, 1.0, 2.0, 3.0, -0.0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, x_um)| MultiOutputGpObservation {
+                coordinate_id: format!("c-{index}"),
+                x_um,
+                output_a: index as f64,
+                output_b: -(index as f64),
+            })
+            .collect();
+        let result = MultiOutputGpWorkerRequest::new(
+            MultiOutputGpSpec {
+                output_a_name: "a".into(),
+                output_b_name: "b".into(),
+                mean_prior_sd: 1.0,
+                amplitude_prior_sd: 1.0,
+                length_scale_prior_sd_um: 1.0,
+                loading_b_prior_sd: 1.0,
+                noise_a_sd: 1.0,
+                noise_b_sd: 1.0,
+                jitter: 1e-6,
+                observations,
+                predictions: vec![GpPredictionCoordinate {
+                    prediction_id: "p-1".into(),
+                    x_um: 0.5,
+                }],
+            },
+            NutsSamplingSpec {
+                chains: 2,
+                tune_per_chain: 100,
+                draws_per_chain: 100,
+                target_accept: 0.9,
+                seed: 1,
+            },
+            "lock".into(),
+            "worker".into(),
+            60,
+        );
+        match result {
+            Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                message,
+                "multi-output rows require exact unique IDs/coordinates and finite values"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 }

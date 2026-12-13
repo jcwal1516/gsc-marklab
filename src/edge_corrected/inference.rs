@@ -13,11 +13,7 @@ use crate::{
     ObservationWindow2D,
 };
 
-pub(crate) struct CurveEvaluation<P> {
-    pub(crate) points: Vec<P>,
-    pub(crate) values: Vec<f64>,
-    pub(crate) eligible: Vec<bool>,
-}
+pub(crate) use crate::permutation::envelopes::CurveEvaluation;
 
 pub(crate) struct CsrResult<P> {
     pub(crate) curve: Vec<P>,
@@ -39,6 +35,31 @@ pub(crate) fn conditional_csr_envelope<P, E>(
     seed_endpoint: SeedEndpoint,
     observed: CurveEvaluation<P>,
     mut evaluate: impl FnMut(&[f64], &[f64]) -> Result<CurveEvaluation<P>, E>,
+    attach_bounds: impl FnMut(&mut P, f64, f64),
+) -> Result<CsrResult<P>, CsrError<E>> {
+    conditional_csr_envelope_on_plans(
+        window,
+        null,
+        limits,
+        seed_endpoint,
+        observed,
+        |x, y, plan| {
+            drop(plan);
+            evaluate(x, y)
+        },
+        attach_bounds,
+    )
+}
+
+/// [`conditional_csr_envelope`] for estimators that evaluate each simulated pattern's
+/// standard-border geometry plan; the plan is handed over so it is built only once.
+pub(crate) fn conditional_csr_envelope_on_plans<P, E>(
+    window: &ObservationWindow2D,
+    null: &ClassicalNullDesign,
+    limits: ClassicalSpatialLimits,
+    seed_endpoint: SeedEndpoint,
+    observed: CurveEvaluation<P>,
+    mut evaluate: impl FnMut(&[f64], &[f64], SpatialGeometryPlan2D) -> Result<CurveEvaluation<P>, E>,
     mut attach_bounds: impl FnMut(&mut P, f64, f64),
 ) -> Result<CsrResult<P>, CsrError<E>> {
     let CurveEvaluation {
@@ -61,9 +82,9 @@ pub(crate) fn conditional_csr_envelope<P, E>(
             limits.maximum_csr_draws,
         )
         .map_err(|error| CsrError::Simulation(error.to_string()))?;
-        SpatialGeometryPlan2D::new(&x, &y, window, limits)
+        let plan = SpatialGeometryPlan2D::new(&x, &y, window, limits)
             .map_err(|error| CsrError::Simulation(error.to_string()))?;
-        let evaluated = evaluate(&x, &y).map_err(CsrError::Evaluation)?;
+        let evaluated = evaluate(&x, &y, plan).map_err(CsrError::Evaluation)?;
         for (joint, current) in eligible.iter_mut().zip(&evaluated.eligible) {
             *joint &= *current;
         }

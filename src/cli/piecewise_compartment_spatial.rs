@@ -1,27 +1,23 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use crate::{
     compartments::{BinaryCompartmentPartition2D, CompartmentPartitionLimits},
+    geom::window::single_frame_registry,
     inhomogeneous_spatial::compartment_workflow::encode_piecewise_compartment_result,
     spatial::{
-        PiecewiseCompartmentSpatialAnalysisNode, PiecewiseCompartmentSpatialConfig,
-        PiecewiseCompartmentSpatialLimits,
+        InhomogeneousSpatialError, PiecewiseCompartmentSpatialAnalysisNode,
+        PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactSchema, DurableProject, DurableProjectLimits,
-        LocalArtifactStore, LocalScheduler, MarklabProject, NodeId, SchedulerLimits, StoreId,
-        WorkflowGraph,
-    },
-    CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, PatternLoader, Result,
-    SpatialAxis, TumorMask,
+    CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Pattern, Result,
+    TumorMask,
 };
 
-pub(super) use super::project_output::write_output;
-use super::project_runtime::{native_runtime_provenance, read_bounded_utf8, source_artifact};
+use super::{
+    project_runtime::{read_bounded_utf8, source_artifact},
+    spatial_project::{
+        load_cells_within_budget, memory_budget_bytes, SpatialCommand, SpatialProject,
+    },
+};
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.point-table;version=1";
 const SOURCE_OBSERVATION_KIND: &str = "application/vnd.marklab.source.observation-window;version=1";
@@ -102,24 +98,8 @@ pub(super) struct PrepareRequest<'a> {
     pub store_id: &'static str,
 }
 
-pub(super) struct PreparedPiecewiseCompartmentProject {
-    pub durable: DurableProject,
-    pub project: MarklabProject,
-    pub store: LocalArtifactStore,
-    pub pattern: Pattern,
-    pub partition: BinaryCompartmentPartition2D,
-    pub memory_bytes: usize,
-}
-
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let PreparedPiecewiseCompartmentProject {
-        mut durable,
-        mut project,
-        store,
-        pattern,
-        partition,
-        memory_bytes,
-    } = prepare(PrepareRequest {
+    let (mut project, pattern, partition) = prepare(PrepareRequest {
         project: &request.project,
         cells: &request.cells,
         observation_mask: &request.observation_mask,
@@ -131,14 +111,15 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         maximum_boundary_segments: request.maximum_boundary_segments,
         store_id: "piecewise-compartment-spatial-store",
     })?;
-    let limits = PiecewiseCompartmentSpatialLimits::new(
-        pattern.len(),
-        request.radii_um.len(),
-        request.maximum_compartment_queries,
-        request.maximum_pair_visits,
-        request.maximum_null_draws,
-        memory_bytes,
-    )
+    let limits = PiecewiseCompartmentSpatialLimits {
+        maximum_points: pattern.len(),
+        maximum_radii: request.radii_um.len(),
+        maximum_compartment_queries: request.maximum_compartment_queries,
+        maximum_pair_visits: request.maximum_pair_visits,
+        maximum_null_draws: request.maximum_null_draws,
+        maximum_retained_bytes: project.memory_bytes,
+    }
+    .checked()
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let config = PiecewiseCompartmentSpatialConfig::new(
         request.radii_um,
@@ -148,54 +129,25 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         limits,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let node = PiecewiseCompartmentSpatialAnalysisNode::new(
-        &mut project,
-        NodeId::new("piecewise-compartment-spatial")
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
+    project.run(
+        SpatialCommand {
+            name: "piecewise-compartment-spatial",
+            schema: ("marklab.piecewise_compartment_spatial", 1),
+            out: &request.out,
+        },
         &pattern,
         &partition,
         &config,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let graph = WorkflowGraph::new([node.spec().clone()])
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let run = execute_algorithm_with_store(
-        &mut durable,
-        &mut project,
-        &graph,
-        &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.piecewise_compartment_spatial", 1)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        native_runtime_provenance()?,
-        &store,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let encoded = encode_piecewise_compartment_result(&run.output, &pattern, &partition, &config)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    write_output(
-        &request.out,
-        &encoded,
-        run.cache_status,
-        "piecewise-compartment-spatial",
+        PiecewiseCompartmentSpatialAnalysisNode::new,
+        encode_piecewise_compartment_result,
     )
 }
 
-pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedPiecewiseCompartmentProject> {
+pub(super) fn prepare(
+    request: PrepareRequest<'_>,
+) -> Result<(SpatialProject, Pattern, BinaryCompartmentPartition2D)> {
     let sources_before = source_identities(&request)?;
-    let memory_bytes = request
-        .memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| MarklabError::Validation("--memory-budget-mib is too large".into()))?;
-    if memory_bytes == 0 {
-        return Err(MarklabError::Validation(
-            "--memory-budget-mib must be positive".into(),
-        ));
-    }
+    let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
     let window_limits = ObservationWindowLimits::default();
     let observation_text =
         read_bounded_utf8(request.observation_mask, window_limits.maximum_input_bytes)?;
@@ -205,27 +157,23 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedPiecewiseCo
         read_bounded_utf8(request.positive_mask, window_limits.maximum_input_bytes)?;
     let mask = TumorMask::from_geojson_str(&observation_text)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = PatternLoader::new(&mask).load(request.cells)?;
+    // Both piecewise analyses report their retained-byte excess as an inhomogeneous error.
+    let pattern =
+        load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
+            InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
+        })?;
     let frame_id = CoordinateFrameId::new(FRAME_ID)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let registry = CoordinateRegistry::new(
-        vec![CoordinateFrame::new(
-            frame_id.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Micrometer,
-            CoordinateSpace::Physical,
-        )
-        .map_err(|error| MarklabError::Validation(error.to_string()))?],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let registry = single_frame_registry(&frame_id)
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let parse_window = |text: &str| {
-        ObservationWindow2D::from_geojson_str(text, window_limits)
-            .map_err(|error| MarklabError::Geometry(error.to_string()))?
-            .with_coordinate_frame(&registry, frame_id.clone())
-            .map_err(|error| MarklabError::Geometry(error.to_string()))
+        ObservationWindow2D::framed_from_geojson_str(
+            text,
+            window_limits,
+            &registry,
+            frame_id.clone(),
+        )
+        .map_err(|error| MarklabError::Geometry(error.to_string()))
     };
     let partition = BinaryCompartmentPartition2D::new(
         parse_window(&observation_text)?,
@@ -242,28 +190,8 @@ pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<PreparedPiecewiseCo
             "piecewise compartment source changed while its durable input was prepared".into(),
         ));
     }
-    let durable_limits = DurableProjectLimits::for_object_bytes(memory_bytes)
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let durable = DurableProject::open_or_create(request.project, durable_limits)
-        .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let store_path = request.project.join(request.store_id);
-    fs::create_dir_all(&store_path).map_err(|source| MarklabError::io(&store_path, source))?;
-    let store = LocalArtifactStore::open(
-        &store_path,
-        StoreId::new(request.store_id)
-            .map_err(|error| MarklabError::Validation(error.to_string()))?,
-    )
-    .map_err(|error| MarklabError::Compute(error.to_string()))?;
-    let project = MarklabProject::with_inline_artifact_limit(memory_bytes)
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    Ok(PreparedPiecewiseCompartmentProject {
-        durable,
-        project,
-        store,
-        pattern,
-        partition,
-        memory_bytes,
-    })
+    let project = SpatialProject::open(request.project, request.store_id, memory_bytes)?;
+    Ok((project, pattern, partition))
 }
 
 fn source_identities(request: &PrepareRequest<'_>) -> Result<[crate::workflow::ArtifactRef; 4]> {

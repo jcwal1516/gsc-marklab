@@ -14,9 +14,49 @@ statistics.
 | [Whether two sites or batches differ](#whether-two-sites-or-batches-differ) | `cohort mmd`, `cohort energy` |
 | [Whether a label clusters among similar rows](#whether-a-label-clusters-among-similar-rows) | `project graph-smoothness-permutation-test` |
 | [Matching peaks between spectra](#matching-peaks-between-spectra) | `bayes unbalanced-sinkhorn` |
+| [Test paired representation learning on synthetic data](#paired-representation-pilot) | Python pilot in the existing worker environment |
+| [Learn and reuse paired feature representations](../docs/joint-embedding.md) | `multimodal joint-embedding fit`, `transform`, `evaluate` |
+| [Carry class probabilities into spatial interactions](../docs/uncertain-marks.md) | `bayes fit-uncertain-multitype-mark` |
 
 The `cohort` commands call their unit `patient_id`; put whatever your independent unit is in that
 column, such as an isolate or a sample.
+
+## Paired representation pilot
+
+For the supported CLI workflow on user-supplied data, see
+[paired feature representations](../docs/joint-embedding.md) and the
+[general grouped example](joint-embedding.json). The script below retains the original synthetic
+experiment; its unweighted sample moments differ from the CLI's group-balanced population moments.
+
+[`joint_embedding_pilot.py`](joint_embedding_pilot.py) tests linear VICReg-style projections
+of paired feature vectors. It uses three fixed synthetic datasets, each with 120 patients and
+four regions per patient. Scaling and representation fitting occur inside every training split
+of three outer and two inner patient folds; ridge penalties are selected in the inner folds.
+The three-dimensional representation deliberately matches the synthetic shared latent dimension.
+No endpoint labels enter representation fitting.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 workers/python/.venv/bin/python \
+  examples/joint_embedding_pilot.py --out runs/joint-embedding-pilot.json
+```
+
+Use the interpreter from your existing worker environment if it lives elsewhere. Output must
+be a new path. The JSON retains held-out predictions, per-dataset RMSE/MAE, chosen penalties,
+and optimizer diagnostics. The shared, view-private and unrelated outcomes expose where alignment
+helps or loses information; whole-patient shuffled training pairs provide a negative control.
+Baselines include individual views, concatenation, original plus learned features, and a training
+mean. The linear kernel-fusion baseline is a NumPy implementation of the documented unit-trace
+linear kernels, not execution of the Rust command. The original-feature ridge fits reuse the
+existing complementarity worker.
+
+This is a synthetic feasibility experiment, not tissue validation, a trained image encoder,
+masked-context JEPA, or a production CLI. It does not establish superiority to CCA or other
+representation methods. The focused numerical and held-out-isolation checks run with:
+
+```sh
+workers/python/.venv/bin/python -m unittest discover -s tests/python \
+  -p test_joint_embedding_pilot.py
+```
 
 ## Predict a binary label from any features
 

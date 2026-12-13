@@ -29,18 +29,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
-    exact,
-    file_sha256,
+    envelope,
     integer,
     number,
-    obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_digest,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -52,7 +49,7 @@ RESULT_FORMAT = "marklab.arbitrary_window_ipp_spatial_ppc"
 def validate(
     request: Any, lock_digest: str, worker_digest: str, source_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any], np.ndarray, np.ndarray, list[tuple[int, int]]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -69,17 +66,8 @@ def validate(
             "maximum_predictive_work",
             "maximum_neighbor_pairs",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     sha256_digest(request["source_request_sha256"], "source_request_sha256")
     validate_input_identity(request["input"])
@@ -121,8 +109,7 @@ def validate(
     return request, config, observed_counts, node_weights, pairs
 
 
-def seed_for(seed: int) -> int:
-    return derive_seed("marklab-pymc-arbitrary-window-ipp-spatial-ppc-v1", seed)
+seed_for = seeder("marklab-pymc-arbitrary-window-ipp-spatial-ppc-v1")
 
 
 def run_ppc(
@@ -211,7 +198,7 @@ def run_ppc(
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    source_worker_digest = file_sha256(ipp.__file__)
+    source_worker_digest = worker_digests(ipp.__file__)[1]
     raw = read_request(16 * MIB)
     request, config, observed, weights, pairs = validate(
         json.loads(raw), lock_digest, worker_digest, source_worker_digest

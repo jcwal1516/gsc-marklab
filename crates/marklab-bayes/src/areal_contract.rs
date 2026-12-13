@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::sar_fit::design_full_rank;
-use crate::validation::{all_finite, diagnostics_satisfy_policy};
+use crate::validation::require_identifier;
+use crate::validation::{all_finite, diagnostics_satisfy_policy, is_sha256};
 use crate::{
     BayesError, DiagnosticPolicy, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary,
     ScalarSummary,
@@ -38,23 +39,18 @@ pub(crate) fn validate_spec(spec: ArealSpec<'_>, model: &str) -> Result<(), Baye
         )));
     }
     for (index, region_id) in spec.region_ids.iter().enumerate() {
-        if region_id.is_empty()
-            || region_id.trim() != region_id
-            || (index > 0 && spec.region_ids[index - 1] >= *region_id)
-        {
+        require_identifier(format!("{model} region_id"), region_id)?;
+        if index > 0 && spec.region_ids[index - 1] >= *region_id {
             return Err(BayesError::InvalidSpec(format!(
                 "{model} region IDs must be exact and strictly increasing"
             )));
         }
     }
     for (index, predictor) in spec.predictor_names.iter().enumerate() {
-        if predictor.is_empty()
-            || predictor.trim() != predictor
-            || predictor == "intercept"
-            || spec.predictor_names[..index].contains(predictor)
-        {
+        require_identifier(format!("{model} predictor name"), predictor)?;
+        if predictor == "intercept" || spec.predictor_names[..index].contains(predictor) {
             return Err(BayesError::InvalidSpec(format!(
-                "{model} predictor names must be exact, unique, and not intercept"
+                "{model} predictor names must be unique and not intercept"
             )));
         }
     }
@@ -101,12 +97,7 @@ pub(crate) fn validate_spec(spec: ArealSpec<'_>, model: &str) -> Result<(), Baye
             "{model} ICAR components do not cover every region"
         )));
     }
-    if spec.weights_digest_sha256.len() != 64
-        || !spec
-            .weights_digest_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !is_sha256(spec.weights_digest_sha256) {
         return Err(BayesError::InvalidSpec(format!(
             "{model} requires a SHA-256 weights identity"
         )));

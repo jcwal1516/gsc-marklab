@@ -61,6 +61,27 @@ cached result. Changing any shared source invalidates the cached Python-backed r
 Running a new fit needs a working, checked interpreter. Keep the original inputs, worker
 files and configuration if you want to reuse saved results later.
 
+## Worker identity
+
+Every request names the backend it expects and binds two SHA-256 digests: one of
+`workers/python/uv.lock`, and a worker source digest. The source digest covers the worker
+script itself, every other `.py` file directly in `workers/python` except `test_*` files,
+and every `.py` file under `workers/python/marklab_worker_support`, so editing any code a
+worker can import changes it. `__pycache__` directories, names starting with `.` and
+symbolic links are ignored. The digest is the SHA-256 of a manifest: the line
+`marklab-worker-source-v1`, then one line per file, the worker script first and the others
+sorted by path, each holding the path relative to `workers/python`, a NUL byte and the
+file's SHA-256 in lowercase hexadecimal. Workers that check their request recompute both
+digests with `marklab_worker_support.protocol.worker_digests` and refuse a mismatch. Saved
+Python-backed project results are keyed by the request that carries these digests, so
+changing any of these sources means the next run computes a new result instead of reusing
+the saved one.
+
+A worker that fails, times out or writes too much output is reported by the backend it
+runs, for example `SimpleITK worker exited with ...` or
+`GUDHI worker exceeded the 300-second limit`. Bayesian commands report
+`external backend worker`.
+
 ## How workers run
 
 Workers start with an empty environment, a fixed Python hash seed and one thread per
@@ -129,7 +150,7 @@ Evidence, with thresholds fixed before the comparisons ran:
   dense kernel's 0.1-correlation distance, must each correlate at least 0.9 with the truth and
   at least 0.95 with each other. For seed 59 the correlations are 0.980 (SPDE–truth), 0.983
   (dense–truth) and 0.992 (SPDE–dense).
-- `tests/multimodal_spatial_latent_factor_cli.rs` fits 36 regions in 2-D with both priors by
+- `tests/multimodal/multimodal_spatial_latent_factor_cli.rs` fits 36 regions in 2-D with both priors by
   PyMC NUTS. The SPDE and dense posterior-mean factors must each correlate at least 0.9 with the
   generating field and at least 0.9 with each other. On the development host both fits were
   complete without divergences (rank R-hat 1.014 dense, 1.021 SPDE); the correlations were

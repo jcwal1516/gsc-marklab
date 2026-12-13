@@ -12,6 +12,7 @@ use marklab_core::vocabulary::StatisticalUnit;
 use marklab_numerics::summation::neumaier_sum;
 use serde::{Deserialize, Serialize};
 
+use crate::common::{bounded_label, identifier_error};
 use crate::{MarklabError, Result};
 
 /// Result format for the declared discrete I_min decomposition.
@@ -109,12 +110,10 @@ fn nonnegative(value: f64) -> Result<f64> {
     Ok(value.max(0.0))
 }
 
+/// The declaration apart from its name, which is an identifier checked separately.
 fn valid_variable(variable: &DiscreteInformationVariable) -> bool {
     let mut levels = HashSet::new();
-    !variable.name.trim().is_empty()
-        && variable.name.trim() == variable.name
-        && variable.name.len() <= 256
-        && !variable.definition.trim().is_empty()
+    !variable.definition.trim().is_empty()
         && variable.definition.len() <= 8192
         && (1..=256).contains(&variable.levels.len())
         && variable.levels.iter().all(|level| {
@@ -157,6 +156,12 @@ pub fn partial_information_decomposition_from_json(
         return Err(invalid(
             "invalid format, estimator, variable declarations, statistical unit or count limits",
         ));
+    }
+    if variables
+        .iter()
+        .any(|variable| !bounded_label(&variable.name))
+    {
+        return Err(invalid(identifier_error("variable name")));
     }
     let nt = request.target.levels.len();
     let na = request.sources[0].levels.len();

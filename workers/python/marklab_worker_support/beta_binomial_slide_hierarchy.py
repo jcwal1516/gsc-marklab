@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from . import pymc_request
-from .protocol import MIB, ContractError, exact, integer, number, obj
+from .protocol import MIB, ContractError, exact, integer, is_identifier, number, obj
 
 SOURCE_WORKER = "marklab_pymc_beta_binomial_group_gender_slide_hierarchy_worker.py"
 
@@ -72,7 +72,7 @@ def validate_request(request: Any, lock_sha: str, worker_sha: str) -> dict[str, 
     comparison_gender = model["comparison_gender"]
     identities = [reference_group, comparison_group, reference_gender, comparison_gender]
     if (
-        any(not isinstance(value, str) or not value for value in identities)
+        not all(is_identifier(value) for value in identities)
         or reference_group == comparison_group
         or reference_gender == comparison_gender
     ):
@@ -106,12 +106,8 @@ def validate_request(request: Any, lock_sha: str, worker_sha: str) -> dict[str, 
         group = row["group"]
         gender = row["gender"]
         if (
-            not isinstance(slide_id, str)
-            or not slide_id
-            or len(slide_id) > 128
-            or not isinstance(patient_id, str)
-            or not patient_id
-            or len(patient_id) > 128
+            not is_identifier(slide_id)
+            or not is_identifier(patient_id)
             or group not in {reference_group, comparison_group}
             or gender not in {reference_gender, comparison_gender}
         ):

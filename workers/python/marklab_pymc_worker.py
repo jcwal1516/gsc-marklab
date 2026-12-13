@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -30,18 +29,12 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
-    exact,
-    integer,
+    envelope,
     number,
-    obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 from marklab_worker_support.pymc_nuts import sample_nuts
 
@@ -50,7 +43,7 @@ CONTRACT_VERSION = 1
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -62,17 +55,10 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], PYMC_REQUEST_FORMAT, "request.format")
-    integer(request["version"], "request.version", CONTRACT_VERSION, CONTRACT_VERSION)
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        PYMC_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
+        backend_path="request.backend",
+        integer_version=True,
     )
     prior_mean, prior_sd, known_sigma = normal_mean_model(request["model"], "request.model", "nuts")
     observations = request["observations"]
@@ -104,8 +90,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     return config
 
 
-def derived_seed(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-v1", seed, purpose, index)
+derived_seed = seeder("marklab-pymc-v1", indexed=True)
 
 
 def fit_normal_mean(
@@ -192,11 +177,9 @@ def fit_normal_mean(
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw_request = read_request(16 * MIB)
-    config = validate_request(json.loads(raw_request), lock_digest, worker_digest)
-    result = fit_normal_mean(config, sha256_hex(raw_request), lock_digest, worker_digest)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(
+        __file__, 16 * MIB, validate_request, fit_normal_mean, output_limit="maximum_output_bytes"
+    )
 
 
 if __name__ == "__main__":

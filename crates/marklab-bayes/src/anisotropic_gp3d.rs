@@ -1,12 +1,14 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::{
     gp::GpPosteriorPredictive,
@@ -132,15 +134,14 @@ impl AnisotropicGp3dWorkerRequest {
         let mut minimum = [f64::INFINITY; 3];
         let mut maximum = [f64::NEG_INFINITY; 3];
         for observation in &spec.observations {
-            if observation.observation_id.is_empty()
-                || observation.observation_id.trim() != observation.observation_id
-                || observation
-                    .coordinates_um
-                    .iter()
-                    .any(|value| !value.is_finite())
+            require_identifier("3-D GP observation_id", &observation.observation_id)?;
+            if observation
+                .coordinates_um
+                .iter()
+                .any(|value| !value.is_finite())
                 || !observation.value.is_finite()
                 || !observation_ids.insert(observation.observation_id.as_str())
-                || !coordinate_bits.insert(observation.coordinates_um.map(f64::to_bits))
+                || !coordinate_bits.insert(position_key(observation.coordinates_um))
             {
                 return Err(BayesError::InvalidSpec(
                     "3-D GP observation IDs/coordinates must be exact, finite, and unique".into(),
@@ -160,12 +161,11 @@ impl AnisotropicGp3dWorkerRequest {
         validate_axis_length_identifiability(&spec.observations, spans)?;
         let mut prediction_ids = BTreeSet::new();
         for prediction in &spec.predictions {
-            if prediction.prediction_id.is_empty()
-                || prediction.prediction_id.trim() != prediction.prediction_id
-                || prediction
-                    .coordinates_um
-                    .iter()
-                    .any(|value| !value.is_finite())
+            require_identifier("3-D GP prediction_id", &prediction.prediction_id)?;
+            if prediction
+                .coordinates_um
+                .iter()
+                .any(|value| !value.is_finite())
                 || !prediction_ids.insert(prediction.prediction_id.as_str())
             {
                 return Err(BayesError::InvalidSpec(
@@ -201,13 +201,12 @@ impl AnisotropicGp3dWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: AnisotropicGp3dModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -335,13 +334,7 @@ impl AnisotropicGp3dWorkerResult {
                 "anisotropic 3-D GP result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "anisotropic 3-D GP sampling counts mismatch".into(),
             ));
@@ -609,6 +602,17 @@ mod tests {
                 assert!(result.unwrap_err().to_string().contains("work"));
             }
         }
+    }
+
+    #[test]
+    fn anisotropic_gp_treats_signed_zero_as_one_coordinate() {
+        let mut coordinates = grid_coordinates();
+        assert_eq!(coordinates[2], [0.0, 1.0, 0.0]);
+        coordinates.push([-0.0, 1.0, 0.0]);
+        let error = request(coordinates, 1).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("3-D GP observation IDs/coordinates must be exact, finite, and unique"));
     }
 
     fn grid_coordinates() -> Vec<[f64; 3]> {

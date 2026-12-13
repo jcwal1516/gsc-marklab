@@ -4,21 +4,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::agreement_metric::AgreementVerdict;
 use crate::agreement_metric::{
-    compare_elements, compare_parameter, ParameterAgreement, PatientAgreement,
+    compare_parameter, MatchedPatients, ParameterAgreement, PatientAgreement,
 };
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::is_sha256;
+use crate::agreement_refit::{refit_payload, refit_request};
 use crate::AgreementStatus;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    json_sha256, BackendContract, BayesError, BetaBinomialGroupGenderSlideHierarchyInputIdentity,
+    BayesError, BetaBinomialGroupGenderSlideHierarchyInputIdentity,
     BetaBinomialGroupGenderSlideHierarchyModelIr, BetaBinomialGroupGenderSlideHierarchyPosterior,
     BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
     BetaBinomialGroupGenderSlideHierarchyWorkerResult,
     BetaBinomialGroupGenderSlidePatientPosterior, BetaBinomialGroupGenderSlidePosterior,
-    BetaBinomialGroupGenderSlidePosteriorPredictive, FitState, McseScalarSummary,
-    PosteriorDiagnostics, SamplingSummary, WorkerBackend,
+    BetaBinomialGroupGenderSlidePosteriorPredictive, FitState, PosteriorDiagnostics,
+    SamplingSummary, WorkerBackend,
 };
 
 const REQUEST_FORMAT: &str =
@@ -26,43 +24,11 @@ const REQUEST_FORMAT: &str =
 const RESULT_FORMAT: &str =
     "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_worker_result";
 
-#[derive(Clone, Debug, Serialize)]
-pub struct NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest {
-    pub format: &'static str,
-    pub version: u32,
-    pub backend: BackendContract,
-    pub jax_version: &'static str,
-    pub source_request_sha256: String,
-    pub source_request: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
-}
-
-impl NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest {
-    pub fn new(
-        source_request: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
-        environment_lock_sha256: String,
-        worker_sha256: String,
-    ) -> Result<Self, BayesError> {
-        if !is_sha256(&environment_lock_sha256) || !is_sha256(&worker_sha256) {
-            return Err(BayesError::InvalidSpec(
-                "NumPyro slide hierarchy identities must be SHA-256 digests".into(),
-            ));
-        }
-        let source_request_sha256 = json_sha256(&source_request)?;
-        Ok(Self {
-            format: REQUEST_FORMAT,
-            version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
-            jax_version: JAX_VERSION,
-            source_request_sha256,
-            source_request,
-        })
-    }
+refit_request! {
+    request: NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest,
+    source: BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
+    format: REQUEST_FORMAT,
+    invalid: "NumPyro slide hierarchy identities must be SHA-256 digests",
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,42 +49,19 @@ pub struct NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerResult {
     posterior_predictive: BetaBinomialGroupGenderSlidePosteriorPredictive,
 }
 
-impl NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerResult {
-    pub fn into_validated_payload(
-        self,
-        request: &NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest,
-        request_sha256: &str,
-    ) -> Result<BetaBinomialGroupGenderSlideHierarchyWorkerResult, BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || self.jax_version != JAX_VERSION
-            || self.source_request_sha256 != request.source_request_sha256
-        {
-            return Err(BayesError::WorkerContract(
-                "NumPyro slide hierarchy result identity mismatch".into(),
-            ));
-        }
-        let payload = BetaBinomialGroupGenderSlideHierarchyWorkerResult {
-            format: self.format,
-            version: self.version,
-            backend: self.backend,
-            request_sha256: self.request_sha256,
-            fit_state: self.fit_state,
-            sampling: self.sampling,
-            posterior: self.posterior,
-            patients: self.patients,
-            slides: self.slides,
-            diagnostics: self.diagnostics,
-            posterior_predictive: self.posterior_predictive,
-        };
-        payload.validate_for_backend(
-            &request.source_request,
-            request_sha256,
-            RESULT_FORMAT,
-            &request.backend,
-        )?;
-        Ok(payload)
+refit_payload! {
+    reply: NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerResult,
+    request: NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest,
+    fit: BetaBinomialGroupGenderSlideHierarchyWorkerResult,
+    format: RESULT_FORMAT,
+    mismatch: "NumPyro slide hierarchy result identity mismatch",
+    summary: BetaBinomialGroupGenderSlideBackendSummary {
+        posterior: BetaBinomialGroupGenderSlideHierarchyPosterior,
+        patients: Vec<BetaBinomialGroupGenderSlidePatientPosterior>,
+        diagnostics: PosteriorDiagnostics,
+        posterior_predictive: BetaBinomialGroupGenderSlidePosteriorPredictive,
     }
+    worker_only: [slides],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,18 +115,6 @@ pub struct BetaBinomialGroupGenderSlideAgreementComparison {
 }
 
 #[derive(Debug, Serialize)]
-pub struct BetaBinomialGroupGenderSlideBackendSummary {
-    pub backend: WorkerBackend,
-    pub request_sha256: String,
-    pub fit_state: FitState,
-    pub sampling: SamplingSummary,
-    pub posterior: BetaBinomialGroupGenderSlideHierarchyPosterior,
-    pub patients: Vec<BetaBinomialGroupGenderSlidePatientPosterior>,
-    pub diagnostics: PosteriorDiagnostics,
-    pub posterior_predictive: BetaBinomialGroupGenderSlidePosteriorPredictive,
-}
-
-#[derive(Debug, Serialize)]
 pub struct BetaBinomialGroupGenderSlideAgreementResult {
     pub format: &'static str,
     pub version: u32,
@@ -207,11 +138,20 @@ impl BetaBinomialGroupGenderSlideAgreementResult {
         policy: BetaBinomialGroupGenderSlideAgreementPolicy,
     ) -> Result<Self, BayesError> {
         let policy = policy.validate()?;
-        if pymc.patients.len() != numpyro.patients.len() {
-            return Err(BayesError::WorkerContract(
-                "slide hierarchy backend patient dimensions differ".into(),
-            ));
-        }
+        let patients = MatchedPatients::new(
+            "slide hierarchy",
+            &pymc.patients,
+            &numpyro.patients,
+            policy.maximum_standardized_difference,
+            |left, right| {
+                left.patient_id == right.patient_id
+                    && left.group == right.group
+                    && left.gender == right.gender
+                    && left.slide_count == right.slide_count
+                    && left.successes == right.successes
+                    && left.trials == right.trials
+            },
+        )?;
         let p = &pymc.posterior;
         let n = &numpyro.posterior;
         let mut parameters = BTreeMap::new();
@@ -311,20 +251,14 @@ impl BetaBinomialGroupGenderSlideAgreementResult {
                 ),
             );
         }
-        let patient_probabilities = compare_patients(
-            &pymc,
-            &numpyro,
+        let patient_probabilities = patients.compare(
             |patient| patient.posterior_probability,
             policy.minimum_patient_probability_tolerance,
-            policy,
-        )?;
-        let patient_random_effects = compare_patients(
-            &pymc,
-            &numpyro,
+        );
+        let patient_random_effects = patients.compare(
             |patient| patient.random_log_odds_effect,
             policy.minimum_patient_effect_tolerance,
-            policy,
-        )?;
+        );
         let agrees = parameters.values().all(|value| value.passes)
             && patient_probabilities.agreement.passes
             && patient_random_effects.agreement.passes;
@@ -337,8 +271,8 @@ impl BetaBinomialGroupGenderSlideAgreementResult {
             input,
             fit_state: verdict.fit_state,
             agreement_status: verdict.agreement_status,
-            pymc: summarize(pymc),
-            numpyro: summarize(numpyro),
+            pymc: BetaBinomialGroupGenderSlideBackendSummary::from_fit(pymc),
+            numpyro: BetaBinomialGroupGenderSlideBackendSummary::from_fit(numpyro),
             comparison: BetaBinomialGroupGenderSlideAgreementComparison {
                 parameters,
                 patient_probabilities,
@@ -355,49 +289,4 @@ impl BetaBinomialGroupGenderSlideAgreementResult {
             claim_status: verdict.claim_status,
         })
     }
-}
-
-fn summarize(
-    result: BetaBinomialGroupGenderSlideHierarchyWorkerResult,
-) -> BetaBinomialGroupGenderSlideBackendSummary {
-    BetaBinomialGroupGenderSlideBackendSummary {
-        backend: result.backend,
-        request_sha256: result.request_sha256,
-        fit_state: result.fit_state,
-        sampling: result.sampling,
-        posterior: result.posterior,
-        patients: result.patients,
-        diagnostics: result.diagnostics,
-        posterior_predictive: result.posterior_predictive,
-    }
-}
-
-fn compare_patients(
-    pymc: &BetaBinomialGroupGenderSlideHierarchyWorkerResult,
-    numpyro: &BetaBinomialGroupGenderSlideHierarchyWorkerResult,
-    select: fn(&BetaBinomialGroupGenderSlidePatientPosterior) -> McseScalarSummary,
-    minimum_tolerance: f64,
-    policy: BetaBinomialGroupGenderSlideAgreementPolicy,
-) -> Result<PatientAgreement, BayesError> {
-    let patients = || pymc.patients.iter().zip(&numpyro.patients);
-    if patients().any(|(left, right)| {
-        left.patient_id != right.patient_id
-            || left.group != right.group
-            || left.gender != right.gender
-            || left.slide_count != right.slide_count
-            || left.successes != right.successes
-            || left.trials != right.trials
-    }) {
-        return Err(BayesError::WorkerContract(
-            "slide hierarchy backend patient identities differ".into(),
-        ));
-    }
-    Ok(PatientAgreement {
-        patient_count: pymc.patients.len(),
-        agreement: compare_elements(
-            patients().map(|(left, right)| (select(left), select(right))),
-            policy.maximum_standardized_difference,
-            minimum_tolerance,
-        ),
-    })
 }

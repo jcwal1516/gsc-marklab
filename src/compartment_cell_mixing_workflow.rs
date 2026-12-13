@@ -1,5 +1,5 @@
-use crate::workflow_codec::invalid;
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -7,7 +7,7 @@ use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    compartment_cell_mixing::configuration_digest,
+    compartment_cell_mixing::{binary_entropy, configuration_digest},
     compartment_interface_workflow::partition_artifact,
     compartments::{
         BinaryCompartmentPartition2D, CompartmentCellMixingConfig, CompartmentCellMixingResult,
@@ -48,32 +48,22 @@ impl<'a> CompartmentCellMixingAnalysisNode<'a> {
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let partition_ref = partition_artifact(partition)?;
         let config_ref = config_artifact(input, partition, config)?;
-        let inputs = [pattern, declared, partition_ref, config_ref.clone()];
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        let node_spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        let node_configuration_digest = config_ref.digest();
-        let node_implementation_identity = format!(
-            "marklab/{};adapter=compartment-cell-mixing-node-v1",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec: node_spec,
-                analysis: CompartmentCellMixingAnalysis {
-                    input,
-                    partition,
-                    config,
-                },
-                inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(POLICY),
-                implementation_identity: node_implementation_identity,
-            },
-        })
+        let configuration_digest = config_ref.digest();
+        let analysis = CompartmentCellMixingAnalysis {
+            input,
+            partition,
+            config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            analysis,
+            [pattern, declared, partition_ref, config_ref],
+            configuration_digest,
+            adapter_identity("compartment-cell-mixing-node-v1"),
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {
@@ -112,9 +102,7 @@ impl NodeAnalysis for CompartmentCellMixingAnalysis<'_> {
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
         validate(output, self.input, self.partition, self.config).map_err(NodeError::encoding)?;
-        serde_json::to_vec_pretty(output)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        crate::workflow_node::pretty_json(output)
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
@@ -212,7 +200,7 @@ fn validate(
         || result.positive.cell_count != positive_count
         || result.estimated_storage_bytes > config.limits().maximum_retained_bytes
         || result.limits != config.limits()
-        || result.graph_digest.len() != 64
+        || !marklab_core::backend::is_sha256(&result.graph_digest)
         || !finite_unit(result.cross_compartment_edge_fraction)
         || result.edge_type_entropy_nats.to_bits() != expected_edge_entropy.to_bits()
         || result.normalized_edge_type_entropy.to_bits()
@@ -287,24 +275,4 @@ fn valid_summary(value: &crate::compartments::CompartmentCellMixingSummary) -> b
         && (0.0..=1.0).contains(&value.normalized_neighbor_label_entropy)
         && value.normalized_neighbor_label_entropy.to_bits()
             == (expected_entropy / 2.0_f64.ln()).to_bits()
-}
-
-fn binary_entropy(probability: f64) -> f64 {
-    let mut value = 0.0;
-    if probability > 0.0 {
-        value -= probability * probability.ln();
-    }
-    if probability < 1.0 {
-        let complement = 1.0 - probability;
-        value -= complement * complement.ln();
-    }
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
-}
-
-fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }

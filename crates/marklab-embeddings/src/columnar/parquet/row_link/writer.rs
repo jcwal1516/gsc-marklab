@@ -1,24 +1,18 @@
-use std::{io::Write, sync::Arc};
+use std::io::Write;
 
-use arrow::{
-    array::{ArrayRef, StringBuilder, UInt64Builder},
-    record_batch::RecordBatch,
-};
-use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
-
-use crate::CellEmbeddingRowLink;
+use crate::{columnar::logical::LogicalRow, CellEmbeddingRowLink, CellEmbeddingRowLinkEntry};
 
 use super::super::super::{
-    enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget, ColumnarError,
-    EmbeddingColumnarBudgets, RowLinkColumnarWriteSummary,
+    arrow::physical::validity_bytes, enforce_decoded_budget, enforce_retained_budget,
+    enforce_row_group_budget, ColumnarError, EmbeddingColumnarBudgets, RowLinkColumnarWriteSummary,
 };
 use super::{
     super::{
+        columns::write_rows,
         profile::{MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
-            estimate_metadata_retained_bytes, validity_bytes, ParquetDigestingWriter,
-            MAXIMUM_ENCODED_FOOTER_BASE_BYTES, MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP,
-            WRITER_FIXED_RETAINED_BYTES,
+            estimate_metadata_retained_bytes_for_columns, MAXIMUM_ENCODED_FOOTER_BASE_BYTES,
+            MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP, WRITER_FIXED_RETAINED_BYTES,
         },
     },
     profile::{row_link_schema, writer_properties, ROOT_NAME},
@@ -41,80 +35,19 @@ pub fn write_cell_embedding_row_link_parquet(
     enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
     enforce_retained_budget(estimates.retained_bytes, budgets)?;
 
-    let schema = row_link_schema();
-    let options = ArrowWriterOptions::new()
-        .with_properties(writer_properties(row_link))
-        .with_skip_arrow_metadata(true)
-        .with_schema_root(ROOT_NAME.to_owned());
-    let mut sink = ParquetDigestingWriter::new(output, budgets.maximum_file_bytes());
-    let write_result = (|| {
-        let mut writer =
-            ArrowWriter::try_new_with_options(&mut sink, Arc::new(schema.clone()), options)
-                .map_err(|_| ColumnarError::ParquetWriter)?;
-        let mut start = 0_usize;
-        while start < row_link.entries().len() {
-            let end = start
-                .checked_add(PUBLIC_BATCH_ROWS)
-                .map(|value| value.min(row_link.entries().len()))
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let batch = build_batch(row_link, &schema, start, end)?;
-            writer
-                .write(&batch)
-                .map_err(|_| ColumnarError::ParquetWriter)?;
-            start = end;
-        }
-        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
-        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
-    })();
-    if let Some(observed) = sink.budget_exceeded() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
-    write_result?;
-    let (content_digest, encoded_byte_len) = sink.finish();
+    let written = write_rows(
+        output,
+        row_link_schema(),
+        writer_properties(row_link),
+        ROOT_NAME,
+        row_link.entries(),
+        budgets,
+    )?;
     Ok(RowLinkColumnarWriteSummary::new(
-        content_digest,
-        encoded_byte_len,
+        written.content_digest(),
+        written.encoded_byte_len(),
         row_link.row_count(),
     ))
-}
-
-fn build_batch(
-    row_link: &CellEmbeddingRowLink,
-    schema: &arrow::datatypes::Schema,
-    start: usize,
-    end: usize,
-) -> Result<RecordBatch, ColumnarError> {
-    let entries = row_link
-        .entries()
-        .get(start..end)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let identifier_bytes = entries.iter().try_fold(0_usize, |total, entry| {
-        total
-            .checked_add(entry.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let mut cells = StringBuilder::with_capacity(entries.len(), identifier_bytes);
-    let mut source_cells = UInt64Builder::with_capacity(entries.len());
-    let mut source_embeddings = UInt64Builder::with_capacity(entries.len());
-    for entry in entries {
-        cells.append_value(entry.cell_id().as_str());
-        source_cells.append_value(entry.source_cell_row());
-        if let Some(row) = entry.source_embedding_row() {
-            source_embeddings.append_value(row);
-        } else {
-            source_embeddings.append_null();
-        }
-    }
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(cells.finish()),
-        Arc::new(source_cells.finish()),
-        Arc::new(source_embeddings.finish()),
-    ];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns)
-        .map_err(|_| ColumnarError::ParquetWriter)
 }
 
 #[derive(Clone, Copy)]
@@ -151,8 +84,9 @@ fn estimate_writer_memory(
     let level_bytes = validity_bytes(group_rows)?
         .checked_mul(2)
         .ok_or(ColumnarError::SizeOverflow)?;
+    let columns = CellEmbeddingRowLinkEntry::COLUMNS.len();
     let pages = group_rows
-        .checked_mul(3)
+        .checked_mul(columns)
         .ok_or(ColumnarError::SizeOverflow)?;
     let page_overhead = pages
         .checked_mul(1024 + 4 * size_of::<bytes::Bytes>())
@@ -176,7 +110,7 @@ fn estimate_writer_memory(
         .checked_add(level_bytes)
         .and_then(|value| value.checked_mul(4))
         .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata = estimate_metadata_retained_bytes(row_group_count)?;
+    let metadata = estimate_metadata_retained_bytes_for_columns(row_group_count, columns)?;
     let row_group_local_peak = input_batch
         .checked_add(level_workspaces)
         .and_then(|value| value.checked_add(row_group_bytes))

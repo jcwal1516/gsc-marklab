@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, io::Write, path::Path, sync::Arc};
 
 use arrow::{
     array::{
@@ -14,7 +14,7 @@ use crate::{
     io::{checked_finite, checked_positive, checked_probability},
 };
 
-use super::writer::write_record_batch;
+use super::writer::{encode_record_batch, write_record_batch};
 
 /// Writes the retained cells in a `Pattern` as a canonical filtered export.
 ///
@@ -25,7 +25,21 @@ pub fn write_filtered_pattern_export_parquet(
     pattern: &Pattern,
     path: impl AsRef<Path>,
 ) -> Result<()> {
-    let path = path.as_ref();
+    let (schema, batch) = filtered_pattern_export_batch(pattern)?;
+    write_record_batch(path.as_ref(), schema, &batch, MarklabError::Schema)
+}
+
+/// Encode the canonical filtered export of [`write_filtered_pattern_export_parquet`] into
+/// `output`.
+pub(crate) fn write_filtered_pattern_export_parquet_to(
+    pattern: &Pattern,
+    output: impl Write + Send,
+) -> Result<()> {
+    let (schema, batch) = filtered_pattern_export_batch(pattern)?;
+    encode_record_batch(output, schema, &batch, MarklabError::Schema)
+}
+
+fn filtered_pattern_export_batch(pattern: &Pattern) -> Result<(Arc<Schema>, RecordBatch)> {
     let n = pattern.len();
     let mark_probability_values = optional_metric_values(
         pattern.mark_prob.as_deref(),
@@ -131,7 +145,7 @@ pub fn write_filtered_pattern_export_parquet(
     let schema = Arc::new(Schema::new(fields).with_metadata(metadata));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
         .map_err(|error| MarklabError::Schema(error.to_string()))?;
-    write_record_batch(path, schema, &batch)
+    Ok((schema, batch))
 }
 fn optional_metric_values(
     values: Option<&[f32]>,

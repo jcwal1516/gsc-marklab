@@ -17,12 +17,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::{SpatialLatentFactorSpec, SpatialLatentField};
-use super::worker_assets;
+use super::{check_feature_matrix, position_key, worker_assets};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 
@@ -43,7 +42,7 @@ pub(super) fn run_spatial_latent_factor(input: PathBuf, out: PathBuf) -> Result<
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "matrix_id": spec.matrix_id,
@@ -65,68 +64,48 @@ pub(super) fn run_spatial_latent_factor(input: PathBuf, out: PathBuf) -> Result<
     if let Some(field) = &spec.latent_field {
         request["latent_field"] = serde_json::to_value(field)?;
     }
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("PyMC worker"),
+        "spatial latent factor result identity mismatch",
+        |result| {
+            result["format"] == "marklab.spatial_latent_factor_model"
+                && matches!(
+                    result["fit_state"].as_str(),
+                    Some("complete" | "nonconverged")
+                )
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.spatial_latent_factor_model"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || !matches!(
-            result["fit_state"].as_str(),
-            Some("complete" | "nonconverged")
-        )
-    {
-        return Err(CliError::Backend(
-            "spatial latent factor result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_spatial_latent_factor(spec: &SpatialLatentFactorSpec) -> Result<(), CliError> {
-    let feature_count = spec.feature_names.len();
-    let mut features = HashSet::new();
-    let valid_features = spec.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
-    });
-    let mut entities = HashSet::new();
+    let usable_matrix = check_feature_matrix(
+        "spatial latent factor",
+        [
+            ("spatial latent factor matrix_id", spec.matrix_id.as_str()),
+            (
+                "spatial latent factor coordinate_frame",
+                spec.coordinate_frame.as_str(),
+            ),
+        ],
+        &spec.feature_names,
+        &spec.rows,
+        [],
+    )?;
     let mut coordinates = HashSet::new();
-    let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
-            && row.coordinates_um.iter().all(|value| value.is_finite())
-            && coordinates.insert((
-                row.coordinates_um[0].to_bits(),
-                row.coordinates_um[1].to_bits(),
-            ))
-            && row.values.len() == feature_count
-            && row.observed.len() == feature_count
-            && row.values.iter().all(|value| value.is_finite())
-            && row.observed.iter().any(|value| *value)
+    let unique_positions = spec.rows.iter().all(|row| {
+        row.coordinates_um.iter().all(|value| value.is_finite())
+            && coordinates.insert(position_key(row.coordinates_um))
     });
-    let enough_observed = (0..feature_count)
-        .all(|feature| spec.rows.iter().filter(|row| row.observed[feature]).count() >= 8);
-    if spec.matrix_id.trim().is_empty()
-        || spec.matrix_id.trim() != spec.matrix_id
-        || spec.entity_level != "region"
-        || spec.coordinate_frame.trim().is_empty()
-        || spec.coordinate_frame.trim() != spec.coordinate_frame
+    if spec.entity_level != "region"
         || spec.likelihood != "gaussian"
-        || !(2..=16).contains(&feature_count)
-        || !valid_features
+        || !(2..=16).contains(&spec.feature_names.len())
         || !(8..=64).contains(&spec.rows.len())
-        || !valid_rows
-        || !enough_observed
-        || !spec
-            .rows
-            .iter()
-            .any(|row| row.observed.iter().any(|value| !*value))
+        || !usable_matrix
+        || !unique_positions
         || spec.factors != 1
         || !valid_latent_field(spec)
         || !spec.length_scale_prior_um.is_finite()

@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 
@@ -168,13 +167,12 @@ impl CellPatchComplementarityWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_cell_patch_complementarity_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             patients: spec.patients,
             feature_names: spec.feature_names,
             outer_folds: spec.outer_folds,
@@ -215,6 +213,10 @@ pub struct ComplementarityFoldSelection {
     pub ridge_alpha: f64,
     /// Inner-validation root mean squared prediction error.
     pub inner_rmse: f64,
+    /// Model features constant on this fold's outer-training patients, in declared order. They
+    /// standardize to zero for every patient and are left out of the ridge fit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_features: Vec<String>,
 }
 
 /// Held-out predictions and prediction-error summaries for one feature-block model.
@@ -294,6 +296,7 @@ impl CellPatchComplementarityWorkerResult {
                     || !request.ridge_alphas.contains(&selection.ridge_alpha)
                     || !selection.inner_rmse.is_finite()
                     || selection.inner_rmse < 0.0
+                    || !ordered_subset(&selection.inactive_features, &model.feature_names)
                 {
                     return Err(WorkerError::WorkerContract(
                         "complementarity fold selection is invalid".into(),
@@ -343,12 +346,19 @@ fn validate_feature_names(names: &ComplementarityFeatureNames) -> Result<(), Wor
         ("neighbor_", &names.neighbor),
         ("measured_", &names.measured),
     ] {
+        if !group
+            .iter()
+            .all(|name| marklab_core::is_valid_identifier(name))
+        {
+            return Err(WorkerError::InvalidSpec(format!(
+                "complementarity feature name {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
         let unique = group.iter().collect::<HashSet<_>>();
         if group.is_empty()
             || unique.len() != group.len()
-            || group
-                .iter()
-                .any(|name| !name.starts_with(prefix) || name.trim() != name)
+            || group.iter().any(|name| !name.starts_with(prefix))
         {
             return Err(WorkerError::InvalidSpec(
                 "complementarity feature groups require unique exact prefixed names".into(),
@@ -382,9 +392,13 @@ fn validate_patients(spec: &CellPatchComplementaritySpec) -> Result<(), WorkerEr
             &patient.neighbor,
             &patient.measured,
         ];
-        if patient.patient_id.is_empty()
-            || patient.patient_id.trim() != patient.patient_id
-            || !ids.insert(patient.patient_id.as_str())
+        if !marklab_core::is_valid_identifier(&patient.patient_id) {
+            return Err(WorkerError::InvalidSpec(format!(
+                "complementarity patient_id {}",
+                marklab_core::IDENTIFIER_RULE
+            )));
+        }
+        if !ids.insert(patient.patient_id.as_str())
             || patient.outer_fold >= spec.outer_folds
             || patient.inner_fold >= spec.inner_folds
             || !patient.target.is_finite()
@@ -430,6 +444,15 @@ fn validate_patients(spec: &CellPatchComplementaritySpec) -> Result<(), WorkerEr
         }
     }
     Ok(())
+}
+
+/// Whether `names` are distinct entries of `declared`, in declared order. Every feature may be
+/// listed: a fold without an active feature fits the intercept-only model.
+fn ordered_subset(names: &[String], declared: &[String]) -> bool {
+    let mut remaining = declared.iter();
+    names
+        .iter()
+        .all(|name| remaining.by_ref().any(|candidate| candidate == name))
 }
 
 fn flatten_patient_features(patient: &ComplementarityPatientRow) -> Vec<f64> {

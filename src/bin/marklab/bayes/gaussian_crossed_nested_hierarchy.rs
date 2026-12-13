@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::Args;
 use marklab_bayes::{
@@ -9,7 +9,8 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError, MAXIMUM_INPUT_BYTES};
+use super::Prepared;
+use super::{publish_json, CliError};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
@@ -102,13 +103,10 @@ pub(super) fn run(
     )
 }
 
-pub(crate) struct PreparedGaussianCrossedNestedHierarchy {
-    pub(crate) request: GaussianCrossedNestedHierarchyWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: GaussianCrossedNestedInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py";
+
+pub(crate) type PreparedGaussianCrossedNestedHierarchy =
+    Prepared<GaussianCrossedNestedHierarchyWorkerRequest, GaussianCrossedNestedInputIdentity>;
 
 pub(crate) fn prepare(
     input_path: PathBuf,
@@ -120,10 +118,7 @@ pub(crate) fn prepare(
 ) -> Result<PreparedGaussianCrossedNestedHierarchy, CliError> {
     let observations = read_observations(&input_path)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(
-        repository,
-        "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py",
-    )?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = GaussianCrossedNestedHierarchyWorkerRequest::new(
         GaussianCrossedNestedHierarchySpec {
             intercept_prior_sd,
@@ -148,68 +143,33 @@ pub(crate) fn prepare(
         observations: counts.observations,
         observation_data_sha256: sha256_hex(&observation_bytes),
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedGaussianCrossedNestedHierarchy {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity,
-        timeout_seconds,
-    })
+    Prepared::new(request, input_identity, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedGaussianCrossedNestedHierarchy,
 ) -> Result<GaussianCrossedNestedWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
-        "marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: GaussianCrossedNestedWorkerResult = serde_json::from_slice(&bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, GaussianCrossedNestedWorkerResult::validate)
 }
 
 fn read_observations(
     path: &std::path::Path,
 ) -> Result<Vec<GaussianCrossedNestedObservation>, CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(CliError::Input(format!(
-            "input must be a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(format!(
-            "input exceeds the {MAXIMUM_INPUT_BYTES}-byte limit"
-        )));
-    }
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    if !reader.headers()?.iter().eq([
-        "patient_id",
-        "slide_id",
-        "roi_id",
-        "batch_id",
-        "cohort_id",
-        "exposure",
-        "outcome",
-    ]) {
-        return Err(CliError::Input(
-            "crossed/nested hierarchy CSV headers must be exactly: patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        let row = row?;
-        observations.push(GaussianCrossedNestedObservation {
+    super::read_exact_csv(
+        path,
+        None,
+        &[
+            "patient_id",
+            "slide_id",
+            "roi_id",
+            "batch_id",
+            "cohort_id",
+            "exposure",
+            "outcome",
+        ],
+        "crossed/nested hierarchy CSV headers must be exactly: patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome",
+        Some((4_096, "crossed/nested hierarchy input exceeds 4096 observations")),
+        |row: ObservationRow| GaussianCrossedNestedObservation {
             patient_id: row.patient_id,
             slide_id: row.slide_id,
             roi_id: row.roi_id,
@@ -217,12 +177,6 @@ fn read_observations(
             cohort_id: row.cohort_id,
             exposure: row.exposure,
             outcome: row.outcome,
-        });
-        if observations.len() > 4_096 {
-            return Err(CliError::Input(
-                "crossed/nested hierarchy input exceeds 4096 observations".into(),
-            ));
-        }
-    }
-    Ok(observations)
+        },
+    )
 }

@@ -1,14 +1,15 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, GriddedLgcpFitInputIdentity, GriddedLgcpFitSpec,
-    GriddedLgcpFitWorkerRequest, GriddedLgcpFitWorkerResult, GriddedLgcpSpec, RectangularWindow,
+    json_sha256, GriddedLgcpFitInputIdentity, GriddedLgcpFitSpec, GriddedLgcpFitWorkerRequest,
+    GriddedLgcpFitWorkerResult, GriddedLgcpSpec, RectangularWindow,
 };
 
 use super::cli_schema::SimulateGriddedLgcpPosteriorPredictiveArgs;
 use super::cli_schema::{FitGriddedLgcpArgs, GriddedLgcpModelArgs};
 use super::worker_identity;
+use super::Prepared;
 use super::{
     inhomogeneous_poisson::{read_events, read_quadrature},
-    publish_json, run_worker, CliError,
+    publish_json, CliError,
 };
 
 pub(super) fn run(args: FitGriddedLgcpArgs) -> Result<(), CliError> {
@@ -44,13 +45,10 @@ pub(super) fn run_predictive(
     )
 }
 
-pub(crate) struct PreparedGriddedLgcpFit {
-    pub(crate) request: GriddedLgcpFitWorkerRequest,
-    pub(crate) request_bytes: Vec<u8>,
-    pub(crate) request_sha256: String,
-    pub(crate) input_identity: GriddedLgcpFitInputIdentity,
-    pub(crate) timeout_seconds: u64,
-}
+const WORKER: &str = "marklab_pymc_gridded_lgcp_worker.py";
+
+pub(crate) type PreparedGriddedLgcpFit =
+    Prepared<GriddedLgcpFitWorkerRequest, GriddedLgcpFitInputIdentity>;
 
 pub(crate) fn prepare(
     prediction: Option<(u32, u64, u64)>,
@@ -81,7 +79,7 @@ pub(crate) fn prepare(
     let events_sha256 = json_sha256(&events)?;
     let grid_sha256 = json_sha256(&grid)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let identity = worker_identity(repository, "marklab_pymc_gridded_lgcp_worker.py")?;
+    let identity = worker_identity(repository, WORKER)?;
     let mut request = GriddedLgcpFitWorkerRequest::new(
         GriddedLgcpFitSpec {
             construction: GriddedLgcpSpec {
@@ -118,28 +116,11 @@ pub(crate) fn prepare(
         events_sha256,
         grid_sha256,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    Ok(PreparedGriddedLgcpFit {
-        request,
-        request_bytes,
-        request_sha256,
-        input_identity: input,
-        timeout_seconds,
-    })
+    Prepared::new(request, input, timeout_seconds)
 }
 
 pub(crate) fn execute(
     prepared: &PreparedGriddedLgcpFit,
 ) -> Result<GriddedLgcpFitWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        "marklab_pymc_gridded_lgcp_worker.py",
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: GriddedLgcpFitWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&prepared.request, &prepared.request_sha256)?;
-    Ok(result)
+    prepared.execute_worker(WORKER, GriddedLgcpFitWorkerResult::validate)
 }

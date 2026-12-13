@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,12 +27,9 @@ from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
     derive_seed,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    serve,
 )
 from marklab_worker_support.replicated_lgcp import (
     HIERARCHY_PARAMETERS,
@@ -190,10 +186,7 @@ def fit(
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate_request(json.loads(raw), lock_digest, worker_digest)
-    write_result(fit(config, sha256_hex(raw), lock_digest, worker_digest))
+    serve(__file__, 16 * MIB, validate_request, fit)
 
 
 if __name__ == "__main__":

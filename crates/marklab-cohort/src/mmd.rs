@@ -1,17 +1,6 @@
-use std::collections::HashSet;
-
 use super::{
-    inference_design::{
-        compile_blocked_population_independence, validate_permutation_count,
-        validate_two_group_labels,
-    },
-    neumaier_sum, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
-    MAXIMUM_PATIENTS,
+    pairwise::PairwiseStatistic, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
 };
-
-const MMD_NAMESPACE: u64 = 0x6d6d_645f_7065_726d;
-const MAXIMUM_KERNEL_ELEMENTS: usize = 25_000_000;
-const MAXIMUM_MMD_EVALUATIONS: usize = 100_000_000;
 
 /// One complete finite fingerprint for one independent patient.
 #[derive(Clone, Debug)]
@@ -113,15 +102,7 @@ pub fn patient_level_mmd(
     fingerprints: &[Fingerprint],
     spec: &MmdPermutationSpec,
 ) -> Result<MmdPermutationResult, CohortInferenceError> {
-    validate_mmd_inputs(fingerprints, spec)?;
-    let design = InferenceDesign::population_independence(
-        fingerprints.len(),
-        spec.permutations,
-        spec.seed,
-        MMD_NAMESPACE,
-    )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    execute_mmd(fingerprints, spec, &design)
+    run(fingerprints, None, spec).map(|test| test.result)
 }
 
 /// Compare two patient fingerprint distributions within exact exchangeability blocks.
@@ -130,293 +111,37 @@ pub fn patient_level_blocked_mmd(
     assignments: &[PatientExchangeabilityBlock],
     spec: &MmdPermutationSpec,
 ) -> Result<BlockedMmdPermutationResult, CohortInferenceError> {
-    validate_mmd_inputs(fingerprints, spec)?;
-    let observed_labels = fingerprints
-        .iter()
-        .map(|fingerprint| fingerprint.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let patient_ids = fingerprints
-        .iter()
-        .map(|fingerprint| fingerprint.patient_id.clone())
-        .collect::<Vec<_>>();
-    let design = compile_blocked_population_independence(
-        &patient_ids,
-        &observed_labels,
+    run(fingerprints, Some(assignments), spec)
+}
+
+fn run(
+    fingerprints: &[Fingerprint],
+    assignments: Option<&[PatientExchangeabilityBlock]>,
+    spec: &MmdPermutationSpec,
+) -> Result<BlockedMmdPermutationResult, CohortInferenceError> {
+    let comparison = PairwiseStatistic::Mmd(spec.kernel, spec.estimator).test(
+        fingerprints,
         assignments,
+        &spec.group_a,
+        &spec.group_b,
         spec.permutations,
         spec.seed,
-        MMD_NAMESPACE,
-        crate::InferenceAlternative::Greater,
     )?;
-    let result = execute_mmd(fingerprints, spec, &design)?;
-    Ok(BlockedMmdPermutationResult { result, design })
-}
-
-fn validate_mmd_inputs(
-    fingerprints: &[Fingerprint],
-    spec: &MmdPermutationSpec,
-) -> Result<(), CohortInferenceError> {
-    validate_spec(spec)?;
-    validate_fingerprints(fingerprints, &spec.group_a, &spec.group_b)?;
-    let matrix_elements = fingerprints
-        .len()
-        .checked_mul(fingerprints.len())
-        .ok_or_else(kernel_limit_error)?;
-    if matrix_elements > MAXIMUM_KERNEL_ELEMENTS {
-        return Err(kernel_limit_error());
-    }
-    let work = matrix_elements
-        .checked_mul(spec.permutations + 1)
-        .ok_or_else(work_limit_error)?;
-    if work > MAXIMUM_MMD_EVALUATIONS {
-        return Err(work_limit_error());
-    }
-    Ok(())
-}
-
-fn execute_mmd(
-    fingerprints: &[Fingerprint],
-    spec: &MmdPermutationSpec,
-    design: &InferenceDesign,
-) -> Result<MmdPermutationResult, CohortInferenceError> {
-    let kernel = build_kernel_matrix(fingerprints, spec.kernel)?;
-    let observed_labels = fingerprints
-        .iter()
-        .map(|fingerprint| fingerprint.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = mmd_squared(
-        &kernel,
-        fingerprints.len(),
-        &observed_labels,
-        spec.estimator,
-    )?;
-    let mut exceedances = 0usize;
-    for replicate in 0..spec.permutations {
-        let labels = design
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-            .iter()
-            .map(|source| observed_labels[*source])
-            .collect::<Vec<_>>();
-        let statistic = mmd_squared(&kernel, fingerprints.len(), &labels, spec.estimator)?;
-        exceedances += usize::from(statistic >= observed);
-    }
-    let group_a_count = observed_labels.iter().filter(|label| **label).count();
-    Ok(MmdPermutationResult {
-        group_a_count,
-        group_b_count: fingerprints.len() - group_a_count,
+    let result = MmdPermutationResult {
+        group_a_count: comparison.group_a_count,
+        group_b_count: fingerprints.len() - comparison.group_a_count,
         feature_count: fingerprints[0].features.len(),
         kernel: spec.kernel,
         estimator: spec.estimator,
-        mmd_squared: observed,
-        p_value: (exceedances as f64 + 1.0) / (spec.permutations + 1) as f64,
+        mmd_squared: comparison.observed,
+        p_value: comparison.p_value,
         permutations_requested: spec.permutations,
         seed: spec.seed,
-    })
-}
-
-fn validate_spec(spec: &MmdPermutationSpec) -> Result<(), CohortInferenceError> {
-    validate_two_group_labels(&spec.group_a, &spec.group_b)?;
-    if let MmdKernel::Rbf { bandwidth } = spec.kernel {
-        if !(bandwidth.is_finite() && bandwidth > 0.0) {
-            return Err(CohortInferenceError::InvalidInput(
-                "RBF bandwidth must be finite and positive".into(),
-            ));
-        }
-    }
-    validate_permutation_count(spec.permutations)
-}
-
-pub(crate) fn validate_fingerprints(
-    fingerprints: &[Fingerprint],
-    group_a: &str,
-    group_b: &str,
-) -> Result<(), CohortInferenceError> {
-    if fingerprints.is_empty() || fingerprints.len() > MAXIMUM_PATIENTS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "MMD requires 1 to {MAXIMUM_PATIENTS} patient fingerprints"
-        )));
-    }
-    let features = &fingerprints[0].features;
-    if features.is_empty() || features.iter().any(|feature| feature.trim().is_empty()) {
-        return Err(CohortInferenceError::InvalidInput(
-            "MMD feature names must be non-empty".into(),
-        ));
-    }
-    if features.iter().collect::<HashSet<_>>().len() != features.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "MMD feature names must be unique".into(),
-        ));
-    }
-    let mut patient_ids = HashSet::with_capacity(fingerprints.len());
-    let mut group_a_count = 0usize;
-    let mut group_b_count = 0usize;
-    for fingerprint in fingerprints {
-        if fingerprint.patient_id.trim().is_empty()
-            || fingerprint.patient_id.trim() != fingerprint.patient_id
-        {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
-        if !patient_ids.insert(fingerprint.patient_id.as_str()) {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "duplicate patient fingerprint: {}",
-                fingerprint.patient_id
-            )));
-        }
-        if fingerprint.group == group_a {
-            group_a_count += 1;
-        } else if fingerprint.group == group_b {
-            group_b_count += 1;
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                fingerprint.patient_id, fingerprint.group
-            )));
-        }
-        if fingerprint.features != *features || fingerprint.values.len() != features.len() {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} does not have the exact complete feature set",
-                fingerprint.patient_id
-            )));
-        }
-        if fingerprint.values.iter().any(|value| !value.is_finite()) {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has a non-finite feature value",
-                fingerprint.patient_id
-            )));
-        }
-    }
-    if group_a_count < 2 || group_b_count < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "each group must contain at least two patient fingerprints".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn build_kernel_matrix(
-    fingerprints: &[Fingerprint],
-    kernel: MmdKernel,
-) -> Result<Vec<f64>, CohortInferenceError> {
-    let n = fingerprints.len();
-    let mut matrix = vec![0.0; n * n];
-    for left in 0..n {
-        for right in left..n {
-            let value = match kernel {
-                MmdKernel::Linear => neumaier_sum(
-                    fingerprints[left]
-                        .values
-                        .iter()
-                        .zip(&fingerprints[right].values)
-                        .map(|(a, b)| a * b),
-                ),
-                MmdKernel::Rbf { bandwidth } => {
-                    let squared_distance =
-                        squared_euclidean(&fingerprints[left].values, &fingerprints[right].values);
-                    if squared_distance.is_infinite() {
-                        0.0
-                    } else {
-                        (-squared_distance / (2.0 * bandwidth * bandwidth)).exp()
-                    }
-                }
-            };
-            if !value.is_finite() {
-                return Err(CohortInferenceError::NumericalFailure(
-                    "kernel evaluation produced a non-finite value".into(),
-                ));
-            }
-            matrix[left * n + right] = value;
-            matrix[right * n + left] = value;
-        }
-    }
-    Ok(matrix)
-}
-
-pub(crate) fn squared_euclidean(left: &[f64], right: &[f64]) -> f64 {
-    let mut scale = 0.0_f64;
-    let mut sum_squares = 1.0_f64;
-    for (a, b) in left.iter().zip(right) {
-        let difference = (a - b).abs();
-        if difference.is_infinite() {
-            return f64::INFINITY;
-        }
-        if difference != 0.0 {
-            if scale < difference {
-                let ratio = scale / difference;
-                sum_squares = 1.0 + sum_squares * ratio * ratio;
-                scale = difference;
-            } else {
-                let ratio = difference / scale;
-                sum_squares += ratio * ratio;
-            }
-        }
-    }
-    if scale == 0.0 {
-        0.0
-    } else {
-        scale * scale * sum_squares
-    }
-}
-
-fn mmd_squared(
-    kernel: &[f64],
-    n: usize,
-    labels: &[bool],
-    estimator: MmdEstimator,
-) -> Result<f64, CohortInferenceError> {
-    let group_a = labels
-        .iter()
-        .enumerate()
-        .filter_map(|(index, label)| label.then_some(index))
-        .collect::<Vec<_>>();
-    let group_b = labels
-        .iter()
-        .enumerate()
-        .filter_map(|(index, label)| (!label).then_some(index))
-        .collect::<Vec<_>>();
-    let within_a = within_mean(kernel, n, &group_a, estimator);
-    let within_b = within_mean(kernel, n, &group_b, estimator);
-    let cross = neumaier_sum(
-        group_a
-            .iter()
-            .flat_map(|left| group_b.iter().map(move |right| kernel[left * n + right])),
-    ) / (group_a.len() * group_b.len()) as f64;
-    let value = within_a + within_b - 2.0 * cross;
-    if !value.is_finite() {
-        return Err(CohortInferenceError::NumericalFailure(
-            "MMD statistic produced a non-finite value".into(),
-        ));
-    }
-    Ok(if value == 0.0 { 0.0 } else { value })
-}
-
-fn within_mean(kernel: &[f64], n: usize, indices: &[usize], estimator: MmdEstimator) -> f64 {
-    let include_diagonal = estimator == MmdEstimator::Biased;
-    let sum = neumaier_sum(indices.iter().flat_map(|left| {
-        indices.iter().filter_map(move |right| {
-            (include_diagonal || left != right).then_some(kernel[left * n + right])
-        })
-    }));
-    let denominator = if include_diagonal {
-        indices.len() * indices.len()
-    } else {
-        indices.len() * (indices.len() - 1)
     };
-    sum / denominator as f64
-}
-
-fn kernel_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "MMD kernel matrix exceeds the {MAXIMUM_KERNEL_ELEMENTS}-element limit"
-    ))
-}
-
-fn work_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "MMD kernel-by-permutation work exceeds the {MAXIMUM_MMD_EVALUATIONS}-evaluation limit"
-    ))
+    Ok(BlockedMmdPermutationResult {
+        result,
+        design: comparison.design,
+    })
 }
 
 #[cfg(test)]
@@ -424,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linear_unbiased_mmd_matches_hand_oracle() {
+    fn linear_mmd_matches_hand_oracles_with_and_without_the_diagonal() {
         let fingerprints = [
             ("a-1", "A", 3.0),
             ("a-2", "A", 5.0),
@@ -439,41 +164,23 @@ mod tests {
             values: vec![x, 0.0],
         })
         .collect::<Vec<_>>();
-        let result = patient_level_mmd(
-            &fingerprints,
-            &MmdPermutationSpec {
-                group_a: "A".into(),
-                group_b: "B".into(),
-                kernel: MmdKernel::Linear,
-                estimator: MmdEstimator::Unbiased,
-                permutations: 99,
-                seed: 47,
-            },
-        )
-        .expect("MMD result");
-        assert_eq!(result.mmd_squared, 11.0);
-    }
-
-    #[test]
-    fn rbf_kernel_has_unit_diagonal() {
-        let fingerprints = [
-            ("a-1", "A", 3.0),
-            ("a-2", "A", 5.0),
-            ("b-1", "B", 0.0),
-            ("b-2", "B", 1.0),
-        ]
-        .into_iter()
-        .map(|(patient, group, x)| Fingerprint {
-            patient_id: patient.into(),
-            group: group.into(),
-            features: vec!["x".into()],
-            values: vec![x],
-        })
-        .collect::<Vec<_>>();
-        let matrix =
-            build_kernel_matrix(&fingerprints, MmdKernel::Rbf { bandwidth: 2.0 }).expect("kernel");
-        for index in 0..fingerprints.len() {
-            assert_eq!(matrix[index * fingerprints.len() + index], 1.0);
+        for (estimator, expected) in [
+            (MmdEstimator::Unbiased, 11.0),
+            (MmdEstimator::Biased, 12.25),
+        ] {
+            let result = patient_level_mmd(
+                &fingerprints,
+                &MmdPermutationSpec {
+                    group_a: "A".into(),
+                    group_b: "B".into(),
+                    kernel: MmdKernel::Linear,
+                    estimator,
+                    permutations: 99,
+                    seed: 47,
+                },
+            )
+            .expect("MMD result");
+            assert_eq!(result.mmd_squared, expected);
         }
     }
 }

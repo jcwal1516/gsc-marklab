@@ -1,12 +1,12 @@
 use crate::is_worker_timeout;
 use crate::validation::is_sha256;
+use crate::validation::require_identifier;
 use crate::validation::{
     all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
 use crate::ClaimStatus;
 use crate::{
     hierarchical::{
@@ -116,9 +116,8 @@ impl StudentTHierarchyWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut observations = 0_usize;
         for (index, patient) in spec.patients.iter().enumerate() {
-            if patient.patient_id.is_empty()
-                || patient.patient_id.trim() != patient.patient_id
-                || (index > 0 && spec.patients[index - 1].patient_id == patient.patient_id)
+            require_identifier("Student-t hierarchy patient_id", &patient.patient_id)?;
+            if (index > 0 && spec.patients[index - 1].patient_id == patient.patient_id)
                 || patient.observations.len() < 2
                 || patient.observations.iter().any(|value| !value.is_finite())
             {
@@ -148,13 +147,12 @@ impl StudentTHierarchyWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: StudentTHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -303,13 +301,7 @@ impl StudentTHierarchyWorkerResult {
                 "Student-t posterior constraints are invalid".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.completed_draws != expected_draws
-            || self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-        {
+        if !self.sampling.matches(&request.sampling) {
             return Err(BayesError::WorkerContract(
                 "Student-t hierarchy sampling counts mismatch".into(),
             ));

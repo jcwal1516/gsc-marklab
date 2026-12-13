@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,24 +17,22 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
-from marklab_worker_support.diagnostics import (
-    mcse_extremes,
-    pymc_sampler_diagnostics,
-    rank_convergence,
-)
+from marklab_worker_support import pymc_nuts
 from marklab_worker_support.gridded_lgcp import validate_request as validate
+from marklab_worker_support.nuts_contract import (
+    convergence_passes,
+    pymc_nuts_diagnostics,
+    sampling_record,
+)
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 PRIOR_NAMES = [
@@ -49,8 +46,7 @@ PRIOR_NAMES = [
 MONITORED = ["intercept", "coefficient", "field_raw"]
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-lgcp-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-lgcp-v1", indexed=True)
 
 
 def posterior_array(posterior: Any, name: str, shape: tuple[int, ...]) -> np.ndarray:
@@ -139,7 +135,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     Matern-3/2 cell-midpoint covariance supplied by the request.
     """
     dimension = config["covariate"].size
-    chain_seeds = [seed_for(config["seed"], "chain", index) for index in range(config["chains"])]
     with pm.Model():
         intercept = pm.Normal("intercept", config["intercept_mean"], config["intercept_sd"])
         coefficient = pm.Normal("coefficient", config["coefficient_mean"], config["coefficient_sd"])
@@ -154,26 +149,8 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
             var_names=PRIOR_NAMES,
             random_seed=seed_for(config["seed"], "prior"),
         )
-        posterior = pm.sample(
-            draws=config["draws"],
-            tune=config["tune"],
-            chains=config["chains"],
-            cores=1,
-            blas_cores=1,
-            random_seed=chain_seeds,
-            target_accept=config["target_accept"],
-            nuts_sampler="pymc",
-            nuts={"max_treedepth": config["maximum_tree_depth"]},
-            progressbar=False,
-            quiet=True,
-            compute_convergence_checks=False,
-        )
-        predictive = pm.sample_posterior_predictive(
-            posterior,
-            var_names=["observed_count"],
-            random_seed=seed_for(config["seed"], "predictive"),
-            progressbar=False,
-        )
+        posterior = pymc_nuts.nuts(config, seed_for)
+        predictive = pymc_nuts.posterior_predictive(posterior, "observed_count", config, seed_for)
 
     intercept_draws = posterior_array(posterior, "intercept", (-1,))
     coefficient_draws = posterior_array(posterior, "coefficient", (-1,))
@@ -202,20 +179,13 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         and np.isfinite(pearson_draws).all()
         and np.isfinite(replicated).all()
     )
-    r_hat, bulk, tail = rank_convergence(posterior, MONITORED)
-    mcse_mean, mcse_sd = mcse_extremes(posterior, MONITORED)
-    ebfmi, divergences, depth_hits = pymc_sampler_diagnostics(posterior["sample_stats"])
+    diagnostics = pymc_nuts_diagnostics(posterior, MONITORED)
     constraints_valid = bool(np.all(intensity_draws > 0.0) and np.all(expected_draws > 0.0))
     complete = (
         prior_finite
         and posterior_finite
         and constraints_valid
-        and r_hat <= config["maximum_r_hat"]
-        and bulk >= config["minimum_bulk_ess"]
-        and tail >= config["minimum_tail_ess"]
-        and ebfmi >= config["minimum_ebfmi"]
-        and divergences <= config["maximum_divergences"]
-        and depth_hits <= config["maximum_tree_depth_hits"]
+        and convergence_passes(config, diagnostics)
     )
     patterns = []
     if complete:
@@ -247,12 +217,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
         "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        "sampling": sampling_record(config),
         "posterior": {
             "intercept": summary(intercept_draws, chains=config["chains"]),
             "coefficient": summary(coefficient_draws, chains=config["chains"]),
@@ -261,14 +226,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "diagnostics": {
             "prior_predictive_finite": prior_finite,
             "posterior_finite": posterior_finite,
-            "r_hat": r_hat,
-            "ess_bulk": bulk,
-            "ess_tail": tail,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
-            "minimum_ebfmi": ebfmi,
-            "divergences": divergences,
-            "max_tree_depth_hits": depth_hits,
+            **diagnostics,
             "constraints_valid": constraints_valid,
             "identifiability_checks_passed": True,
         },
@@ -285,11 +243,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="maximum_output_bytes")
 
 
 if __name__ == "__main__":

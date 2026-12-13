@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use marklab::{
@@ -13,31 +10,80 @@ use marklab::{
     ObservationWindow2D, ObservationWindowLimits,
 };
 
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
+
+// Event, quadrature and window inputs of the arbitrary-window commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowInputArgs {
+    /// Observed point events with coordinates and model covariates.
+    #[arg(long)]
+    pub(crate) events: PathBuf,
+    /// Quadrature nodes, weights and covariates for spatial integration.
+    #[arg(long)]
+    pub(crate) quadrature: PathBuf,
+    /// Observation-window geometry used for spatial integration or edge correction.
+    #[arg(long)]
+    pub(crate) window: PathBuf,
+}
+
+// Event, membership, quadrature and window inputs of the arbitrary-window commands
+// that bind events to quadrature cells.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowMembershipInputArgs {
+    /// Observed point events with coordinates and model covariates.
+    #[arg(long)]
+    pub(crate) events: PathBuf,
+    /// Table binding observed events to their declared components or quadrature cells.
+    #[arg(long)]
+    pub(crate) event_membership: PathBuf,
+    /// Quadrature nodes, weights and covariates for spatial integration.
+    #[arg(long)]
+    pub(crate) quadrature: PathBuf,
+    /// Observation-window geometry used for spatial integration or edge correction.
+    #[arg(long)]
+    pub(crate) window: PathBuf,
+}
+
+// Intercept and coefficient priors of the arbitrary-window models.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowPriorArgs {
+    /// Prior mean for intercept.
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) intercept_prior_mean: f64,
+    /// Prior scale for intercept.
+    #[arg(long)]
+    pub(crate) intercept_prior_sd: f64,
+    /// Prior mean for coefficient.
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) coefficient_prior_mean: f64,
+    /// Prior scale for coefficient.
+    #[arg(long)]
+    pub(crate) coefficient_prior_sd: f64,
+}
+
+// Input-size limits of the arbitrary-window commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ArbitraryWindowLimitArgs {
+    /// Upper bound on events.
+    #[arg(long)]
+    pub(crate) maximum_events: usize,
+    /// Upper bound on quadrature nodes.
+    #[arg(long)]
+    pub(crate) maximum_quadrature_nodes: usize,
+}
 
 #[derive(Debug, Args)]
 pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    window: PathBuf,
+    #[command(flatten)]
+    inputs: ArbitraryWindowInputArgs,
     /// Intercept on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     intercept: f64,
     /// Covariate coefficient on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     coefficient: f64,
-    /// Upper bound on events.
-    #[arg(long)]
-    maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    limits: ArbitraryWindowLimitArgs,
     /// Upper bound on work.
     #[arg(long)]
     maximum_work: usize,
@@ -56,13 +102,19 @@ pub(crate) struct PreparedArbitraryWindowIpp {
 
 pub(super) fn run(args: ArbitraryWindowIppLikelihoodArgs) -> Result<(), CliError> {
     let ArbitraryWindowIppLikelihoodArgs {
-        events: events_path,
-        quadrature: quadrature_path,
-        window: window_path,
+        inputs:
+            ArbitraryWindowInputArgs {
+                events: events_path,
+                quadrature: quadrature_path,
+                window: window_path,
+            },
         intercept,
         coefficient,
-        maximum_events,
-        maximum_quadrature_nodes,
+        limits:
+            ArbitraryWindowLimitArgs {
+                maximum_events,
+                maximum_quadrature_nodes,
+            },
         maximum_work,
         maximum_retained_bytes,
         out: output_path,
@@ -94,10 +146,13 @@ pub(crate) fn prepare(
 ) -> Result<PreparedArbitraryWindowIpp, CliError> {
     let events = read_csv::<ArbitraryWindowIppEvent>(&events_path, "events")?;
     let quadrature = read_csv::<ArbitraryWindowIppQuadratureNode>(&quadrature_path, "quadrature")?;
-    validate_file(&window_path, "window")?;
-    let window_text = fs::read_to_string(&window_path).map_err(|source| CliError::Io {
+    let window_bytes = super::read_input(
+        &window_path,
+        "arbitrary-window IPP window must be a regular file within 16 MiB",
+    )?;
+    let window_text = String::from_utf8(window_bytes).map_err(|source| CliError::Io {
         path: window_path,
-        source,
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
     })?;
     let window =
         ObservationWindow2D::from_geojson_str(&window_text, ObservationWindowLimits::default())
@@ -121,19 +176,17 @@ pub(crate) fn execute(
 }
 
 fn read_csv<T: serde::de::DeserializeOwned>(path: &Path, label: &str) -> Result<Vec<T>, CliError> {
-    validate_file(path, label)?;
-    let mut reader = csv::ReaderBuilder::new().from_path(path)?;
-    reader
-        .deserialize()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(CliError::Csv)
-}
-
-fn validate_file(path: &Path, label: &str) -> Result<(), CliError> {
-    crate::input_file::validate_regular_file(
+    super::read_csv_input(
         path,
-        MAXIMUM_INPUT_BYTES,
-        &format!("arbitrary-window IPP {label} must be a regular file within 16 MiB"),
+        Some(&format!(
+            "arbitrary-window IPP {label} must be a regular file within 16 MiB"
+        )),
+        |reader| {
+            reader
+                .deserialize()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(CliError::Csv)
+        },
     )
 }
 

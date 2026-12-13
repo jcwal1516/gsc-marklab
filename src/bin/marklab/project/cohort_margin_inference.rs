@@ -4,9 +4,7 @@ use marklab_cohort::NoninferiorityDirection;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::{
-    CohortEquivalenceProjectArgs, CohortNoninferiorityProjectArgs, ProjectNoninferiorityDirection,
-};
+use super::cli_schema::{CohortEquivalenceProjectArgs, CohortNoninferiorityProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
     CliError, MAXIMUM_RESULT_BYTES,
@@ -17,24 +15,10 @@ const INPUT_KIND: &str = "application/vnd.marklab.source.patient-effects+csv;ver
 const LABEL: &str = "patient-effect source";
 
 pub(super) fn run_equivalence(args: CohortEquivalenceProjectArgs) -> Result<(), CliError> {
-    let CohortEquivalenceProjectArgs {
-        project: project_path,
-        input: input_path,
-        lower_margin,
-        upper_margin,
-        alpha,
-        margin_rationale,
-        out: output_path,
-    } = args;
-    let source = Source::identify(input_path.clone(), INPUT_KIND)?;
-    let prepared = equivalence::prepare(
-        input_path,
-        lower_margin,
-        upper_margin,
-        alpha,
-        margin_rationale,
-    )
-    .map_err(|error| CliError::Input(error.to_string()))?;
+    let CohortEquivalenceProjectArgs { project, command } = args;
+    let source = Source::identify(command.input.clone(), INPUT_KIND)?;
+    let prepared =
+        equivalence::prepare(&command).map_err(|error| CliError::Input(error.to_string()))?;
     source.ensure_unchanged(LABEL)?;
     let configuration = serde_json::to_vec(&(
         prepared.spec.lower_margin,
@@ -66,36 +50,24 @@ pub(super) fn run_equivalence(args: CohortEquivalenceProjectArgs) -> Result<(), 
         },
     )?;
     let run = durable::execute_node(
-        &project_path,
+        &project,
         &node,
         ("marklab.cohort_equivalence", 1),
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "cohort-equivalence",
-        &output_path,
+        &command.out,
         &run.output,
         run.cache_status,
     )
 }
 
 pub(super) fn run_noninferiority(args: CohortNoninferiorityProjectArgs) -> Result<(), CliError> {
-    let CohortNoninferiorityProjectArgs {
-        project: project_path,
-        input: input_path,
-        direction,
-        margin,
-        alpha,
-        margin_rationale,
-        out: output_path,
-    } = args;
-    let direction = match direction {
-        ProjectNoninferiorityDirection::HigherIsBetter => NoninferiorityDirection::HigherIsBetter,
-        ProjectNoninferiorityDirection::LowerIsBetter => NoninferiorityDirection::LowerIsBetter,
-    };
-    let source = Source::identify(input_path.clone(), INPUT_KIND)?;
-    let prepared = noninferiority::prepare(input_path, direction, margin, alpha, margin_rationale)
-        .map_err(|error| CliError::Input(error.to_string()))?;
+    let CohortNoninferiorityProjectArgs { project, command } = args;
+    let source = Source::identify(command.input.clone(), INPUT_KIND)?;
+    let prepared =
+        noninferiority::prepare(&command).map_err(|error| CliError::Input(error.to_string()))?;
     source.ensure_unchanged(LABEL)?;
     let direction = match prepared.spec.direction {
         NoninferiorityDirection::HigherIsBetter => "higher_is_better",
@@ -131,14 +103,14 @@ pub(super) fn run_noninferiority(args: CohortNoninferiorityProjectArgs) -> Resul
         },
     )?;
     let run = durable::execute_node(
-        &project_path,
+        &project,
         &node,
         ("marklab.cohort_noninferiority", 1),
         MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "cohort-noninferiority",
-        &output_path,
+        &command.out,
         &run.output,
         run.cache_status,
     )

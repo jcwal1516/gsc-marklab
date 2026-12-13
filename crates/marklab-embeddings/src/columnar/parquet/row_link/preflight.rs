@@ -1,46 +1,41 @@
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek};
 
 #[cfg(test)]
-use crate::columnar::parquet::format::PageHeader;
+use crate::columnar::parquet::format::{PageHeader, TSerializable};
 use marklab_project::ContentDigest;
-use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::metadata::ParquetMetaData;
 
-use crate::columnar::parquet::format::{
-    CompressionCodec, Encoding, FieldRepetitionType, FileMetaData, PageType, SchemaElement,
-    TSerializable, Type,
-};
+use crate::columnar::parquet::format::{CompressionCodec, Encoding, FileMetaData, PageType};
 
-use crate::columnar::parquet::schema::{
-    has_writer_column_orders, is_flat_group as is_group, is_required_utf8 as is_utf8,
-    is_unsigned_u64 as is_u64,
-};
-use crate::{CellEmbeddingRowLink, ExpectedCellSet};
+use crate::columnar::parquet::schema::has_writer_column_orders;
+use crate::{CellEmbeddingRowLink, CellEmbeddingRowLinkEntry, ExpectedCellSet};
 
 use super::super::super::{
-    enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget, ColumnarError,
+    driver::{row_link_metadata, ROW_LINK_METADATA_KEYS},
+    enforce_decoded_budget, enforce_file_budget, enforce_row_group_budget, ColumnarError,
     EmbeddingColumnarBudgets, ParquetFailure,
 };
+#[cfg(test)]
+use super::super::{compact::BoundedCompactProtocol, profile::TRAILER_BYTES};
 use super::{
     super::{
-        compact::{is_canonical_compact, BoundedCompactProtocol},
-        preflight::{
-            estimate_raw_preflight_bytes, estimate_stock_metadata_bytes,
-            footer_compact_limits_with_metadata,
+        columns::{
+            column_profile, read_column_chunk, validate_application_metadata, validate_row_counts,
+            validate_schema,
         },
-        profile::{
-            CREATED_BY, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS,
-            PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
-        },
+        physical::{decode_stock_metadata, read_footer, RawFooter},
+        preflight::footer_compact_limits_with_metadata,
+        profile::{CREATED_BY, MAXIMUM_ROWS, PARQUET_MAGIC, ROW_GROUP_ROWS},
     },
-    profile::{metadata_values, METADATA_KEYS, ROOT_NAME},
+    profile::ROOT_NAME,
     writer::estimate_decoded_bytes,
 };
+use crate::multiscale::physical::SpatialPhysicalEncoding;
 
 mod file_metadata;
 mod footer;
 mod levels;
 pub(in crate::columnar::parquet) mod pages;
-pub(in crate::columnar::parquet) mod schema;
 
 #[cfg(test)]
 use crate::columnar::parquet::physical::page_limits;
@@ -94,12 +89,7 @@ pub fn preflight_cell_embedding_row_link_parquet_bytes(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellEmbeddingRowLinkParquetPreflight, ColumnarError> {
     let encoded_byte_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
-    if encoded_byte_len > budgets.maximum_file_bytes() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed: encoded_byte_len,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
+    enforce_file_budget(encoded_byte_len, budgets)?;
     preflight_cell_embedding_row_link_parquet_reader(
         &mut Cursor::new(bytes),
         encoded_byte_len,

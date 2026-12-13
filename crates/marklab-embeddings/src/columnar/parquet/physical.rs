@@ -1,7 +1,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::mem::size_of;
 
-use crate::columnar::parquet::levels::LevelStreamError;
+use crate::columnar::parquet::levels::{check_level_stream, LevelPattern, LevelStreamError};
 
 use crate::columnar::parquet::format::{
     ColumnChunk, ColumnMetaData, CompressionCodec, Encoding, FileMetaData, PageHeader, PageType,
@@ -530,12 +530,21 @@ pub(in crate::columnar::parquet) fn validate_f32(
     Ok(())
 }
 
-/// The multiscale error for a rejected level stream.
+/// The crate error for a rejected level stream.
 pub(in crate::columnar::parquet) fn level_error(error: LevelStreamError) -> ColumnarError {
     match error {
         LevelStreamError::Invalid => parquet_failure(ParquetFailure::InvalidPage),
         LevelStreamError::Overflow => ColumnarError::SizeOverflow,
     }
+}
+
+/// Require a level stream of `expected_values` levels that follows `pattern`.
+pub(in crate::columnar::parquet) fn validate_level_stream(
+    bytes: &[u8],
+    expected_values: usize,
+    pattern: LevelPattern,
+) -> Result<(), ColumnarError> {
+    check_level_stream(bytes, expected_values, |index| pattern.level(index)).map_err(level_error)
 }
 
 pub(in crate::columnar::parquet) fn page_limits() -> CompactLimits {

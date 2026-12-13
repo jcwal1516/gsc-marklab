@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::CausalError;
+use crate::{require_identifier, CausalError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -233,8 +233,8 @@ fn validate_settings(spec: &ExposureMappingSpec) -> Result<(), CausalError> {
     }
     let mut ids = HashSet::new();
     for unit in &spec.units {
-        if unit.unit_id.trim().is_empty()
-            || !ids.insert(unit.unit_id.as_str())
+        require_identifier("exposure unit_id", &unit.unit_id)?;
+        if !ids.insert(unit.unit_id.as_str())
             || unit
                 .continuous_field_value
                 .is_some_and(|value| !value.is_finite())
@@ -287,15 +287,12 @@ fn compile_graph(
         .collect::<Vec<_>>();
     let mut unique = BTreeSet::new();
     for edge in &spec.edges {
-        let left = indices.get(edge.left_unit.trim()).copied().ok_or_else(|| {
+        let left = indices.get(&edge.left_unit).copied().ok_or_else(|| {
             CausalError::Invalid(format!("edge references missing unit {}", edge.left_unit))
         })?;
-        let right = indices
-            .get(edge.right_unit.trim())
-            .copied()
-            .ok_or_else(|| {
-                CausalError::Invalid(format!("edge references missing unit {}", edge.right_unit))
-            })?;
+        let right = indices.get(&edge.right_unit).copied().ok_or_else(|| {
+            CausalError::Invalid(format!("edge references missing unit {}", edge.right_unit))
+        })?;
         let key = if left < right {
             (left, right)
         } else {

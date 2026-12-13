@@ -150,7 +150,7 @@ small-fixture allowance of 8,388,608 bytes. The public-file test now explicitly 
 MARKLAB_PUBLIC_STHELAR_INPUT=/absolute/existing/path/sthelar-validation \
 MARKLAB_PUBLIC_EMBEDDING_OUTPUT=/absolute/new/path/native-codec-check \
   cargo +1.99.0 test --locked --package marklab \
-  --test cellvit_embedding_artifact_graph \
+  --test embeddings \
   public_sthelar_vectors_round_trip_through_native_npy_arrow_and_parquet \
   -- --ignored --nocapture
 ```

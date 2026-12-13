@@ -3,8 +3,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use super::{
-    execute as execute_serial, prepare_spec as prepare_serial, PreparedRegisteredSerialVoxelK,
-    RegisteredSerialVoxelKResult, RegisteredSerialVoxelKSpec,
+    execute as execute_serial, identifier_error, prepare_spec as prepare_serial,
+    PreparedRegisteredSerialVoxelK, RegisteredSerialVoxelKResult, RegisteredSerialVoxelKSpec,
 };
 
 const MINIMUM_DEFORMATION_DRAWS: usize = 20;
@@ -546,10 +546,10 @@ fn assumptions() -> [&'static str; 4] {
 }
 
 fn validate_text(value: &str, field: &str) -> Result<(), RegisteredLongitudinalVoxelKError> {
-    if value.is_empty() || value.trim() != value {
-        return Err(RegisteredLongitudinalVoxelKError::Invalid(format!(
-            "{field} must be nonempty without surrounding whitespace"
-        )));
+    if !marklab_core::is_valid_identifier(value) {
+        return Err(RegisteredLongitudinalVoxelKError::Invalid(
+            identifier_error(field),
+        ));
     }
     Ok(())
 }

@@ -16,3 +16,14 @@ pub(crate) mod mutual_information;
 pub(crate) mod nematic;
 pub(crate) mod partial_information;
 pub(crate) mod surrogates;
+
+use crate::common::{bounded_label, identifier_error};
+use crate::errors::{MarklabError, Result};
+
+/// Reject the first `(field, value)` whose value breaks the shared identifier rule.
+fn require_identifiers<'a>(fields: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<()> {
+    match fields.into_iter().find(|(_, value)| !bounded_label(value)) {
+        Some((field, _)) => Err(MarklabError::Validation(identifier_error(field))),
+        None => Ok(()),
+    }
+}

@@ -3,100 +3,41 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lg
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp;
 use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+};
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
-const MAXIMUM_ADAPTER_BYTES: u64 = 8 * 1_048_576;
+const WORKER: &str =
+    "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
     /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
     #[arg(long)]
     input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total node type rows.
-    #[arg(long)]
-    maximum_total_node_type_rows: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
-    /// Upper bound on draw node type work.
-    #[arg(long)]
-    maximum_draw_node_type_work: u64,
+    #[command(flatten)]
+    levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    field: LgcpFieldArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
@@ -133,38 +74,18 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     validate_controls(&args)?;
     let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(FitArgs {
         input: args.input,
-        reference_group: args.reference_group,
-        comparison_group: args.comparison_group,
-        reference_type: args.reference_type,
-        intercept_prior_mean: args.intercept_prior_mean,
-        intercept_prior_sd: args.intercept_prior_sd,
-        group_effect_prior_sd: args.group_effect_prior_sd,
-        covariate_effect_prior_sd: args.covariate_effect_prior_sd,
-        patient_sd_prior_scale: args.patient_sd_prior_scale,
-        pattern_sd_prior_scale: args.pattern_sd_prior_scale,
-        field_amplitude: args.field_amplitude,
-        field_length_scale_um: args.field_length_scale_um,
-        jitter: args.jitter,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-        maximum_patients: args.maximum_patients,
-        maximum_patterns: args.maximum_patterns,
-        maximum_types: args.maximum_types,
-        maximum_nodes_per_pattern: args.maximum_nodes_per_pattern,
-        maximum_total_nodes: args.maximum_total_nodes,
-        maximum_total_node_type_rows: args.maximum_total_node_type_rows,
-        maximum_total_events: args.maximum_total_events,
-        maximum_draw_node_type_work: args.maximum_draw_node_type_work,
+        levels: args.levels,
+        priors: args.priors,
+        field: args.field,
+        nuts: args.nuts,
+        limits: args.limits,
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),
     })?;
     let source: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
     let input_sha = source["input_sha256"]
         .as_str()
-        .filter(|value| value.len() == 64)
+        .filter(|value| marklab_core::backend::is_sha256(value))
         .ok_or_else(|| CliError::Input("prepared calibration input digest differs".into()))?
         .to_owned();
     let node_type_rows = source["node_type_counts"]
@@ -229,16 +150,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         timeout_seconds: args.timeout_seconds,
     };
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let workers = repository.join("workers/python");
-    let backend = BackendContract {
-        name: "numpy",
-        version: NUMPY_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read_bounded(&workers.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read_bounded(&workers.join(
-            "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py",
-        ))?),
-    };
+    let backend = worker_identity(repository, WORKER)?.contract("numpy", NUMPY_VERSION);
     let request = WorkerRequest {
         format:
             "marklab.numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_request",
@@ -252,12 +164,7 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     };
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha = sha256_hex(&request_bytes);
-    let worker_output = run_worker(
-        repository,
-        "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py",
-        &request_bytes,
-        args.timeout_seconds,
-    )?;
+    let worker_output = run_worker(repository, WORKER, &request_bytes, args.timeout_seconds)?;
     let result: WorkerResult = serde_json::from_slice(&worker_output)?;
     validate_result(
         &result,
@@ -326,12 +233,4 @@ fn validate_controls(args: &Args) -> Result<(), CliError> {
         ));
     }
     Ok(())
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_ADAPTER_BYTES,
-        "replicated multitype LGCP prior-calibration adapter is absent or oversized",
-    )
 }

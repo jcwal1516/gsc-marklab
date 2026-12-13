@@ -29,46 +29,18 @@ pub struct TranslationSpatialLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl TranslationSpatialLimits {
-    /// Validate positive caller-owned ceilings.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_pair_visits: usize,
-        maximum_overlap_evaluations: usize,
-        maximum_overlap_candidate_work: usize,
-        maximum_overlap_output_vertices: usize,
-        maximum_csr_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, TranslationSpatialError> {
-        let limits = Self {
-            maximum_points,
-            maximum_radii,
-            maximum_pair_visits,
-            maximum_overlap_evaluations,
-            maximum_overlap_candidate_work,
-            maximum_overlap_output_vertices,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        };
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_pair_visits,
-            maximum_overlap_evaluations,
-            maximum_overlap_candidate_work,
-            maximum_overlap_output_vertices,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(TranslationSpatialError::InvalidResourceLimit);
-        }
-        Ok(limits)
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    TranslationSpatialLimits,
+    TranslationSpatialError,
+    maximum_points,
+    maximum_radii,
+    maximum_pair_visits,
+    maximum_overlap_evaluations,
+    maximum_overlap_candidate_work,
+    maximum_overlap_output_vertices,
+    maximum_csr_draws,
+    maximum_retained_bytes,
+);
 
 /// Frozen radii, whole-pattern conditional-CSR design, and resource policy.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,34 +61,14 @@ impl TranslationSpatialConfig {
         alpha: f64,
         limits: TranslationSpatialLimits,
     ) -> Result<Self, TranslationSpatialError> {
-        if radii_um.is_empty() || radii_um.len() > limits.maximum_radii {
-            return Err(TranslationSpatialError::InvalidConfig {
-                reason: "radius count must be within the configured positive bound".into(),
-            });
-        }
-        if radii_um.iter().any(|radius| {
-            !radius.is_finite()
-                || *radius <= 0.0
-                || !(std::f64::consts::PI * radius * radius).is_finite()
-        }) || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(TranslationSpatialError::InvalidConfig {
-                reason: "radii must be finite, positive, strictly increasing, and support finite pi-r-squared output".into(),
-            });
-        }
-        if simulations == 0 || !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
-            return Err(TranslationSpatialError::InvalidConfig {
-                reason: "simulations must be positive and alpha must be finite in (0, 1)".into(),
-            });
-        }
-        let curve_count = simulations
-            .checked_add(1)
-            .ok_or(TranslationSpatialError::SizeOverflow)?;
-        if curve_count as f64 * alpha < 1.0 {
-            return Err(TranslationSpatialError::InvalidConfig {
-                reason: "(simulations + 1) * alpha must be at least one".into(),
-            });
-        }
+        crate::spatial_config::CsrCurve::Kl.validate(
+            &radii_um,
+            limits.maximum_radii,
+            simulations,
+            alpha,
+            |reason| TranslationSpatialError::InvalidConfig { reason },
+            TranslationSpatialError::SizeOverflow,
+        )?;
         Ok(Self {
             radii_um: radii_um.into_boxed_slice(),
             simulations,

@@ -529,13 +529,12 @@ mod tests {
         lock_byte: char,
         worker_byte: char,
     ) -> BackendContract {
-        BackendContract {
+        BackendContract::new(
             name,
             version,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: lock_byte.to_string().repeat(64),
-            worker_sha256: worker_byte.to_string().repeat(64),
-        }
+            lock_byte.to_string().repeat(64),
+            worker_byte.to_string().repeat(64),
+        )
     }
 
     #[test]

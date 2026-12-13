@@ -1,5 +1,3 @@
-use std::fs;
-
 use marklab_bayes::{
     fit_distance_to_resource_model, DistanceOutcomeObservation, DistanceToResourceSpec,
     ResourceSegment,
@@ -7,7 +5,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::DistanceToResourceArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{publish_json, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,19 +48,10 @@ pub(super) fn run(args: DistanceToResourceArgs) -> Result<(), CliError> {
     } = args;
     let input_path = input;
     let output_path = out;
-    let metadata = fs::metadata(&input_path).map_err(|source| CliError::Io {
-        path: input_path.clone(),
-        source,
-    })?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(CliError::Input(
-            "distance-to-resource input must be a regular file within 16 MiB".into(),
-        ));
-    }
-    let bytes = fs::read(&input_path).map_err(|source| CliError::Io {
-        path: input_path,
-        source,
-    })?;
+    let bytes = super::read_input(
+        &input_path,
+        "distance-to-resource input must be a regular file within 16 MiB",
+    )?;
     let input: Input = serde_json::from_slice(&bytes)?;
     let result = fit_distance_to_resource_model(DistanceToResourceSpec {
         resources: input

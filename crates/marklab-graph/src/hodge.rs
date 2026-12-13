@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::GraphError;
+use crate::{filter::matrix_vector, GraphError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -289,11 +289,17 @@ fn validate(spec: &SimplicialHodgeSpec) -> Result<(), GraphError> {
                 .into(),
         ));
     }
-    let mut nodes = HashSet::new();
-    if spec
+    if !spec
         .node_ids
         .iter()
-        .any(|id| id.is_empty() || id.trim() != id || !nodes.insert(id.as_str()))
+        .all(|id| marklab_core::is_valid_identifier(id))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "Hodge node id",
+        )));
+    }
+    let mut nodes = HashSet::new();
+    if spec.node_ids.iter().any(|id| !nodes.insert(id.as_str()))
         || spec.edges.iter().any(|edge| {
             edge.source_id.is_empty() || edge.target_id.is_empty() || !edge.flow.is_finite()
         })
@@ -345,18 +351,6 @@ fn add(left: &[Vec<f64>], right: &[Vec<f64>]) -> Vec<Vec<f64>> {
     left.iter()
         .zip(right)
         .map(|(left, right)| left.iter().zip(right).map(|(a, b)| a + b).collect())
-        .collect()
-}
-
-fn matrix_vector(matrix: &[Vec<f64>], vector: &[f64]) -> Vec<f64> {
-    matrix
-        .iter()
-        .map(|row| {
-            row.iter()
-                .zip(vector)
-                .map(|(left, right)| left * right)
-                .sum()
-        })
         .collect()
 }
 

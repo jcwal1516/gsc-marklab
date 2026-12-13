@@ -1,8 +1,9 @@
 use crate::result_vocabulary::EdgeCorrection;
+use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
-use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
+use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
@@ -27,13 +28,13 @@ const POLICY: &[u8] = b"serial;retained-directed-pairs;exact-polygon-translation
 
 /// Cache-addressed exact translation-corrected directed categorical cross-g node.
 pub struct TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
-    spec: NodeSpec,
+    node: TypedNode<TranslationCategoricalCrossPairCorrelationAnalysis<'a>>,
+}
+
+struct TranslationCategoricalCrossPairCorrelationAnalysis<'a> {
     input: &'a DeclaredScalarPatternInput<'a>,
     window: &'a ObservationWindow2D,
     config: &'a TranslationCategoricalCrossPairCorrelationConfig,
-    inputs: Vec<ArtifactRef>,
-    configuration_digest: ContentDigest,
-    implementation_identity: String,
 }
 
 impl<'a> TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
@@ -76,48 +77,39 @@ impl<'a> TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
-        let mut inputs = vec![pattern, declared, window_ref, config_ref.clone()];
+        let configuration_digest = config_ref.digest();
+        let mut inputs = vec![pattern, declared, window_ref, config_ref];
         inputs.extend(source_artifacts);
-        for artifact in &inputs {
-            project
-                .register_reference(artifact.clone())
-                .map_err(NodeError::input)?;
-        }
-        Ok(Self {
-            spec: NodeSpec::new(
-                id,
-                "translation_categorical_cross_pair_correlation",
-                1,
-                Vec::new(),
-            )
-            .map_err(NodeError::input)?,
+        let analysis = TranslationCategoricalCrossPairCorrelationAnalysis {
             input,
             window,
             config,
+        };
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed("translation_categorical_cross_pair_correlation", 1, POLICY),
+            analysis,
             inputs,
-            configuration_digest: config_ref.digest(),
+            configuration_digest,
             implementation_identity,
-        })
+        )?;
+        Ok(Self { node })
     }
 
     pub fn spec(&self) -> &NodeSpec {
-        &self.spec
+        self.node.spec()
     }
 }
 
-impl WorkflowNode for TranslationCategoricalCrossPairCorrelationAnalysisNode<'_> {
+impl NodeAnalysis for TranslationCategoricalCrossPairCorrelationAnalysis<'_> {
     type Output = TranslationCategoricalCrossPairCorrelationResult;
+    type Inputs = Vec<ArtifactRef>;
 
-    fn spec(&self) -> &NodeSpec {
-        &self.spec
-    }
-    fn input_artifacts(&self) -> &[ArtifactRef] {
-        &self.inputs
-    }
     fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
         self.input.semantic_artifact_ids()
     }
-    fn verify_input_content(&self) -> Result<(), NodeError> {
+    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
         let current = [
             pattern_artifact(self.input.pattern())?,
             self.input
@@ -126,19 +118,7 @@ impl WorkflowNode for TranslationCategoricalCrossPairCorrelationAnalysisNode<'_>
             window_artifact(self.window)?,
             config_artifact(self.config)?,
         ];
-        for (bound, current) in self.inputs[..4].iter().zip(current) {
-            bound
-                .verify_identity(current.digest(), current.byte_len())
-                .map_err(NodeError::input)?;
-        }
-        Ok(())
-    }
-    fn cache_key_material(&self) -> CacheKeyMaterial<'_> {
-        CacheKeyMaterial {
-            configuration_digest: self.configuration_digest,
-            execution_policy: POLICY,
-            implementation_identity: &self.implementation_identity,
-        }
+        crate::workflow_node::verify_inputs(&inputs[..4], current)
     }
     fn execute(&self) -> Result<Self::Output, NodeError> {
         translation_categorical_cross_pair_correlation(self.input, self.window, self.config)
@@ -156,6 +136,8 @@ impl WorkflowNode for TranslationCategoricalCrossPairCorrelationAnalysisNode<'_>
         RESULT_KIND
     }
 }
+
+crate::workflow_node::impl_workflow_node!(TranslationCategoricalCrossPairCorrelationAnalysisNode<'_> => TranslationCategoricalCrossPairCorrelationResult);
 
 pub(crate) fn encode_result(
     output: &TranslationCategoricalCrossPairCorrelationResult,

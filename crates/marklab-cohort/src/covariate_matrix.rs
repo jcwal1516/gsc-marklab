@@ -1,15 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use super::{
-    covariate::{inference_alternative, validate_spec, BlockMeans},
-    freedman_lane,
-    inference_design::align_patient_blocks,
-    numeric::stable_mean,
+    covariate::{canonical_rows, fit_covariates, validate_spec, Row},
     CohortInferenceError, CovariatePermutationSpec, InferenceDesign, PatientExchangeabilityBlock,
     PermutationAlternative, MAXIMUM_PATIENTS,
 };
 
-const COVARIATE_MATRIX_NAMESPACE: u64 = 0x636f_765f_6d61_7478;
 const MAXIMUM_NUISANCE_COVARIATES: usize = 32;
 // CPU only: permutations are generated and fitted one at a time, so memory stays O(patients x columns).
 // 1e10 admits hundreds of thousands of permutations for typical cohort designs, the
@@ -103,9 +99,47 @@ fn execute(
     spec: &CovariatePermutationSpec,
 ) -> Result<CovariateMatrixPermutationResult, CohortInferenceError> {
     validate_spec(spec)?;
-    let rows = canonicalize(records, spec)?;
-    let nuisance_count = rows[0].covariates.len();
-    let full_columns = nuisance_count + 2;
+    if records.len() < 6 || records.len() > MAXIMUM_PATIENTS {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "covariate-matrix inference requires 6 to {MAXIMUM_PATIENTS} patients"
+        )));
+    }
+    let names = &records[0].covariate_names;
+    if names.is_empty() || names.len() > MAXIMUM_NUISANCE_COVARIATES {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "covariate matrix requires 1 to {MAXIMUM_NUISANCE_COVARIATES} nuisance columns"
+        )));
+    }
+    for name in names {
+        crate::require_identifier("covariate name", name)?;
+    }
+    if names.iter().collect::<HashSet<_>>().len() != names.len() {
+        return Err(CohortInferenceError::InvalidInput(
+            "covariate names must be unique".into(),
+        ));
+    }
+    let (rows, group_a_count) = canonical_rows(
+        spec,
+        records.iter().map(|record| {
+            crate::require_identifier("patient_id", &record.patient_id)?;
+            if !record.outcome.is_finite()
+                || record.covariate_names != *names
+                || record.covariates.len() != names.len()
+                || record.covariates.iter().any(|value| !value.is_finite())
+            {
+                return Err(CohortInferenceError::InvalidInput(
+                    "every patient requires one exact finite complete nuisance vector".into(),
+                ));
+            }
+            Ok(Row {
+                patient_id: &record.patient_id,
+                group: &record.group,
+                outcome: record.outcome,
+                covariates: &record.covariates,
+            })
+        }),
+    )?;
+    let full_columns = names.len() + 2;
     let per_fit = rows
         .len()
         .checked_mul(full_columns)
@@ -119,233 +153,31 @@ fn execute(
         return Err(work_limit_error());
     }
 
-    let outcomes = rows.iter().map(|row| row.outcome).collect::<Vec<_>>();
-    let mut centers = Vec::with_capacity(nuisance_count);
-    let mut scales = Vec::with_capacity(nuisance_count);
-    for column in 0..nuisance_count {
-        let values = rows
-            .iter()
-            .map(|row| row.covariates[column])
-            .collect::<Vec<_>>();
-        let center = stable_mean(&values)?;
-        let scale = values
-            .iter()
-            .map(|value| (value - center).abs())
-            .fold(0.0_f64, f64::max);
-        if !scale.is_finite() || scale == 0.0 {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "nuisance covariate {:?} must vary on a finite numerical scale",
-                rows[0].covariate_names[column]
-            )));
-        }
-        centers.push(center);
-        scales.push(scale);
-    }
-    let scaled = (0..nuisance_count)
-        .map(|column| {
-            rows.iter()
-                .map(|row| (row.covariates[column] - centers[column]) / scales[column])
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let groups = rows
-        .iter()
-        .map(|row| f64::from(row.group_a))
-        .collect::<Vec<_>>();
-    let blocks = assignments
-        .map(|assignments| {
-            let patient_ids = rows
-                .iter()
-                .map(|row| row.patient_id.clone())
-                .collect::<Vec<_>>();
-            align_patient_blocks(&patient_ids, assignments, "covariate matrix")
-        })
-        .transpose()?;
-    let block_means = blocks
-        .as_deref()
-        .map(|blocks| {
-            let group_a = rows.iter().map(|row| row.group_a).collect::<Vec<_>>();
-            BlockMeans::new(blocks, &group_a)
-        })
-        .transpose()?;
-    // A blocked design absorbs block means, which also replace the intercept.
-    let (columns, groups, outcomes, absorbed) = match &block_means {
-        Some(means) => (
-            scaled
-                .iter()
-                .zip(&rows[0].covariate_names)
-                .map(|(column, name)| means.demean_nuisance(column, name))
-                .collect::<Result<Vec<_>, _>>()?,
-            means.demean(&groups),
-            means.demean(&outcomes),
-            means.block_count(),
-        ),
-        None => (
-            std::iter::once(vec![1.0; rows.len()])
-                .chain(scaled)
-                .collect::<Vec<_>>(),
-            groups,
-            outcomes,
-            0,
-        ),
-    };
-    let reduced = (0..rows.len())
-        .map(|index| {
-            columns
-                .iter()
-                .map(|column| column[index])
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let full = reduced
-        .iter()
-        .zip(&groups)
-        .map(|(reduced, group)| {
-            let mut design = reduced.clone();
-            design.push(*group);
-            design
-        })
-        .collect::<Vec<_>>();
-    let target_index = full[0].len() - 1;
-    let design = match &blocks {
-        Some(blocks) => InferenceDesign::blocked_covariate_conditional_residual_permutation(
-            blocks,
-            spec.permutations,
-            spec.seed,
-            COVARIATE_MATRIX_NAMESPACE,
-            inference_alternative(spec.alternative),
-        ),
-        None => InferenceDesign::covariate_conditional_residual_permutation(
-            rows.len(),
-            spec.permutations,
-            spec.seed,
-            COVARIATE_MATRIX_NAMESPACE,
-            inference_alternative(spec.alternative),
-        ),
-    }
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    let fit = freedman_lane::fit(
-        &outcomes,
-        &reduced,
-        &full,
-        target_index,
-        absorbed,
-        &design,
-        spec.alternative,
-    )?;
-    let observed = fit.observed;
-    let group_a_count = rows.iter().filter(|row| row.group_a).count();
+    let adjusted = fit_covariates(&rows, Some(names), assignments, spec)?;
+    let observed = adjusted.fit.observed;
     Ok(CovariateMatrixPermutationResult {
         blocked: assignments.is_some(),
-        block_count: assignments.map_or(0, |_| design.block_count()),
-        inference_design: design,
+        block_count: assignments.map_or(0, |_| adjusted.design.block_count()),
+        inference_design: adjusted.design,
         patient_count: rows.len(),
         group_a_count,
         group_b_count: rows.len() - group_a_count,
         group_a: spec.group_a.clone(),
         group_b: spec.group_b.clone(),
-        covariate_names: rows[0].covariate_names.clone(),
-        covariate_centers: centers,
-        covariate_scales: scales,
-        reduced_model_columns: reduced[0].len() + absorbed,
-        full_model_columns: full[0].len() + absorbed,
+        covariate_names: names.clone(),
+        covariate_centers: adjusted.centers,
+        covariate_scales: adjusted.scales,
+        reduced_model_columns: adjusted.reduced_columns,
+        full_model_columns: adjusted.reduced_columns + 1,
         residual_degrees_of_freedom: observed.residual_degrees_of_freedom,
         effect_group_a_minus_group_b: observed.target_coefficient,
         target_standard_error: observed.target_standard_error,
         studentized_statistic: observed.target_statistic,
-        p_value: fit.p_value,
+        p_value: adjusted.fit.p_value,
         permutations_requested: spec.permutations,
         seed: spec.seed,
         alternative: spec.alternative,
     })
-}
-
-#[derive(Clone)]
-struct Row {
-    patient_id: String,
-    outcome: f64,
-    group_a: bool,
-    covariate_names: Vec<String>,
-    covariates: Vec<f64>,
-}
-
-fn canonicalize(
-    records: &[CovariateMatrixPatientRecord],
-    spec: &CovariatePermutationSpec,
-) -> Result<Vec<Row>, CohortInferenceError> {
-    if records.len() < 6 || records.len() > MAXIMUM_PATIENTS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "covariate-matrix inference requires 6 to {MAXIMUM_PATIENTS} patients"
-        )));
-    }
-    let names = &records[0].covariate_names;
-    if names.is_empty() || names.len() > MAXIMUM_NUISANCE_COVARIATES {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "covariate matrix requires 1 to {MAXIMUM_NUISANCE_COVARIATES} nuisance columns"
-        )));
-    }
-    if names.iter().collect::<HashSet<_>>().len() != names.len()
-        || names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 128
-                || name.trim() != name
-                || name.chars().any(char::is_control)
-        })
-    {
-        return Err(CohortInferenceError::InvalidInput(
-            "covariate names must be exact, unique, bounded, and non-empty".into(),
-        ));
-    }
-    let mut rows = BTreeMap::<&str, Row>::new();
-    for record in records {
-        if record.patient_id.is_empty()
-            || record.patient_id.trim() != record.patient_id
-            || !record.outcome.is_finite()
-            || record.covariate_names != *names
-            || record.covariates.len() != names.len()
-            || record.covariates.iter().any(|value| !value.is_finite())
-        {
-            return Err(CohortInferenceError::InvalidInput(
-                "every patient requires one exact finite complete nuisance vector".into(),
-            ));
-        }
-        let group_a = if record.group == spec.group_a {
-            true
-        } else if record.group == spec.group_b {
-            false
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                record.patient_id, record.group
-            )));
-        };
-        if rows
-            .insert(
-                &record.patient_id,
-                Row {
-                    patient_id: record.patient_id.clone(),
-                    outcome: record.outcome,
-                    group_a,
-                    covariate_names: record.covariate_names.clone(),
-                    covariates: record.covariates.clone(),
-                },
-            )
-            .is_some()
-        {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "duplicate patient row: {}",
-                record.patient_id
-            )));
-        }
-    }
-    let rows = rows.into_values().collect::<Vec<_>>();
-    let group_a_count = rows.iter().filter(|row| row.group_a).count();
-    if group_a_count < 2 || rows.len() - group_a_count < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "each group must contain at least two patients".into(),
-        ));
-    }
-    Ok(rows)
 }
 
 fn work_limit_error() -> CohortInferenceError {

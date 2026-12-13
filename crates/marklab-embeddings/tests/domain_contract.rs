@@ -208,6 +208,34 @@ fn binary_decoders_reject_noncanonical_order_truncation_and_resource_excess() {
 }
 
 #[test]
+fn source_cell_ids_follow_the_shared_identifier_rule_fixture() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/identifier_rule_cases.json"
+    );
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("case list");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let value = case["value"].as_str().expect("case value");
+        let result = CellIdentityMapEntry::new(value, cell("cell-a"));
+        if case["valid"].as_bool().expect("case validity") {
+            assert!(result.is_ok(), "{}: {result:?}", case["why"]);
+        } else {
+            assert_eq!(
+                result.err().map(|error| error.to_string()),
+                Some(format!(
+                    "source-local cell identifier {}",
+                    marklab_core::IDENTIFIER_RULE
+                )),
+                "{}",
+                case["why"]
+            );
+        }
+    }
+}
+
+#[test]
 fn context_json_is_a_strict_fixed_point_and_registry_drift_is_rejected() {
     let registry = registry();
     let context = context(&registry);

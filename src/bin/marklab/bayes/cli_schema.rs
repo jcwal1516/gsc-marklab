@@ -1568,7 +1568,7 @@ pub(crate) struct DistanceToResourceArgs {
 pub(crate) struct SmcAbcGrowthFrontArgs {
     /// JSON with an initial array of {position_um, density} growth-front points.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Diffusion coefficient in square micrometers per unit time.
     #[arg(long)]
     pub(super) diffusion_um2_per_time: f64,
@@ -1613,7 +1613,7 @@ pub(crate) struct SmcAbcGrowthFrontArgs {
     pub(super) seed: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -2949,10 +2949,10 @@ pub(crate) struct VectorSemivariogramArgs {
 pub(crate) struct ProjectedEmbeddingVariogramsArgs {
     /// CSV: object_id, biological_unit, split, permutation_stratum, x_um, y_um, embedding columns.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Distance-bin edges used to group spatial observation pairs.
     #[arg(long)]
-    pub(super) bins: PathBuf,
+    pub(crate) bins: PathBuf,
     /// Projection components used for the embedding variograms.
     #[arg(long)]
     pub(super) components: u32,
@@ -2970,7 +2970,7 @@ pub(crate) struct ProjectedEmbeddingVariogramsArgs {
     pub(super) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -3653,6 +3653,8 @@ pub(crate) enum ArbitraryWindowCommands {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum MarkModelsCommands {
+    /// Propagate coherent class-probability fields through conditional mark-interaction fits.
+    FitUncertainMultitypeMark(Box<uncertain_multitype_mark::Args>),
     /// Fit cell-type probabilities conditional on observed locations.
     FitConditionalMultitypeMark(Box<conditional_multitype_mark::Args>),
     /// Compare PyMC and NumPyro posterior estimates for location-conditional cell-type probabilities.

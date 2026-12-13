@@ -25,12 +25,13 @@ from .protocol import (
     ContractError,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
     sha256_digest,
     validate_backend,
 )
-from .sbc import rank_summary
+from .sbc import rank_and_coverage, rank_summary
 from .versions import PYMC
 
 SINGLE_REQUEST_FORMAT = "marklab.pymc_conditional_multitype_mark_request"
@@ -120,6 +121,18 @@ def policy_met(config: dict[str, Any], diagnostics: dict[str, Any]) -> bool:
     )
 
 
+def sbc_parameter_ranks(
+    names: list[str], draws: dict[str, np.ndarray], truth: dict[str, float]
+) -> list[dict[str, Any]]:
+    """The ``parameters`` rows of one SBC replicate: each parameter's truth, the rank of the
+    truth among its posterior draws, and whether the central 90% interval covers it."""
+    rows = []
+    for name in names:
+        rank, covered = rank_and_coverage(draws[name], truth[name])
+        rows.append({"parameter": name, "truth": truth[name], "rank": rank, "covered": covered})
+    return rows
+
+
 def sbc_parameter_summaries(
     completed: list[dict[str, Any]], names: list[str], draws: int, bins: int
 ) -> list[dict[str, Any]]:
@@ -144,7 +157,7 @@ def _identities(value: Any, path: str, low: int, high: int) -> list[str]:
     if (
         not isinstance(value, list)
         or not low <= len(value) <= high
-        or any(not isinstance(item, str) or not item or len(item) > 256 for item in value)
+        or not all(is_identifier(item) for item in value)
         or len(set(value)) != len(value)
     ):
         raise ContractError(f"{path} identities are invalid")
@@ -239,7 +252,7 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
     if (
         not isinstance(type_ids, list)
         or not 3 <= len(type_ids) <= 8
-        or any(not isinstance(value, str) or not value or len(value) > 128 for value in type_ids)
+        or not all(is_identifier(value) for value in type_ids)
         or len(set(type_ids)) != len(type_ids)
         or request["reference_type"] != type_ids[0]
     ):
@@ -257,7 +270,7 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
     for index, raw in enumerate(points):
         row = obj(raw, {"point_id", "type_index", "neighbor_counts"}, f"points[{index}]")
         point_id = row["point_id"]
-        if not isinstance(point_id, str) or not point_id or len(point_id) > 256:
+        if not is_identifier(point_id):
             raise ContractError("point identity is invalid")
         vector = row["neighbor_counts"]
         if not isinstance(vector, list) or len(vector) != len(type_ids):
@@ -431,7 +444,7 @@ def validate_replicated_request(
     for index, raw in enumerate(patients):
         row = obj(raw, {"patient_id", "group_index"}, f"patients[{index}]")
         identity = row["patient_id"]
-        if not isinstance(identity, str) or not identity or len(identity) > 256:
+        if not is_identifier(identity):
             raise ContractError("patient identity is invalid")
         patient_ids.append(identity)
         patient_groups.append(integer(row["group_index"], "patient.group_index", 0, 1))
@@ -455,7 +468,7 @@ def validate_replicated_request(
             f"patterns[{index}]",
         )
         identity = row["pattern_id"]
-        if not isinstance(identity, str) or not identity or len(identity) > 256:
+        if not is_identifier(identity):
             raise ContractError("pattern identity is invalid")
         patient = integer(row["patient_index"], "pattern.patient_index", 0, len(patients) - 1)
         group = integer(row["group_index"], "pattern.group_index", 0, 1)
@@ -496,7 +509,7 @@ def validate_replicated_request(
             f"points[{index}]",
         )
         identity = row["point_id"]
-        if not isinstance(identity, str) or not identity or len(identity) > 256:
+        if not is_identifier(identity):
             raise ContractError("point identity is invalid")
         pattern = integer(row["pattern_index"], "point.pattern_index", 0, len(patterns) - 1)
         patient = integer(row["patient_index"], "point.patient_index", 0, len(patients) - 1)

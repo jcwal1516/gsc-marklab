@@ -8,7 +8,7 @@ use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::window_summary,
-    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan, MarkPairPlanError},
+    mark_pair_plan::{build_mark_pair_plan, MarkPairPlan, PermutationBudget},
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     permutation::envelopes::GlobalEnvelope,
     scalar_mark::COMPARTMENT_MARK_ID,
@@ -70,72 +70,21 @@ pub fn categorical_mark_connection_cross_k(
             maximum: config.limits.maximum_points,
         });
     }
-    let plan = build_mark_pair_plan(
-        input,
-        window,
+    let plan = build_mark_pair_plan(input, window, &config.radii_um, config.limits)?;
+    let work = plan.permutation_work(
+        codes,
         &config.radii_um,
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_directed_pairs,
-        config.limits.maximum_retained_bytes,
-    )
-    .map_err(pair_plan_error)?;
-    let required_evaluations = plan
-        .pairs
-        .len()
-        .checked_mul(config.permutations)
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    if required_evaluations > config.limits.maximum_permutation_pair_evaluations {
-        return Err(CategoricalPairError::PermutationPairLimitExceeded {
-            required: required_evaluations,
-            maximum: config.limits.maximum_permutation_pair_evaluations,
-        });
-    }
-    let matrix_value_bytes = config
-        .permutations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(2))
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    let matrix_descriptor_bytes = config
-        .permutations
-        .checked_mul(2)
-        .and_then(|value| value.checked_mul(std::mem::size_of::<Vec<f64>>()))
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    let radius_work_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(
-            2 * std::mem::size_of::<CategoricalPairPoint>()
-                + 6 * std::mem::size_of::<f64>()
-                + 8 * std::mem::size_of::<usize>()
-                + 4 * std::mem::size_of::<bool>(),
-        )
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    let permutation_work_bytes = codes
-        .len()
-        .checked_mul(
-            4 * std::mem::size_of::<usize>()
-                + std::mem::size_of::<u32>()
-                + std::mem::size_of::<bool>(),
-        )
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    let erl_bytes = erl_workspace_bytes(config.permutations, config.radii_um.len())
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    let retained_bytes = plan
-        .retained_bytes
-        .checked_add(matrix_value_bytes)
-        .and_then(|value| value.checked_add(matrix_descriptor_bytes))
-        .and_then(|value| value.checked_add(radius_work_bytes))
-        .and_then(|value| value.checked_add(permutation_work_bytes))
-        .and_then(|value| value.checked_add(erl_bytes))
-        .ok_or(CategoricalPairError::SizeOverflow)?;
-    if retained_bytes > config.limits.maximum_retained_bytes {
-        return Err(CategoricalPairError::RetainedByteLimitExceeded {
-            required: retained_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
+        PermutationBudget {
+            permutations: config.permutations,
+            curves_per_permutation: 2,
+            bytes_per_radius: size_of::<[CategoricalPairPoint; 2]>()
+                + size_of::<[f64; 6]>()
+                + size_of::<[usize; 8]>()
+                + size_of::<[bool; 4]>(),
+            maximum_pair_evaluations: config.limits.maximum_permutation_pair_evaluations,
+            maximum_retained_bytes: config.limits.maximum_retained_bytes,
+        },
+    )?;
 
     let mut observed = evaluate(
         codes,
@@ -222,7 +171,7 @@ pub fn categorical_mark_connection_cross_k(
             geometry_digest: plan.geometry.logical_digest(),
             pair_plan_digest: plan.digest,
             edge_correction: EdgeCorrection::StandardBorderReducedSample,
-            estimated_storage_bytes: retained_bytes,
+            estimated_storage_bytes: work.retained_bytes,
         },
         configuration_digest: configuration_digest(config),
         limits: config.limits,
@@ -237,7 +186,7 @@ pub fn categorical_mark_connection_cross_k(
             permutations_requested: config.permutations,
             seed: config.seed,
             alpha: config.alpha,
-            permutation_pair_evaluations: required_evaluations,
+            permutation_pair_evaluations: work.pair_evaluations,
         },
     })
 }
@@ -462,19 +411,5 @@ fn intersect(target: &mut [bool], observed: &[bool]) {
 fn dependency(error: impl std::fmt::Display) -> CategoricalPairError {
     CategoricalPairError::Dependency {
         reason: error.to_string(),
-    }
-}
-
-fn pair_plan_error(error: MarkPairPlanError) -> CategoricalPairError {
-    match error {
-        MarkPairPlanError::DirectedPairLimitExceeded { maximum } => {
-            CategoricalPairError::DirectedPairLimitExceeded { maximum }
-        }
-        MarkPairPlanError::RetainedByteLimitExceeded { required, maximum } => {
-            CategoricalPairError::RetainedByteLimitExceeded { required, maximum }
-        }
-        MarkPairPlanError::AllocationFailed => CategoricalPairError::AllocationFailed,
-        MarkPairPlanError::SizeOverflow => CategoricalPairError::SizeOverflow,
-        MarkPairPlanError::Dependency(reason) => CategoricalPairError::Dependency { reason },
     }
 }

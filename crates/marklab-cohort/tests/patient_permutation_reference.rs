@@ -83,6 +83,46 @@ fn partially_declared_hierarchy_blocks_are_rejected() {
     );
 }
 
+#[test]
+fn patient_ids_follow_the_identifier_rule() {
+    let spec = PatientPermutationSpec {
+        group_a: "A".into(),
+        group_b: "B".into(),
+        permutations: 19,
+        seed: 7,
+        alternative: PermutationAlternative::TwoSided,
+    };
+    let records = |first: &str| {
+        vec![
+            endpoint(first, "A", 8.0, None),
+            endpoint("a-2", "A", 9.0, None),
+            endpoint("b-1", "B", 1.0, None),
+            endpoint("b-2", "B", 2.0, None),
+        ]
+    };
+    for (patient_id, valid) in [
+        ("a".repeat(255), true),
+        ("a".repeat(256), false),
+        ("a\u{7}1".to_owned(), false),
+        (" a-1".to_owned(), false),
+        ("a-1\t".to_owned(), false),
+    ] {
+        let result = patient_level_permutation_test(&records(&patient_id), &spec);
+        if valid {
+            assert!(result.is_ok(), "{patient_id:?}: {result:?}");
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                CohortInferenceError::InvalidInput(format!(
+                    "patient_id {}",
+                    marklab_core::IDENTIFIER_RULE
+                )),
+                "{patient_id:?}"
+            );
+        }
+    }
+}
+
 fn endpoint(patient_id: &str, group: &str, value: f64, block: Option<&str>) -> PatientEndpoint {
     PatientEndpoint {
         patient_id: patient_id.into(),

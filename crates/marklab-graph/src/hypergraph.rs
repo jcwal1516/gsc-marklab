@@ -214,24 +214,36 @@ fn validate(spec: &HypergraphSignalSpec) -> Result<(), GraphError> {
             "hypergraph dimensions, epsilon, or incidence limit are invalid".into(),
         ));
     }
+    if !spec
+        .nodes
+        .iter()
+        .all(|node| marklab_core::is_valid_identifier(&node.id))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "hypergraph node id",
+        )));
+    }
     let mut node_ids = HashSet::new();
-    if spec.nodes.iter().any(|node| {
-        node.id.is_empty()
-            || node.id.trim() != node.id
-            || !node_ids.insert(node.id.as_str())
-            || !node.signal.is_finite()
-    }) {
+    if spec
+        .nodes
+        .iter()
+        .any(|node| !node_ids.insert(node.id.as_str()) || !node.signal.is_finite())
+    {
         return Err(GraphError::Invalid(
             "hypergraph nodes require unique exact IDs and finite signals".into(),
         ));
     }
     let mut edge_ids = HashSet::new();
     for edge in &spec.hyperedges {
-        if edge.id.is_empty()
-            || edge.id.trim() != edge.id
-            || !edge_ids.insert(edge.id.as_str())
-            || edge.hyperedge_type.is_empty()
-            || edge.hyperedge_type.trim() != edge.hyperedge_type
+        if !marklab_core::is_valid_identifier(&edge.id) {
+            return Err(GraphError::Invalid(crate::identifier_error("hyperedge id")));
+        }
+        if !marklab_core::is_valid_identifier(&edge.hyperedge_type) {
+            return Err(GraphError::Invalid(crate::identifier_error(
+                "hyperedge type",
+            )));
+        }
+        if !edge_ids.insert(edge.id.as_str())
             || !edge.weight.is_finite()
             || edge.weight <= 0.0
             || edge.members.len() < 2

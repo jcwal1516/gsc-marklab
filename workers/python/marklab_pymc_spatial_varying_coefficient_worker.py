@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -32,23 +31,21 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
     integer,
+    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -61,17 +58,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "resources",
             "diagnostic_policy",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
+        integer_version=True,
     )
     model = obj(
         request["model"],
@@ -111,12 +100,8 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     global_name = model["global_predictor_name"]
     spatial_name = model["spatial_predictor_name"]
     if (
-        not isinstance(global_name, str)
-        or not global_name
-        or global_name.strip() != global_name
-        or not isinstance(spatial_name, str)
-        or not spatial_name
-        or spatial_name.strip() != spatial_name
+        not is_identifier(global_name)
+        or not is_identifier(spatial_name)
         or global_name == spatial_name
     ):
         raise ContractError("predictor names are invalid")
@@ -155,12 +140,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             f"observations[{index}]",
         )
         coordinate_id = observation["coordinate_id"]
-        if (
-            not isinstance(coordinate_id, str)
-            or not coordinate_id
-            or coordinate_id.strip() != coordinate_id
-            or coordinate_id in ids
-        ):
+        if not is_identifier(coordinate_id) or coordinate_id in ids:
             raise ContractError("coordinate ID is invalid or repeated")
         x_um = number(observation["x_um"], "observation.x_um")
         if x_values and x_um <= x_values[-1]:
@@ -222,8 +202,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-svc-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-svc-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -366,11 +345,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["output_limit"])
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

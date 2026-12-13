@@ -23,7 +23,13 @@ pub(super) fn prepare(
     events: &[ArbitraryWindowIppEvent],
     quadrature: &[ArbitraryWindowIppQuadratureNode],
 ) -> Result<PreparedEventMembership, CliError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_path(path)?;
+    let bytes = super::read_input(
+        path,
+        "arbitrary-window event membership must be a regular file within 16 MiB",
+    )?;
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(false)
+        .from_reader(bytes.as_slice());
     let rows = reader
         .deserialize()
         .collect::<Result<Vec<MembershipRow>, _>>()?;

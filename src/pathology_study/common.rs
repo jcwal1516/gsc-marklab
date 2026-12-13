@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    MarklabError, ObservationWindow2D, ObservationWindowLimits, Result, SpatialAxis,
+    common::{bounded_label, finite::coordinate_key},
+    geom::window::single_frame_registry,
+    CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -122,13 +123,6 @@ pub fn invalid(message: impl Into<String>) -> MarklabError {
     MarklabError::Validation(format!("pathology study: {}", message.into()))
 }
 
-pub fn text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
-}
-
 pub fn finite(value: f64) -> Result<f64> {
     if !value.is_finite() {
         Err(invalid("nonfinite numerical result"))
@@ -148,7 +142,7 @@ pub fn parse<D: serde::de::DeserializeOwned>(
     let l = recipe.limits;
     if recipe.format != format
         || recipe.version != 1
-        || !text(&recipe.study.study_id)
+        || !bounded_label(&recipe.study.study_id)
         || l.maximum_cells == 0
         || l.maximum_cells > 1_000_000
         || l.maximum_work == 0
@@ -177,9 +171,9 @@ pub fn parse<D: serde::de::DeserializeOwned>(
     let phenotypes = &recipe.study.phenotypes;
     if phenotypes.names.is_empty()
         || phenotypes.names.len() > 64
-        || phenotypes.names.iter().any(|s| !text(s))
+        || phenotypes.names.iter().any(|s| !bounded_label(s))
         || phenotypes.names.iter().collect::<BTreeSet<_>>().len() != phenotypes.names.len()
-        || !text(&phenotypes.provenance)
+        || !bounded_label(&phenotypes.provenance)
         || crate::measurement_status_wire::parse(&phenotypes.measurement_status).is_none()
     {
         return Err(invalid("invalid phenotype codebook or provenance"));
@@ -196,9 +190,9 @@ pub fn parse<D: serde::de::DeserializeOwned>(
     let mut windows = Vec::new();
     let mut cells = 0usize;
     for slide in &mut recipe.study.slides {
-        if !text(&slide.slide_id)
-            || !text(&slide.patient_id)
-            || !text(&slide.group)
+        if !bounded_label(&slide.slide_id)
+            || !bounded_label(&slide.patient_id)
+            || !bounded_label(&slide.group)
             || !slide_ids.insert(slide.slide_id.clone())
         {
             return Err(invalid("invalid/duplicate study identity"));
@@ -226,13 +220,12 @@ pub fn parse<D: serde::de::DeserializeOwned>(
         let mut ids = BTreeSet::new();
         let mut positions = BTreeSet::new();
         for cell in &slide.cells {
-            let bits = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
-            if !text(&cell.id)
-                || !text(&cell.stratum)
+            if !bounded_label(&cell.id)
+                || !bounded_label(&cell.stratum)
                 || !ids.insert(&cell.id)
                 || !cell.x_um.is_finite()
                 || !cell.y_um.is_finite()
-                || !positions.insert((bits(cell.x_um), bits(cell.y_um)))
+                || !positions.insert(coordinate_key(cell.x_um, cell.y_um))
                 || !window.contains(cell.x_um, cell.y_um)
                 || !phenotypes.names.contains(&cell.phenotype)
             {
@@ -247,8 +240,8 @@ pub fn parse<D: serde::de::DeserializeOwned>(
 }
 
 pub fn inference_design(a: &str, b: &str, permutations: usize, alpha: f64) -> Result<()> {
-    if !text(a)
-        || !text(b)
+    if !bounded_label(a)
+        || !bounded_label(b)
         || a == b
         || !(0.0 < alpha && alpha < 0.5)
         || !(1..=100_000).contains(&permutations)
@@ -281,20 +274,8 @@ pub fn framed_window(
     l: Limits,
 ) -> Result<ObservationWindow2D> {
     let frame = CoordinateFrameId::new(frame_id).map_err(|e| invalid(e.to_string()))?;
-    let registry = CoordinateRegistry::new(
-        vec![CoordinateFrame::new(
-            frame.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Micrometer,
-            CoordinateSpace::Physical,
-        )
-        .map_err(|e| invalid(e.to_string()))?],
-        vec![],
-        vec![],
-        vec![],
-    )
-    .map_err(|e| invalid(e.to_string()))?;
-    let window = ObservationWindow2D::from_geojson_str(
+    let registry = single_frame_registry(&frame).map_err(|e| invalid(e.to_string()))?;
+    let window = ObservationWindow2D::framed_from_geojson_str(
         &serde_json::to_string(value)?,
         ObservationWindowLimits::new(
             64 << 20,
@@ -304,8 +285,9 @@ pub fn framed_window(
             l.maximum_work,
         )
         .map_err(|e| invalid(e.to_string()))?,
+        &registry,
+        frame,
     )
-    .and_then(|w| w.with_coordinate_frame(&registry, frame))
     .map_err(|e| invalid(e.to_string()))?;
     Ok(window)
 }

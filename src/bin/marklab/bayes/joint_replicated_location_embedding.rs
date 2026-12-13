@@ -12,17 +12,18 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 use serde::Deserialize;
 
+use super::joint_replicated_location_mark::read;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const WORKER: &str = "marklab_numpyro_joint_replicated_location_embedding_worker.py";
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
@@ -166,12 +167,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         .map_err(|_| CliError::Input("location CSV is not UTF-8".into()))?;
     let embedding_csv = String::from_utf8(embedding_bytes)
         .map_err(|_| CliError::Input("embedding CSV is not UTF-8".into()))?;
-    if args.embedding_projection_identity.len() != 64
-        || !args
-            .embedding_projection_identity
-            .bytes()
-            .all(|value| value.is_ascii_hexdigit())
-    {
+    if !marklab_core::backend::is_sha256(&args.embedding_projection_identity) {
         return Err(CliError::Input(
             "embedding projection identity must be a SHA-256 digest".into(),
         ));
@@ -334,16 +330,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         timeout_seconds: args.timeout_seconds,
         maximum_output_bytes: 4 * 1024 * 1024,
     };
-    let workers = marklab::backend::python_backend_assets_root()?.join("workers/python");
-    let backend = BackendContract {
-        name: "numpyro",
-        version: NUMPYRO_VERSION,
-        python_version: PYTHON_VERSION,
-        environment_lock_sha256: sha256_hex(&read(&workers.join("uv.lock"))?),
-        worker_sha256: sha256_hex(&read(
-            &workers.join("marklab_numpyro_joint_replicated_location_embedding_worker.py"),
-        )?),
-    };
+    let backend = worker_identity(&marklab::backend::python_backend_assets_root()?, WORKER)?
+        .contract("numpyro", NUMPYRO_VERSION);
     let location_sha256 = sha256_hex(location_csv.as_bytes());
     let embedding_sha256 = sha256_hex(embedding_csv.as_bytes());
     let request = WorkerRequest {
@@ -382,7 +370,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     let bytes = run_worker(
         &marklab::backend::python_backend_assets_root()?,
-        "marklab_numpyro_joint_replicated_location_embedding_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -449,17 +437,6 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
             ClaimStatus::DiagnosticOnlyNonconvergedJointLocationEmbedding
         },
     })
-}
-
-fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        &format!(
-            "input must be a regular file within 16 MiB: {}",
-            path.display()
-        ),
-    )
 }
 
 impl Prepared {

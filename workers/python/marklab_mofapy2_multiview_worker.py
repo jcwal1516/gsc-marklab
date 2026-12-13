@@ -25,16 +25,19 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_mask, inactive_names, scatter_rows
 
 
 def standardize_views(rows, modalities, train_indices):
     """Standardize each view with means and SDs of its observed training entries.
 
-    Returns per-view means, SDs, training matrices (NaN where unobserved), and the
-    standardized matrices for all rows.
+    Returns per-view means, SDs, inactive flags (shared rule), training matrices of the active
+    features (NaN where unobserved), and the standardized active features for all rows. Every
+    view needs at least one active feature.
     """
     means = []
     scales = []
+    inactive_flags = []
     training_views = []
     standardized_complete = []
     for view, modality in enumerate(modalities):
@@ -51,16 +54,23 @@ def standardize_views(rows, modalities, train_indices):
                 )
             view_means[feature] = training_values.mean()
             view_scales[feature] = training_values.std(ddof=0)
-            if not math.isfinite(view_scales[feature]) or view_scales[feature] <= 0.0:
-                raise ContractError("every MOFA training feature must vary")
-        standardized = (values - view_means) / view_scales
+        inactive = inactive_mask(values[train_indices], view_means, observed[train_indices])
+        active_scales = view_scales[~inactive]
+        if inactive.all() or not np.isfinite(active_scales).all() or np.any(active_scales <= 0.0):
+            raise ContractError("every MOFA training feature must vary")
+        if inactive.any():
+            values, observed = values[:, ~inactive], observed[:, ~inactive]
+            standardized = (values - view_means[~inactive]) / active_scales
+        else:
+            standardized = (values - view_means) / view_scales
         training = standardized[train_indices].copy()
         training[~observed[train_indices]] = np.nan
         means.append(view_means)
         scales.append(view_scales)
+        inactive_flags.append(inactive)
         training_views.append(training)
         standardized_complete.append(standardized)
-    return means, scales, training_views, standardized_complete
+    return means, scales, inactive_flags, training_views, standardized_complete
 
 
 def heldout_predictions(rows, modalities, test_indices, factor_count, fitted_views):
@@ -68,17 +78,21 @@ def heldout_predictions(rows, modalities, test_indices, factor_count, fitted_vie
 
     The score posterior mean under the fitted loadings ``W_v``, feature precisions
     ``tau_v``, and a standard-normal factor prior is ``(I + sum W' tau W)^-1 sum W' tau x``
-    over the observed entries of every view.
+    over the observed entries of every view's active features. A masked entry of an inactive
+    feature has standardized value zero and is predicted at the observed training mean.
     """
-    weights, precisions, standardized_complete, means, scales = fitted_views
+    weights, precisions, standardized_complete, means, scales, inactive_flags = fitted_views
     missing_predictions = []
     heldout_errors = []
     heldout_scores = []
+    fit_columns = [np.cumsum(~inactive) - 1 for inactive in inactive_flags]
     for row_index in test_indices:
         precision = np.eye(factor_count)
         information = np.zeros(factor_count)
         for view in range(len(modalities)):
             observed = np.asarray(rows[row_index]["views"][view]["observed"], dtype=bool)
+            if inactive_flags[view].any():
+                observed = observed[~inactive_flags[view]]
             if observed.any():
                 selected_weights = weights[view][observed]
                 selected_precision = precisions[view][observed]
@@ -92,8 +106,14 @@ def heldout_predictions(rows, modalities, test_indices, factor_count, fitted_vie
             for feature, is_observed in enumerate(observed):
                 if is_observed:
                     continue
-                prediction_standardized = float(weights[view][feature] @ score)
-                prediction = prediction_standardized * scales[view][feature] + means[view][feature]
+                if inactive_flags[view][feature]:
+                    prediction = float(means[view][feature])
+                else:
+                    column = int(fit_columns[view][feature])
+                    prediction_standardized = float(weights[view][column] @ score)
+                    prediction = (
+                        prediction_standardized * scales[view][feature] + means[view][feature]
+                    )
                 target = rows[row_index]["views"][view]["values"][feature]
                 heldout_errors.append((prediction - target) ** 2)
                 missing_predictions.append(
@@ -138,15 +158,25 @@ def main() -> None:
     test_indices = [index for index, row in enumerate(rows) if row["split"] == "test"]
     if len(train_indices) < 12 or not test_indices:
         raise ContractError("MOFA requires training and held-out rows")
-    means, scales, training_views, standardized_complete = standardize_views(
+    means, scales, inactive_flags, training_views, standardized_complete = standardize_views(
         rows, modalities, train_indices
     )
+    # Inactive features are left out of the fit; their loadings are reported as zero.
+    if request["maximum_factors"] > sum(view.shape[1] for view in training_views):
+        raise ContractError("MOFA factors exceed the varying features")
     model, backend_log = train_mofa(
         training_views,
         view_names=[modality["id"] for modality in modalities],
         group_name="train",
         sample_names=[rows[index]["entity_id"] for index in train_indices],
-        feature_names=[modality["feature_names"] for modality in modalities],
+        feature_names=[
+            [
+                name
+                for name, flag in zip(modality["feature_names"], inactive, strict=True)
+                if not flag
+            ]
+            for modality, inactive in zip(modalities, inactive_flags, strict=True)
+        ],
         factors=request["maximum_factors"],
         iterations=request["iterations"],
         convergence_mode=request["convergence_mode"],
@@ -174,7 +204,7 @@ def main() -> None:
                 item[:, factor] *= -1.0
             sign_flips += 1
     active = [index for index, value in enumerate(variance_explained.sum(axis=0)) if value > 1e-4]
-    fitted_views = (weights, precisions, standardized_complete, means, scales)
+    fitted_views = (weights, precisions, standardized_complete, means, scales, inactive_flags)
     missing_predictions, heldout_errors, heldout_scores = heldout_predictions(
         rows, modalities, test_indices, factor_scores.shape[1], fitted_views
     )
@@ -198,12 +228,26 @@ def main() -> None:
             "fit_split": "train_observed_only",
             "means_by_view": [value.tolist() for value in means],
             "scales_by_view": [value.tolist() for value in scales],
+            **(
+                {
+                    "inactive_features": {
+                        modality["id"]: inactive_names(modality["feature_names"], inactive)
+                        for modality, inactive in zip(modalities, inactive_flags, strict=True)
+                        if inactive.any()
+                    }
+                }
+                if any(inactive.any() for inactive in inactive_flags)
+                else {}
+            ),
         },
         "training_row_count": len(train_indices),
         "heldout_row_count": len(test_indices),
         "factor_scores_train": factor_scores.tolist(),
         "factor_scores_heldout": heldout_scores,
-        "loadings_by_view": [value.tolist() for value in weights],
+        "loadings_by_view": [
+            (scatter_rows(value, ~inactive) if inactive.any() else value).tolist()
+            for value, inactive in zip(weights, inactive_flags, strict=True)
+        ],
         "variance_explained_by_view_factor": variance_explained.tolist(),
         "active_factor_indices": active,
         "active_factor_count": len(active),

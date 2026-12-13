@@ -1,14 +1,13 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
-use super::worker_assets;
+use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -20,7 +19,14 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
     let mut spec: BayesianPccaSpec = serde_json::from_slice(&bytes)?;
     spec.rows
         .sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
-    validate_common_design(&spec.design, &spec.rows, spec.latent_dimensions)?;
+    validate_paired(
+        &spec.design,
+        &spec.rows,
+        spec.latent_dimensions,
+        true,
+        "multimodal design requires paired measured patient Gaussian modalities, train/test rows, and valid dimensions",
+        "multimodal feature names must be unique exact strings within each modality",
+    )?;
     if spec.latent_dimensions != 1
         || spec.priors != "cca_zoo_standard_normal_loadings_log_noise"
         || !(20..=10_000).contains(&spec.warmup)
@@ -47,7 +53,7 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
             "scipy_version": SCIPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "MIT_plus_Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "design": spec.design,
@@ -59,28 +65,22 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
         "target_accept": spec.target_accept,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("CCA-Zoo/NumPyro worker"),
+        "Bayesian pCCA result identity mismatch",
+        |result| {
+            result["format"] == "marklab.bayesian_pcca"
+                && result["design"]["validation_status"] == "passed"
+                && matches!(
+                    result["claim_status"].as_str(),
+                    Some("experimental_synthetic_bayesian_pcca")
+                        | Some("unsupported_for_claim_nonconverged")
+                )
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.bayesian_pcca"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["design"]["validation_status"] != "passed"
-        || !matches!(
-            result["claim_status"].as_str(),
-            Some("experimental_synthetic_bayesian_pcca")
-                | Some("unsupported_for_claim_nonconverged")
-        )
-    {
-        return Err(CliError::Backend(
-            "Bayesian pCCA result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
@@ -99,7 +99,7 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
             "version": NUMPY_SCIPY_BACKEND,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "design": spec.design,
@@ -110,97 +110,68 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
         "maximum_iterations": spec.maximum_iterations,
         "convergence_tolerance": spec.convergence_tolerance
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("NumPy/SciPy worker"),
+        "probabilistic CCA result identity mismatch",
+        |result| {
+            result["format"] == "marklab.probabilistic_cca"
+                && result["design"]["validation_status"] == "passed"
+                && result["claim_status"] == "experimental_synthetic_paired_gaussian_pcca"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.probabilistic_cca"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["design"]["validation_status"] != "passed"
-        || result["claim_status"] != "experimental_synthetic_paired_gaussian_pcca"
-    {
-        return Err(CliError::Backend(
-            "probabilistic CCA result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_pcca(spec: &ProbabilisticCcaSpec) -> Result<(), CliError> {
-    let dx = spec.design.modality_x.feature_names.len();
-    let dy = spec.design.modality_y.feature_names.len();
-    let valid_design = spec.design.entity_level == "patient"
-        && spec.design.modality_x.id != spec.design.modality_y.id
-        && spec.design.modality_x.measurement_status == "measured"
-        && spec.design.modality_y.measurement_status == "measured"
-        && spec.design.modality_x.likelihood == "gaussian"
-        && spec.design.modality_y.likelihood == "gaussian"
-        && spec.design.missingness_assumption == "complete_paired_rows"
-        && spec
-            .design
-            .coordinate_frame
-            .as_ref()
-            .is_none_or(|frame| !frame.trim().is_empty());
-    let mut entity_ids = HashSet::new();
-    let train_count = spec.rows.iter().filter(|row| row.split == "train").count();
-    let test_count = spec.rows.iter().filter(|row| row.split == "test").count();
-    if !valid_design
-        || !(1..=32).contains(&dx)
-        || !(1..=32).contains(&dy)
-        || spec.rows.len() < 9
-        || spec.rows.len() > 10_000
-        || train_count < 8
-        || test_count == 0
-        || !(1..=dx.min(dy)).contains(&spec.latent_dimensions)
-        || !spec.regularization.is_finite()
-        || spec.regularization < 0.0
-        || !spec.noise_floor.is_finite()
-        || spec.noise_floor <= 0.0
-        || !(2..=10_000).contains(&spec.maximum_iterations)
-        || !spec.convergence_tolerance.is_finite()
-        || spec.convergence_tolerance <= 0.0
-        || !is_worker_timeout(spec.timeout_seconds)
-        || spec.rows.iter().any(|row| {
-            row.entity_id.trim().is_empty()
-                || row.entity_id.trim() != row.entity_id
-                || !entity_ids.insert(row.entity_id.as_str())
-                || !matches!(row.split.as_str(), "train" | "test")
-                || row.x.len() != dx
-                || row.y.len() != dy
-                || row.x.iter().chain(&row.y).any(|value| !value.is_finite())
-        })
-    {
-        return Err(CliError::Input(
-            "pCCA requires valid paired measured patient Gaussian modalities, train/test rows, dimensions, and numerical controls"
-                .into(),
-        ));
-    }
-    for names in [
-        &spec.design.modality_x.feature_names,
-        &spec.design.modality_y.feature_names,
-    ] {
-        let mut unique = HashSet::new();
-        if names.iter().any(|name| {
-            name.trim().is_empty() || name.trim() != name || !unique.insert(name.as_str())
-        }) {
-            return Err(CliError::Input(
-                "pCCA feature names must be unique exact strings within each modality".into(),
-            ));
-        }
-    }
-    Ok(())
+    let valid_controls = spec.regularization.is_finite()
+        && spec.regularization >= 0.0
+        && spec.noise_floor.is_finite()
+        && spec.noise_floor > 0.0
+        && (2..=10_000).contains(&spec.maximum_iterations)
+        && spec.convergence_tolerance.is_finite()
+        && spec.convergence_tolerance > 0.0
+        && is_worker_timeout(spec.timeout_seconds);
+    validate_paired(
+        &spec.design,
+        &spec.rows,
+        spec.latent_dimensions,
+        valid_controls,
+        "pCCA requires valid paired measured patient Gaussian modalities, train/test rows, dimensions, and numerical controls",
+        "pCCA feature names must be unique exact strings within each modality",
+    )
 }
 
-fn validate_common_design(
+/// Check a paired design, its rows and the latent dimension. `valid_controls` carries the
+/// command's own numerical controls, which are reported with the design; feature names are
+/// reported after it, with their own message.
+fn validate_paired(
     design: &PairedMultimodalDesign,
     rows: &[PairedMultimodalRow],
     latent_dimensions: usize,
+    valid_controls: bool,
+    design_message: &str,
+    feature_message: &str,
 ) -> Result<(), CliError> {
+    require_identifiers(
+        [
+            ("paired design modality_x id", design.modality_x.id.as_str()),
+            ("paired design modality_y id", design.modality_y.id.as_str()),
+        ]
+        .into_iter()
+        .chain(
+            design
+                .coordinate_frame
+                .iter()
+                .map(|frame| ("paired design coordinate_frame", frame.as_str())),
+        )
+        .chain(
+            rows.iter()
+                .map(|row| ("paired row entity_id", row.entity_id.as_str())),
+        ),
+    )?;
     let dx = design.modality_x.feature_names.len();
     let dy = design.modality_y.feature_names.len();
     let valid_design = design.entity_level == "patient"
@@ -209,11 +180,7 @@ fn validate_common_design(
         && design.modality_y.measurement_status == "measured"
         && design.modality_x.likelihood == "gaussian"
         && design.modality_y.likelihood == "gaussian"
-        && design.missingness_assumption == "complete_paired_rows"
-        && design
-            .coordinate_frame
-            .as_ref()
-            .is_none_or(|frame| !frame.trim().is_empty());
+        && design.missingness_assumption == "complete_paired_rows";
     let train_count = rows.iter().filter(|row| row.split == "train").count();
     let test_count = rows.iter().filter(|row| row.split == "test").count();
     let mut entity_ids = HashSet::new();
@@ -221,36 +188,35 @@ fn validate_common_design(
         || !(1..=32).contains(&dx)
         || !(1..=32).contains(&dy)
         || rows.len() < 9
-        || rows.len() > 10_000
+        || rows.len() > MAXIMUM_PATIENT_ROWS
         || train_count < 8
         || test_count == 0
         || !(1..=dx.min(dy)).contains(&latent_dimensions)
+        || !valid_controls
         || rows.iter().any(|row| {
-            row.entity_id.trim().is_empty()
-                || row.entity_id.trim() != row.entity_id
-                || !entity_ids.insert(row.entity_id.as_str())
+            !entity_ids.insert(row.entity_id.as_str())
                 || !matches!(row.split.as_str(), "train" | "test")
                 || row.x.len() != dx
                 || row.y.len() != dy
                 || row.x.iter().chain(&row.y).any(|value| !value.is_finite())
         })
     {
-        return Err(CliError::Input(
-            "multimodal design requires paired measured patient Gaussian modalities, train/test rows, and valid dimensions"
-                .into(),
-        ));
+        return Err(CliError::Input(design_message.into()));
     }
-    for names in [
-        &design.modality_x.feature_names,
-        &design.modality_y.feature_names,
+    for (subject, names) in [
+        (
+            "paired design modality_x feature name",
+            &design.modality_x.feature_names,
+        ),
+        (
+            "paired design modality_y feature name",
+            &design.modality_y.feature_names,
+        ),
     ] {
+        require_identifiers(names.iter().map(|name| (subject, name.as_str())))?;
         let mut unique = HashSet::new();
-        if names.iter().any(|name| {
-            name.trim().is_empty() || name.trim() != name || !unique.insert(name.as_str())
-        }) {
-            return Err(CliError::Input(
-                "multimodal feature names must be unique exact strings within each modality".into(),
-            ));
+        if !names.iter().all(|name| unique.insert(name.as_str())) {
+            return Err(CliError::Input(feature_message.into()));
         }
     }
     Ok(())

@@ -3,12 +3,13 @@ use parquet::file::{metadata::KeyValue, properties::WriterProperties};
 
 use crate::{
     columnar::{
+        logical::arrow_fields,
         multiscale::{cell_patch_metadata, validate_cell_patch_domain},
         parquet::profile::writer_properties_with_metadata,
         ColumnarError,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
-    CellPatchLink,
+    CellPatchAssignment, CellPatchEdge, CellPatchLink,
 };
 
 pub(in crate::columnar::parquet) const ASSIGNMENT_ROOT: &str =
@@ -35,28 +36,14 @@ impl CellPatchParquetProfile {
             Self::Edge => link.edge_count(),
         }
     }
-
-    pub(in crate::columnar::parquet) fn column_count(self) -> usize {
-        match self {
-            Self::Assignment => 6,
-            Self::Edge => 4,
-        }
-    }
-
-    pub(in crate::columnar::parquet) fn root(self) -> &'static str {
-        match self {
-            Self::Assignment => ASSIGNMENT_ROOT,
-            Self::Edge => EDGE_ROOT,
-        }
-    }
 }
 
 pub(in crate::columnar::parquet) fn assignment_schema() -> Schema {
-    Schema::new(crate::columnar::multiscale::cell_patch_assignment_fields())
+    Schema::new(arrow_fields::<CellPatchAssignment>())
 }
 
 pub(in crate::columnar::parquet) fn edge_schema() -> Schema {
-    Schema::new(crate::columnar::multiscale::cell_patch_edge_fields())
+    Schema::new(arrow_fields::<CellPatchEdge>())
 }
 
 pub(in crate::columnar::parquet) fn expected_schema(profile: CellPatchParquetProfile) -> Schema {

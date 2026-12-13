@@ -108,7 +108,12 @@ Each member is an L2-penalised logistic regression on standardised features. It 
 `½‖β‖² + C Σᵢ sᵢ [log(1 + exp(mᵢ)) − yᵢ mᵢ]`, with margins `mᵢ = x̃ᵢ·β + b`,
 
 where `x̃` are the features standardised with the training mean and population standard deviation
-(a constant column is centred and receives a zero coefficient), `sᵢ` is the class weight, and the
+(a column whose training values all lie within `1e-12 × max |x|` of its mean is inactive, a rule
+relative to the column's own magnitude and so independent of its unit:
+it standardises to zero for every row and its coefficient is exactly zero, so its value in a new
+row never changes a prediction; a training set whose columns are all inactive is not an error
+but the intercept-only model, with every coefficient exactly zero), `sᵢ` is the
+class weight, and the
 intercept `b` is not penalised: scikit-learn's `StandardScaler` followed by
 `LogisticRegression(C)`. With fewer training rows than features, Newton's method works in the span
 of the training rows (a Householder QR factorisation); otherwise in the features. At most
@@ -163,14 +168,19 @@ The model does not read MICs or apply breakpoints; categories are taken as given
 **Model** (`--model`, JSON, `format` `marklab.classifier`, `version` 1): the feature schema
 (modality, unit, provenance, columns), the `target` and `model` settings, the label counts, and the
 ensemble: selected `C`, members (standardisation, coefficients, intercept), Platt scaling,
-significance and the held-out margins that calibrate the p-values. It contains no IDs.
+significance and the held-out margins that calibrate the p-values. It contains no IDs. Feature
+columns inactive for every member are listed, in column order, under `inactive_features`: their
+coefficients are exactly zero, so their values never change a prediction (a column inactive for
+only some members is not listed). The key is absent when there is none, which leaves such a model
+byte for byte as before; a model that has it cannot be read by a build from before the key
+existed.
 
 **Report** (`--report`): the configuration, feature schema, label counts (`rows`,
 `outside_subset`, `missing_label`, `labelled`, `positive`, `negative`, `groups`,
 `unlabelled_feature_rows`), `evaluation` (`folds`, AUROC and average precision, `brier_score`,
 `reliability`, `threshold_0_5`, `conformal`, and each labelled row's out-of-fold
 `probability_positive`, p-values, `call`, `fold` and `positive`), and `final_ensemble` (selected
-`C`, held-out AUROC per `C`, members).
+`C`, held-out AUROC per `C`, members, and the model's `inactive_features` when it has any).
 
 **Predictions** (`classifier predict --out`): the model's modality, unit, label column, subset and
 significance, and for every row of the table its `id`, `probability_positive`, `p_value_positive`,

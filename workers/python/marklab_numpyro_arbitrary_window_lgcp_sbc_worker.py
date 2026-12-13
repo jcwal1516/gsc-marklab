@@ -17,12 +17,11 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import marklab_numpyro_gridded_lgcp_sbc_worker as source_sbc
 from marklab_worker_support import arbitrary_window_lgcp as adapter_contract
 from marklab_worker_support import gridded_lgcp as source_contract
-from marklab_worker_support import versions
+from marklab_worker_support import numpyro_sbc, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     exact,
-    file_sha256,
     obj,
     read_request,
     require_versions,
@@ -33,6 +32,7 @@ from marklab_worker_support.protocol import (
     worker_digests,
     write_result,
 )
+from marklab_worker_support.sbc import calibration_passes
 
 REQUEST_FORMAT = "marklab.numpyro_arbitrary_window_lgcp_sbc_request"
 RESULT_FORMAT = "marklab.numpyro_arbitrary_window_lgcp_sbc_result"
@@ -77,9 +77,10 @@ def validate(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    source_sbc_digest = file_sha256(source_sbc.__file__)
-    pymc_adapter_digest = file_sha256(Path(__file__).with_name(adapter_contract.SOURCE_WORKER))
-    pymc_source_digest = file_sha256(Path(__file__).with_name(source_contract.SOURCE_WORKER))
+    source_sbc_digest = worker_digests(source_sbc.__file__)[1]
+    workers = Path(__file__).parent
+    pymc_adapter_digest = worker_digests(workers / adapter_contract.SOURCE_WORKER)[1]
+    pymc_source_digest = worker_digests(workers / source_contract.SOURCE_WORKER)[1]
     raw = read_request(16 * MIB)
     request = validate(json.loads(raw), lock_digest, worker_digest, source_sbc_digest)
     source_request, physical_config, nodes, _, _ = adapter_contract.validate_request(
@@ -96,7 +97,14 @@ def main() -> None:
             raise ContractError(f"SBC {name} differs from physical source")
     config["cholesky"] = physical_config["cholesky"]
     completed, failures = source_sbc.run_sbc(config)
-    diagnostics, passes = source_sbc.calibration_summary(config, completed, failures)
+    diagnostics = numpyro_sbc.summarize(source_sbc.SBC_PARAMETERS, completed, config)
+    passes = calibration_passes(
+        diagnostics.values(),
+        failures,
+        config["minimum_rank_p"],
+        config["minimum_coverage"],
+        config["maximum_coverage"],
+    )
     source_result = {
         "format": SOURCE_RESULT_FORMAT,
         "version": 1,

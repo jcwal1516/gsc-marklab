@@ -7,9 +7,7 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    input::validate_input_file_with_message, publication::publish_json, CliAlternative, CohortError,
-};
+use super::{input::open_input_file, publication::publish_json, CliAlternative, CohortError};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,14 +189,9 @@ impl Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Input, CohortError> {
-    validate_input_file_with_message(
-        path,
-        "covariate-matrix input must be a regular file within 16 MiB",
-    )?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, Some("covariate-matrix input"))?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?

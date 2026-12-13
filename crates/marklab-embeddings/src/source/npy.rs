@@ -1,13 +1,13 @@
 use std::{
     fmt,
-    io::{ErrorKind, SeekFrom, Write},
+    io::{SeekFrom, Write},
 };
 
 use marklab_project::{ArtifactReadSeek, ContentDigest, ContentDigestWriter};
 
 use super::{
-    enforce_retained, NpyFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
-    SourceIoFailure, SourceIoOperation,
+    enforce_retained, io_error, NpyFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
+    SourceIoOperation,
 };
 
 const MAGIC: &[u8; 6] = b"\x93NUMPY";
@@ -771,17 +771,6 @@ fn read_exact(
     reader
         .read_exact(bytes)
         .map_err(|error| io_error(SourceIoOperation::Read, &error))
-}
-
-fn io_error(operation: SourceIoOperation, error: &std::io::Error) -> SourceBundleError {
-    SourceBundleError::Io {
-        operation,
-        reason: if error.kind() == ErrorKind::UnexpectedEof {
-            SourceIoFailure::UnexpectedEnd
-        } else {
-            SourceIoFailure::Other
-        },
-    }
 }
 
 fn npy_error(reason: NpyFailure) -> SourceBundleError {

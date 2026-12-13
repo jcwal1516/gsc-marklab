@@ -1,4 +1,5 @@
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use std::collections::BTreeSet;
 
@@ -87,9 +88,11 @@ impl GriddedLgcpSensitivityResult {
         let mut names = BTreeSet::new();
         for run in &runs {
             let scenario = &run.scenario;
-            if scenario.scenario_id.is_empty()
-                || scenario.scenario_id.trim() != scenario.scenario_id
-                || !names.insert(scenario.scenario_id.as_str())
+            require_identifier(
+                "gridded LGCP sensitivity scenario_id",
+                &scenario.scenario_id,
+            )?;
+            if !names.insert(scenario.scenario_id.as_str())
                 || !finite(&[
                     scenario.intercept_prior_sd,
                     scenario.coefficient_prior_sd,

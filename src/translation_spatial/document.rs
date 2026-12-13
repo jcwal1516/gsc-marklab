@@ -1,4 +1,4 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Point, Statistic};
+use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
 use crate::result_vocabulary::{
     DuplicatePointPolicy, EdgeCorrection, OverlapMeasureOwner, PairTraversal, SpatialExecutionMode,
 };
@@ -66,11 +66,7 @@ impl TranslationSpatialResultDocument {
 
     /// Decode and semantically validate strict version-one JSON.
     pub fn from_json(text: &str) -> Result<Self> {
-        let document: Self = serde_json::from_str(text).map_err(|error| {
-            MarklabError::Schema(format!("invalid translation spatial result JSON: {error}"))
-        })?;
-        document.validate()?;
-        Ok(document)
+        document::decode(text, "translation spatial result", Self::validate)
     }
 
     /// Borrow the typed analysis.
@@ -98,28 +94,26 @@ impl TranslationSpatialResultDocument {
     /// Encode deterministic human-readable JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
         self.validate()?;
-        serde_json::to_string_pretty(self).map_err(|error| {
-            MarklabError::Compute(format!("translation result encoding failed: {error}"))
-        })
+        document::pretty_json(self, "translation result")
     }
 
     fn validate(&self) -> Result<()> {
-        if self.format != TRANSLATION_SPATIAL_FORMAT {
-            return schema("translation result format differs");
-        }
-        if self.format_version != TRANSLATION_SPATIAL_FORMAT_VERSION {
-            return Err(MarklabError::UnsupportedFormatVersion {
-                found: self.format_version.clone(),
-                supported: TRANSLATION_SPATIAL_FORMAT_VERSION.into(),
-            });
-        }
-        if self.workflow.as_ref().is_some_and(|workflow| {
-            !valid_digest(&workflow.cache_key)
-                || !valid_digest(&workflow.output_artifact_digest)
-                || workflow.output_artifact_bytes == 0
-        }) {
-            return schema("translation workflow identity is invalid");
-        }
+        document::validate_header(
+            (&self.format, &self.format_version),
+            (
+                TRANSLATION_SPATIAL_FORMAT,
+                TRANSLATION_SPATIAL_FORMAT_VERSION,
+            ),
+            self.workflow.as_ref().map(|workflow| {
+                (
+                    workflow.cache_key.as_str(),
+                    workflow.output_artifact_digest.as_str(),
+                    workflow.output_artifact_bytes,
+                )
+            }),
+            "translation result format differs",
+            "translation workflow identity is invalid",
+        )?;
         validate_analysis(&self.analysis)
     }
 }
@@ -144,7 +138,7 @@ fn validate_analysis(analysis: &TranslationSpatialResult) -> Result<()> {
     }
     document::validate_analysis(
         Analysis {
-            isotropic: false,
+            limits: Limits::Translation(limits),
             statistic: Statistic::Kl {
                 available: analysis.status == TranslationSpatialStatus::Available,
             },
@@ -162,28 +156,7 @@ fn validate_analysis(analysis: &TranslationSpatialResult) -> Result<()> {
             maximum_angles: 0,
             csr_draws: analysis.csr_candidate_draws,
             curve_count: analysis.curve.len(),
-            resources: [
-                (geometry.point_count, limits.maximum_points),
-                (analysis.curve.len(), limits.maximum_radii),
-                (geometry.total_pair_visits, limits.maximum_pair_visits),
-                (
-                    geometry.total_overlap_evaluations,
-                    limits.maximum_overlap_evaluations,
-                ),
-                (
-                    geometry.total_overlap_candidate_work,
-                    limits.maximum_overlap_candidate_work,
-                ),
-                (
-                    geometry.maximum_overlap_output_vertices_observed,
-                    limits.maximum_overlap_output_vertices,
-                ),
-                (analysis.csr_candidate_draws, limits.maximum_csr_draws),
-                (
-                    geometry.estimated_storage_bytes,
-                    limits.maximum_retained_bytes,
-                ),
-            ],
+            estimated_storage_bytes: geometry.estimated_storage_bytes,
         },
         analysis.curve.iter().map(|point| Point {
             radius: point.radius_um,

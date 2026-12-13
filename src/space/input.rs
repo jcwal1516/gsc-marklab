@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -11,12 +10,22 @@ use super::raster::{
     RasterDeclaration, RasterSpecimen,
 };
 use super::{
-    invalid, label, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
+    invalid, resource, SpaceError, SpaceVariable, SpaceVariableKind, SPACE_FORMAT_VERSION,
 };
+use crate::bounded_file::{self, BoundedFileError};
+use crate::marks::{AssayMarkValues, ScalarMarkId};
 #[cfg(feature = "cli")]
 use crate::multimodal::load_cellvit_he_cell_table_csv;
-use crate::multiplex_study::model::{Channel, ChannelKind, Recipe};
-use crate::{ObservationWindow2D, ObservationWindowLimits};
+use crate::multiplex_study::model::{
+    binary_observation, category_code, CellTableSlide, Channel, ChannelKind, Recipe, RecipeSlide,
+    Slide,
+};
+use crate::multiplex_study::{
+    check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
+    validate_recipe_slides, CellBudget,
+};
+use crate::slide_cells::SlideCells;
+use crate::{common::bounded_label, MarklabError, ObservationWindow2D, ObservationWindowLimits};
 
 pub const SPACE_REQUEST_FORMAT: &str = "marklab.space_request";
 const MAXIMUM_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
@@ -524,32 +533,48 @@ fn load_source(
         Source::MultiplexStudyRecipe { path } => {
             let path = resolve(base, &path)?;
             let bytes = read_bounded(&path, MAXIMUM_RECIPE_BYTES, "multiplex study recipe")?;
-            let recipe: Recipe = serde_json::from_slice(&bytes)
+            let recipe = Recipe::from_slice(&bytes)
                 .map_err(|error| invalid(format!("invalid multiplex study recipe: {error}")))?;
-            if recipe.format != "marklab.multiplex_study_recipe" || recipe.version != 1 {
+            if recipe.format != "marklab.multiplex_study_recipe" || !matches!(recipe.version, 1 | 2)
+            {
                 return Err(invalid(
-                    "the recipe must be marklab.multiplex_study_recipe version 1",
+                    "the recipe must be marklab.multiplex_study_recipe version 1 or 2",
                 ));
             }
+            validate_recipe_slides(&recipe).map_err(study_rejection)?;
+            // File-backed slides resolve against the recipe's directory and retain what SPACE's
+            // own limits allow.
+            let directory = recipe_directory(&path);
+            let mut budget = CellBudget::new(
+                limits.maximum_cells_per_specimen,
+                usize::MAX,
+                limits.maximum_retained_bytes,
+                recipe.channels.len(),
+            );
+            let mut file_backed = Vec::with_capacity(recipe.slides.len());
             let raw = recipe
                 .slides
                 .into_iter()
-                .map(|slide| {
-                    let window_geojson = serde_json::to_string(&slide.window)
-                        .map_err(|error| invalid(format!("window JSON: {error}")))?;
-                    Ok(RawSpecimen {
-                        id: slide.slide_id,
-                        groups: BTreeMap::from([("group".to_owned(), slide.group)]),
-                        coordinate_frame_id: slide.coordinate_frame_id,
-                        window_geojson,
-                        cell_ids: slide.cell_ids,
-                        coordinates_um: slide.coordinates_um,
-                        z_um: None,
-                        observations: slide.observations,
-                        grid_steps: None,
-                    })
+                .map(|slide| match slide {
+                    RecipeSlide::Inline(slide) => {
+                        file_backed.push(false);
+                        recipe_specimen(slide, &recipe.channels)
+                    }
+                    RecipeSlide::Cells(slide) => {
+                        file_backed.push(true);
+                        cell_table_specimen(&slide, &recipe.channels, directory, &mut budget)
+                    }
                 })
                 .collect::<Result<Vec<_>, SpaceError>>()?;
+            if file_backed.contains(&true) {
+                let ids = |wanted: bool| {
+                    raw.iter()
+                        .zip(&file_backed)
+                        .filter(move |(_, file)| **file == wanted)
+                        .flat_map(|(specimen, _)| specimen.cell_ids.iter().map(String::as_str))
+                };
+                check_cell_ids_across_slides(ids(false), ids(true)).map_err(study_rejection)?;
+            }
             Ok(("multiplex_study_recipe", recipe.channels, raw))
         }
         Source::CellvitHeCsv {
@@ -574,6 +599,99 @@ fn load_source(
             }
         }
         Source::Raster { layers, specimens } => raster_source(layers, specimens, base, limits),
+    }
+}
+
+/// One slide of a recipe that passed the study's slide checks, read through the study's own
+/// slide adapter. Observations come from the slide itself, not the adapter's mark table, which
+/// stores binary values as booleans and turns -0.0 into 0.0; SPACE keeps the recipe's values.
+fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, SpaceError> {
+    // SPACE applies its own per-specimen row limit in `prepare_specimen`.
+    let cells = recipe_slide_cells(&slide, channels, usize::MAX).map_err(study_rejection)?;
+    let window_geojson = serde_json::to_string(&slide.window)
+        .map_err(|error| invalid(format!("window JSON: {error}")))?;
+    Ok(cells_specimen(
+        &cells,
+        slide.group,
+        window_geojson,
+        slide.observations,
+    ))
+}
+
+/// One file-backed slide of a version 2 recipe, read through the study's adapter. Its mask is
+/// the window and its observations come from the slide's mark table.
+fn cell_table_specimen(
+    slide: &CellTableSlide,
+    channels: &[Channel],
+    directory: &Path,
+    budget: &mut CellBudget,
+) -> Result<RawSpecimen, SpaceError> {
+    let file =
+        file_slide_cells(slide, channels, Some(directory), budget).map_err(study_rejection)?;
+    let observations = channels
+        .iter()
+        .map(|channel| {
+            let id = ScalarMarkId::new(&channel.id).map_err(|error| invalid(error.to_string()))?;
+            let (_, values) = file.cells.marks().assay_column(&id).ok_or_else(|| {
+                invalid(format!(
+                    "slide {} has no channel {}",
+                    slide.slide_id, channel.id
+                ))
+            })?;
+            let values = match values {
+                AssayMarkValues::Continuous(values) => values.clone(),
+                AssayMarkValues::Binary(values) => {
+                    values.iter().map(|value| value.map(f64::from)).collect()
+                }
+                AssayMarkValues::Categorical { values, .. } => {
+                    values.iter().map(|value| value.map(f64::from)).collect()
+                }
+            };
+            Ok((channel.id.clone(), values))
+        })
+        .collect::<Result<BTreeMap<_, _>, SpaceError>>()?;
+    Ok(cells_specimen(
+        &file.cells,
+        slide.group.clone(),
+        file.mask_geojson,
+        observations,
+    ))
+}
+
+/// A specimen with the slide's identity, frame, cell IDs and coordinates.
+fn cells_specimen(
+    cells: &SlideCells,
+    group: String,
+    window_geojson: String,
+    observations: BTreeMap<String, Vec<Option<f64>>>,
+) -> RawSpecimen {
+    RawSpecimen {
+        id: cells.slide_id().as_str().to_owned(),
+        groups: BTreeMap::from([("group".to_owned(), group)]),
+        coordinate_frame_id: cells.frame_id().as_str().to_owned(),
+        window_geojson,
+        cell_ids: cells
+            .cell_ids()
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        coordinates_um: cells
+            .x_um()
+            .iter()
+            .zip(cells.y_um())
+            .map(|(&x, &y)| [x, y])
+            .collect(),
+        z_um: None,
+        observations,
+        grid_steps: None,
+    }
+}
+
+/// A multiplex study rejection, worded as `marklab study` words it.
+fn study_rejection(error: MarklabError) -> SpaceError {
+    match error {
+        MarklabError::Validation(message) => SpaceError::Invalid(message),
+        other => SpaceError::Invalid(other.to_string()),
     }
 }
 
@@ -835,30 +953,46 @@ fn resolve(base: Option<&Path>, path: &Path) -> Result<PathBuf, SpaceError> {
     }
 }
 
+#[cfg(feature = "cli")]
 fn check_regular_file(path: &Path, maximum: u64, what: &str) -> Result<(), SpaceError> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| SpaceError::Io(format!("{what} {}: {error}", path.display())))?;
-    if !metadata.is_file() || metadata.len() > maximum {
-        return Err(SpaceError::Io(format!(
-            "{what} {} must be a regular file within {maximum} bytes",
-            path.display()
-        )));
-    }
-    Ok(())
+    bounded_file::open(path, maximum)
+        .map(drop)
+        .map_err(|error| bounded_file_error(path, maximum, what, error))
 }
 
 pub(super) fn read_bounded(path: &Path, maximum: u64, what: &str) -> Result<Vec<u8>, SpaceError> {
-    check_regular_file(path, maximum, what)?;
+    let mut reader = bounded_file::open_stream(path, maximum)
+        .map_err(|error| bounded_file_error(path, maximum, what, error))?;
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(maximum + 1).read_to_end(&mut bytes))
-        .map_err(|error| SpaceError::Io(format!("{what} {}: {error}", path.display())))?;
-    if bytes.len() as u64 > maximum {
-        return Err(SpaceError::Io(format!(
+    match reader.read_to_end(&mut bytes) {
+        Ok(_) => Ok(bytes),
+        Err(_) if reader.exceeded() => Err(SpaceError::Io(format!(
             "{what} grew beyond {maximum} bytes"
-        )));
+        ))),
+        Err(error) => Err(SpaceError::Io(format!(
+            "{what} {}: {error}",
+            path.display()
+        ))),
     }
-    Ok(bytes)
+}
+
+fn bounded_file_error(
+    path: &Path,
+    maximum: u64,
+    what: &str,
+    error: BoundedFileError,
+) -> SpaceError {
+    match error {
+        BoundedFileError::Io(error) => {
+            SpaceError::Io(format!("{what} {}: {error}", path.display()))
+        }
+        BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+            SpaceError::Io(format!(
+                "{what} {} must be a regular file within {maximum} bytes",
+                path.display()
+            ))
+        }
+    }
 }
 
 fn validate_limits(limits: SpaceLimits) -> Result<(), SpaceError> {
@@ -900,7 +1034,7 @@ fn validate_limits(limits: SpaceLimits) -> Result<(), SpaceError> {
 fn declared_channels(channels: Vec<Channel>) -> Result<BTreeMap<String, Channel>, SpaceError> {
     let mut declared = BTreeMap::new();
     for channel in channels {
-        if !label(&channel.id) {
+        if !bounded_label(&channel.id) {
             return Err(invalid("channel IDs must be nonempty bounded labels"));
         }
         if channel.kind == ChannelKind::Categorical {
@@ -912,7 +1046,7 @@ fn declared_channels(channels: Vec<Channel>) -> Result<BTreeMap<String, Channel>
             }
             let mut levels = BTreeSet::new();
             for level in &channel.levels {
-                if !label(level) || !levels.insert(level) {
+                if !bounded_label(level) || !levels.insert(level) {
                     return Err(invalid(format!(
                         "categorical channel {} has an empty, unbounded or duplicated class",
                         channel.id
@@ -947,7 +1081,7 @@ fn merged_classes(
         .filter(|rule| rule.channel == channel.id)
         .collect::<Vec<_>>();
     for (rule_index, rule) in rules.iter().enumerate() {
-        if rule.classes.len() < 2 || !label(&rule.into) {
+        if rule.classes.len() < 2 || !bounded_label(&rule.into) {
             return Err(invalid(format!(
                 "a merge on {} needs at least two classes and a bounded new name",
                 channel.id
@@ -1058,7 +1192,7 @@ fn prepare_specimen(
     limits: SpaceLimits,
 ) -> Result<Specimen, SpaceError> {
     let id = raw.id;
-    if !label(&id) || !label(&raw.coordinate_frame_id) {
+    if !bounded_label(&id) || !bounded_label(&raw.coordinate_frame_id) {
         return Err(invalid(
             "specimen and coordinate-frame IDs must be nonempty bounded labels",
         ));
@@ -1066,7 +1200,7 @@ fn prepare_specimen(
     if raw
         .groups
         .iter()
-        .any(|(factor, level)| !label(factor) || !label(level))
+        .any(|(factor, level)| !bounded_label(factor) || !bounded_label(level))
     {
         return Err(invalid(format!(
             "specimen {id} has an empty or unbounded grouping factor"
@@ -1087,7 +1221,7 @@ fn prepare_specimen(
     }
     let mut seen = BTreeSet::new();
     for cell in &raw.cell_ids {
-        if !label(cell) || !seen.insert(cell.as_str()) {
+        if !bounded_label(cell) || !seen.insert(cell.as_str()) {
             return Err(invalid(format!(
                 "specimen {id} has an empty, unbounded or duplicated cell ID"
             )));
@@ -1155,17 +1289,17 @@ fn prepare_specimen(
             .enumerate()
             .map(|(row, value)| match value {
                 None => Ok(NO_CLASS),
-                Some(code)
-                    if code.fract() == 0.0 && *code >= 0.0 && (*code as usize) < map.len() =>
-                {
-                    let class = map[*code as usize];
-                    counts[class as usize] += 1;
-                    Ok(class)
-                }
-                Some(_) => Err(invalid(format!(
-                    "specimen {id} cell row {row} has an invalid class code for {}",
-                    channel.id
-                ))),
+                Some(code) => match category_code(*code, map.len()) {
+                    Some(code) => {
+                        let class = map[code as usize];
+                        counts[class as usize] += 1;
+                        Ok(class)
+                    }
+                    None => Err(invalid(format!(
+                        "specimen {id} cell row {row} has an invalid class code for {}",
+                        channel.id
+                    ))),
+                },
             })
             .collect::<Result<Vec<_>, _>>()?;
         classes.push(values);
@@ -1180,7 +1314,7 @@ fn prepare_specimen(
             .map(|(row, value)| match value {
                 Some(value)
                     if value.abs() <= MAXIMUM_SCALAR_MAGNITUDE
-                        && (!binary || *value == 0.0 || *value == 1.0) =>
+                        && (!binary || binary_observation(*value).is_some()) =>
                 {
                     Ok(*value)
                 }

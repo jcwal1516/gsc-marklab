@@ -29,6 +29,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.standardization import inactive_names, scatter_rows
 
 ALTERNATING_SWEEPS = 40
 ALTERNATING_TOLERANCE = 1e-8
@@ -131,19 +132,30 @@ def main() -> None:
     observed = np.asarray([row["observed"] for row in rows], dtype=bool)
     n, p = values.shape
     k = request["factors"]
-    means, scales = observed_feature_standardization(values, observed, "spatial matrix")
-    standardized = (values - means) / scales
+    means, scales, inactive = observed_feature_standardization(values, observed, "spatial matrix")
+    # Inactive features are left out of the fit: zero loadings, and masked entries predicted at
+    # the observed mean (standardized value zero) with zero posterior standard deviation.
+    active = ~inactive
+    fit_values, fit_observed, fit_means, fit_scales = values, observed, means, scales
+    if inactive.any():
+        fit_values, fit_observed = values[:, active], observed[:, active]
+        fit_means, fit_scales = means[active], scales[active]
+    fit_column = np.cumsum(active) - 1
+    fit_p = fit_values.shape[1]
+    if k > fit_p:
+        raise ContractError("spatial matrix factors exceed the varying features")
+    standardized = (fit_values - fit_means) / fit_scales
     precision = graph_precision(request, rows)
     noise_variance = request["noise_standard_deviation"] ** 2
     loading_precision = request["loading_precision"]
-    initial = alternating_start(request, standardized, observed, precision, noise_variance)
+    initial = alternating_start(request, standardized, fit_observed, precision, noise_variance)
 
     def unpack(parameters: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return parameters[: n * k].reshape(n, k), parameters[n * k :].reshape(p, k)
+        return parameters[: n * k].reshape(n, k), parameters[n * k :].reshape(fit_p, k)
 
     def objective_and_gradient(parameters: np.ndarray) -> tuple[float, np.ndarray]:
         entity_factors, loadings = unpack(parameters)
-        residual = np.where(observed, entity_factors @ loadings.T - standardized, 0.0)
+        residual = np.where(fit_observed, entity_factors @ loadings.T - standardized, 0.0)
         objective = (
             0.5 * np.sum(residual * residual) / noise_variance
             + 0.5 * np.sum(entity_factors * (precision @ entity_factors))
@@ -184,13 +196,17 @@ def main() -> None:
         for feature in range(p):
             if observed[row, feature]:
                 continue
-            mean_standardized = float(entity_factors[row] @ loadings[feature])
-            gradient = np.zeros(len(fit.x), dtype=float)
-            gradient[row * k : (row + 1) * k] = loadings[feature]
-            loading_start = n * k + feature * k
-            gradient[loading_start : loading_start + k] = entity_factors[row]
-            variance_standardized = delta_method_variance(gradient, covariance, noise_variance)
-            prediction = mean_standardized * scales[feature] + means[feature]
+            if inactive[feature]:
+                prediction, variance_standardized = float(means[feature]), 0.0
+            else:
+                column = int(fit_column[feature])
+                mean_standardized = float(entity_factors[row] @ loadings[column])
+                gradient = np.zeros(len(fit.x), dtype=float)
+                gradient[row * k : (row + 1) * k] = loadings[column]
+                loading_start = n * k + column * k
+                gradient[loading_start : loading_start + k] = entity_factors[row]
+                variance_standardized = delta_method_variance(gradient, covariance, noise_variance)
+                prediction = mean_standardized * scales[feature] + means[feature]
             target = values[row, feature]
             errors.append((prediction - target) ** 2)
             masked_predictions.append(
@@ -211,6 +227,8 @@ def main() -> None:
     loadings = loadings[:, order]
     factor_variance = factor_variance[order]
     sign_flips = align_factor_signs(loadings, entity_factors)
+    if inactive.any():
+        loadings = scatter_rows(loadings, active)
     result = {
         "format": "marklab.spatial_bayesian_matrix_factorization",
         "version": 1,
@@ -230,6 +248,11 @@ def main() -> None:
             "fit_entries": "observed_only",
             "means": means.tolist(),
             "scales": scales.tolist(),
+            **(
+                {"inactive_features": inactive_names(request["feature_names"], inactive)}
+                if inactive.any()
+                else {}
+            ),
         },
         "entity_factor_map": entity_factors.tolist(),
         "feature_loading_map": loadings.tolist(),

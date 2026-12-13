@@ -1,4 +1,4 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Point, Statistic};
+use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
 };
@@ -44,11 +44,7 @@ impl IsotropicPairCorrelationResultDocument {
     }
     /// Decode and semantically validate strict version-one JSON.
     pub fn from_json(text: &str) -> Result<Self> {
-        let document: Self = serde_json::from_str(text).map_err(|error| {
-            MarklabError::Schema(format!("invalid isotropic pair-correlation JSON: {error}"))
-        })?;
-        document.validate()?;
-        Ok(document)
+        document::decode(text, "isotropic pair-correlation", Self::validate)
     }
     /// Borrow the typed analysis.
     pub fn analysis(&self) -> &IsotropicPairCorrelationResult {
@@ -71,49 +67,28 @@ impl IsotropicPairCorrelationResultDocument {
     /// Encode deterministic human-readable JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
         self.validate()?;
-        stable_json(self)
+        document::stable_pretty_json(self, "isotropic g", "isotropic g")
     }
 
     fn validate(&self) -> Result<()> {
-        if self.format != ISOTROPIC_PAIR_CORRELATION_FORMAT {
-            return schema("format differs");
-        }
-        if self.format_version != ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION {
-            return Err(MarklabError::UnsupportedFormatVersion {
-                found: self.format_version.clone(),
-                supported: ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION.into(),
-            });
-        }
-        if self.workflow.as_ref().is_some_and(|workflow| {
-            !valid_digest(&workflow.cache_key)
-                || !valid_digest(&workflow.output_artifact_digest)
-                || workflow.output_artifact_bytes == 0
-        }) {
-            return schema("workflow identity invalid");
-        }
+        document::validate_header(
+            (&self.format, &self.format_version),
+            (
+                ISOTROPIC_PAIR_CORRELATION_FORMAT,
+                ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION,
+            ),
+            self.workflow.as_ref().map(|workflow| {
+                (
+                    workflow.cache_key.as_str(),
+                    workflow.output_artifact_digest.as_str(),
+                    workflow.output_artifact_bytes,
+                )
+            }),
+            "format differs",
+            "workflow identity invalid",
+        )?;
         validate_analysis(&self.analysis)
     }
-}
-
-fn stable_json(document: &IsotropicPairCorrelationResultDocument) -> Result<String> {
-    let mut encoded = serde_json::to_string_pretty(document)
-        .map_err(|error| MarklabError::Compute(format!("isotropic g encoding failed: {error}")))?;
-    for _ in 0..3 {
-        let decoded: IsotropicPairCorrelationResultDocument = serde_json::from_str(&encoded)
-            .map_err(|error| {
-                MarklabError::Compute(format!("isotropic g normalization failed: {error}"))
-            })?;
-        let next = serde_json::to_string_pretty(&decoded).map_err(|error| {
-            MarklabError::Compute(format!("isotropic g encoding failed: {error}"))
-        })?;
-        if next == encoded {
-            return Ok(encoded);
-        }
-        encoded = next;
-    }
-    Err(MarklabError::Compute(
-        "isotropic g JSON did not reach a stable numeric representation".into(),
-    ))
 }
 
 fn validate_analysis(analysis: &IsotropicPairCorrelationResult) -> Result<()> {
@@ -140,7 +115,7 @@ fn validate_analysis(analysis: &IsotropicPairCorrelationResult) -> Result<()> {
     }
     document::validate_analysis(
         Analysis {
-            isotropic: true,
+            limits: Limits::Isotropic(limits),
             statistic: Statistic::PairCorrelation {
                 bandwidth: analysis.bandwidth_um,
             },
@@ -158,28 +133,7 @@ fn validate_analysis(analysis: &IsotropicPairCorrelationResult) -> Result<()> {
             maximum_angles: geometry.maximum_boundary_intersection_angles,
             csr_draws: analysis.csr_candidate_draws,
             curve_count: analysis.curve.len(),
-            resources: [
-                (geometry.point_count, limits.maximum_points),
-                (analysis.curve.len(), limits.maximum_radii),
-                (geometry.total_pair_visits, limits.maximum_pair_visits),
-                (
-                    geometry.total_visible_arc_evaluations,
-                    limits.maximum_visible_arc_evaluations,
-                ),
-                (
-                    geometry.total_arc_segment_tests,
-                    limits.maximum_arc_segment_tests,
-                ),
-                (
-                    geometry.total_arc_membership_queries,
-                    limits.maximum_arc_membership_queries,
-                ),
-                (analysis.csr_candidate_draws, limits.maximum_csr_draws),
-                (
-                    geometry.estimated_storage_bytes,
-                    limits.maximum_retained_bytes,
-                ),
-            ],
+            estimated_storage_bytes: geometry.estimated_storage_bytes,
         },
         analysis.curve.iter().map(|point| Point {
             radius: point.radius_um,

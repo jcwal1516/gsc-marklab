@@ -15,8 +15,7 @@ use crate::multiscale::{
     },
     records::codec::{
         checked_slots, preflight_json_strings, require_decoded, require_retained, try_vec_capacity,
-        valid_source_key, validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES,
-        MAX_SOURCE_RECORD_BYTES,
+        validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES, MAX_SOURCE_RECORD_BYTES,
     },
 };
 use wire::{parse_collect, parse_preflight, EntrySlice, WireRef};
@@ -47,7 +46,7 @@ impl PatchIdentityMapEntry {
         patch_id: PatchId,
     ) -> Result<Self, MultiscaleEmbeddingError> {
         let source_patch_id = source_patch_id.into();
-        if !valid_source_key(&source_patch_id) {
+        if !marklab_core::is_valid_identifier(&source_patch_id) {
             return Err(MultiscaleEmbeddingError::InvalidPatchSourceKey);
         }
         Ok(Self {

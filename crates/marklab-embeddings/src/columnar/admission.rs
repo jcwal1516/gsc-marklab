@@ -1,8 +1,24 @@
-use marklab_project::{ArtifactRecord, TableColumnType, TableFormat, TableScalarType};
+use marklab_project::{
+    ArtifactRecord, ContentDigest, TableColumnType, TableFormat, TableScalarType,
+};
 
 use crate::{CellEmbeddingRowLink, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph};
 
 use super::ColumnarError;
+
+/// Require the encoded bytes a reader admitted to be exactly the bytes the record names.
+pub(in crate::columnar) fn validate_identity(
+    content_digest: ContentDigest,
+    encoded_byte_len: u64,
+    record: &ArtifactRecord,
+) -> Result<(), ColumnarError> {
+    if content_digest != record.content().digest()
+        || encoded_byte_len != record.content().byte_len()
+    {
+        return Err(ColumnarError::ArtifactBindingMismatch);
+    }
+    Ok(())
+}
 
 pub(in crate::columnar) struct CellEmbeddingRecordProfile<'a> {
     pub content_kind: &'a str,

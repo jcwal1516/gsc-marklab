@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
 use super::{
-    inference_design::{
-        compile_blocked_population_independence, validate_permutation_count,
-        validate_two_group_labels,
-    },
+    inference_design::{validate_permutation_count, validate_two_group_labels, LabelPermutation},
     neumaier_sum, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
     MAXIMUM_PATIENTS,
 };
@@ -103,15 +100,7 @@ pub fn functional_two_sample_permutation(
     curves: &[FunctionalCurve],
     spec: &FunctionalPermutationSpec,
 ) -> Result<FunctionalPermutationResult, CohortInferenceError> {
-    validate_functional_inputs(curves, spec)?;
-    let design = InferenceDesign::population_independence(
-        curves.len(),
-        spec.permutations,
-        spec.seed,
-        FUNCTIONAL_PERMUTATION_NAMESPACE,
-    )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    execute_functional(curves, spec, &design)
+    run(curves, None, spec).map(|test| test.result)
 }
 
 /// Compare one common-axis curve per patient within exact exchangeability blocks.
@@ -120,34 +109,17 @@ pub fn functional_two_sample_blocked_permutation(
     assignments: &[PatientExchangeabilityBlock],
     spec: &FunctionalPermutationSpec,
 ) -> Result<BlockedFunctionalPermutationResult, CohortInferenceError> {
-    validate_functional_inputs(curves, spec)?;
-    let observed_labels = curves
-        .iter()
-        .map(|curve| curve.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let patient_ids = curves
-        .iter()
-        .map(|curve| curve.patient_id.clone())
-        .collect::<Vec<_>>();
-    let design = compile_blocked_population_independence(
-        &patient_ids,
-        &observed_labels,
-        assignments,
-        spec.permutations,
-        spec.seed,
-        FUNCTIONAL_PERMUTATION_NAMESPACE,
-        crate::InferenceAlternative::Greater,
-    )?;
-    let result = execute_functional(curves, spec, &design)?;
-    Ok(BlockedFunctionalPermutationResult { result, design })
+    run(curves, Some(assignments), spec)
 }
 
-fn validate_functional_inputs(
+fn run(
     curves: &[FunctionalCurve],
+    assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &FunctionalPermutationSpec,
-) -> Result<(), CohortInferenceError> {
-    validate_spec(spec)?;
-    validate_curves(curves, spec)?;
+) -> Result<BlockedFunctionalPermutationResult, CohortInferenceError> {
+    validate_two_group_labels(&spec.group_a, &spec.group_b)?;
+    validate_permutation_count(spec.permutations)?;
+    let labels = validate_curves(curves, spec)?;
     let axis_len = curves[0].axis.len();
     let work = curves
         .len()
@@ -157,33 +129,19 @@ fn validate_functional_inputs(
     if work > MAXIMUM_FUNCTIONAL_EVALUATIONS {
         return Err(work_limit_error());
     }
-    Ok(())
-}
-
-fn execute_functional(
-    curves: &[FunctionalCurve],
-    spec: &FunctionalPermutationSpec,
-    design: &InferenceDesign,
-) -> Result<FunctionalPermutationResult, CohortInferenceError> {
-    let observed_labels = curves
-        .iter()
-        .map(|curve| curve.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = evaluate(curves, &observed_labels, spec.statistic)?;
-    let mut exceedances = 0usize;
-    for replicate in 0..spec.permutations {
-        let labels = design
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-            .iter()
-            .map(|source| observed_labels[*source])
-            .collect::<Vec<_>>();
-        let permuted = evaluate(curves, &labels, spec.statistic)?;
-        exceedances += usize::from(permuted.statistic >= observed.statistic);
-    }
-    let p_value = (exceedances as f64 + 1.0) / (spec.permutations + 1) as f64;
-
-    Ok(FunctionalPermutationResult {
+    let permutation = LabelPermutation::new(
+        curves.iter().map(|curve| curve.patient_id.as_str()),
+        labels,
+        assignments,
+        spec.permutations,
+        spec.seed,
+        FUNCTIONAL_PERMUTATION_NAMESPACE,
+    )?;
+    let observed = evaluate(curves, &permutation.observed, spec.statistic)?;
+    let p_value = permutation.upper_tail(observed.statistic, |labels| {
+        Ok(evaluate(curves, labels, spec.statistic)?.statistic)
+    })?;
+    let result = FunctionalPermutationResult {
         axis: curves[0].axis.clone(),
         group_a_count: observed.group_a_count,
         group_b_count: observed.group_b_count,
@@ -195,18 +153,17 @@ fn execute_functional(
         p_value,
         permutations_requested: spec.permutations,
         seed: spec.seed,
+    };
+    Ok(BlockedFunctionalPermutationResult {
+        result,
+        design: permutation.design,
     })
-}
-
-fn validate_spec(spec: &FunctionalPermutationSpec) -> Result<(), CohortInferenceError> {
-    validate_two_group_labels(&spec.group_a, &spec.group_b)?;
-    validate_permutation_count(spec.permutations)
 }
 
 fn validate_curves(
     curves: &[FunctionalCurve],
     spec: &FunctionalPermutationSpec,
-) -> Result<(), CohortInferenceError> {
+) -> Result<Vec<bool>, CohortInferenceError> {
     if curves.len() > MAXIMUM_PATIENTS {
         return Err(CohortInferenceError::InvalidInput(format!(
             "input exceeds the {MAXIMUM_PATIENTS}-patient limit"
@@ -236,13 +193,9 @@ fn validate_curves(
         .collect::<Vec<_>>();
     let mut patients = HashSet::with_capacity(curves.len());
     let mut group_a_count = 0usize;
-    let mut group_b_count = 0usize;
+    let mut labels = Vec::with_capacity(curves.len());
     for curve in curves {
-        if curve.patient_id.trim().is_empty() || curve.patient_id.trim() != curve.patient_id {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty without surrounding whitespace".into(),
-            ));
-        }
+        crate::require_identifier("patient_id", &curve.patient_id)?;
         if !patients.insert(curve.patient_id.as_str()) {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient curve: {}",
@@ -251,8 +204,9 @@ fn validate_curves(
         }
         if curve.group == spec.group_a {
             group_a_count += 1;
+            labels.push(true);
         } else if curve.group == spec.group_b {
-            group_b_count += 1;
+            labels.push(false);
         } else {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} has undeclared group {:?}",
@@ -278,12 +232,12 @@ fn validate_curves(
             )));
         }
     }
-    if group_a_count < 2 || group_b_count < 2 {
+    if group_a_count < 2 || curves.len() - group_a_count < 2 {
         return Err(CohortInferenceError::InvalidInput(
             "each group must contain at least two patient curves".into(),
         ));
     }
-    Ok(())
+    Ok(labels)
 }
 
 struct Evaluation {

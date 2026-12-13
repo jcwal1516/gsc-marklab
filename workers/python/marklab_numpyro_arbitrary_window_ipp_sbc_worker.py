@@ -29,16 +29,14 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
-    obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -52,7 +50,7 @@ SBC_PARAMETERS = ("intercept", "coefficient", "total_expected_count")
 def validate(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -65,17 +63,8 @@ def validate(
             "maximum_generated_count",
             "maximum_total_work",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     config = source_contract.validate_request(
@@ -105,8 +94,7 @@ def validate(
     return request, config
 
 
-def seed_for(seed: int, purpose: str, replicate: int) -> int:
-    return derive_seed("marklab-numpyro-arbitrary-window-ipp-sbc-v1", seed, purpose, replicate)
+seed_for = seeder("marklab-numpyro-arbitrary-window-ipp-sbc-v1")
 
 
 def model(
@@ -316,7 +304,7 @@ def run_sbc(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    pymc_worker_digest = file_sha256(Path(__file__).with_name(source_contract.SOURCE_WORKER))
+    pymc_worker_digest = worker_digests(Path(__file__).with_name(source_contract.SOURCE_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate(json.loads(raw), lock_digest, worker_digest, pymc_worker_digest)
     result = run_sbc(

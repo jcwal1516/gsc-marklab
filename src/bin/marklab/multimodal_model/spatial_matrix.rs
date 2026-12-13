@@ -1,12 +1,11 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
-
-use super::super::topology::{publish_json, read_input, run_worker};
+use super::super::topology::{publish_json, read_input};
 use super::schema::SpatialMatrixFactorSpec;
-use super::worker_assets;
+use super::{check_feature_matrix, worker_assets};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_BACKEND;
@@ -30,7 +29,7 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": assets.lock_sha256,
+            "environment_lock_sha256": assets.environment_lock_sha256,
             "worker_sha256": assets.worker_sha256
         },
         "matrix_id": spec.matrix_id,
@@ -47,45 +46,41 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
         "maximum_iterations": spec.maximum_iterations,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &assets.repository,
-        &assets.worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
+        "spatial matrix factor result identity mismatch",
+        |result| {
+            result["format"] == "marklab.spatial_bayesian_matrix_factorization"
+                && result["fit_state"] == "approximate_only"
+                && result["claim_status"] == "experimental_synthetic_spatial_matrix_factorization"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.spatial_bayesian_matrix_factorization"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["fit_state"] != "approximate_only"
-        || result["claim_status"] != "experimental_synthetic_spatial_matrix_factorization"
-    {
-        return Err(CliError::Backend(
-            "spatial matrix factor result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_spatial_matrix_factor(spec: &SpatialMatrixFactorSpec) -> Result<(), CliError> {
+    let usable_matrix = check_feature_matrix(
+        "spatial matrix factor",
+        [
+            ("spatial matrix factor matrix_id", spec.matrix_id.as_str()),
+            (
+                "spatial matrix factor graph_id",
+                spec.graph.graph_id.as_str(),
+            ),
+        ],
+        &spec.feature_names,
+        &spec.rows,
+        [],
+    )?;
     let feature_count = spec.feature_names.len();
-    let mut features = HashSet::new();
-    let valid_features = spec.feature_names.iter().all(|name| {
-        !name.trim().is_empty() && name.trim() == name && features.insert(name.as_str())
-    });
-    let mut entities = HashSet::new();
-    let valid_rows = spec.rows.iter().all(|row| {
-        !row.entity_id.trim().is_empty()
-            && row.entity_id.trim() == row.entity_id
-            && entities.insert(row.entity_id.as_str())
-            && row.values.len() == feature_count
-            && row.observed.len() == feature_count
-            && row.values.iter().all(|value| value.is_finite())
-            && row.observed.iter().any(|value| *value)
-    });
-    let enough_observed = (0..feature_count)
-        .all(|feature| spec.rows.iter().filter(|row| row.observed[feature]).count() >= 8);
+    let entities = spec
+        .rows
+        .iter()
+        .map(|row| row.entity_id.as_str())
+        .collect::<HashSet<_>>();
     let mut edge_keys = HashSet::new();
     let mut incident = HashSet::new();
     let valid_edges = spec.graph.edges.iter().all(|edge| {
@@ -102,20 +97,11 @@ fn validate_spatial_matrix_factor(spec: &SpatialMatrixFactorSpec) -> Result<(), 
         valid
     });
     let total_parameters = (spec.rows.len() + feature_count).saturating_mul(spec.factors);
-    if spec.matrix_id.trim().is_empty()
-        || spec.matrix_id.trim() != spec.matrix_id
-        || spec.entity_level != "region"
+    if spec.entity_level != "region"
         || spec.likelihood != "gaussian"
         || !(2..=64).contains(&feature_count)
-        || !valid_features
         || !(8..=256).contains(&spec.rows.len())
-        || !valid_rows
-        || !spec
-            .rows
-            .iter()
-            .any(|row| row.observed.iter().any(|value| !*value))
-        || !enough_observed
-        || spec.graph.graph_id.trim().is_empty()
+        || !usable_matrix
         || spec.graph.normalization != "unnormalized_laplacian"
         || spec.graph.edges.is_empty()
         || !valid_edges

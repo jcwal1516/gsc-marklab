@@ -1,5 +1,11 @@
-use std::{fs, path::PathBuf};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
 
+use super::project_output::{publish_new_file, write_new_file};
 use crate::{MarklabError, RegionRequest, Result, SlideOpenOptions, SlideReader};
 
 const MAX_CLI_REGION_PIXELS: u64 = 16_777_216;
@@ -50,10 +56,7 @@ pub fn inspect(slide_path: PathBuf, output: Option<PathBuf>) -> Result<()> {
     let slide = SlideReader::open(&slide_path)?;
     let json = serde_json::to_string_pretty(slide.metadata())?;
     if let Some(output) = output {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(output, json)?;
+        write_new_file(&output, json.as_bytes())?;
     } else {
         println!("{json}");
     }
@@ -88,16 +91,41 @@ pub fn extract(request: ExtractRequest) -> Result<()> {
         height: request.height,
     };
     let region = slide.read_region_rgba(&region_request)?;
-    if let Some(parent) = request.output.parent() {
-        fs::create_dir_all(parent)?;
+    let output = request.output.as_path();
+    let write_png = |file: &mut File| {
+        let mut writer = BufWriter::new(file);
+        image::write_buffer_with_format(
+            &mut writer,
+            &region.pixels,
+            region.width,
+            region.height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        writer
+            .flush()
+            .map_err(|source| MarklabError::io(output, source))
+    };
+    if request.force {
+        replace_file(output, write_png)
+    } else {
+        publish_new_file(output, write_png)
     }
-    image::save_buffer_with_format(
-        &request.output,
-        &region.pixels,
-        region.width,
-        region.height,
-        image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )?;
-    Ok(())
+}
+
+/// Replace `path` with what `write` produces: published exclusively as a staging file beside
+/// `path` and then renamed over it, so `path` holds the previous file or the complete new one.
+fn replace_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    let file_name = path.file_name().ok_or_else(|| {
+        MarklabError::Validation(format!("output path must name a file: {}", path.display()))
+    })?;
+    let mut staging_name = OsString::from(".");
+    staging_name.push(file_name);
+    staging_name.push(format!(".marklab-replace-{}.tmp", std::process::id()));
+    let staging = path.with_file_name(staging_name);
+    publish_new_file(&staging, write)?;
+    fs::rename(&staging, path).map_err(|source| {
+        let _ = fs::remove_file(&staging);
+        MarklabError::io(path, source)
+    })
 }

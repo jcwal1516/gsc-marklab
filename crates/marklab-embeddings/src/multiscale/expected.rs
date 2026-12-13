@@ -8,6 +8,7 @@ use super::{
         canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
+    records::codec::require_retained,
 };
 use marklab_data::{CohortHierarchy, HierarchyKind, PatchId, RegionId, SlideId};
 use marklab_project::ContentDigest;
@@ -80,7 +81,7 @@ impl<I: EntitySpec> ExpectedEntitySet<I> {
             ids.capacity(),
             ids.iter().map(EntitySpec::as_str),
         )?;
-        require_retained_budget(required, maximum_retained_bytes)?;
+        require_retained(required, maximum_retained_bytes)?;
         let logical_digest = expected_digest::<I>(&owning_slide_id, &selection_rule, &ids)?;
         Ok(Self {
             owning_slide_id,
@@ -127,7 +128,7 @@ impl<I: EntitySpec> ExpectedEntitySet<I> {
             });
         }
         let required = preflight.retained_bytes::<I>()?;
-        require_retained_budget(required, maximum_retained_bytes)?;
+        require_retained(required, maximum_retained_bytes)?;
         let parsed = parse_expected::<I>(bytes, preflight.id_count)?;
         let expected = Self::new(
             hierarchy,
@@ -193,16 +194,6 @@ fn retained_bytes<'a, I: EntitySpec + 'a>(
         .and_then(|value| value.checked_add(id_slots))
         .and_then(|value| value.checked_add(id_text))
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-}
-
-fn require_retained_budget(
-    required: usize,
-    maximum: usize,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > maximum {
-        return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded { required, maximum });
-    }
-    Ok(())
 }
 
 fn validate_cardinality<I: EntitySpec>(

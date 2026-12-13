@@ -2,7 +2,9 @@ use marklab_project::{ArtifactCatalog, ArtifactId, ArtifactRecord, LocalArtifact
 
 use super::{
     managed::{require_available, require_canonical_payload},
-    record::{require_dependencies, require_record_profile, required_record},
+    record::{
+        require_dependencies, require_distinct_roles, require_record_profile, required_record,
+    },
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
     VerifiedDerivedRegionEmbeddingArtifactGraph,
 };
@@ -359,17 +361,6 @@ fn require_physical_common(
     }
     if record.table().is_none() {
         return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
-    }
-    Ok(())
-}
-
-fn require_distinct_roles(
-    roles: &[(MultiscaleEmbeddingArtifactRole, ArtifactId); 9],
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let mut ids = roles.map(|(_, id)| id);
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(MultiscaleEmbeddingArtifactGraphError::RoleAlias);
     }
     Ok(())
 }

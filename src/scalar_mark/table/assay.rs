@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::common::bounded_label_within;
 
 /// One named multiplex assay channel with declared, content-bound provenance.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +27,7 @@ impl AssayMarkDeclaration {
     ) -> Result<Self, DeclaredScalarInputError> {
         let label = label.into();
         let unit = unit.into();
-        if !bounded_label(&label, 256) || !bounded_label(&unit, 128) {
+        if !bounded_label_within(&label, 256) || !bounded_label_within(&unit, 128) {
             return Err(invalid(
                 "label and unit must be bounded trimmed non-control text",
             ));
@@ -134,7 +135,7 @@ impl ScalarMarkColumn {
                 }
                 if levels.is_empty()
                     || levels.len() > 256
-                    || levels.iter().any(|level| !bounded_label(level, 128))
+                    || levels.iter().any(|level| !bounded_label_within(level, 128))
                     || levels.iter().collect::<BTreeSet<_>>().len() != levels.len()
                 {
                     return Err(invalid(
@@ -181,13 +182,6 @@ impl MarkTable {
             _ => None,
         })
     }
-}
-
-fn bounded_label(value: &str, maximum: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= maximum
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }
 
 fn invalid(reason: impl Into<String>) -> DeclaredScalarInputError {

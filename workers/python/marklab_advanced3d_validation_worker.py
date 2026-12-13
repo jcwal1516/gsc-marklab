@@ -22,23 +22,9 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
+from marklab_worker_support.validation_checks import entry, pass_fail
 
 Z_975 = 1.959963984540054
-
-
-def record(validation_id, status, metric, value, threshold, evidence):
-    return {
-        "validation_id": validation_id,
-        "status": status,
-        "metric": metric,
-        "value": value,
-        "threshold": threshold,
-        "evidence": evidence,
-    }
-
-
-def passed_if(condition):
-    return "passed" if condition else "failed"
 
 
 def validation_entries(rng):
@@ -50,9 +36,9 @@ def validation_entries(rng):
     recovered = np.mean(section - (section + translation), axis=0)
     error = float(np.linalg.norm(recovered + translation))
     entries.append(
-        record(
+        entry(
             "serial_transform_recovery",
-            passed_if(error < 1e-12),
+            pass_fail(error < 1e-12),
             "translation_error",
             error,
             "<1e-12",
@@ -68,9 +54,9 @@ def validation_entries(rng):
         coverage += mean - half <= translation[0] <= mean + half
     coverage /= 500
     entries.append(
-        record(
+        entry(
             "stack_transform_interval_coverage",
-            passed_if(0.90 <= coverage <= 0.99),
+            pass_fail(0.90 <= coverage <= 0.99),
             "coverage",
             coverage,
             "[0.90,0.99]",
@@ -80,9 +66,9 @@ def validation_entries(rng):
 
     cycle = np.linalg.norm(translation + (-translation))
     entries.append(
-        record(
+        entry(
             "serial_cycle_consistency",
-            passed_if(cycle < 1e-12),
+            pass_fail(cycle < 1e-12),
             "cycle_error",
             float(cycle),
             "<1e-12",
@@ -101,9 +87,9 @@ def validation_entries(rng):
     tetra_values = [value for simplex, value in tree.get_filtration() if len(simplex) == 4]
     alpha_error = abs(tetra_values[0] - 1.5)
     entries.append(
-        record(
+        entry(
             "alpha3d_regular_tetrahedron",
-            passed_if(alpha_error < 1e-10),
+            pass_fail(alpha_error < 1e-10),
             "squared_alpha_error",
             alpha_error,
             "<1e-10",
@@ -115,9 +101,9 @@ def validation_entries(rng):
     adjacency = (distances <= 1.0).astype(float) - np.eye(3)
     graph_ok = bool(np.array_equal(adjacency, [[0, 1, 0], [1, 0, 1], [0, 1, 0]]))
     entries.append(
-        record(
+        entry(
             "spatial3d_graph_hand_oracle",
-            passed_if(graph_ok),
+            pass_fail(graph_ok),
             "path_adjacency",
             graph_ok,
             True,
@@ -127,9 +113,9 @@ def validation_entries(rng):
 
     anisotropic_scaled = np.linalg.norm(np.asarray([2.0, 3.0, 4.0]) / np.asarray([2.0, 3.0, 4.0]))
     entries.append(
-        record(
+        entry(
             "anisotropic_3d_distance",
-            passed_if(abs(anisotropic_scaled - math.sqrt(3.0)) < 1e-12),
+            pass_fail(abs(anisotropic_scaled - math.sqrt(3.0)) < 1e-12),
             "scaled_distance",
             anisotropic_scaled,
             "sqrt(3)",
@@ -141,9 +127,9 @@ def validation_entries(rng):
     gain = prior_variance / (prior_variance + noise)
     posterior_mean = prior_mean + gain * (observation - prior_mean)
     entries.append(
-        record(
+        entry(
             "kalman_update",
-            passed_if(abs(posterior_mean - 1.6) < 1e-12),
+            pass_fail(abs(posterior_mean - 1.6) < 1e-12),
             "posterior_mean",
             posterior_mean,
             "1.6",
@@ -154,9 +140,9 @@ def validation_entries(rng):
     weights = np.asarray([0.1, 0.2, 0.3, 0.4])
     ess = 1.0 / np.sum(weights * weights)
     entries.append(
-        record(
+        entry(
             "particle_filter_ess",
-            passed_if(abs(ess - 10.0 / 3.0) < 1e-12),
+            pass_fail(abs(ess - 10.0 / 3.0) < 1e-12),
             "ess",
             ess,
             "10/3",
@@ -171,9 +157,9 @@ def validation_entries(rng):
     effect = np.linalg.lstsq(design, post - baseline, rcond=None)[0][1]
     negative = np.linalg.lstsq(design, baseline - baseline, rcond=None)[0][1]
     entries.append(
-        record(
+        entry(
             "deformation_biology_separation",
-            passed_if(abs(effect - 1.0) < 1e-12 and abs(negative) < 1e-12),
+            pass_fail(abs(effect - 1.0) < 1e-12 and abs(negative) < 1e-12),
             "effect_and_negative",
             [float(effect), float(negative)],
             "[1,0]",
@@ -183,9 +169,9 @@ def validation_entries(rng):
 
     diffusion = (1.0**2 + 0.2**2 + (-1.0) ** 2 + (-0.2) ** 2) / (4.0 * 2.0)
     entries.append(
-        record(
+        entry(
             "clone_diffusion_positive",
-            passed_if(diffusion > 0),
+            pass_fail(diffusion > 0),
             "diffusion_mle",
             diffusion,
             ">0",
@@ -198,9 +184,9 @@ def validation_entries(rng):
     clone_design = np.column_stack([np.ones(40), clone])
     contrast = 2.0 * np.linalg.lstsq(clone_design, niche, rcond=None)[0][1]
     entries.append(
-        record(
+        entry(
             "clone_niche_contrast",
-            passed_if(abs(contrast - 2.0) < 1e-12),
+            pass_fail(abs(contrast - 2.0) < 1e-12),
             "a_minus_b",
             contrast,
             "2",
@@ -212,9 +198,9 @@ def validation_entries(rng):
     spatial_distances = np.asarray([1.0, 1.0, 2.0])
     association = float(np.corrcoef(tree_distances, spatial_distances)[0, 1])
     entries.append(
-        record(
+        entry(
             "phylogenetic_spatial_association",
-            passed_if(association > 0.999),
+            pass_fail(association > 0.999),
             "correlation",
             association,
             ">0.999",
@@ -223,7 +209,7 @@ def validation_entries(rng):
     )
 
     entries.append(
-        record(
+        entry(
             "missing_section_gap_reporting",
             "not_verified_unexecuted_control",
             "gaps_um",
@@ -233,7 +219,7 @@ def validation_entries(rng):
         )
     )
     entries.append(
-        record(
+        entry(
             "real_serial_longitudinal_clone_cohort",
             "not_verified_missing_admitted_data",
             "availability",

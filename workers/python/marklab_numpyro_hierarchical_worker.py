@@ -26,21 +26,18 @@ from marklab_worker_support.normal_models import (
     patient_index,
     validate_hierarchy_request,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics, run_chains
-from marklab_worker_support.nuts_contract import convergence_passes
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, run_chains
+from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
-    obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -50,14 +47,13 @@ RESULT_FORMAT = "marklab.numpyro_hierarchical_worker_result"
 PYMC_WORKER = "marklab_pymc_hierarchical_worker.py"
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-hierarchy-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-hierarchy-v1")
 
 
 def validate_wrapper(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -67,17 +63,9 @@ def validate_wrapper(
             "source_request_sha256",
             "source_request",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_digest = request["source_request_sha256"]
@@ -181,7 +169,6 @@ def fit(
         all(np.isfinite(samples[name]).all() for name in monitored)
         and np.isfinite(predictive_draws).all()
     )
-    complete = prior_finite and posterior_finite and convergence_passes(config, diagnostics)
     summaries = hierarchy_summaries(
         config,
         observations,
@@ -192,34 +179,18 @@ def fit(
         predictive_draws,
     )
     return {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_digest, worker_digest),
-        "jax_version": jax.__version__,
-        "request_sha256": request_sha256,
-        "source_request_sha256": source_request_sha256,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        **result_header(
+            RESULT_FORMAT, lock_digest, worker_digest, request_sha256, source_request_sha256
+        ),
+        **fit_summary(diagnostics, config, prior_finite, posterior_finite, True),
         **summaries,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": True,
-            "identifiability_checks_passed": True,
-        },
     }
 
 
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    pymc_worker_digest = file_sha256(Path(__file__).with_name(PYMC_WORKER))
+    pymc_worker_digest = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
     raw = read_request(16 * MIB)
     request, config = validate_wrapper(
         json.loads(raw), lock_digest, worker_digest, pymc_worker_digest

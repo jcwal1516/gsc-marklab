@@ -1,5 +1,6 @@
 //! Concrete multiplex panel → slide summaries → independent-patient inference application.
 
+mod cell_table;
 pub(crate) mod model;
 mod nodes;
 mod preparation;
@@ -7,9 +8,15 @@ mod publication;
 mod reduction;
 mod workflow;
 
-pub use workflow::{execute_multiplex_study, MultiplexStudyRun, MultiplexStudyTarget};
+pub use workflow::{
+    execute_multiplex_study, execute_multiplex_study_file, MultiplexStudyRun, MultiplexStudyTarget,
+};
 
 pub use model::MultiplexStudyResult;
+pub(crate) use preparation::{
+    check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
+    validate_recipe_slides, CellBudget,
+};
 pub use publication::publish_multiplex_study;
 
 use crate::{
@@ -27,11 +34,12 @@ use preparation::{PreparedSlide, PreparedStudy};
 /// The strict JSON recipe freezes physical coordinates, assay metadata, missingness, endpoints,
 /// patient identities/reduction, exchangeability and bounded work. Unknown fields are rejected.
 /// All selected slide endpoints must be available for cohort inference; failures never silently
-/// remove slides or patients. This direct service performs no filesystem I/O. Durable execution
+/// remove slides or patients. The service reads no files except the cell tables and masks of a
+/// version 2 recipe's file-backed slides, whose paths must be absolute here. Durable execution
 /// consumes the same preparation, slide and reduction owners. Errors identify invalid inputs or
 /// exhausted resources; scientific unavailability is retained in the typed result.
 pub fn analyze_multiplex_study(recipe_json: &[u8]) -> Result<MultiplexStudyResult> {
-    let study = PreparedStudy::from_json(recipe_json)?;
+    let study = PreparedStudy::from_json(recipe_json, None)?;
     let mut slides = Vec::with_capacity(study.slides.len());
     let mut total_edge_work = 0;
     for slide in &study.slides {
@@ -59,12 +67,12 @@ fn analyze_slide(
     let limits = study.recipe.limits;
     let summaries = summarize_assay_spatial(
         AssaySpatialInput {
-            table: &slide.table,
-            x_um: &slide.x,
-            y_um: &slide.y,
-            coordinate_frame_id: &slide.frame,
+            table: slide.cells.marks(),
+            x_um: slide.cells.x_um(),
+            y_um: slide.cells.y_um(),
+            coordinate_frame_id: slide.cells.frame_id(),
         },
-        &slide.window,
+        slide.cells.window(),
         &study.selection,
         design.radius_um,
         study.weight_policy,
@@ -75,7 +83,7 @@ fn analyze_slide(
             maximum_edge_evaluations: remaining_edge_work.max(1),
         },
     )
-    .map_err(|error| invalid(format!("slide {}: {error}", slide.source.slide_id)))?;
+    .map_err(|error| invalid(format!("slide {}: {error}", slide.cells.slide_id())))?;
     let channels = summaries
         .into_iter()
         .map(|summary| {
@@ -117,14 +125,14 @@ fn analyze_slide(
         })
         .collect();
     Ok(SlideResult {
-        slide_id: slide.source.slide_id.clone(),
-        patient_id: slide.source.patient_id.clone(),
-        group: slide.source.group.clone(),
-        coordinate_frame_id: slide.frame.as_str().into(),
+        slide_id: slide.cells.slide_id().as_str().into(),
+        patient_id: slide.cells.patient_id().as_str().into(),
+        group: slide.source.group().into(),
+        coordinate_frame_id: slide.cells.frame_id().as_str().into(),
         source_sha256: slide.source_artifact.digest().to_string(),
         panel_identity: slide.panel_artifact.digest().to_string(),
-        window_identity: slide.window.descriptor().logical_digest.to_string(),
-        cell_count: slide.table.cell_ids().len(),
+        window_identity: slide.cells.window().descriptor().logical_digest.to_string(),
+        cell_count: slide.cells.cell_ids().len(),
         channels,
     })
 }

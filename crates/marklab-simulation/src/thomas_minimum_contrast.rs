@@ -4,7 +4,6 @@ use std::f64::consts::PI;
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_BACKEND;
 use marklab_core::backend::BackendCapability;
 use marklab_core::backend::ClaimStatus;
@@ -134,13 +133,12 @@ impl ThomasMinimumContrastWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: ThomasMinimumContrastModelIr {
                 family: "thomas_cluster_process",
                 summary: "observed_isotropic_K_curve",

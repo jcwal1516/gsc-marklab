@@ -1,7 +1,4 @@
-use super::{
-    schema::{validate_metadata, validate_schema},
-    *,
-};
+use super::*;
 
 pub(super) fn validate_metadata_tree<F>(
     footer_start: usize,
@@ -22,14 +19,12 @@ where
     ) -> Result<usize, ColumnarError>,
 {
     let expected_rows = row_link.entries().len();
-    if metadata.version != 2
-        || usize::try_from(metadata.num_rows).ok() != Some(expected_rows)
-        || metadata.row_groups.len() != expected_rows.div_ceil(ROW_GROUP_ROWS)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    validate_schema(&metadata.schema)?;
-    validate_metadata(metadata, row_link)?;
+    validate_row_counts(metadata, expected_rows)?;
+    validate_schema::<CellEmbeddingRowLinkEntry>(&metadata.schema, ROOT_NAME)?;
+    validate_application_metadata(
+        metadata,
+        &row_link_metadata(row_link, SpatialPhysicalEncoding::Parquet),
+    )?;
     if metadata.created_by.as_deref() != Some(CREATED_BY)
         || metadata.encryption_algorithm.is_some()
         || metadata.footer_signing_key_metadata.is_some()
@@ -57,12 +52,6 @@ where
         {
             return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
         }
-        let paths: [&[&str]; 3] = [
-            &["cell_id"],
-            &["source_cell_row"],
-            &["source_embedding_row"],
-        ];
-        let types = [Type::BYTE_ARRAY, Type::INT64, Type::INT64];
         let mut group_bytes = 0_usize;
         for (column_index, column) in group.columns.iter().enumerate() {
             if column.file_path.is_some()
@@ -97,12 +86,10 @@ where
             {
                 return Err(parquet_failure(ParquetFailure::ForbiddenAuxiliaryData));
             }
-            if column_metadata.type_ != types[column_index]
-                || column_metadata
-                    .path_in_schema
-                    .iter()
-                    .map(String::as_str)
-                    .ne(paths[column_index].iter().copied())
+            let (expected_type, expected_path) =
+                column_profile::<CellEmbeddingRowLinkEntry>(column_index)?;
+            if column_metadata.type_ != expected_type
+                || column_metadata.path_in_schema != [expected_path]
                 || usize::try_from(column_metadata.num_values).ok() != Some(rows)
                 || column_metadata.total_compressed_size <= 0
                 || column_metadata.total_compressed_size != column_metadata.total_uncompressed_size

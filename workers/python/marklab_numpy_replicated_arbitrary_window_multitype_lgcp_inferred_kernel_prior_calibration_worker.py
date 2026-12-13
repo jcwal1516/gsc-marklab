@@ -19,14 +19,13 @@ from marklab_worker_support.multitype_lgcp_calibration import HALF_NORMAL_MEAN, 
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
     exact,
-    file_sha256,
     integer,
     obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -91,8 +90,7 @@ def validate(
     return config
 
 
-def seed_for(seed: int) -> int:
-    return derive_seed("marklab-inferred-multitype-lgcp-prior-calibration-v1", seed, width=8)
+seed_for = seeder("marklab-inferred-multitype-lgcp-prior-calibration-v1", width=8)
 
 
 def calibrate(
@@ -182,8 +180,8 @@ def calibrate(
 def main() -> None:
     require_versions(numpy=np.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    inferred_sha = file_sha256(Path(__file__).with_name(INFERRED_WORKER))
-    fixed_sha = file_sha256(Path(__file__).with_name(FIXED_WORKER))
+    inferred_sha = worker_digests(Path(__file__).with_name(INFERRED_WORKER))[1]
+    fixed_sha = worker_digests(Path(__file__).with_name(FIXED_WORKER))[1]
     raw = read_request(64 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha, inferred_sha, fixed_sha)
     result = calibrate(config, sha256_hex(raw), lock_sha, worker_sha)

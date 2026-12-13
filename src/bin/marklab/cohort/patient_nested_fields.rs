@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use marklab_cohort::{
     patient_nested_field_inference, NestedFieldRecord, NestedFieldResult, NestedFieldSpec,
@@ -6,7 +6,7 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{publication::publish_json, validate_input_file, CohortError};
+use super::{open_input_file, publication::publish_json, CohortError};
 
 #[derive(Debug, Deserialize)]
 struct InputRow {
@@ -21,7 +21,7 @@ struct InputRow {
 pub(crate) struct RunArgs {
     /// CSV with patient_id, specimen_id, group, endpoint and value columns.
     #[arg(long)]
-    pub(super) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Label of the first group in the contrast.
     #[arg(long)]
     pub(super) group_a: String,
@@ -51,36 +51,38 @@ pub(crate) struct RunArgs {
     pub(super) maximum_permutation_endpoint_evaluations: u64,
     /// Maximum working memory in mebibytes.
     #[arg(long)]
-    pub(super) memory_budget_mib: usize,
+    pub(crate) memory_budget_mib: usize,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 pub(crate) fn run(args: RunArgs) -> Result<(), CohortError> {
     let records = read_records(&args.input)?;
+    let result = patient_nested_field_inference(&records, &spec(&args)?)?;
+    let output =
+        canonical_result_codec(PatientNestedFieldsOutput::from_result(args.input, result))?;
+    publish_json(&args.out, &output)
+}
+
+/// The analysis request of `cohort patient-nested-fields` and `project patient-nested-fields`.
+pub(crate) fn spec(args: &RunArgs) -> Result<NestedFieldSpec, CohortError> {
     let memory_budget_bytes = args
         .memory_budget_mib
         .checked_mul(1024 * 1024)
         .ok_or_else(|| CohortError::Input("memory budget overflowed".into()))?;
-    let result = patient_nested_field_inference(
-        &records,
-        &NestedFieldSpec {
-            group_a: args.group_a.clone(),
-            group_b: args.group_b.clone(),
-            permutations: args.permutations,
-            seed: args.seed,
-            alpha: args.alpha,
-            maximum_patients: args.maximum_patients,
-            maximum_specimens: args.maximum_specimens,
-            maximum_endpoints: args.maximum_endpoints,
-            maximum_permutation_endpoint_evaluations: args.maximum_permutation_endpoint_evaluations,
-            memory_budget_bytes,
-        },
-    )?;
-    let output =
-        canonical_result_codec(PatientNestedFieldsOutput::from_result(args.input, result))?;
-    publish_json(&args.out, &output)
+    Ok(NestedFieldSpec {
+        group_a: args.group_a.clone(),
+        group_b: args.group_b.clone(),
+        permutations: args.permutations,
+        seed: args.seed,
+        alpha: args.alpha,
+        maximum_patients: args.maximum_patients,
+        maximum_specimens: args.maximum_specimens,
+        maximum_endpoints: args.maximum_endpoints,
+        maximum_permutation_endpoint_evaluations: args.maximum_permutation_endpoint_evaluations,
+        memory_budget_bytes,
+    })
 }
 
 fn canonical_result_codec(
@@ -90,12 +92,10 @@ fn canonical_result_codec(
     serde_json::from_slice(&bytes).map_err(CohortError::Json)
 }
 
-pub(crate) fn read_records(path: &PathBuf) -> Result<Vec<NestedFieldRecord>, CohortError> {
-    validate_input_file(path)?;
+pub(crate) fn read_records(path: &Path) -> Result<Vec<NestedFieldRecord>, CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_path(path)
-        .map_err(|error| CohortError::Input(error.to_string()))?;
+        .from_reader(open_input_file(path, None)?);
     let headers = reader
         .headers()
         .map_err(|error| CohortError::Input(error.to_string()))?;

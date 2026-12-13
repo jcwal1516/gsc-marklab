@@ -1,3 +1,4 @@
+use crate::validation::{identifier_error, is_valid_identifier};
 pub use marklab_data::RectangularWindow;
 use serde::Serialize;
 use thiserror::Error;
@@ -141,9 +142,12 @@ pub(crate) fn validate_and_canonicalize(
     spec.events
         .sort_by(|left, right| left.event_id.cmp(&right.event_id));
     for (index, event) in spec.events.iter().enumerate() {
-        if event.event_id.is_empty()
-            || event.event_id.trim() != event.event_id
-            || (index > 0 && spec.events[index - 1].event_id == event.event_id)
+        if !is_valid_identifier(&event.event_id) {
+            return Err(InhomogeneousPoissonError::InvalidInput(identifier_error(
+                "inhomogeneous Poisson event_id",
+            )));
+        }
+        if (index > 0 && spec.events[index - 1].event_id == event.event_id)
             || ![event.x_um, event.y_um, event.covariate, event.offset]
                 .into_iter()
                 .all(f64::is_finite)

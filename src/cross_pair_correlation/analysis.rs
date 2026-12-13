@@ -1,207 +1,291 @@
 use crate::result_vocabulary::{EdgeCorrection, MarkNullModel, MarkPermutationUnit};
-use marklab_cohort::{InferenceAlternative, InferenceDesign};
 use marklab_project::ContentDigest;
 
 use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::window_summary,
-    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes},
-    marks::{DeclaredScalarPatternInput, ScalarMarkId},
+    edge_corrected::{cache_corrections, estimate_cross, EdgeWeighting},
+    mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan},
+    marks::{DeclaredScalarPatternInput, MarkTable, ScalarMarkId},
     pair_correlation::epanechnikov_weight,
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::CurveEvaluation, labels::RandomLabeling},
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
-    ObservationWindow2D,
+    MeasurementStatus, ObservationWindow2D,
 };
 
 use super::types::*;
-
-struct Evaluation {
-    points: Vec<CategoricalCrossPairCorrelationPoint>,
-    values: Vec<f64>,
-    eligible: Vec<bool>,
-}
 
 pub fn categorical_cross_pair_correlation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
     config: &CategoricalCrossPairCorrelationConfig,
 ) -> Result<CategoricalCrossPairCorrelationResult, CategoricalCrossPairCorrelationError> {
-    let frame = window
-        .coordinate_frame_id()
-        .ok_or(CategoricalCrossPairCorrelationError::CoordinateFrameMismatch)?;
-    if frame != input.coordinate_frame_id() {
-        return Err(CategoricalCrossPairCorrelationError::CoordinateFrameMismatch);
-    }
-    let mark_id = ScalarMarkId::new(COMPARTMENT_MARK_ID).map_err(dependency)?;
-    let table = input
-        .mark_table()
-        .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
-    let codes = table
-        .categorical_values(&mark_id)
-        .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
-    let levels = table
-        .categorical_levels(&mark_id)
-        .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
-    let source_code = resolve(levels, &config.source_level)?;
-    let target_code = resolve(levels, &config.target_level)?;
-    let source_count = codes.iter().filter(|code| **code == source_code).count();
-    let target_count = codes.iter().filter(|code| **code == target_code).count();
-    if source_count == 0 || target_count == 0 {
-        return Err(CategoricalCrossPairCorrelationError::MissingLevel(
-            if source_count == 0 {
-                config.source_level.clone()
-            } else {
-                config.target_level.clone()
-            },
-        ));
-    }
-    let support_radius = config.radii_um[config.radii_um.len() - 1] + config.bandwidth_um;
-    let plan = build_mark_pair_plan(
-        input,
-        window,
-        &[support_radius],
-        config.limits.maximum_points,
-        config.limits.maximum_radii,
-        config.limits.maximum_directed_pairs,
+    let pairs = CrossPairs::prepare(input, window, config)?;
+    let retained = retained_bytes(pairs.codes.len(), pairs.plan.retained_bytes, config)?;
+    let fit = pairs.infer(
+        retained,
         config.limits.maximum_retained_bytes,
-    )
-    .map_err(|error| dependency(format!("{error:?}")))?;
-    let permutation_pair_evaluations = plan
-        .pairs
-        .len()
-        .checked_mul(config.permutations)
-        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
-    if permutation_pair_evaluations > config.limits.maximum_permutation_pair_evaluations {
-        return Err(CategoricalCrossPairCorrelationError::ResourceLimitExceeded);
-    }
-    let retained_bytes = retained_bytes(codes.len(), plan.retained_bytes, config)?;
-    if retained_bytes > config.limits.maximum_retained_bytes {
-        return Err(
-            CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
-                required: retained_bytes,
-                maximum: config.limits.maximum_retained_bytes,
-            },
-        );
-    }
-    let mut observed = evaluate(
-        codes,
-        source_code,
-        target_code,
-        target_count,
-        window.area_um2(),
-        &plan,
-        config,
+        |codes| evaluate_border(&pairs, codes),
+        |point, lower, upper| {
+            point.inference_eligible = true;
+            point.lower_cross_g = Some(lower);
+            point.upper_cross_g = Some(upper);
+        },
     )?;
-    let design = InferenceDesign::random_labeling(
-        codes.len(),
-        config.permutations,
-        config.seed,
-        InferenceAlternative::TwoSided,
-    )
-    .map_err(dependency)?;
-    let mut simulations = Vec::new();
-    simulations
-        .try_reserve_exact(config.permutations)
-        .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)?;
-    let mut eligible = observed.eligible.clone();
-    for replicate in 0..config.permutations {
-        let indices = design.permuted_indices(replicate).map_err(dependency)?;
-        let mut permuted = Vec::new();
-        permuted
-            .try_reserve_exact(indices.len())
-            .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)?;
-        permuted.extend(indices.iter().map(|index| codes[*index]));
-        let evaluated = evaluate(
-            &permuted,
-            source_code,
-            target_code,
-            target_count,
-            window.area_um2(),
-            &plan,
-            config,
-        )?;
-        for (joint, current) in eligible.iter_mut().zip(evaluated.eligible) {
-            *joint &= current;
-        }
-        simulations.push(evaluated.values);
-    }
-    let (p_global, erl_depth, critical_depth, eligible_radius_count) =
-        if eligible.iter().any(|value| *value) {
-            let envelope = GlobalEnvelope::from_curves_with_eligibility(
-                &observed.values,
-                &simulations,
-                config.alpha,
-                &eligible,
-            )
-            .map_err(dependency)?;
-            for (index, point) in observed.points.iter_mut().enumerate() {
-                if eligible[index] {
-                    point.inference_eligible = true;
-                    point.lower_cross_g = Some(canonical_zero(envelope.lower[index]));
-                    point.upper_cross_g = Some(canonical_zero(envelope.upper[index]));
-                }
-            }
-            (
-                Some(canonical_zero(envelope.p_global)),
-                Some(canonical_zero(envelope.erl_depth)),
-                Some(canonical_zero(envelope.critical_depth)),
-                eligible.iter().filter(|value| **value).count(),
-            )
-        } else {
-            (None, None, None, 0)
-        };
     Ok(CategoricalCrossPairCorrelationResult {
-        mark_id: mark_id.as_str().into(),
-        measurement_status: table
-            .measurement_status(&mark_id)
-            .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?,
-        coordinate_frame_id: frame.as_str().into(),
+        mark_id: pairs.mark_id.as_str().into(),
+        measurement_status: fit.measurement_status,
+        coordinate_frame_id: input.coordinate_frame_id().as_str().into(),
         window: window_summary(window.descriptor()),
         source_level: config.source_level.clone(),
         target_level: config.target_level.clone(),
-        source_count,
-        target_count,
+        source_count: pairs.source_count,
+        target_count: pairs.target_count,
         kernel: PairCorrelationKernel::Epanechnikov,
         bandwidth_um: config.bandwidth_um,
         edge_correction: EdgeCorrection::StandardBorderRadiusPlusBandwidth,
-        geometry_digest: plan.geometry.logical_digest().to_string(),
-        pair_plan_digest: plan.digest.to_string(),
-        directed_pair_count: plan.pairs.len(),
-        estimated_storage_bytes: retained_bytes,
+        geometry_digest: pairs.plan.geometry.logical_digest().to_string(),
+        pair_plan_digest: pairs.plan.digest.to_string(),
+        directed_pair_count: pairs.plan.pairs.len(),
+        estimated_storage_bytes: fit.estimated_storage_bytes,
         configuration_digest: configuration_digest(config).to_string(),
-        curve: observed.points,
-        inference: CategoricalCrossPairCorrelationInference {
-            null_model: MarkNullModel::RandomLabeling,
-            permutation_unit: MarkPermutationUnit::CompleteCategoricalRow,
-            p_global,
-            erl_depth,
-            critical_depth,
-            eligible_radius_count,
-            permutations_completed: config.permutations,
-            seed: config.seed,
-            alpha: config.alpha,
-            permutation_pair_evaluations,
-        },
+        curve: fit.curve,
+        inference: fit.inference,
     })
 }
 
-fn evaluate(
-    codes: &[u32],
+/// A directed level comparison and the geometry held fixed across all random labelings.
+pub(super) struct CrossPairs<'a> {
+    input: &'a DeclaredScalarPatternInput<'a>,
+    window: &'a ObservationWindow2D,
+    config: &'a CategoricalCrossPairCorrelationConfig,
+    table: &'a MarkTable,
+    pub(super) mark_id: ScalarMarkId,
+    codes: &'a [u32],
     source_code: u32,
     target_code: u32,
-    target_count: usize,
-    area_um2: f64,
-    plan: &crate::mark_pair_plan::MarkPairPlan,
-    config: &CategoricalCrossPairCorrelationConfig,
-) -> Result<Evaluation, CategoricalCrossPairCorrelationError> {
+    pub(super) source_count: usize,
+    pub(super) target_count: usize,
+    pub(super) plan: MarkPairPlan,
+    permutation_pair_evaluations: usize,
+}
+
+pub(super) struct Fit<P> {
+    pub(super) curve: Vec<P>,
+    pub(super) inference: CategoricalCrossPairCorrelationInference,
+    pub(super) estimated_storage_bytes: usize,
+    pub(super) measurement_status: MeasurementStatus,
+}
+
+pub(super) struct CorrectedPoint {
+    pub(super) radius_um: f64,
+    pub(super) status: PairCorrelationPointStatus,
+    pub(super) count: usize,
+    pub(super) measure_sum: f64,
+    pub(super) weighted_sum: f64,
+    pub(super) cross_g: f64,
+}
+
+impl<'a> CrossPairs<'a> {
+    pub(super) fn prepare(
+        input: &'a DeclaredScalarPatternInput<'a>,
+        window: &'a ObservationWindow2D,
+        config: &'a CategoricalCrossPairCorrelationConfig,
+    ) -> Result<Self, CategoricalCrossPairCorrelationError> {
+        let frame = window
+            .coordinate_frame_id()
+            .ok_or(CategoricalCrossPairCorrelationError::CoordinateFrameMismatch)?;
+        if frame != input.coordinate_frame_id() {
+            return Err(CategoricalCrossPairCorrelationError::CoordinateFrameMismatch);
+        }
+        let mark_id = ScalarMarkId::new(COMPARTMENT_MARK_ID).map_err(dependency)?;
+        let table = input
+            .mark_table()
+            .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
+        let codes = table
+            .categorical_values(&mark_id)
+            .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
+        let levels = table
+            .categorical_levels(&mark_id)
+            .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?;
+        let source_code = resolve(levels, &config.source_level)?;
+        let target_code = resolve(levels, &config.target_level)?;
+        let source_count = codes.iter().filter(|code| **code == source_code).count();
+        let target_count = codes.iter().filter(|code| **code == target_code).count();
+        if source_count == 0 || target_count == 0 {
+            return Err(CategoricalCrossPairCorrelationError::MissingLevel(
+                if source_count == 0 {
+                    config.source_level.clone()
+                } else {
+                    config.target_level.clone()
+                },
+            ));
+        }
+        let support_radius = config.radii_um[config.radii_um.len() - 1] + config.bandwidth_um;
+        let plan = build_mark_pair_plan(input, window, &[support_radius], config.limits)
+            .map_err(|error| dependency(format!("{error:?}")))?;
+        let permutation_pair_evaluations = plan
+            .pairs
+            .len()
+            .checked_mul(config.permutations)
+            .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
+        if permutation_pair_evaluations > config.limits.maximum_permutation_pair_evaluations {
+            return Err(CategoricalCrossPairCorrelationError::ResourceLimitExceeded);
+        }
+        Ok(Self {
+            input,
+            window,
+            config,
+            table,
+            mark_id,
+            codes,
+            source_code,
+            target_code,
+            source_count,
+            target_count,
+            plan,
+            permutation_pair_evaluations,
+        })
+    }
+
+    fn infer<P>(
+        &self,
+        estimated_storage_bytes: usize,
+        maximum_retained_bytes: usize,
+        evaluate: impl Fn(&[u32]) -> Result<CurveEvaluation<P>, CategoricalCrossPairCorrelationError>,
+        attach_bounds: impl Fn(&mut P, f64, f64),
+    ) -> Result<Fit<P>, CategoricalCrossPairCorrelationError> {
+        if estimated_storage_bytes > maximum_retained_bytes {
+            return Err(
+                CategoricalCrossPairCorrelationError::RetainedByteLimitExceeded {
+                    required: estimated_storage_bytes,
+                    maximum: maximum_retained_bytes,
+                },
+            );
+        }
+        let config = self.config;
+        let (curve, summary) = RandomLabeling {
+            permutations: config.permutations,
+            seed: config.seed,
+            alpha: config.alpha,
+        }
+        .infer(
+            self.codes,
+            evaluate,
+            |point, lower, upper| {
+                attach_bounds(point, canonical_zero(lower), canonical_zero(upper))
+            },
+            || CategoricalCrossPairCorrelationError::AllocationFailed,
+            CategoricalCrossPairCorrelationError::Dependency,
+        )?;
+        Ok(Fit {
+            curve,
+            measurement_status: self
+                .table
+                .measurement_status(&self.mark_id)
+                .ok_or(CategoricalCrossPairCorrelationError::MissingCategoricalMark)?,
+            estimated_storage_bytes,
+            inference: CategoricalCrossPairCorrelationInference {
+                null_model: MarkNullModel::RandomLabeling,
+                permutation_unit: MarkPermutationUnit::CompleteCategoricalRow,
+                p_global: summary.as_ref().map(|s| canonical_zero(s.p_global)),
+                erl_depth: summary.as_ref().map(|s| canonical_zero(s.erl_depth)),
+                critical_depth: summary.as_ref().map(|s| canonical_zero(s.critical_depth)),
+                eligible_radius_count: summary.map_or(0, |s| s.eligible_radius_count),
+                permutations_completed: config.permutations,
+                seed: config.seed,
+                alpha: config.alpha,
+                permutation_pair_evaluations: self.permutation_pair_evaluations,
+            },
+        })
+    }
+
+    /// Cache the correction once per geometry. Only the labels move in each replicate.
+    pub(super) fn corrected<C: EdgeWeighting, P>(
+        &self,
+        budget: &mut C,
+        maximum_retained_bytes: usize,
+        make_point: impl Fn(CorrectedPoint) -> P,
+        attach_bounds: impl Fn(&mut P, f64, f64),
+    ) -> Result<Fit<P>, CategoricalCrossPairCorrelationError> {
+        let config = self.config;
+        let cache = cache_corrections(self.input, self.window, config, &self.plan, budget)
+            .map_err(dependency)?;
+        let retained = corrected_retained_bytes(
+            self.codes.len(),
+            self.plan.retained_bytes,
+            cache.len(),
+            config,
+        )?;
+        let area = self.window.area_um2();
+        self.infer(
+            retained,
+            maximum_retained_bytes,
+            |codes| {
+                let work = estimate_cross::<C>(
+                    codes,
+                    (self.source_code, self.target_code),
+                    area,
+                    &self.plan,
+                    &cache,
+                    config,
+                )?;
+                let mut curve = CurveEvaluation::try_with_capacity(config.radii_um.len())
+                    .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)?;
+                // Both levels are present by construction and shuffling preserves their counts.
+                for (index, &radius_um) in config.radii_um.iter().enumerate() {
+                    let count = work.counts[index];
+                    let cross_g = area * work.weighted_sums[index]
+                        / (std::f64::consts::TAU
+                            * radius_um
+                            * self.source_count as f64
+                            * self.target_count as f64);
+                    if !cross_g.is_finite() {
+                        return Err(dependency(format!(
+                            "{} cross-g normalization is non-finite",
+                            C::NAME
+                        )));
+                    }
+                    curve.values.push(cross_g);
+                    curve.eligible.push(true);
+                    curve.points.push(make_point(CorrectedPoint {
+                        radius_um,
+                        status: if count > 0 {
+                            PairCorrelationPointStatus::Available
+                        } else {
+                            PairCorrelationPointStatus::NoPairsInKernelSupport
+                        },
+                        count,
+                        measure_sum: canonical_zero(work.measure_sums[index]),
+                        weighted_sum: canonical_zero(work.weighted_sums[index]),
+                        cross_g: canonical_zero(cross_g),
+                    }));
+                }
+                Ok(curve)
+            },
+            attach_bounds,
+        )
+    }
+}
+
+fn evaluate_border(
+    comparison: &CrossPairs<'_>,
+    codes: &[u32],
+) -> Result<
+    CurveEvaluation<CategoricalCrossPairCorrelationPoint>,
+    CategoricalCrossPairCorrelationError,
+> {
+    let config = comparison.config;
+    let plan = &comparison.plan;
+    let area_um2 = comparison.window.area_um2();
     let mut centers = zeroed_vec::<usize>(config.radii_um.len())?;
     let mut pairs = zeroed_vec::<usize>(config.radii_um.len())?;
     let mut sums = zeroed_vec::<f64>(config.radii_um.len())?;
     let mut compensation = zeroed_vec::<f64>(config.radii_um.len())?;
     for (row, code) in codes.iter().copied().enumerate() {
-        if code == source_code {
+        if code == comparison.source_code {
             let end = config.radii_um.partition_point(|radius| {
                 *radius + config.bandwidth_um <= plan.geometry.boundary_distances()[row]
             });
@@ -213,7 +297,9 @@ fn evaluate(
         }
     }
     for pair in &plan.pairs {
-        if codes[pair.source] != source_code || codes[pair.target] != target_code {
+        if codes[pair.source] != comparison.source_code
+            || codes[pair.target] != comparison.target_code
+        {
             continue;
         }
         let lower = pair.distance_um - config.bandwidth_um;
@@ -242,13 +328,7 @@ fn evaluate(
             }
         }
     }
-    let mut points = Vec::new();
-    let mut values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(config.radii_um.len())
-        .and_then(|()| values.try_reserve_exact(config.radii_um.len()))
-        .and_then(|()| eligible.try_reserve_exact(config.radii_um.len()))
+    let mut curve = CurveEvaluation::try_with_capacity(config.radii_um.len())
         .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)?;
     for index in 0..config.radii_um.len() {
         let status = if centers[index] == 0 {
@@ -258,22 +338,22 @@ fn evaluate(
         } else {
             PairCorrelationPointStatus::Available
         };
-        let cross_g = (centers[index] > 0 && target_count > 0).then(|| {
+        let cross_g = (centers[index] > 0 && comparison.target_count > 0).then(|| {
             area_um2 * sums[index]
                 / (2.0
                     * std::f64::consts::PI
                     * config.radii_um[index]
                     * centers[index] as f64
-                    * target_count as f64)
+                    * comparison.target_count as f64)
         });
         if cross_g.is_some_and(|value| !value.is_finite()) {
             return Err(CategoricalCrossPairCorrelationError::Dependency(
                 "cross-g normalization is non-finite".into(),
             ));
         }
-        values.push(cross_g.unwrap_or(0.0));
-        eligible.push(cross_g.is_some());
-        points.push(CategoricalCrossPairCorrelationPoint {
+        curve.values.push(cross_g.unwrap_or(0.0));
+        curve.eligible.push(cross_g.is_some());
+        curve.points.push(CategoricalCrossPairCorrelationPoint {
             radius_um: config.radii_um[index],
             status,
             eligible_source_centers: centers[index],
@@ -286,11 +366,35 @@ fn evaluate(
             upper_cross_g: None,
         });
     }
-    Ok(Evaluation {
-        points,
-        values,
-        eligible,
-    })
+    Ok(curve)
+}
+
+fn corrected_retained_bytes(
+    rows: usize,
+    plan_bytes: usize,
+    entries: usize,
+    base: &CategoricalCrossPairCorrelationConfig,
+) -> Result<usize, CategoricalCrossPairCorrelationError> {
+    let matrices = base
+        .permutations
+        .checked_mul(base.radii_um.len())
+        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
+        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
+    let row_bytes = rows
+        .checked_mul(4 * std::mem::size_of::<usize>())
+        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
+    let cache_bytes = entries
+        .checked_mul(std::mem::size_of::<((usize, usize), f64)>())
+        .and_then(|value| value.checked_mul(3))
+        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
+    let erl = erl_workspace_bytes(base.permutations, base.radii_um.len())
+        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
+    plan_bytes
+        .checked_add(matrices)
+        .and_then(|value| value.checked_add(row_bytes))
+        .and_then(|value| value.checked_add(cache_bytes))
+        .and_then(|value| value.checked_add(erl))
+        .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)
 }
 
 fn retained_bytes(
@@ -378,7 +482,7 @@ fn zeroed_vec<T: Default + Clone>(
         .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)
 }
 
-pub(super) fn resolve(
+fn resolve(
     levels: &[String],
     requested: &str,
 ) -> Result<u32, CategoricalCrossPairCorrelationError> {
@@ -389,6 +493,6 @@ pub(super) fn resolve(
         .ok_or_else(|| CategoricalCrossPairCorrelationError::MissingLevel(requested.into()))
 }
 
-fn dependency(error: impl std::fmt::Display) -> CategoricalCrossPairCorrelationError {
+pub(super) fn dependency(error: impl std::fmt::Display) -> CategoricalCrossPairCorrelationError {
     CategoricalCrossPairCorrelationError::Dependency(error.to_string())
 }

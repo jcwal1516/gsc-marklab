@@ -1,9 +1,12 @@
 use marklab_core::backend::is_sha256 as sha;
 
 use marklab_core::backend::ClaimStatus;
+use marklab_core::is_valid_identifier;
 use serde::Serialize;
 use std::collections::HashSet;
 use thiserror::Error;
+
+use crate::standardization::is_inactive;
 
 #[derive(Clone, Debug)]
 pub struct TrainingRegion {
@@ -55,6 +58,12 @@ pub struct RegionRetrievalIndexArtifact {
     pub training_population_sd: Vec<f64>,
     pub domain: String,
     pub provenance_sha256: String,
+    /// Features constant on the training regions, in declared order. They standardize to zero
+    /// for training and query regions alike, so they add nothing to any distance.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inactive_features: Vec<String>,
+    #[serde(skip)]
+    inactive: Vec<bool>,
     #[serde(skip)]
     regions: Vec<TrainingRegion>,
     #[serde(skip)]
@@ -112,10 +121,18 @@ pub fn build_region_retrieval_index(
     regions.sort_by(|a, b| a.region_id.cmp(&b.region_id));
     let mut ids = HashSet::new();
     for r in &regions {
-        if r.region_id.is_empty()
-            || r.patient_id.is_empty()
-            || r.site_id.is_empty()
-            || r.split != "train"
+        for (field, value) in [
+            ("training region_id", &r.region_id),
+            ("training patient_id", &r.patient_id),
+            ("training site_id", &r.site_id),
+        ] {
+            if !is_valid_identifier(value) {
+                return Err(RegionRetrievalError::Invalid(crate::identifier_error(
+                    field,
+                )));
+            }
+        }
+        if r.split != "train"
             || !ids.insert(r.region_id.as_str())
             || r.embedding.len() != feature_names.len()
             || r.embedding.iter().any(|v| !v.is_finite())
@@ -153,15 +170,24 @@ pub fn build_region_retrieval_index(
     for v in &mut mean {
         *v /= n as f64;
     }
+    let inactive = (0..d)
+        .map(|feature| is_inactive(regions.iter().map(|r| r.embedding[feature]), mean[feature]))
+        .collect::<Vec<_>>();
+    if inactive.iter().all(|value| *value) {
+        return Err(RegionRetrievalError::Invalid(
+            "every retrieval feature must vary".into(),
+        ));
+    }
     let mut sd = vec![0.; d];
     for r in &regions {
         for ((s, v), m) in sd.iter_mut().zip(&r.embedding).zip(&mean) {
             *s += (v - m).powi(2);
         }
     }
-    for v in &mut sd {
+    for (v, inactive) in sd.iter_mut().zip(&inactive) {
         *v = (*v / n as f64).sqrt();
-        if *v <= 1e-14 || !v.is_finite() {
+        // An active feature has a positive spread at any magnitude; no absolute floor applies.
+        if !*inactive && !(*v > 0.0 && v.is_finite()) {
             return Err(RegionRetrievalError::Invalid(
                 "every retrieval feature must vary".into(),
             ));
@@ -169,15 +195,14 @@ pub fn build_region_retrieval_index(
     }
     let standardized = regions
         .iter()
-        .map(|r| {
-            r.embedding
-                .iter()
-                .zip(&mean)
-                .zip(&sd)
-                .map(|((v, m), s)| (v - m) / s)
-                .collect()
-        })
+        .map(|r| standardize(&r.embedding, &mean, &sd, &inactive))
         .collect::<Vec<Vec<f64>>>();
+    let inactive_features = feature_names
+        .iter()
+        .zip(&inactive)
+        .filter(|(_, inactive)| **inactive)
+        .map(|(name, _)| name.clone())
+        .collect();
     let mut nearest = Vec::new();
     for i in 0..n {
         nearest.push(
@@ -211,6 +236,8 @@ pub fn build_region_retrieval_index(
         training_population_sd: sd,
         domain,
         provenance_sha256: provenance,
+        inactive_features,
+        inactive,
         regions,
         standardized,
         median_nearest: median,
@@ -232,13 +259,12 @@ pub fn retrieve_analogous_regions(
             "query is incompatible".into(),
         ));
     }
-    let q = query
-        .embedding
-        .iter()
-        .zip(&index.training_mean)
-        .zip(&index.training_population_sd)
-        .map(|((v, m), s)| (v - m) / s)
-        .collect::<Vec<_>>();
+    let q = standardize(
+        &query.embedding,
+        &index.training_mean,
+        &index.training_population_sd,
+        &index.inactive,
+    );
     let mut candidates = index
         .regions
         .iter()
@@ -293,6 +319,16 @@ pub fn retrieve_analogous_regions(
         matches,
         claim_status: ClaimStatus::AnalogousUnderFrozenMetricNotBiologicallyIdentical,
     })
+}
+/// Training standardization of one embedding; inactive features are exactly zero.
+fn standardize(embedding: &[f64], mean: &[f64], sd: &[f64], inactive: &[bool]) -> Vec<f64> {
+    embedding
+        .iter()
+        .zip(mean)
+        .zip(sd)
+        .zip(inactive)
+        .map(|(((v, m), s), inactive)| if *inactive { 0.0 } else { (v - m) / s })
+        .collect()
 }
 fn dist(a: &[f64], b: &[f64]) -> f64 {
     a.iter()

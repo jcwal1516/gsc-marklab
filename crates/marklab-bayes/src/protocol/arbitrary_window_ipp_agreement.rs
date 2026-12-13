@@ -71,12 +71,7 @@ pub fn validate_numpyro(
         || result.jax_version != JAX_VERSION
         || result.request_sha256 != request_sha256
         || result.source_request_sha256 != source_request_sha256
-        || result.sampling.chains != source_request.sampling.chains
-        || result.sampling.tune_per_chain != source_request.sampling.tune_per_chain
-        || result.sampling.draws_per_chain != source_request.sampling.draws_per_chain
-        || result.sampling.completed_draws
-            != u64::from(source_request.sampling.chains)
-                * u64::from(source_request.sampling.draws_per_chain)
+        || !result.sampling.matches(&source_request.sampling)
         || !finite
         || result.posterior.intercept.sd <= 0.0
         || result.posterior.coefficient.sd <= 0.0

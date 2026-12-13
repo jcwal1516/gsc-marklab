@@ -22,37 +22,15 @@ pub(super) fn run(args: HierarchicalNormalPriorSensitivityArgs) -> Result<(), Cl
         material_standardized_shift,
         "hierarchical prior-sensitivity multipliers or material-shift threshold are invalid",
     )?;
-    let scenarios = [
-        (
-            "baseline",
-            model.global_prior_sd,
-            model.between_patient_sd_prior,
-        ),
-        (
-            "between_patient_sd_lower",
-            model.global_prior_sd,
-            model.between_patient_sd_prior * lower_scale_multiplier,
-        ),
-        (
-            "between_patient_sd_upper",
-            model.global_prior_sd,
-            model.between_patient_sd_prior * upper_scale_multiplier,
-        ),
-        (
-            "global_sd_lower",
-            model.global_prior_sd * lower_scale_multiplier,
-            model.between_patient_sd_prior,
-        ),
-        (
-            "global_sd_upper",
-            model.global_prior_sd * upper_scale_multiplier,
-            model.between_patient_sd_prior,
-        ),
-    ];
     let (input_identity, runs) = cross_backend::sensitivity(
-        scenarios,
+        cross_backend::scale_scenarios(
+            ["between_patient_sd", "global_sd"],
+            [model.between_patient_sd_prior, model.global_prior_sd],
+            lower_scale_multiplier,
+            upper_scale_multiplier,
+        ),
         "hierarchical input changed across prior-sensitivity scenarios",
-        |(_scenario_id, scenario_global_sd, scenario_between_sd)| {
+        |[scenario_between_sd, scenario_global_sd]| {
             hierarchical::prepare(
                 input_path.clone(),
                 HierarchicalNormalModelArgs {
@@ -62,10 +40,10 @@ pub(super) fn run(args: HierarchicalNormalPriorSensitivityArgs) -> Result<(), Cl
                 },
             )
         },
-        |(scenario_id, scenario_global_sd, scenario_between_sd), _prepared, result| {
+        |scenario_id, [scenario_between_sd, scenario_global_sd], _prepared, result| {
             HierarchicalPriorScenarioRun {
                 scenario: HierarchicalPriorScenario {
-                    scenario_id: scenario_id.into(),
+                    scenario_id,
                     global_prior_sd: scenario_global_sd,
                     between_patient_sd_prior: scenario_between_sd,
                 },

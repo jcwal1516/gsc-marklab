@@ -42,6 +42,7 @@ from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
     ContractError,
+    is_identifier,
     read_request,
     require_versions,
     run_worker,
@@ -233,7 +234,7 @@ def spde_suite(spec):
     maximum_iterations = int(spec["maximum_iterations"])
     if (
         window["holes"] != []
-        or not isinstance(window["frame"], str)
+        or not is_identifier(window["frame"])
         or not (0 <= bounds[0] < bounds[1] and 0 <= bounds[2] < bounds[3])
         or spec["alpha"] != 2
         or not 3 <= min(resolutions) <= max(resolutions) <= 16
@@ -766,7 +767,7 @@ def factor_observation_arrays(spec, window, message):
         or not np.isfinite(coordinates).all()
         or not np.isfinite(values).all()
         or len(set(identities)) != len(identities)
-        or any(not isinstance(identity, str) or not identity for identity in identities)
+        or not all(is_identifier(identity) for identity in identities)
         or any(not window_contains(window, point) for point in coordinates)
     ):
         raise ContractError(message)
@@ -808,8 +809,7 @@ def adaptive_window_spde(spec):
     memory_budget_mib = int(spec["memory_budget_mib"])
     maximum_result_bytes = int(spec["maximum_result_bytes"])
     if (
-        not isinstance(frame, str)
-        or not frame
+        not is_identifier(frame)
         or spec["alpha"] != 2
         or spec["factor_count"] != 1
         or not 4 <= base_resolution <= 32
@@ -1008,8 +1008,7 @@ def parameter_regions(spec):
         level = int(raw["interior_refinement_levels"])
         region = local_parameters(raw, identity, center, radius, level)
         if (
-            not isinstance(identity, str)
-            or not identity
+            not is_identifier(identity)
             or identity in identities
             or center.shape != (2,)
             or not np.isfinite(center).all()
@@ -1184,8 +1183,7 @@ def nonstationary_adaptive_window_spde(spec):
     maximum_projection_visits = int(spec["maximum_projection_triangle_visits"])
     maximum_result_bytes = int(spec["maximum_result_bytes"])
     if (
-        not isinstance(frame, str)
-        or not frame
+        not is_identifier(frame)
         or spec["alpha"] != 2
         or spec["factor_count"] != 1
         or not 4 <= int(spec["base_resolution"]) <= 32

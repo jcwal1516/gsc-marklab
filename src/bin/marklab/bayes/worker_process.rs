@@ -1,38 +1,104 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
-use crate::worker_process::{self, WorkerProcessError};
+use crate::worker_process::{self, WorkerBackend, WorkerEnvironment};
 
-use serde::Serialize;
+use marklab_bayes::{BackendContract, BayesError};
+use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError},
     CliError,
 };
 
-/// SHA-256 digests of the worker environment lock and of one worker script, which every
-/// request binds so a result can be traced to the exact backend that produced it.
-pub(crate) struct WorkerIdentity {
-    pub(crate) environment_lock_sha256: String,
-    pub(crate) worker_sha256: String,
+/// The environment-lock and worker-source digests every request binds, so a result can be
+/// traced to the exact backend that produced it.
+pub(crate) use worker_process::{worker_assets as worker_identity, WorkerAssets as WorkerIdentity};
+
+/// The Bayesian workers' runner: PyMC/PyTensor share the compilation cache.
+const EXTERNAL_BACKEND: WorkerBackend = WorkerBackend {
+    label: "external backend worker",
+    environment: WorkerEnvironment::PyTensorCache,
+};
+
+/// A validated worker request with the exact bytes, and their digest, sent to the worker.
+pub(crate) struct Prepared<Request, InputIdentity> {
+    pub(crate) request: Request,
+    pub(crate) request_bytes: Vec<u8>,
+    pub(crate) request_sha256: String,
+    pub(crate) input_identity: InputIdentity,
+    pub(crate) timeout_seconds: u64,
 }
 
-pub(crate) fn worker_identity(
-    repository: &Path,
-    worker_file_name: &str,
-) -> Result<WorkerIdentity, CliError> {
-    let directory = repository.join("workers/python");
-    let digest = |path: PathBuf| {
-        fs::read(&path)
-            .map(|bytes| marklab_bayes::sha256_hex(&bytes))
-            .map_err(|source| CliError::Io { path, source })
-    };
-    Ok(WorkerIdentity {
-        environment_lock_sha256: digest(directory.join("uv.lock"))?,
-        worker_sha256: digest(directory.join(worker_file_name))?,
-    })
+impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
+    /// Serialize `request` once, so the bytes that are hashed are the bytes that are sent.
+    pub(crate) fn new(
+        request: Request,
+        input_identity: InputIdentity,
+        timeout_seconds: u64,
+    ) -> Result<Self, CliError> {
+        let request_bytes = serde_json::to_vec(&request)?;
+        let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
+        Ok(Self {
+            request,
+            request_bytes,
+            request_sha256,
+            input_identity,
+            timeout_seconds,
+        })
+    }
+
+    /// Run the static worker on the prepared bytes and return its result once `validate`
+    /// accepts it for this request and digest.
+    pub(crate) fn execute_worker<Response: DeserializeOwned>(
+        &self,
+        worker_file_name: &str,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+    ) -> Result<Response, CliError> {
+        let repository = &marklab::backend::python_backend_assets_root()?;
+        self.execute_at(repository, worker_file_name, validate)
+    }
+
+    /// A direct fit keeps the same repository used to identify the worker for its request.
+    pub(super) fn publish_fit<Response: DeserializeOwned, Fit: Serialize>(
+        self,
+        repository: &Path,
+        worker_file_name: &str,
+        out: &Path,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+        into_fit: impl FnOnce(Response, Request, InputIdentity) -> Fit,
+    ) -> Result<(), CliError> {
+        let response = self.execute_at(repository, worker_file_name, validate)?;
+        publish_json(out, &into_fit(response, self.request, self.input_identity))
+    }
+
+    fn execute_at<Response: DeserializeOwned>(
+        &self,
+        repository: &Path,
+        worker_file_name: &str,
+        validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
+    ) -> Result<Response, CliError> {
+        let result_bytes = run_worker(
+            repository,
+            worker_file_name,
+            &self.request_bytes,
+            self.timeout_seconds,
+        )?;
+        let result: Response = serde_json::from_slice(&result_bytes)?;
+        validate(&result, &self.request, &self.request_sha256)?;
+        Ok(result)
+    }
+}
+
+impl WorkerIdentity {
+    /// The backend contract a request binds for the `name` backend at `version`.
+    pub(crate) fn contract(&self, name: &'static str, version: &'static str) -> BackendContract {
+        BackendContract::new(
+            name,
+            version,
+            self.environment_lock_sha256.clone(),
+            self.worker_sha256.clone(),
+        )
+    }
 }
 
 pub(crate) fn run_worker(
@@ -41,47 +107,14 @@ pub(crate) fn run_worker(
     request: &[u8],
     timeout_seconds: u64,
 ) -> Result<Vec<u8>, CliError> {
-    if std::env::var_os("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION").is_some() {
-        return Err(CliError::Backend(
-            "external backend execution is disabled by MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION"
-                .into(),
-        ));
-    }
-    let interpreter = marklab::backend::python_backend_interpreter(repository)?;
     let worker = repository.join("workers/python").join(worker_file_name);
-    if !worker.is_file() {
-        return Err(CliError::Backend(format!(
-            "static worker is missing at {}",
-            worker.display()
-        )));
-    }
-    let cache = marklab::backend::python_backend_cache(repository)?;
-    fs::create_dir_all(&cache).map_err(|source| CliError::Io {
-        path: cache.clone(),
-        source,
-    })?;
-    let mut command = marklab::backend::python_backend_command(&interpreter, &worker)?;
-    if worker_file_name == "marklab_scipy_projected_variograms_worker.py" {
-        let executable = std::env::current_exe().map_err(|source| CliError::Io {
-            path: "current executable".into(),
-            source,
-        })?;
-        command.env("MARKLAB_PROJECTED_VARIOGRAM_EXECUTABLE", executable);
-    }
-    command.env(
-        "PYTENSOR_FLAGS",
-        format!("base_compiledir={}", cache.display()),
-    );
-    worker_process::run_worker(
-        &mut command,
+    worker_process::run_python_worker(
+        repository,
+        &worker,
         request,
         timeout_seconds,
-        "external backend worker",
+        EXTERNAL_BACKEND,
     )
-    .map_err(|error| match error {
-        WorkerProcessError::Io { path, source } => CliError::Io { path, source },
-        WorkerProcessError::Backend(message) => CliError::Backend(message),
-    })
 }
 
 pub(crate) fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {

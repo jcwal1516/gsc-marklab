@@ -8,8 +8,9 @@ use marklab_topology::{
 };
 use serde::Deserialize;
 
+use super::witness_persistence::GUDHI_WORKER;
 use super::{
-    publish_json, read_input, read_required, run_worker,
+    publish_json, read_input,
     witness_stability::{
         execute_witness_persistence_stability_runs, prepare_witness_persistence_stability_spec,
         summarize_witness_persistence_stability, validate_witness_persistence_stability_result,
@@ -17,6 +18,7 @@ use super::{
     },
     CliError,
 };
+use crate::worker_process::{run_python_worker, worker_assets};
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_core::backend::ClaimStatus;
 
@@ -60,23 +62,23 @@ pub(crate) fn prepare_witness_persistence_bottleneck_stability(
     let spec: WitnessPersistenceBottleneckStabilitySpec = serde_json::from_slice(&bytes)?;
     validate_witness_bottleneck_controls(&spec)?;
     let stability = prepare_witness_persistence_stability_spec(spec.stability.clone())?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock = read_required(&repository.join("workers/python/uv.lock"))?;
-    let worker_path = repository.join("workers/python/marklab_gudhi_witness_bottleneck_worker.py");
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_gudhi_witness_bottleneck_worker.py",
+    )?;
     let backend = TopologyBackendContract {
         name: "gudhi".into(),
         version: marklab_topology::GUDHI_VERSION.into(),
         python_version: PYTHON_VERSION.into(),
         license: "MIT_with_GPLv3_CGAL_alpha_complex_dependency".into(),
-        environment_lock_sha256: sha256_hex(&lock),
-        worker_sha256: sha256_hex(&worker),
+        environment_lock_sha256: assets.environment_lock_sha256,
+        worker_sha256: assets.worker_sha256,
     };
     Ok(PreparedWitnessPersistenceBottleneckStability {
         spec,
         stability,
         backend,
-        worker_path,
+        worker_path: assets.worker_path,
     })
 }
 
@@ -117,11 +119,12 @@ pub(crate) fn execute_witness_persistence_bottleneck_stability(
     });
     let request_bytes = serde_json::to_vec(&request)?;
     let repository = marklab::backend::python_backend_assets_root()?;
-    let response = run_worker(
+    let response = run_python_worker(
         &repository,
         &prepared.worker_path,
         &request_bytes,
         prepared.spec.bottleneck_timeout_seconds,
+        GUDHI_WORKER,
     )?;
     let worker: WitnessBottleneckWorkerResult = serde_json::from_slice(&response)?;
     validate_witness_bottleneck_worker_result(prepared, &worker, &request_bytes)?;
@@ -305,11 +308,7 @@ pub(crate) fn validate_witness_persistence_bottleneck_stability_result(
         || result.essential_interval_policy != "infinite_death_equal_counts_else_infinite_mismatch"
         || result.claim_status != ClaimStatus::WitnessCoordinateBottleneckStabilityDiagnostic
         || !same_topology_backend(&result.backend, &prepared.backend)
-        || result.bottleneck_request_sha256.len() != 64
-        || !result
-            .bottleneck_request_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        || !marklab_core::backend::is_sha256(&result.bottleneck_request_sha256)
         || result
             .maximum_bottleneck_distance_um_squared_allowed
             .to_bits()

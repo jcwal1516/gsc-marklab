@@ -52,7 +52,7 @@ marklab-topology = { version = "0.1.0", path = "crates/marklab-topology" }
 marklab-workflow = { version = "0.1.0", path = "crates/marklab-workflow" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 rand = "=0.8.6"
 rand_chacha = "=0.3.1"
 rand_distr = "=0.4.3"
@@ -139,7 +139,7 @@ geo = { version = "0.33.1", default-features = false }
 rstar = { version = "0.13.0", default-features = false }
 
 arrow = { version = "60", optional = true }
-parquet = { version = "60", optional = true }
+parquet = { version = "60.2.0", optional = true }
 csv = { workspace = true, optional = true }
 wsi-rs = { version = "=0.9.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
@@ -157,7 +157,7 @@ predicates = "3"
 tempfile.workspace = true
 dicom-core = "0.9.1"
 dicom-object = "0.9.1"
-thrift = { version = "=0.17.0", default-features = false }
+thrift = { version = "=0.23.0", default-features = false }
 
 [[example]]
 name = "generate_dicom_wsi_fixture"
@@ -206,6 +206,15 @@ required-features = ["csv", "parquet"]
 name = "patch_embeddings"
 harness = false
 required-features = ["parquet"]
+
+# Line tables keep file and line numbers in backtraces. Full debug information made each
+# integration-test binary several times larger. The test profile inherits this.
+[profile.dev]
+debug = "line-tables-only"
+
+# Durable project commands hash the whole debug executable; unoptimised SHA-256 dominates them.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

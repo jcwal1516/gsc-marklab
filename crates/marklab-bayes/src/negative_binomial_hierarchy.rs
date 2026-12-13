@@ -1,18 +1,16 @@
 use crate::is_worker_timeout;
+use crate::validation::require_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::{BTreeMap, BTreeSet};
 
 use marklab_numerics::summation::neumaier_sum;
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
+use crate::model::numpyro_contract;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::{JAX_VERSION, NUMPYRO_VERSION},
-    validation::{
-        diagnostics_satisfy_policy, is_exact_name, is_sha256, validate_scalar_summary,
-        SummarySupport,
-    },
+    hierarchical_agreement::JAX_VERSION,
+    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -142,13 +140,7 @@ impl NegativeBinomialHierarchyWorkerRequest {
         Ok(Self {
             format: REQUEST_FORMAT,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: numpyro_contract(environment_lock_sha256, worker_sha256),
             jax_version: JAX_VERSION,
             spec,
             design,
@@ -159,15 +151,11 @@ impl NegativeBinomialHierarchyWorkerRequest {
 
 fn validate_controls(spec: &NegativeBinomialHierarchySpec) -> Result<(), BayesError> {
     for (value, name) in [
-        (&spec.area_unit, "area unit"),
-        (&spec.predictor_name, "predictor name"),
-        (&spec.predictor_unit, "predictor unit"),
+        (&spec.area_unit, "area_unit"),
+        (&spec.predictor_name, "predictor_name"),
+        (&spec.predictor_unit, "predictor_unit"),
     ] {
-        if !is_exact_name(value) {
-            return Err(BayesError::InvalidSpec(format!(
-                "negative-binomial hierarchy {name} must be an exact nonempty string"
-            )));
-        }
+        require_identifier(format!("negative-binomial hierarchy {name}"), value)?;
     }
     let p = &spec.priors;
     if !p.intercept_mean.is_finite()
@@ -219,10 +207,10 @@ fn compile_design(
     let mut patient_rows = BTreeMap::<String, Vec<usize>>::new();
     let mut slide_rows = BTreeMap::<String, (String, Vec<usize>)>::new();
     for (index, row) in observations.iter().enumerate() {
-        if !is_exact_name(&row.patient_id)
-            || !is_exact_name(&row.slide_id)
-            || !is_exact_name(&row.roi_id)
-            || !roi_ids.insert(row.roi_id.as_str())
+        require_identifier("negative-binomial hierarchy patient_id", &row.patient_id)?;
+        require_identifier("negative-binomial hierarchy slide_id", &row.slide_id)?;
+        require_identifier("negative-binomial hierarchy roi_id", &row.roi_id)?;
+        if !roi_ids.insert(row.roi_id.as_str())
             || !row.area.is_finite()
             || row.area <= 0.0
             || !row.predictor.is_finite()
@@ -509,12 +497,7 @@ impl NegativeBinomialHierarchyResult {
                 "negative-binomial hierarchy result identity mismatch".into(),
             ));
         }
-        let expected_draws = u64::from(request.spec.sampling.chains)
-            * u64::from(request.spec.sampling.draws_per_chain);
-        if self.sampling.chains != request.spec.sampling.chains
-            || self.sampling.tune_per_chain != request.spec.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.spec.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.spec.sampling)
             || self.patients.len() != request.design.patient_ids.len()
             || self.slides.len() != request.design.slide_ids.len()
             || self.rois.len() != request.spec.observations.len()
@@ -830,6 +813,7 @@ fn counts_by_slide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_versions::NUMPYRO_VERSION;
 
     fn spec() -> NegativeBinomialHierarchySpec {
         let mut observations = Vec::new();

@@ -31,11 +31,11 @@ from .protocol import (
     BACKEND_KEYS,
     ContractError,
     derive_seed,
+    envelope,
     exact,
     number,
     obj,
     sha256_digest,
-    validate_backend,
 )
 
 FIXED_KERNEL_REQUEST_FORMAT = "marklab.pymc_replicated_arbitrary_window_lgcp_request"
@@ -56,7 +56,7 @@ def _validate_numpyro_envelope(
     validate_source: Callable[[Any], dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate the common NumPyro agreement envelope and delegate its source request."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -67,17 +67,8 @@ def _validate_numpyro_envelope(
             "source_request",
             "maximum_tree_depth",
         },
-        "request",
-    )
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        request_format,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source request digest")
@@ -105,7 +96,7 @@ def _fit_is_complete(
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     """Validate the fixed-kernel PyMC request and return the fit configuration."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -123,17 +114,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "diagnostic_policy",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], FIXED_KERNEL_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        FIXED_KERNEL_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     patients = request["patients"]
     patterns = request["patterns"]
@@ -259,7 +241,7 @@ def validate_inferred_kernel_request(
     ``source_worker_digest`` is the digest of the fixed-kernel PyMC worker that the source
     request names; the kernel prior scales must equal the source request's fixed kernel.
     """
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -271,17 +253,8 @@ def validate_inferred_kernel_request(
             "kernel_priors",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], INFERRED_KERNEL_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        INFERRED_KERNEL_REQUEST_FORMAT,
+        ("pymc", versions.PYMC, lock_digest, worker_digest),
     )
     source_backend = obj(request["source_backend"], BACKEND_KEYS, "source_backend")
     exact(source_backend, request["source_request"]["backend"], "source backend")

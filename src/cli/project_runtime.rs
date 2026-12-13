@@ -6,16 +6,62 @@ use std::{
 };
 
 use crate::{
+    bounded_file::{self, BoundedFileError},
     workflow::{
-        ArtifactRef, ContentDigest, DurableProject, DurableRecoveryAction, NativeRuntimeProvenance,
+        execute_algorithm, execute_algorithm_with_store, ArtifactRef, ArtifactSchema,
+        ContentDigest, DurableProject, DurableRecoveryAction, LocalArtifactStore, LocalScheduler,
+        MarklabProject, NativeRuntimeProvenance, NodeRun, SchedulerLimits, WorkflowGraph,
+        WorkflowNode,
     },
     MarklabError, Result,
 };
 
 const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+/// Run `node` as the single durable step of a project command, then pass the run to `publish`.
+///
+/// The durable project replays the completed run recorded under the node's identity, or
+/// executes the node and records its result; only then does `publish` write the command's own
+/// output. The scheduler keeps at most `memory_bytes` of inline output, the result is recorded
+/// under `schema` (identifier and version) and `runtime`, and with a `store` every semantic
+/// input is verified in it before a replay or an execution is accepted.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_cached<N: WorkflowNode>(
+    durable: &mut DurableProject,
+    project: &mut MarklabProject,
+    node: &N,
+    memory_bytes: usize,
+    (schema, schema_version): (&str, u32),
+    runtime: NativeRuntimeProvenance,
+    store: Option<&LocalArtifactStore>,
+    publish: impl FnOnce(NodeRun<N::Output>) -> Result<()>,
+) -> Result<()> {
+    let graph = WorkflowGraph::new([node.spec().clone()])
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let scheduler = LocalScheduler::new(SchedulerLimits {
+        max_inline_output_bytes: memory_bytes,
+    })
+    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let schema = ArtifactSchema::new(schema, schema_version)
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let run = match store {
+        Some(store) => execute_algorithm_with_store(
+            durable, project, &graph, node, &scheduler, schema, runtime, store,
+        ),
+        None => execute_algorithm(durable, project, &graph, node, &scheduler, schema, runtime),
+    }
+    .map_err(|error| MarklabError::Compute(error.to_string()))?;
+    publish(run)
+}
+
 pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<ArtifactRef> {
-    let mut file = File::open(path).map_err(|source| MarklabError::io(path, source))?;
+    // The whole source is hashed, so only its kind is checked; opening a FIFO would block.
+    let mut file = bounded_file::open(path, u64::MAX).map_err(|error| match error {
+        BoundedFileError::Io(source) => MarklabError::io(path, source),
+        BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
+            MarklabError::Validation(format!("source {} must be a regular file", path.display()))
+        }
+    })?;
     let mut digest = ContentDigest::builder();
     let copied =
         std::io::copy(&mut file, &mut digest).map_err(|source| MarklabError::io(path, source))?;
@@ -29,7 +75,11 @@ pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<Arti
         .map_err(|error| MarklabError::Validation(error.to_string()))
 }
 
-pub(super) fn native_runtime_provenance() -> Result<NativeRuntimeProvenance> {
+/// Identify the running marklab build for durable project provenance: crate version, build
+/// commit and dirty flag, compiler, compiled features and the content of the executable.
+///
+/// Every call hashes the whole executable (at most 4 GiB), so a command calls it once.
+pub fn native_runtime_provenance() -> Result<NativeRuntimeProvenance> {
     let executable = executable_artifact()?;
     let git_sha = match env!("MARKLAB_BUILD_GIT_SHA") {
         "" => None,
@@ -99,7 +149,9 @@ fn compiled_features() -> Vec<String> {
         .collect()
 }
 
-pub(super) fn report_recovery(project: &DurableProject) {
+/// Print one line on stderr if opening the durable `project` recovered it, quarantined store
+/// objects or retained store issues; print nothing for a clean open.
+pub fn report_recovery(project: &DurableProject) {
     let report = project.open_report();
     if report.action() != DurableRecoveryAction::None
         || !report.artifact_store().quarantined().is_empty()
@@ -115,19 +167,27 @@ pub(super) fn report_recovery(project: &DurableProject) {
 }
 
 pub(super) fn read_bounded_utf8(path: &std::path::Path, maximum_bytes: usize) -> Result<String> {
-    let file = File::open(path).map_err(|source| MarklabError::io(path, source))?;
     let limit = u64::try_from(maximum_bytes)
         .ok()
-        .and_then(|value| value.checked_add(1))
+        .filter(|value| value.checked_add(1).is_some())
         .ok_or_else(|| MarklabError::Validation("window byte limit is too large".into()))?;
-    let mut text = String::new();
-    file.take(limit)
-        .read_to_string(&mut text)
-        .map_err(|source| MarklabError::io(path, source))?;
-    if text.len() > maximum_bytes {
-        return Err(MarklabError::Geometry(format!(
+    let bytes = bounded_file::read(path, limit).map_err(|error| match error {
+        BoundedFileError::NotRegular => MarklabError::Validation(format!(
+            "window GeoJSON {} must be a regular file",
+            path.display()
+        )),
+        BoundedFileError::TooLarge { .. } => MarklabError::Geometry(format!(
             "window GeoJSON has more than {maximum_bytes} bytes"
-        )));
-    }
-    Ok(text)
+        )),
+        BoundedFileError::Io(source) => MarklabError::io(path, source),
+    })?;
+    String::from_utf8(bytes).map_err(|_| {
+        MarklabError::io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            ),
+        )
+    })
 }

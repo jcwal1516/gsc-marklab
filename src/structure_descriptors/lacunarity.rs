@@ -95,7 +95,6 @@ pub fn lacunarity_fractal_dimension_from_json(
     let sizes = &request.box_sizes_px;
     if request.format != "marklab.lacunarity_fractal_dimension_request"
         || request.version != 1
-        || request.mask_id.trim().is_empty()
         || request.foreground_definition.trim().is_empty()
         || !request.pixel_size_um.is_finite()
         || request.pixel_size_um <= 0.0
@@ -115,6 +114,7 @@ pub fn lacunarity_fractal_dimension_from_json(
             "lacunarity mask, box sizes (increasing, 1..=min side) or limits are invalid",
         ));
     }
+    super::require_identifiers([("mask_id", request.mask_id.as_str())])?;
     // Summed-area table with one zero row and column: sum over [r0, r1) x [c0, c1).
     let stride = width + 1;
     let mut summed = vec![0_u64; (height + 1) * stride];

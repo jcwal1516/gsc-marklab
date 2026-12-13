@@ -71,6 +71,10 @@ Run the label-shuffling analysis on one tissue section.
   `compare_multimodal_prepost_with_margin`: compare two finished analyses, such as before
   and after treatment. These work without the `cli` feature. Single-section and multimodal
   results use separate functions so they cannot be mixed up.
+- `compare_marked_prepost_for_patient`, `compare_multimodal_prepost_for_patient`: the same
+  comparisons when the caller declares that both sections sample the same lesion of one
+  `PatientId`. The declaration replaces the `case_id` match; protein and the `pre`/`post`
+  timepoint labels must still match.
 - `PrePostResult`, `TerritoryPrePostSummary`, `CurveComparisonResult`,
   `CurveComparisonMethod`, `CurveComparisonAvailability`: the comparison results.
 
@@ -151,8 +155,8 @@ below `marklab-core`.
   AssaySpatialSummary, AssaySpatialUnavailable, summarize_assay_spatial}`: compute
   Moran's I and Geary's C for one marker on one slide. Cells missing that marker are left
   out rather than filled in.
-- `pathology::{analyze_multiplex_study, execute_multiplex_study, publish_multiplex_study,
-  MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget}`: run a whole panel
+- `pathology::{analyze_multiplex_study, execute_multiplex_study, execute_multiplex_study_file,
+  publish_multiplex_study, MultiplexStudyResult, MultiplexStudyRun, MultiplexStudyTarget}`: run a whole panel
   across slides and patients, the same code `marklab study` and the Python client call.
   See [multiplex studies](multiplex-study.md).
 

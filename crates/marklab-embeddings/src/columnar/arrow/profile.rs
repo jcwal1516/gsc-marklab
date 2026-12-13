@@ -1,13 +1,18 @@
 use std::{collections::HashMap, sync::Arc};
 
 use arrow::datatypes::{DataType, Field, Schema};
-use arrow_ipc::{Endianness, Precision, Type};
 use flatbuffers::VerifierOptions;
 
 pub(super) use super::super::{
     enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
 };
 use super::super::{ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError};
+use super::{
+    columns::{
+        schema_fields, validate_embedding_field, validate_schema_features, validate_schema_metadata,
+    },
+    physical::validate_required_utf8_field,
+};
 
 pub(super) const ARROW_MAGIC: &[u8; 6] = b"ARROW1";
 pub(super) const CONTINUATION_MARKER: &[u8; 4] = &[0xff; 4];
@@ -17,7 +22,7 @@ pub(super) const EOS_BYTES: usize = 8;
 pub(super) const TRAILER_BYTES: usize = 10;
 pub(super) const MAXIMUM_FOOTER_BYTES: usize = 1024 * 1024;
 pub(super) const MAXIMUM_MESSAGE_BYTES: usize = 64 * 1024;
-const MAXIMUM_APPLICATION_METADATA_BYTES: usize = 64 * 1024;
+pub(super) const MAXIMUM_APPLICATION_METADATA_BYTES: usize = 64 * 1024;
 const MAXIMUM_ROWS: usize = 100_000_000;
 pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const RECORD_BATCH_ROWS: usize = 8_192;
@@ -57,123 +62,13 @@ pub(super) fn validate_flatbuffer_schema(
     schema: arrow_ipc::Schema<'_>,
     bindings: CellEmbeddingTablePhysicalBindings,
 ) -> Result<u32, ColumnarError> {
-    if schema.endianness() != Endianness::Little
-        || schema
-            .features()
-            .is_some_and(|features| !features.is_empty())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_application_metadata(schema.custom_metadata(), bindings)?;
-    let fields = schema
-        .fields()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if fields.len() != 3 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_utf8_field(fields.get(0), "cell_id")?;
-    let embedding = fields.get(1);
-    if embedding.name() != Some("embedding")
-        || embedding.nullable()
-        || embedding.dictionary().is_some()
-        || embedding
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || embedding.type_type() != Type::FixedSizeList
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let list = embedding
-        .type_as_fixed_size_list()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    let dimension = list.listSize();
-    if dimension <= 0 || dimension > MAXIMUM_DIMENSION as i32 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let children = embedding
-        .children()
-        .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidSchema))?;
-    if children.len() != 1 {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    let child = children.get(0);
-    if child.name() != Some("item")
-        || child.nullable()
-        || child.dictionary().is_some()
-        || child
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || child
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || child.type_type() != Type::FloatingPoint
-        || child
-            .type_as_floating_point()
-            .is_none_or(|floating| floating.precision() != Precision::SINGLE)
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    validate_utf8_field(fields.get(2), "embedding_status")?;
-    u32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)
-}
-
-pub(super) fn validate_utf8_field(
-    field: arrow_ipc::Field<'_>,
-    name: &str,
-) -> Result<(), ColumnarError> {
-    if field.name() != Some(name)
-        || field.nullable()
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Utf8
-        || field.type_as_utf_8().is_none()
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_application_metadata(
-    metadata: Option<
-        flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<arrow_ipc::KeyValue<'_>>>,
-    >,
-    bindings: CellEmbeddingTablePhysicalBindings,
-) -> Result<(), ColumnarError> {
-    let metadata =
-        metadata.ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-    if metadata.len() != METADATA_KEYS.len() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    let expected_values = metadata_values(bindings);
-    let mut total_bytes = 0_usize;
-    for ((entry, expected_key), expected_value) in metadata
-        .iter()
-        .zip(METADATA_KEYS)
-        .zip(expected_values.iter())
-    {
-        let key = entry
-            .key()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        let value = entry
-            .value()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata))?;
-        total_bytes = total_bytes
-            .checked_add(key.len())
-            .and_then(|total| total.checked_add(value.len()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if key != expected_key || value != expected_value {
-            return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-        }
-    }
-    if total_bytes > MAXIMUM_APPLICATION_METADATA_BYTES {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidApplicationMetadata));
-    }
-    Ok(())
+    validate_schema_features(schema)?;
+    validate_schema_metadata(schema, &metadata_entries(bindings))?;
+    let fields = schema_fields(schema, 3)?;
+    validate_required_utf8_field(fields.get(0), "cell_id")?;
+    let dimension = validate_embedding_field(fields.get(1), None)?;
+    validate_required_utf8_field(fields.get(2), "embedding_status")?;
+    Ok(dimension)
 }
 
 pub(super) fn embedding_schema(
@@ -193,13 +88,19 @@ pub(super) fn embedding_schema(
         ),
         Field::new("embedding_status", DataType::Utf8, false),
     ];
-    let values = metadata_values(bindings);
-    let metadata = METADATA_KEYS
-        .iter()
-        .zip(values)
-        .map(|(key, value)| ((*key).to_owned(), value))
+    let metadata = metadata_entries(bindings)
+        .into_iter()
         .collect::<HashMap<_, _>>();
     Ok(Schema::new_with_metadata(fields, metadata))
+}
+
+/// Application metadata of the table in key order.
+fn metadata_entries(bindings: CellEmbeddingTablePhysicalBindings) -> Vec<(String, String)> {
+    METADATA_KEYS
+        .iter()
+        .zip(metadata_values(bindings))
+        .map(|(key, value)| ((*key).to_owned(), value))
+        .collect()
 }
 
 pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [String; 7] {

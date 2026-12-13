@@ -24,8 +24,8 @@ declared cellular complexes. `graph validate` runs the mathematical oracles.
   looking at results; spectra and wavelet features depend on that choice.
 - **Does not establish:** biological communication between cells, a learned community or
   niche, or a tissue biomarker. Feature differences between samples have no calibrated test.
-- **Evidence:** `tests/graph_*_cli.rs` (matrix and graph oracles, synthetic signals and
-  permutation checks) and `tests/graph_validation_suite_cli.rs`.
+- **Evidence:** `tests/graph/graph_*_cli.rs` (matrix and graph oracles, synthetic signals and
+  permutation checks) and `tests/graph/graph_validation_suite_cli.rs`.
 
 ## Topology (`topology`)
 
@@ -42,8 +42,8 @@ backend.
 - **Does not establish:** that a persistence feature corresponds to a tissue structure or
   predicts outcome. GUDHI is the implementation, so there is no independent persistence
   comparison yet.
-- **Evidence:** `tests/topology_*_cli.rs`, including known topologies, stability bounds and
-  `tests/topology_validation_suite_cli.rs`.
+- **Evidence:** `tests/geometry/topology_*_cli.rs`, including known topologies, stability bounds and
+  `tests/geometry/topology_validation_suite_cli.rs`.
 
 ## Three-dimensional tissue (`spatial3d`)
 
@@ -59,7 +59,7 @@ and clone-location models.
   voxel window is the true observation region.
 - **Does not establish:** results on real serial-section patient material. There is no
   independent 3-D K reference comparison.
-- **Evidence:** `tests/spatial3d_*_cli.rs` and `tests/durable_spatial3d_*_project.rs`
+- **Evidence:** `tests/geometry/spatial3d_*_cli.rs` and `tests/durable/durable_spatial3d_*_project.rs`
   (cuboid and voxel answers, registration and clone-model checks). The clone-model
   contract is described under [Research workflows in capabilities](capabilities.md#research-workflows).
 
@@ -75,7 +75,7 @@ coupled mechanistic tissue model, and scoring of simulated against observed summ
 - **Assumes:** the model equations and parameters are the user's hypothesis.
 - **Does not establish:** that a model has been fitted to, or explains, real tissue. A good
   summary match is not identification of a mechanism.
-- **Evidence:** `tests/simulation_*_cli.rs` (solver accuracy, conservation, bounds and seeded
+- **Evidence:** `tests/dynamics/simulation_*_cli.rs` (solver accuracy, conservation, bounds and seeded
   stochastic processes).
 
 ## Neural models (`neural`)
@@ -89,7 +89,7 @@ reference point sets.
   bounded.
 - **Does not establish:** image-model training, real-cohort predictive performance or
   calibrated posterior coverage on tissue data.
-- **Evidence:** `tests/neural_*_cli.rs` (synthetic point-process, generator and SBI checks).
+- **Evidence:** `tests/dynamics/neural_*_cli.rs` (synthetic point-process, generator and SBI checks).
 
 ## Causal designs (`causal`)
 
@@ -104,7 +104,7 @@ perturbations, and budgeted active design.
   declared interference, bounded outcomes).
 - **Does not establish:** causation from observational tissue associations. Spatial
   association in a section is not a treatment effect.
-- **Evidence:** `tests/causal_*_cli.rs` and `tests/durable_causal_interference_project.rs`
+- **Evidence:** `tests/causal/causal_*_cli.rs` and `tests/durable/durable_causal_interference_project.rs`
   (analytic identification cases and synthetic sensitivity controls).
 
 ## Longitudinal data (`longitudinal`)
@@ -115,7 +115,7 @@ observations, and association between phylogenetic and spatial distances.
 - **Measures:** smoothed latent trajectories under the declared state-space model.
 - **Assumes:** the state-space model and noise levels are correctly specified.
 - **Does not establish:** clinical change in repeated patient samples.
-- **Evidence:** `tests/longitudinal_*_cli.rs` and `tests/durable_longitudinal_kalman_project.rs`
+- **Evidence:** `tests/dynamics/longitudinal_*_cli.rs` and `tests/durable/durable_longitudinal_kalman_project.rs`
   (analytic and synthetic filter and smoother tests).
 
 ## Registration (`registration`)
@@ -130,7 +130,7 @@ uncertainty, and multi-specimen atlases.
   declared model.
 - **Does not establish:** biological change. A deformation alone cannot separate tissue
   change from sectioning or mounting artefact.
-- **Evidence:** `tests/registration_*_cli.rs` (synthetic deformations and landmark checks).
+- **Evidence:** `tests/geometry/registration_*_cli.rs` (synthetic deformations and landmark checks).
 
 ## Transport alignment (`bayes … fused-gromov-wasserstein`)
 
@@ -155,8 +155,8 @@ totals and mass may be created or destroyed where that lowers the cost.
   sets, or a calibrated test of their similarity. The objective is non-convex. When its optimum
   transports no mass, POT's KL solver divides a vanished plan by itself; Marklab reports that
   collapse as an error rather than a plan.
-- **Evidence:** `tests/bayes_fused_gromov_wasserstein_cli.rs` and
-  `tests/bayes_partial_fgw_cli.rs`. For the unbalanced form,
+- **Evidence:** `tests/bayes/bayes_fused_gromov_wasserstein_cli.rs` and
+  `tests/bayes/bayes_partial_fgw_cli.rs`. For the unbalanced form,
   `tests/python/test_unbalanced_fgw_known_answers.py` checks, with tolerances fixed before the
   comparison: identical spaces give the one-to-one plan with the supplied masses (error
   1.9e-16; limit 1e-6) and zero objective; for single points, the transported mass equals the
@@ -164,7 +164,7 @@ totals and mass may be created or destroyed where that lowers the cost.
   zero-mass case is reported as a collapse; on a 2×2 problem without structure, the objective
   equals an independent SciPy SLSQP optimum over both couplings (difference 1.7e-16; limit
   1e-8 relative) and the plan agrees within 6.2e-9 (limit 1e-4).
-  `tests/bayes_unbalanced_fgw_cli.rs` repeats the identity and single-point answers through
+  `tests/bayes/bayes_unbalanced_fgw_cli.rs` repeats the identity and single-point answers through
   the CLI.
 
 ## Promotion

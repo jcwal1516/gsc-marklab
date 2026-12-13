@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    neumaier_sum, CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
-    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
+    inference_design::validate_permutation_count, neumaier_sum, numeric::zero_spread_statistic,
+    CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
+    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
 };
 
 const PAIRED_SIGN_FLIP_NAMESPACE: u64 = 0x7061_6972_5f73_6967;
@@ -68,12 +69,21 @@ pub struct PairedPatientPermutationResult {
 }
 
 /// Compare two complete scalar observations per patient using deterministic sign flips.
+///
+/// Observed differences with zero spread are an error. A replicate whose flipped differences
+/// have zero spread counts as infinitely extreme in the direction of its nonzero mean.
 pub fn paired_patient_permutation_test(
     records: &[PairedPatientEndpoint],
     spec: &PairedPatientPermutationSpec,
 ) -> Result<PairedPatientPermutationResult, CohortInferenceError> {
-    validate_spec(spec)?;
-    let pairs = build_pairs(records, spec)?;
+    validate_conditions(&spec.condition_a, &spec.condition_b, spec.permutations)?;
+    if records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "input exceeds the {}-row paired limit",
+            MAXIMUM_PATIENTS * 2
+        )));
+    }
+    let pairs = pair_by_patient(records, &spec.condition_a, &spec.condition_b)?;
     let evaluations = pairs.len().checked_mul(spec.permutations).ok_or_else(|| {
         CohortInferenceError::InvalidInput(
             "pair-by-permutation work exceeds the supported limit".into(),
@@ -87,15 +97,15 @@ pub fn paired_patient_permutation_test(
 
     let condition_a_values = pairs
         .iter()
-        .map(|pair| pair.condition_a)
+        .map(|pair| pair.condition_a.endpoint)
         .collect::<Vec<_>>();
     let condition_b_values = pairs
         .iter()
-        .map(|pair| pair.condition_b)
+        .map(|pair| pair.condition_b.endpoint)
         .collect::<Vec<_>>();
     let differences = pairs
         .iter()
-        .map(|pair| pair.condition_b - pair.condition_a)
+        .map(|pair| pair.condition_b.endpoint - pair.condition_a.endpoint)
         .collect::<Vec<_>>();
     if differences.iter().any(|difference| !difference.is_finite()) {
         return Err(CohortInferenceError::NumericalFailure(
@@ -122,9 +132,9 @@ pub fn paired_patient_permutation_test(
         for ((target, difference), sign) in signed.iter_mut().zip(&differences).zip(signs.iter()) {
             *target = *difference * f64::from(*sign);
         }
-        let statistic = studentized_mean(&signed)?;
-        lower_tail += usize::from(statistic.statistic <= observed.statistic);
-        upper_tail += usize::from(statistic.statistic >= observed.statistic);
+        let statistic = replicate_statistic(&signed)?;
+        lower_tail += usize::from(statistic <= observed.statistic);
+        upper_tail += usize::from(statistic >= observed.statistic);
     }
     let denominator = (spec.permutations + 1) as f64;
     let p_value = match spec.alternative {
@@ -155,106 +165,93 @@ pub fn paired_patient_permutation_test(
     })
 }
 
-fn validate_spec(spec: &PairedPatientPermutationSpec) -> Result<(), CohortInferenceError> {
-    if spec.condition_a.trim().is_empty() || spec.condition_b.trim().is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels must be non-empty".into(),
-        ));
-    }
-    if spec.condition_a.trim() != spec.condition_a || spec.condition_b.trim() != spec.condition_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels may not have surrounding whitespace".into(),
-        ));
-    }
-    if spec.condition_a == spec.condition_b {
+pub(super) fn validate_conditions(
+    condition_a: &str,
+    condition_b: &str,
+    permutations: usize,
+) -> Result<(), CohortInferenceError> {
+    crate::require_identifier("condition label", condition_a)?;
+    crate::require_identifier("condition label", condition_b)?;
+    if condition_a == condition_b {
         return Err(CohortInferenceError::InvalidInput(
             "condition labels must be distinct".into(),
         ));
     }
-    if spec.permutations == 0 || spec.permutations > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "permutations must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
+    validate_permutation_count(permutations)
+}
+
+pub(super) trait PairMember {
+    const TOO_FEW: &'static str;
+    const DUPLICATE: &'static str;
+    const MISSING: &'static str;
+
+    /// Return the patient and condition once this record agrees with the endpoint family.
+    fn checked_key(&self, first: &Self) -> Result<(&str, &str), CohortInferenceError>;
+}
+
+impl PairMember for PairedPatientEndpoint {
+    const TOO_FEW: &'static str = "paired inference requires at least two complete patient pairs";
+    const DUPLICATE: &'static str = "a duplicate condition row";
+    const MISSING: &'static str = "a declared condition";
+
+    fn checked_key(&self, _first: &Self) -> Result<(&str, &str), CohortInferenceError> {
+        crate::require_identifier("patient_id", &self.patient_id)?;
+        if !self.endpoint.is_finite() {
+            return Err(CohortInferenceError::InvalidInput(format!(
+                "patient {} has a non-finite endpoint",
+                self.patient_id
+            )));
+        }
+        Ok((&self.patient_id, &self.condition))
     }
-    Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct PairBuilder {
-    condition_a: Option<f64>,
-    condition_b: Option<f64>,
+pub(super) struct Pair<'a, R> {
+    pub condition_a: &'a R,
+    pub condition_b: &'a R,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Pair {
-    condition_a: f64,
-    condition_b: f64,
-}
-
-fn build_pairs(
-    records: &[PairedPatientEndpoint],
-    spec: &PairedPatientPermutationSpec,
-) -> Result<Vec<Pair>, CohortInferenceError> {
-    if records.len() > MAXIMUM_PATIENTS.saturating_mul(2) {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "input exceeds the {}-row paired limit",
-            MAXIMUM_PATIENTS * 2
-        )));
-    }
-    let mut builders = BTreeMap::<&str, PairBuilder>::new();
+/// Patient ID order fixes the mapping from each seeded sign to a complete pair.
+pub(super) fn pair_by_patient<'a, R: PairMember>(
+    records: &'a [R],
+    condition_a: &str,
+    condition_b: &str,
+) -> Result<Vec<Pair<'a, R>>, CohortInferenceError> {
+    let mut patients = BTreeMap::<&str, (Option<&R>, Option<&R>)>::new();
     for record in records {
-        let patient_id = record.patient_id.trim();
-        if patient_id.is_empty() {
-            return Err(CohortInferenceError::InvalidInput(
-                "patient_id must be non-empty".into(),
-            ));
-        }
-        if patient_id != record.patient_id {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient_id may not have surrounding whitespace: {:?}",
-                record.patient_id
-            )));
-        }
-        if !record.endpoint.is_finite() {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has a non-finite endpoint"
-            )));
-        }
-        let builder = builders.entry(patient_id).or_default();
-        let slot = if record.condition == spec.condition_a {
-            &mut builder.condition_a
-        } else if record.condition == spec.condition_b {
-            &mut builder.condition_b
+        let (patient, condition) = record.checked_key(&records[0])?;
+        let (a, b) = patients.entry(patient).or_default();
+        let slot = if condition == condition_a {
+            a
+        } else if condition == condition_b {
+            b
         } else {
             return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has undeclared condition {:?}",
-                record.condition
+                "patient {patient} has undeclared condition {condition:?}"
             )));
         };
-        if slot.replace(record.endpoint).is_some() {
+        if slot.replace(record).is_some() {
             return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has a duplicate condition row"
+                "patient {patient} has {}",
+                R::DUPLICATE
             )));
         }
     }
-    if builders.len() < 2 {
-        return Err(CohortInferenceError::InvalidInput(
-            "paired inference requires at least two complete patient pairs".into(),
-        ));
+    if patients.len() < 2 {
+        return Err(CohortInferenceError::InvalidInput(R::TOO_FEW.into()));
     }
-    builders
+    patients
         .into_iter()
-        .map(
-            |(patient_id, builder)| match (builder.condition_a, builder.condition_b) {
-                (Some(condition_a), Some(condition_b)) => Ok(Pair {
-                    condition_a,
-                    condition_b,
-                }),
-                _ => Err(CohortInferenceError::InvalidInput(format!(
-                    "patient {patient_id} is missing a declared condition"
-                ))),
-            },
-        )
+        .map(|(patient, slots)| match slots {
+            (Some(condition_a), Some(condition_b)) => Ok(Pair {
+                condition_a,
+                condition_b,
+            }),
+            _ => Err(CohortInferenceError::InvalidInput(format!(
+                "patient {patient} is missing {}",
+                R::MISSING
+            ))),
+        })
         .collect()
 }
 
@@ -264,13 +261,32 @@ struct StudentizedMean {
     statistic: f64,
 }
 
+/// Studentized mean of the observed differences; zero spread is an error.
 fn studentized_mean(values: &[f64]) -> Result<StudentizedMean, CohortInferenceError> {
+    let (mean, standard_error) = mean_and_standard_error(values);
+    studentize(mean, standard_error)
+}
+
+/// Studentized mean of one sign-flip replicate. Flipped differences with zero spread have no
+/// studentized mean, so they score [`zero_spread_statistic`] of their mean instead of failing.
+fn replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
+    let (mean, standard_error) = mean_and_standard_error(values);
+    if standard_error == 0.0 && mean.is_finite() {
+        return Ok(zero_spread_statistic(mean));
+    }
+    Ok(studentize(mean, standard_error)?.statistic)
+}
+
+fn mean_and_standard_error(values: &[f64]) -> (f64, f64) {
     let mean = stable_mean(values);
     let variance = neumaier_sum(values.iter().map(|value| {
         let centered = value - mean;
         centered * centered
     })) / (values.len() - 1) as f64;
-    let standard_error = (variance / values.len() as f64).sqrt();
+    (mean, (variance / values.len() as f64).sqrt())
+}
+
+fn studentize(mean: f64, standard_error: f64) -> Result<StudentizedMean, CohortInferenceError> {
     if !standard_error.is_finite() || standard_error == 0.0 {
         return Err(CohortInferenceError::NumericalFailure(
             "paired contrast has zero or non-finite standard error".into(),

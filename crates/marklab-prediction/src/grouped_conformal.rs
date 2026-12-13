@@ -1,10 +1,10 @@
 use marklab_core::backend::is_worker_timeout;
+use marklab_core::is_valid_identifier;
 use marklab_numerics::relative_eq;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
 use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 
@@ -81,9 +81,15 @@ impl GroupedConformalWorkerRequest {
             .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
         let mut ids = HashSet::new();
         for patient in &spec.patients {
-            if patient.patient_id.is_empty()
-                || patient.site.is_empty()
-                || patient.subgroup.is_empty()
+            for (field, value) in [
+                ("grouped conformal patient_id", &patient.patient_id),
+                ("grouped conformal site", &patient.site),
+            ] {
+                if !is_valid_identifier(value) {
+                    return Err(WorkerError::InvalidSpec(crate::identifier_error(field)));
+                }
+            }
+            if patient.subgroup.is_empty()
                 || !ids.insert(patient.patient_id.as_str())
                 || !matches!(patient.split.as_str(), "train" | "calibration" | "test")
                 || patient.label > 1
@@ -126,13 +132,12 @@ impl GroupedConformalWorkerRequest {
         Ok(Self {
             format: "marklab.scipy_grouped_conformal_request",
             version: 1,
-            backend: BackendContract {
-                name: "scipy",
-                version: SCIPY_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "scipy",
+                SCIPY_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             patients: spec.patients,
             feature_names: spec.feature_names,
             alpha: spec.alpha,
@@ -210,10 +215,7 @@ impl GroupedConformalWorkerResult {
         let dimension = request.feature_names.len();
         if self.format != "marklab.scipy_grouped_conformal_worker_result"
             || self.version != 1
-            || self.backend.name != "scipy"
-            || self.backend.version != SCIPY_VERSION
-            || self.backend.environment_lock_sha256 != request.backend.environment_lock_sha256
-            || self.backend.worker_sha256 != request.backend.worker_sha256
+            || !self.backend.matches(&request.backend)
             || self.request_sha256 != request_sha256
             || self.model.training_mean.len() != dimension
             || self.model.training_population_sd.len() != dimension

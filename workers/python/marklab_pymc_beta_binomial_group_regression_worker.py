@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,20 +23,16 @@ from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnost
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_beta_binomial_group_regression_worker_result"
 
 
-def seed_for(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-beta-binomial-group-v1", seed, purpose, index)
+seed_for = seeder("marklab-pymc-beta-binomial-group-v1", indexed=True)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -101,11 +96,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=2 * MIB)
+    serve(__file__, 2 * MIB, validate, fit, output_limit=2 * MIB)
 
 
 if __name__ == "__main__":

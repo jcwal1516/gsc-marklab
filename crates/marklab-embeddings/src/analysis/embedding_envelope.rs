@@ -7,7 +7,10 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{
-    embedding_spatial::{find_bin, FiniteNeumaierError, FiniteNeumaierSum},
+    embedding_spatial::{
+        find_bin, stable_squared_distance, validate_feature_names, BinAnalysis,
+        FiniteNeumaierError, FiniteNeumaierSum,
+    },
     EmbeddingDistanceBin,
 };
 
@@ -303,25 +306,27 @@ fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEn
             "envelope dimensions, alpha, permutations, or resource bound are invalid".into(),
         ));
     }
-    let mut features = HashSet::new();
-    if spec.feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
-        return Err(EmbeddingEnvelopeError::Invalid(
-            "envelope feature names must be unique exact embedding_* names".into(),
-        ));
-    }
+    validate_feature_names(
+        &spec.feature_names,
+        "envelope",
+        "must be unique exact embedding_* names",
+    )
+    .map_err(EmbeddingEnvelopeError::Invalid)?;
     let mut identifiers = HashSet::new();
     let mut strata = BTreeMap::<&str, usize>::new();
     for row in &spec.rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.permutation_stratum.is_empty()
-            || row.permutation_stratum.trim() != row.permutation_stratum
+        for (subject, value) in [
+            ("object_id", &row.object_id),
+            ("permutation_stratum", &row.permutation_stratum),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(EmbeddingEnvelopeError::Invalid(format!(
+                    "envelope {subject} {}",
+                    marklab_core::IDENTIFIER_RULE
+                )));
+            }
+        }
+        if !identifiers.insert(row.object_id.as_str())
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
             || row.embedding.len() != spec.feature_names.len()
@@ -339,35 +344,9 @@ fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEn
             "every permutation stratum requires at least two rows".into(),
         ));
     }
-    validate_bins(&mut spec.bins)
-}
-
-fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingEnvelopeError> {
-    if !(1..=256).contains(&bins.len()) {
-        return Err(EmbeddingEnvelopeError::Invalid(
-            "distance bin count is invalid".into(),
-        ));
-    }
-    let mut identifiers = HashSet::new();
-    for index in 0..bins.len() {
-        if bins[index].bin_id.is_empty()
-            || !identifiers.insert(bins[index].bin_id.as_str())
-            || !bins[index].lower_um.is_finite()
-            || !bins[index].upper_um.is_finite()
-            || bins[index].lower_um < 0.0
-            || bins[index].lower_um >= bins[index].upper_um
-            || (index > 0 && bins[index].lower_um.to_bits() != bins[index - 1].upper_um.to_bits())
-        {
-            return Err(EmbeddingEnvelopeError::Invalid(
-                "distance bins must be unique, contiguous, and increasing".into(),
-            ));
-        }
-    }
-    let final_bin = bins.len() - 1;
-    for (index, bin) in bins.iter_mut().enumerate() {
-        bin.upper_inclusive = index == final_bin;
-    }
-    Ok(())
+    BinAnalysis::Envelope
+        .validate_bins(&mut spec.bins)
+        .map_err(EmbeddingEnvelopeError::Invalid)
 }
 
 fn curve(
@@ -383,11 +362,7 @@ fn curve(
                 let Some(bin) = pair.bin else { continue };
                 let left = &spec.rows[donor[pair.left]].embedding;
                 let right = &spec.rows[donor[pair.right]].embedding;
-                let mut squared = StableSum::default();
-                for (left, right) in left.iter().zip(right) {
-                    squared.add((left - right) * (left - right))?;
-                }
-                sums[bin].add(0.5 * squared.total()?)?;
+                sums[bin].add(0.5 * stable_squared_distance(left, right)?)?;
             }
             sums.into_iter()
                 .zip(counts)

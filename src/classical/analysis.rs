@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::finite::{canonical_zero, coordinate_key};
 
 use crate::{
     common::seeds::{derive_seed, splitmix64, SeedEndpoint},
@@ -36,14 +36,12 @@ pub fn analyze_classical_spatial_pattern(
     }
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, config.limits)?;
-    let null_design = ClassicalNullDesign {
-        null_model: ClassicalNullModel::HomogeneousCsrConditionalOnCount,
-        randomization_unit: ClassicalRandomizationUnit::WholeLocationPattern,
-        conditioned_point_count: pattern.len(),
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-    };
+    let null_design = ClassicalNullDesign::conditional_csr(
+        pattern,
+        config.simulations,
+        config.seed,
+        config.alpha,
+    );
     let configuration = ClassicalConfigurationSummary {
         radius_count: config.radii_um.len(),
         logical_digest: classical_configuration_digest(
@@ -313,9 +311,7 @@ pub(crate) fn sample_conditional_csr(
         let x_um = min_x + unit_interval(state) * width;
         state = splitmix64(state);
         let y_um = min_y + unit_interval(state) * height;
-        if window.contains(x_um, y_um)
-            && unique.insert((canonical_bits(x_um), canonical_bits(y_um)))
-        {
+        if window.contains(x_um, y_um) && unique.insert(coordinate_key(x_um, y_um)) {
             x.push(x_um);
             y.push(y_um);
         }
@@ -382,14 +378,6 @@ pub(crate) fn window_summary(descriptor: &ObservationWindowDescriptor) -> Classi
 
 fn unit_interval(value: u64) -> f64 {
     (value >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64))
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
 }
 
 pub(super) fn classical_configuration_digest(

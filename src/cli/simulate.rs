@@ -1,12 +1,15 @@
-use std::{
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "parquet")]
-use crate::{io::parquet::write_filtered_pattern_export_parquet, Pattern, PatternMeta};
-use crate::{permutation::labels::permute_fixed_count, MarklabError, Result};
+use super::project_output::publish_new_file;
+use super::project_output::write_new_file;
+use crate::{
+    bounded_file::{self, BoundedFileError},
+    permutation::labels::permute_fixed_count,
+    MarklabError, Result,
+};
+#[cfg(feature = "parquet")]
+use crate::{io::parquet::write_filtered_pattern_export_parquet_to, Pattern, PatternMeta};
 
 pub(super) mod agent_competition;
 pub(super) mod growth_front;
@@ -23,28 +26,15 @@ pub(super) mod vascular_transport;
 /// check cannot exceed the limit.
 pub(super) fn read_input(path: &Path, label: &str) -> Result<Vec<u8>> {
     const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
-    let io_error = |source| MarklabError::io(path, source);
-    let not_regular = || MarklabError::Validation(format!("{label} input must be a regular file"));
-    let too_large = || MarklabError::Validation(format!("{label} input exceeds 16 MiB"));
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        return Err(not_regular());
-    }
-    let file = fs::File::open(path).map_err(io_error)?;
-    let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_file() {
-        return Err(not_regular());
-    }
-    if metadata.len() > MAXIMUM_INPUT_BYTES {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAXIMUM_INPUT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
-    if bytes.len() as u64 > MAXIMUM_INPUT_BYTES {
-        return Err(too_large());
-    }
-    Ok(bytes)
+    bounded_file::read(path, MAXIMUM_INPUT_BYTES).map_err(|error| match error {
+        BoundedFileError::NotRegular => {
+            MarklabError::Validation(format!("{label} input must be a regular file"))
+        }
+        BoundedFileError::TooLarge { .. } => {
+            MarklabError::Validation(format!("{label} input exceeds 16 MiB"))
+        }
+        BoundedFileError::Io(source) => MarklabError::io(path, source),
+    })
 }
 
 pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
@@ -54,10 +44,6 @@ pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
 
     let n_marked = (n as f64 * p).round() as usize;
     let labels = permute_fixed_count(n, n_marked, seed)?;
-
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent)?;
-    }
 
     match out
         .extension()
@@ -72,7 +58,7 @@ pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
                 let x = index as f64;
                 text.push_str(&format!("{x},0.0,{label},simulated,post,MSH6,true,true\n"));
             }
-            fs::write(out, text)?;
+            write_new_file(&out, text.as_bytes())?;
         }
         Some("parquet") => {
             #[cfg(feature = "parquet")]
@@ -92,7 +78,9 @@ pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
                         region_id: None,
                     },
                 )?;
-                write_filtered_pattern_export_parquet(&pattern, out)?;
+                publish_new_file(&out, |file| {
+                    write_filtered_pattern_export_parquet_to(&pattern, file)
+                })?;
             }
             #[cfg(not(feature = "parquet"))]
             bail!("Parquet simulation output requires the parquet feature");

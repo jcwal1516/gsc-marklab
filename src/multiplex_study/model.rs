@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use marklab_policy::Maturity;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -10,17 +10,46 @@ pub(super) enum Availability {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Recipe {
+/// A study recipe. Version 1 slides are inline; version 2 slides are inline or file-backed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename = "Recipe", deny_unknown_fields)]
+pub(crate) struct Recipe<S = RecipeSlide> {
     pub format: String,
     pub version: u32,
     pub study_id: String,
     pub channels: Vec<Channel>,
     pub design: Design,
-    pub slides: Vec<Slide>,
+    pub slides: Vec<S>,
     #[serde(default)]
     pub limits: Limits,
+}
+
+impl Recipe {
+    /// Read a recipe of either version. Only a recipe whose `version` is 2 may hold file-backed
+    /// slides; every other recipe is read exactly as version 1 always was, so a version 1 slide
+    /// with `cells` fails as an unknown field.
+    pub(crate) fn from_slice(bytes: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: Option<u32>,
+        }
+        if matches!(
+            serde_json::from_slice(bytes),
+            Ok(Version { version: Some(2) })
+        ) {
+            return serde_json::from_slice(bytes);
+        }
+        let recipe: Recipe<Slide> = serde_json::from_slice(bytes)?;
+        Ok(Recipe {
+            format: recipe.format,
+            version: recipe.version,
+            study_id: recipe.study_id,
+            channels: recipe.channels,
+            design: recipe.design,
+            slides: recipe.slides.into_iter().map(RecipeSlide::Inline).collect(),
+            limits: recipe.limits,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +71,24 @@ pub(crate) enum ChannelKind {
     Continuous,
     Binary,
     Categorical,
+}
+
+/// Decode one observed value of a binary channel, which must be exactly zero or one.
+pub(crate) fn binary_observation(value: f64) -> Option<bool> {
+    if value == 0.0 {
+        Some(false)
+    } else if value == 1.0 {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Decode one observed value of a categorical channel, which must be a whole-number index
+/// into its `level_count` declared levels.
+pub(crate) fn category_code(value: f64, level_count: usize) -> Option<u32> {
+    (value.is_finite() && value >= 0.0 && value < level_count as f64 && value.fract() == 0.0)
+        .then_some(value as u32)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,6 +118,70 @@ pub(crate) struct Slide {
     pub cell_ids: Vec<String>,
     pub coordinates_um: Vec<[f64; 2]>,
     pub observations: BTreeMap<String, Vec<Option<f64>>>,
+}
+
+/// A version 2 slide whose cells come from a native CSV or Parquet cell table.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CellTableSlide {
+    pub slide_id: String,
+    pub patient_id: String,
+    pub group: String,
+    pub coordinate_frame_id: String,
+    pub cells: CellTable,
+}
+
+/// A native cell table, its GeoJSON mask (the slide's window) and the native column read for
+/// each declared channel. Paths are relative to the recipe file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CellTable {
+    pub path: String,
+    pub mask: String,
+    pub columns: BTreeMap<String, String>,
+}
+
+/// One recipe slide: inline arrays (both versions) or a cell table (version 2).
+#[derive(Clone, Debug)]
+pub(crate) enum RecipeSlide {
+    Inline(Slide),
+    Cells(CellTableSlide),
+}
+
+impl RecipeSlide {
+    pub(crate) fn slide_id(&self) -> &String {
+        match self {
+            Self::Inline(slide) => &slide.slide_id,
+            Self::Cells(slide) => &slide.slide_id,
+        }
+    }
+
+    pub(crate) fn patient_id(&self) -> &String {
+        match self {
+            Self::Inline(slide) => &slide.patient_id,
+            Self::Cells(slide) => &slide.patient_id,
+        }
+    }
+
+    pub(crate) fn group(&self) -> &String {
+        match self {
+            Self::Inline(slide) => &slide.group,
+            Self::Cells(slide) => &slide.group,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeSlide {
+    /// A slide object with `cells` is file-backed; any other is inline.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("cells").is_some() {
+            serde_json::from_value(value).map(Self::Cells)
+        } else {
+            serde_json::from_value(value).map(Self::Inline)
+        }
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

@@ -3,18 +3,16 @@ use crate::{derive_seed_in_namespace, shuffled_labels};
 
 #[test]
 fn shared_two_group_validation_preserves_exact_failures() {
-    assert_eq!(
-        validate_two_group_labels("", "B"),
-        Err(CohortInferenceError::InvalidInput(
-            "group labels must be non-empty".into()
-        ))
-    );
-    assert_eq!(
-        validate_two_group_labels(" A", "B"),
-        Err(CohortInferenceError::InvalidInput(
-            "group labels may not have surrounding whitespace".into()
-        ))
-    );
+    for invalid in ["", " A"] {
+        assert_eq!(
+            validate_two_group_labels(invalid, "B"),
+            Err(CohortInferenceError::InvalidInput(format!(
+                "group label {}",
+                marklab_core::IDENTIFIER_RULE
+            ))),
+            "{invalid:?}"
+        );
+    }
     assert_eq!(
         validate_two_group_labels("A", "A"),
         Err(CohortInferenceError::InvalidInput(

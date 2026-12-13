@@ -1,11 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::Deserialize;
 
-use super::super::topology::{publish_json, read_input, read_required, run_worker};
+use super::super::topology::{publish_json, read_input};
+pub(super) use crate::cli_error::require_identifiers;
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -29,11 +30,10 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
     let bytes = read_input(&input)?;
     let spec: LddmmLandmarkSpec = serde_json::from_slice(&bytes)?;
     validate_lddmm_landmarks(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path = repository.join("workers/python/marklab_jax_lddmm_landmark_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_jax_lddmm_landmark_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.jax_lddmm_landmark_request",
         "version": 1,
@@ -44,8 +44,8 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "Apache-2.0_plus_BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "source_frame": spec.source_frame,
         "target_frame": spec.target_frame,
@@ -57,39 +57,37 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
         "time_steps": spec.time_steps,
         "maximum_iterations": spec.maximum_iterations
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("JAX/SciPy worker"),
+        "LDDMM landmark result identity mismatch",
+        |result| {
+            result["format"] == "marklab.lddmm_landmark_registration"
+                && result["claim_status"] == "experimental_synthetic_landmark_lddmm"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.lddmm_landmark_registration"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "experimental_synthetic_landmark_lddmm"
-    {
-        return Err(CliError::Backend(
-            "LDDMM landmark result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
+/// Whether every landmark is finite and no two share a position; either signed zero is the
+/// same coordinate.
+pub(super) fn unique_points(points: &[[f64; 2]]) -> bool {
+    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
+    let mut unique = HashSet::new();
+    points.iter().all(|point| {
+        point.iter().all(|value| value.is_finite())
+            && unique.insert(point.map(|value| canonical(value).to_bits()))
+    })
+}
+
 fn validate_lddmm_landmarks(spec: &LddmmLandmarkSpec) -> Result<(), CliError> {
-    let unique_points = |points: &[[f64; 2]]| {
-        let mut unique = HashSet::new();
-        points.iter().all(|point| {
-            point.iter().all(|value| value.is_finite())
-                && unique.insert((point[0].to_bits(), point[1].to_bits()))
-        })
-    };
-    if spec.source_frame.trim().is_empty()
-        || spec.source_frame.trim() != spec.source_frame
-        || spec.target_frame.trim().is_empty()
-        || spec.target_frame.trim() != spec.target_frame
-        || spec.source_frame == spec.target_frame
+    require_identifiers([
+        ("LDDMM source_frame", spec.source_frame.as_str()),
+        ("LDDMM target_frame", spec.target_frame.as_str()),
+    ])?;
+    if spec.source_frame == spec.target_frame
         || !(3..=64).contains(&spec.source_landmarks.len())
         || spec.source_landmarks.len() != spec.target_landmarks.len()
         || !unique_points(&spec.source_landmarks)

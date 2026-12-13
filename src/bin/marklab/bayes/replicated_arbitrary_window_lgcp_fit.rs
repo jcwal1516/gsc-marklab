@@ -3,31 +3,33 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_fit::{
     WorkerResult,
 };
 
-use crate::input_file::read_file;
 use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
 use marklab_bayes::DiagnosticPolicy;
 use marklab_bayes::FitState;
-use marklab_bayes::NutsSamplingSpec;
 use serde::Deserialize;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
 use super::run_worker;
+use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
-use marklab_bayes::backend_versions::PYTHON_VERSION;
+use marklab_core::backend::is_sha256 as is_digest;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct Arguments {
+const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_lgcp_worker.py";
+
+// Quadrature input and compared groups of the replicated-window LGCP commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ReplicatedLgcpInputArgs {
     /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
     #[arg(long)]
     pub(crate) input: PathBuf,
@@ -37,6 +39,12 @@ pub(crate) struct Arguments {
     /// Group level whose effect is compared with the reference group.
     #[arg(long)]
     pub(crate) comparison_group: String,
+}
+
+// Regression and variance priors shared by the replicated-window LGCP and multitype
+// LGCP commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ReplicatedWindowPriorArgs {
     /// Prior mean for intercept.
     #[arg(long, allow_hyphen_values = true)]
     pub(crate) intercept_prior_mean: f64,
@@ -55,30 +63,11 @@ pub(crate) struct Arguments {
     /// Prior scale for pattern standard deviation.
     #[arg(long)]
     pub(crate) pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(crate) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(crate) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(crate) jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
+}
+
+// Input-size limits of the replicated-window LGCP commands.
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct ReplicatedLgcpLimitArgs {
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
@@ -94,6 +83,20 @@ pub(crate) struct Arguments {
     /// Upper bound on total events.
     #[arg(long)]
     pub(crate) maximum_total_events: u64,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Arguments {
+    #[command(flatten)]
+    pub(crate) inputs: ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(crate) priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(crate) field: LgcpFieldArgs,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    pub(crate) limits: ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(crate) maximum_draw_node_work: u64,
@@ -143,7 +146,7 @@ pub(crate) fn execute(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let bytes = run_worker(
         repository,
-        "marklab_pymc_replicated_arbitrary_window_lgcp_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
@@ -217,10 +220,10 @@ pub(crate) fn prepare(
 }
 
 fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
-    let bytes = fs::read(&arguments.input).map_err(|source| CliError::Io {
-        path: arguments.input.clone(),
-        source,
-    })?;
+    let bytes = super::read_input(
+        &arguments.inputs.input,
+        "replicated arbitrary-window LGCP input must be a regular file within 16 MiB",
+    )?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(bytes.as_slice());
@@ -263,7 +266,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             _ => {}
         }
     }
-    if patient_groups.len() > arguments.maximum_patients {
+    if patient_groups.len() > arguments.limits.maximum_patients {
         return Err(CliError::Input(
             "replicated LGCP patient ceiling exceeded".into(),
         ));
@@ -271,9 +274,9 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
     let patients = patient_groups
         .iter()
         .map(|(patient_id, group)| {
-            let group_index = if group == &arguments.reference_group {
+            let group_index = if group == &arguments.inputs.reference_group {
                 0
-            } else if group == &arguments.comparison_group {
+            } else if group == &arguments.inputs.comparison_group {
                 1
             } else {
                 return Err(CliError::Input(
@@ -296,7 +299,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
     for row in rows {
         grouped.entry(row.pattern_id.clone()).or_default().push(row);
     }
-    if !(6..=arguments.maximum_patterns).contains(&grouped.len()) {
+    if !(6..=arguments.limits.maximum_patterns).contains(&grouped.len()) {
         return Err(CliError::Input(
             "replicated LGCP pattern count is invalid".into(),
         ));
@@ -306,7 +309,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
     let mut pattern_counts = vec![0_usize; patients.len()];
     let mut cholesky = Vec::new();
     for (pattern_index, (pattern_id, pattern_rows)) in grouped.into_iter().enumerate() {
-        if !(4..=arguments.maximum_nodes_per_pattern).contains(&pattern_rows.len()) {
+        if !(4..=arguments.limits.maximum_nodes_per_pattern).contains(&pattern_rows.len()) {
             return Err(CliError::Input(
                 "replicated LGCP node count is invalid".into(),
             ));
@@ -347,9 +350,9 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         });
         let block = cholesky_block(
             &pattern_rows,
-            arguments.field_amplitude,
-            arguments.field_length_scale_um,
-            arguments.jitter,
+            arguments.field.field_amplitude,
+            arguments.field.field_length_scale_um,
+            arguments.field.jitter,
         )?;
         cholesky.push((nodes.len(), pattern_rows.len(), block));
         for row in pattern_rows {
@@ -377,27 +380,21 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             .filter(|patient| patient.group_index == 1)
             .count()
             < 4
-        || nodes.len() > arguments.maximum_total_nodes
+        || nodes.len() > arguments.limits.maximum_total_nodes
     {
         return Err(CliError::Input(
             "replicated LGCP requires four patients per group and two to four patterns each".into(),
         ));
     }
     let total_events = nodes.iter().map(|node| node.count).sum::<u64>();
-    if total_events > arguments.maximum_total_events {
+    if total_events > arguments.limits.maximum_total_events {
         return Err(CliError::Input(
             "replicated LGCP event ceiling exceeded".into(),
         ));
     }
-    let sampling = NutsSamplingSpec {
-        chains: arguments.chains,
-        tune_per_chain: arguments.tune,
-        draws_per_chain: arguments.draws,
-        target_accept: arguments.target_accept,
-        seed: arguments.seed,
-    };
-    let work = u64::from(arguments.chains)
-        .checked_mul(u64::from(arguments.draws))
+    let sampling = arguments.nuts.spec();
+    let work = u64::from(arguments.nuts.chains)
+        .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|value| value.checked_mul(nodes.len() as u64))
         .ok_or_else(|| CliError::Input("replicated LGCP work overflows".into()))?;
     if work > arguments.maximum_draw_node_work {
@@ -415,47 +412,37 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         }
     }
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let directory = repository.join("workers/python");
-    let lock_path = directory.join("uv.lock");
-    let worker_path = directory.join("marklab_pymc_replicated_arbitrary_window_lgcp_worker.py");
-    let lock = read_file(&lock_path)?;
-    let worker = read_file(&worker_path)?;
+    let identity = worker_identity(repository, WORKER)?;
     Ok(WorkerRequest {
         format: "marklab.pymc_replicated_arbitrary_window_lgcp_request",
         version: 1,
-        backend: BackendContract {
-            name: "pymc",
-            version: PYMC_VERSION,
-            python_version: PYTHON_VERSION,
-            environment_lock_sha256: sha256_hex(&lock),
-            worker_sha256: sha256_hex(&worker),
-        },
+        backend: identity.contract("pymc", PYMC_VERSION),
         input_sha256: sha256_hex(&bytes),
-        reference_group: arguments.reference_group,
-        comparison_group: arguments.comparison_group,
+        reference_group: arguments.inputs.reference_group,
+        comparison_group: arguments.inputs.comparison_group,
         patients,
         patterns,
         nodes,
         cholesky: full,
         priors: Priors {
-            intercept_mean: arguments.intercept_prior_mean,
-            intercept_sd: arguments.intercept_prior_sd,
-            group_effect_sd: arguments.group_effect_prior_sd,
-            covariate_effect_sd: arguments.covariate_effect_prior_sd,
-            patient_sd_scale: arguments.patient_sd_prior_scale,
-            pattern_sd_scale: arguments.pattern_sd_prior_scale,
-            field_amplitude: arguments.field_amplitude,
-            field_length_scale_um: arguments.field_length_scale_um,
-            jitter: arguments.jitter,
+            intercept_mean: arguments.priors.intercept_prior_mean,
+            intercept_sd: arguments.priors.intercept_prior_sd,
+            group_effect_sd: arguments.priors.group_effect_prior_sd,
+            covariate_effect_sd: arguments.priors.covariate_effect_prior_sd,
+            patient_sd_scale: arguments.priors.patient_sd_prior_scale,
+            pattern_sd_scale: arguments.priors.pattern_sd_prior_scale,
+            field_amplitude: arguments.field.field_amplitude,
+            field_length_scale_um: arguments.field.field_length_scale_um,
+            jitter: arguments.field.jitter,
         },
         sampling,
         diagnostic_policy: DiagnosticPolicy::default(),
         resources: Resources {
-            maximum_patients: arguments.maximum_patients,
-            maximum_patterns: arguments.maximum_patterns,
-            maximum_nodes_per_pattern: arguments.maximum_nodes_per_pattern,
-            maximum_total_nodes: arguments.maximum_total_nodes,
-            maximum_total_events: arguments.maximum_total_events,
+            maximum_patients: arguments.limits.maximum_patients,
+            maximum_patterns: arguments.limits.maximum_patterns,
+            maximum_nodes_per_pattern: arguments.limits.maximum_nodes_per_pattern,
+            maximum_total_nodes: arguments.limits.maximum_total_nodes,
+            maximum_total_events: arguments.limits.maximum_total_events,
             maximum_draw_node_work: arguments.maximum_draw_node_work,
             draw_node_work: work,
             timeout_seconds: arguments.timeout_seconds,
@@ -465,26 +452,26 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
 
 fn validate_controls(arguments: &Arguments, rows: &[CsvRow]) -> Result<(), CliError> {
     let scales = [
-        arguments.intercept_prior_mean,
-        arguments.intercept_prior_sd,
-        arguments.group_effect_prior_sd,
-        arguments.covariate_effect_prior_sd,
-        arguments.patient_sd_prior_scale,
-        arguments.pattern_sd_prior_scale,
-        arguments.field_amplitude,
-        arguments.field_length_scale_um,
-        arguments.jitter,
+        arguments.priors.intercept_prior_mean,
+        arguments.priors.intercept_prior_sd,
+        arguments.priors.group_effect_prior_sd,
+        arguments.priors.covariate_effect_prior_sd,
+        arguments.priors.patient_sd_prior_scale,
+        arguments.priors.pattern_sd_prior_scale,
+        arguments.field.field_amplitude,
+        arguments.field.field_length_scale_um,
+        arguments.field.jitter,
     ];
     if rows.is_empty()
-        || arguments.reference_group.is_empty()
-        || arguments.reference_group == arguments.comparison_group
+        || arguments.inputs.reference_group.is_empty()
+        || arguments.inputs.reference_group == arguments.inputs.comparison_group
         || !scales.into_iter().all(f64::is_finite)
         || scales[1..].iter().any(|value| *value <= 0.0)
-        || !(8..=32).contains(&arguments.maximum_patients)
-        || !(16..=64).contains(&arguments.maximum_patterns)
-        || !(4..=36).contains(&arguments.maximum_nodes_per_pattern)
-        || !(64..=512).contains(&arguments.maximum_total_nodes)
-        || arguments.maximum_total_events == 0
+        || !(8..=32).contains(&arguments.limits.maximum_patients)
+        || !(16..=64).contains(&arguments.limits.maximum_patterns)
+        || !(4..=36).contains(&arguments.limits.maximum_nodes_per_pattern)
+        || !(64..=512).contains(&arguments.limits.maximum_total_nodes)
+        || arguments.limits.maximum_total_events == 0
         || arguments.maximum_draw_node_work == 0
         || arguments.timeout_seconds == 0
         || arguments.timeout_seconds > 3600
@@ -540,13 +527,6 @@ fn cholesky_block(
     }
     dense::cholesky(&covariance, n)
         .ok_or_else(|| CliError::Input("replicated LGCP covariance is invalid".into()))
-}
-
-fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl PreparedReplicatedArbitraryWindowLgcpFit {

@@ -1,6 +1,7 @@
 import csv
 import importlib.util
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -240,6 +241,112 @@ class UpstreamFormatTests(unittest.TestCase):
         self.assertAlmostEqual(slide["coordinates_um"][0][1], 4 / 3)
         self.assertEqual(slide["coordinates_um"][1], [3.0, 2.0])
         self.assertEqual(slide["observations"], {"nucleus_class": [0, 1]})
+
+    def test_qupath_measures_calibrated_contours_and_only_intranuclear_he_pairs(self):
+        outline = [[0, 0], [3, 0], [3, 1], [1, 1], [1, 2], [0, 2], [0, 0]]
+        units = {
+            "nucleus_area_um2": "um2", "nucleus_perimeter_um": "um",
+            "nucleus_circularity": "unitless", "nucleus_solidity": "unitless",
+            "nucleus_pixel_count": "pixels", "hematoxylin_mean_od": "OD",
+            "eosin_mean_od": "OD", "hematoxylin_sd_od": "OD",
+            "hematoxylin_semivariance_x_od2": "OD2", "hematoxylin_semivariance_y_od2": "OD2",
+            "he_residual_rms_od": "OD",
+        }
+        rgb = np.zeros((2, 4, 3), dtype=np.uint8)
+        rgb[0, :3] = [[255, 63, 31], [127, 63, 31], [255, 63, 31]]
+        rgb[1, 0] = [127, 63, 31]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "nuclei.geojson"
+            write_geojson(source, [
+                qupath_feature("b", rectangle(3.0, 0.0, 3.2, 0.2)),
+                qupath_feature("a", outline),
+                qupath_feature("c", rectangle(3, 0, 4, 1)),
+            ])
+            options = dict(
+                slide_id="roi", patient_id="p", group="g", coordinate_frame_id="f",
+                window=WINDOW, coordinate_scale_um=(0.5, 2.0),
+                classification_channel=QUPATH_CLASSIFICATION,
+                measurement_channels=[{"id": k, "kind": "continuous", "unit": v}
+                                      for k, v in units.items()],
+                he_rgb=rgb, stain_vectors=((1, 0, 0), (0, 1, 0)), white_rgb=(255, 255, 255),
+            )
+            observed = upstream_formats.qupath_nuclei_slide(source, **options)["observations"]
+            h = math.log10(2)
+            expected = [4, 11, 16 * math.pi / 121, 4 / 5, 4,
+                        h / 2, 2 * h, h / 2, h * h / 2, h * h / 2, 3 * h]
+            for name, value in zip(units, expected, strict=True):
+                self.assertAlmostEqual(observed[name][0], value, msg=name)
+            self.assertEqual(observed["nucleus_pixel_count"][1], 0)
+            for name, unit in units.items():
+                if unit in {"OD", "OD2"}:
+                    self.assertIsNone(observed[name][1], msg=name)
+                if unit == "OD2":
+                    self.assertIsNone(observed[name][2], msg=name)
+            self.assertEqual(observed["nucleus_pixel_count"][2], 1)
+            self.assertEqual(observed["hematoxylin_sd_od"][2], 0)
+            for overrides, message in [
+                ({"stain_vectors": ((1, 0, 0), (2, 0, 0))}, "stain"),
+                ({"he_rgb": rgb[:, :2]}, "outside"),
+                ({"he_rgb": rgb.astype(float)}, "uint8"),
+                ({"he_rgb": np.broadcast_to(rgb[0, 0], (4097, 4096, 3))}, "pixel limit"),
+                ({"he_rgb": np.ma.array(rgb, mask=np.ones_like(rgb, dtype=bool))}, "RGB"),
+            ]:
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    upstream_formats.qupath_nuclei_slide(source, **(options | overrides))
+
+    def test_qupath_shape_tensor_tracks_physical_orientation_and_vanishes_for_square(self):
+        # A square and two 3:1 rectangles in physical coordinates. The second rectangle
+        # is rotated 45 degrees, traced clockwise, and translated before export to pixels.
+        shapes = [rectangle(-1, -1, 1, 1), rectangle(-3, -1, 3, 1)]
+        shapes.append([[(x-y)/math.sqrt(2), (x+y)/math.sqrt(2)]
+                       for x, y in reversed(shapes[1])])
+        names = ("nucleus_shape_qxx", "nucleus_shape_qxy")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "nuclei.geojson"
+            write_geojson(source, [
+                qupath_feature(str(i), [[(x+10000)/0.5, (y+20000)/2] for x, y in ring])
+                for i, ring in enumerate(shapes)
+            ])
+            obs = upstream_formats.qupath_nuclei_slide(
+                source, slide_id="roi", patient_id="p", group="g", coordinate_frame_id="f",
+                window={"type": "MultiPolygon", "coordinates": [[rectangle(0, 0, 20000, 30000)]]},
+                coordinate_scale_um=(0.5, 2), classification_channel=QUPATH_CLASSIFICATION,
+                measurement_channels=[{"id": n, "kind": "continuous", "unit": "unitless"}
+                                      for n in names],
+            )["observations"]
+        np.testing.assert_allclose(obs[names[0]], [0, 0.8, 0], atol=1e-11)
+        np.testing.assert_allclose(obs[names[1]], [0, 0, 0.8], atol=1e-11)
+
+    def test_qupath_spacing_uses_distinct_nuclei_within_the_same_tissue_fragment(self):
+        positions = {"b": (9, 5), "c": (8, 1), "a": (9, 5), "d": (11, 5)}
+        window = {"type": "MultiPolygon", "coordinates": [
+            [rectangle(0, 0, 10, 10)], [rectangle(10.5, 0, 15, 10)]
+        ]}
+        scale = (0.5, 2)
+        channel = {"id": "nucleus_neighbor_distance_um", "kind": "continuous", "unit": "um"}
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "nuclei.geojson"
+            features = []
+            for identity, (x, y) in positions.items():
+                # Input points in pixels, tissue fragments and expected distances in µm.
+                x, y = x / scale[0], y / scale[1]
+                features.append(qupath_feature(identity, rectangle(x-.1, y-.1, x+.1, y+.1)))
+            write_geojson(source, features)
+            opts = dict(slide_id="roi", patient_id="p", group="g", coordinate_frame_id="f",
+                        window=window, coordinate_scale_um=scale,
+                        classification_channel=QUPATH_CLASSIFICATION, measurement_channels=[channel])
+            values = upstream_formats.qupath_nuclei_slide(source, **opts)["observations"][channel["id"]]
+            self.assertEqual(values[:2], [0, 0])
+            self.assertAlmostEqual(values[2], math.sqrt(17))
+            self.assertIsNone(values[3])
+            # A nucleus in a hole cannot be assigned to that fragment.
+            window["coordinates"][0].append(rectangle(7.5, .5, 8.5, 1.5))
+            with self.assertRaisesRegex(ValueError, "fragment"):
+                upstream_formats.qupath_nuclei_slide(source, **opts)
+            window["coordinates"][0].pop()
+            window["coordinates"][0][0].pop()
+            with self.assertRaisesRegex(ValueError, "closed"):
+                upstream_formats.qupath_nuclei_slide(source, **opts)
 
     def test_qupath_nuclei_rejects_data_outside_the_bounded_simple_polygon_profile(self):
         ring = [[0, 0], [2, 0], [2, 2], [0, 0]]

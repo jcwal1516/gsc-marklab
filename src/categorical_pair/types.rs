@@ -5,7 +5,11 @@ use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::ContentDigest;
 use thiserror::Error;
 
-use crate::{marks::ScalarMarkId, spatial::ClassicalWindowSummary};
+use crate::{
+    common::{bounded_label, identifier_error},
+    marks::ScalarMarkId,
+    spatial::ClassicalWindowSummary,
+};
 
 /// Exact resource ceilings for one categorical pair workflow.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,35 +26,15 @@ pub struct CategoricalPairLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl CategoricalPairLimits {
-    /// Validate positive point, radius, pair, permutation-work, and memory ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_directed_pairs: usize,
-        maximum_permutation_pair_evaluations: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, CategoricalPairError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_directed_pairs,
-            maximum_permutation_pair_evaluations,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(CategoricalPairError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_directed_pairs,
-            maximum_permutation_pair_evaluations,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    CategoricalPairLimits,
+    CategoricalPairError,
+    maximum_points,
+    maximum_radii,
+    maximum_directed_pairs,
+    maximum_permutation_pair_evaluations,
+    maximum_retained_bytes,
+);
 
 /// Frozen level pair, radius axis, random-labeling controls, and resource policy.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,10 +76,15 @@ impl CategoricalPairConfig {
         }
         let source_level = source_level.into();
         let target_level = target_level.into();
-        if !valid_level(&source_level)
-            || !valid_level(&target_level)
-            || source_level == target_level
-        {
+        for (field, level) in [
+            ("source level", &source_level),
+            ("target level", &target_level),
+        ] {
+            if !bounded_label(level) {
+                return Err(CategoricalPairError::InvalidConfig(identifier_error(field)));
+            }
+        }
+        if source_level == target_level {
             return Err(CategoricalPairError::InvalidConfig(
                 "source and target must be distinct bounded nonempty level labels".into(),
             ));
@@ -373,11 +362,4 @@ pub enum CategoricalPairError {
         /// Redacted deterministic reason.
         reason: String,
     },
-}
-
-fn valid_level(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }

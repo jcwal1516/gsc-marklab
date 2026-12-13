@@ -77,6 +77,12 @@ not equal lymphocyte-to-tumour after normalization. Exact fixed-margin moments a
 permutations ask whether labels occupy a fixed graph unusually; they do not infer a communication
 mechanism. Composition and diversity instead ignore most geometry and summarize proportions,
 Shannon entropy or effective class count.
+
+[Uncertain mark interactions](uncertain-marks.md) propagate complete supplied class-probability
+fields through composition and pair summaries and a mixture of conditional mark-interaction
+Laplace fits. Coherent ensemble/dropout fields remain coherent across observations. The command
+conditions on locations and retains classification versus within-fit variance separately; it does
+not train/calibrate classifiers or fit spatial intensity surfaces.
 [SPACE cisMI](space.md) ranks every combination of up to three (by default) cell types and
 markers by binned co-information over sampled discs, against censuses whose disc members were
 shuffled; it finds multi-way co-patterning that pairwise statistics do not report. SPACE
@@ -147,6 +153,11 @@ distance-dependent cross-covariance, kernel mark correlation, graph Dirichlet en
 smoothness tests, local roughness, multiscale kernels and leakage-controlled analogous-region
 retrieval. These describe the supplied representation. They do not validate the image encoder or
 make an attention score a cell-level mechanism.
+
+[Paired joint embeddings](joint-embedding.md) fit and apply group-balanced linear representations
+of arbitrary paired numeric views. Nested group evaluation compares them with original features
+and linear kernel fusion for a continuous target. The caller declares pairing and independent
+groups; the method does not infer spatial correspondence or calibrated uncertainty.
 
 It is useful to separate three operations that are often all called “fusion”:
 
@@ -305,7 +316,7 @@ automatic parsing of every model's native export files.
 | Multiview contextual effects | MISTy model fitting out of scope | [MISTy / mistyR](https://master.bioconductor.org/packages/release/bioc/manuals/mistyR/man/mistyR.pdf) | Fitting and evaluating learned view contributions requires a declared multiview training/held-out design. Existing factors/regressions do not implement this decomposition. |
 | Learned niches | Native niche-model fitting out of scope | [CellCharter](https://cellcharter.readthedocs.io/en/stable/graph.html), [UTAG](https://www.nature.com/articles/s41592-022-01657-2), [BANKSY](https://prabhakarlab.github.io/Banksy/) | Their feature aggregation, cross-image clustering and preprocessing are distinct models. Marklab consumes declared categorical observations; this does not reproduce the models or validate a predicted niche as biological ground truth. |
 | Recurring cellular neighborhoods | Interoperable through published labels; clustering out of scope | [Schürch et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC7479520/) | The original nine neighborhood labels flow through the [Schürch patient analysis](validation-schurch.md). Native radius composition is not the published kNN-composition clustering. |
-| QuPath GeoJSON and measurements | Interoperable for classified PUMA nucleus annotations; general measurements out of scope for this profile | [QuPath](https://qupath.readthedocs.io/en/stable/docs/tutorials/exporting_measurements.html) | [Biological PUMA ROI](qupath-import.md): 168 exact IDs/classes, centroid error ≤2.85e-14 µm against an independent shoelace calculation (limit 1e-9). Explicit calibration; no generic detection/cell measurement claim. |
+| QuPath GeoJSON and measurements | Interoperable for classified PUMA nuclear contours and optional morphology, spacing and registered H&E stain measurements | [QuPath](https://qupath.readthedocs.io/en/stable/docs/tutorials/exporting_measurements.html) | [Biological PUMA ROI](qupath-import.md): 168 exact IDs/classes, centroid error ≤2.85e-14 µm against an independent shoelace calculation (limit 1e-9). Explicit calibration; no generic detection/cell measurement claim. |
 | CellViT cells and embeddings | Optional normalized NPY and bundle adapters implemented; native `cells.json`/graph outputs out of scope for the current profile | [CellViT-Inference](https://github.com/TIO-IKIM/CellViT-Inference), [STHELAR](cellvit-import.md) | 128 real CellViT-SAM-H vectors pass exact NPY/columnar checks. Full normalized v1 CSV/manifest admission has fixed calibration and synthetic fixtures only; this is an adapter-specific evidence limit, not a prerequisite for other models. Native outputs have different layouts and need separately bound source image calibration and metadata. |
 | HoVer-Net nucleus output | Native JSON adapter planned | [HoVer-Net](https://github.com/vqdang/hover_net) | Native `mag` can be null or nominal objective power, and does not bind physical MPP. An adapter needs a small reviewed native biological output with independent calibration; none has been found yet. The PUMA QuPath file is a corrected re-export, not a native HoVer-Net fixture. A search on 10 October 2026 found native output on TCGA slides (Waldron lab bucket, slide MPP independently available from GDC), but with no stated licence and no recorded HoVer-Net version or checkpoint, so it is not used. In whole-slide mode HoVer-Net's `bbox` is offset with swapped axes (`infer/wsi.py`), so an adapter must use `centroid` and `contour`. |
 | HistomicsTK, StarDist, Cellpose, Mesmer, InstanSeg | Native project/model formats and segmentation out of scope | Upstream object/measurement exports | These tools produce distinct masks, objects and measurement exports. Use explicit calibrated cell-table mapping after upstream processing; it is not an automatic adapter for each tool, and Marklab does not run segmentation or train image models. |
@@ -355,9 +366,11 @@ where an individual model still lacks a complete public demonstration; a command
 | `cohort` | Experimental for two-group `max-t`; Research for other designs | Patient-unit exact/synthetic checks plus independent real-group Max-T agreement on Schürch and Jackson. Other designs are not promoted by these two-group examples. |
 | `study` | Experimental for `binary_symmetric_including_isolates` Moran/Geary with two-group Max-T; Research for other weight policies | Synthetic/oracle, durable-resume and [Schürch multiplex cohort](validation-schurch.md) checks, which used only that weight policy; no multi-shape calibration or clinical validation. |
 | `pathology maps`, `pathology composition`, `pathology scan` | Research | Hand/exhaustive examples and synthetic calibration; public demonstration pending. |
+| `pathology regional-assay` | Research | [Matched capture footprints, reference geometry, patient-held-out evaluation and H&E-only application](regional-assay.md). Local and patient predictions have distinct estimands. |
 | `pathology architecture` | Research | Exact square, offset, lumen, turning-angle, skeleton and hotspot checks; no real-data, pathologist-front or pathologist budding comparison. |
 | `pathology spatial-study` | Research overall; Experimental for fixed-bandwidth rectangular L-minus-r | Published retinal K/L agreement and analytic intensity check. Patient groups, g/cross-g, irregular windows and fitted-null inference not covered. |
 | `bayes` | Research | Model-specific analytic, worker, SBC and backend checks. Nonconverged fits remain diagnostic only. No blanket model calibration claim. |
+| `bayes fit-uncertain-multitype-mark` | Research | Probability-field propagation, independent numerical/quadrature checks and real ORION tile-probability execution. Approximate conditional pseudoposteriors; no classifier calibration or interval-coverage claim. [Inputs and interpretation](uncertain-marks.md). |
 | `bayes vector-semivariogram` | Experimental for the unweighted observed curve | Hand-computed/rotation tests and [public SciKit-GStat agreement](variograms.md); this descriptive command does not fit a Bayesian model. Weighted and inferential extensions remain Research. |
 | `project` | Inherits the underlying method; Research unless specifically promoted | Durable transaction/identity/resume and method tests; caching does not promote scientific maturity. |
 | `project categorical-pair` | Experimental for directed homogeneous cross-K/L with standard border correction; Research otherwise | [Public spatstat `Kcross` agreement](categorical-pairs.md) in four directions; translation/isotropic variants and inhomogeneous cross-K are not covered. |
@@ -369,6 +382,7 @@ where an individual model still lacks a complete public demonstration; a command
 | `spectrum preprocess` | Experimental for linear-mode Bruker flex reading, the five steps and summed binning; Research for reflector mode and area binning | [Agreement with readBrukerFlexData, MALDIquant and flexAnalysis](spectrum-preprocessing.md#evidence) on public example spectra and 11,055 RKI acquisitions. Not checked on a current Biotyper software version. |
 | `spectrum feature-table`, `classifier fit`, `classifier predict` | Research | [scikit-learn and high-precision agreement and writer interoperability](classifier.md#evidence). No patient-grouped, temporal, external-site or clinical validation. |
 | `neural` | Research | Synthetic point-process/generator/SBI checks; no image-model training or real-cohort performance claim. |
+| `multimodal joint-embedding` | Research | General numeric fit/transform and nested group evaluation; weighted numerical oracles, leakage and CLI checks. [Real ORION execution on 39 participants](validation-joint-embedding-orion.md) required a dimension amendment and did not demonstrate benefit over concatenation. No inferential-calibration claim. [Method and inputs](joint-embedding.md). |
 | `causal` | Research | Analytic/synthetic identification and sensitivity controls; observational tissue association is not causation. |
 | `longitudinal` | Research | Analytic/synthetic filter/smoother tests; no repeated-patient clinical validation. |
 | `registration` | Research | Synthetic deformation/landmark checks; deformation alone does not establish biological change. |
@@ -451,6 +465,8 @@ examples show the supported evidence paths and their scope.
 
 `project` provides durable, identity-checked caching for selected native and Python-backed methods.
 Caching avoids repeating a completed fit; it does not upgrade that fit's scientific maturity.
+A cached result is replayed only by the marklab build that produced it; a rebuilt or upgraded
+marklab recomputes it and keeps the earlier record.
 
 ### Model-specific interpretation retained
 

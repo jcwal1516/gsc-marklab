@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 
 use crate::cohort::{CliEnergyMetric, CliMmdEstimator, CliMmdKernel};
 
@@ -17,27 +17,16 @@ pub(crate) struct ArbitraryWindowIppProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
     /// Intercept on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     pub(super) intercept: f64,
     /// Covariate coefficient on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
     pub(super) coefficient: f64,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on work.
     #[arg(long)]
     pub(super) maximum_work: usize,
@@ -54,35 +43,14 @@ pub(crate) struct ArbitraryWindowIppFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
@@ -169,65 +137,21 @@ pub(crate) struct ArbitraryWindowLgcpFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Table binding observed events to their declared components or quadrature cells.
-    #[arg(long)]
-    pub(super) event_membership: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(super) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(super) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowMembershipInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) field: crate::bayes::LgcpFieldArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
-    /// Number of posterior predictive simulations.
-    #[arg(long)]
-    pub(super) prediction_replicates: u32,
-    /// Random seed for posterior predictive simulation.
-    #[arg(long)]
-    pub(super) prediction_seed: u64,
-    /// Upper bound on predictive points.
-    #[arg(long)]
-    pub(super) maximum_predictive_points: u64,
-    /// Neighborhood radius in micrometers.
-    #[arg(long)]
-    pub(super) neighbor_radius_um: f64,
-    /// Upper bound on neighbor pairs.
-    #[arg(long)]
-    pub(super) maximum_neighbor_pairs: usize,
+    #[command(flatten)]
+    pub(super) prediction: crate::bayes::LgcpPredictionArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(super) timeout_seconds: u64,
@@ -241,59 +165,16 @@ pub(crate) struct ReplicatedArbitraryWindowLgcpFitProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(super) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(super) comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(super) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(super) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(super) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(super) pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    pub(super) field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    pub(super) field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) field: crate::bayes::LgcpFieldArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(super) maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(super) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(super) maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(super) maximum_total_events: u64,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
@@ -310,59 +191,16 @@ pub(crate) struct ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    pub(super) reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    pub(super) comparison_group: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    pub(super) group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    pub(super) covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    pub(super) patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pub(super) pattern_sd_prior_scale: f64,
-    /// Prior scale for field amplitude.
-    #[arg(long)]
-    pub(super) field_amplitude_prior_scale: f64,
-    /// Prior scale, in micrometers, for field length scale.
-    #[arg(long)]
-    pub(super) field_length_scale_prior_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) kernel: crate::bayes::InferredKernelPriorArgs,
     #[command(flatten)]
     pub(super) nuts: NutsArgs,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    pub(super) maximum_patterns: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    pub(super) maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    pub(super) maximum_total_nodes: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    pub(super) maximum_total_events: u64,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
     /// Upper bound on draw node work.
     #[arg(long)]
     pub(super) maximum_draw_node_work: u64,
@@ -385,60 +223,8 @@ pub(crate) struct SmcAbcGrowthFrontProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// JSON with an initial array of {position_um, density} growth-front points.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Diffusion coefficient in square micrometers per unit time.
-    #[arg(long)]
-    pub(super) diffusion_um2_per_time: f64,
-    /// Maximum density in the logistic growth model.
-    #[arg(long)]
-    pub(super) carrying_capacity: f64,
-    /// Simulation end time in the model's time units.
-    #[arg(long)]
-    pub(super) final_time: f64,
-    /// Simulation time step in the model's time units.
-    #[arg(long)]
-    pub(super) time_step: f64,
-    /// Fraction of carrying capacity defining the reported front.
-    #[arg(long)]
-    pub(super) front_threshold_fraction: f64,
-    /// Observed total density mass at the final time.
-    #[arg(long)]
-    pub(super) observed_final_mass: f64,
-    /// Scale used to standardize the simulated-versus-observed mass discrepancy.
-    #[arg(long)]
-    pub(super) mass_scale: f64,
-    /// Lower bound of the uniform growth-rate prior.
-    #[arg(long)]
-    pub(super) growth_rate_prior_min: f64,
-    /// Upper bound of the uniform growth-rate prior.
-    #[arg(long)]
-    pub(super) growth_rate_prior_max: f64,
-    /// Decreasing ABC acceptance tolerances for successive SMC stages.
-    #[arg(long, value_delimiter = ',')]
-    pub(super) epsilon_schedule: Vec<f64>,
-    /// Number of particles retained by the inference algorithm.
-    #[arg(long)]
-    pub(super) particles: u32,
-    /// Upper bound on proposals per stage.
-    #[arg(long)]
-    pub(super) maximum_proposals_per_stage: u32,
-    /// Upper bound on cell steps per proposal.
-    #[arg(long)]
-    pub(super) maximum_cell_steps_per_proposal: u64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub(super) enum ProjectNoninferiorityDirection {
-    HigherIsBetter,
-    LowerIsBetter,
+    #[command(flatten)]
+    pub(super) command: crate::bayes::SmcAbcGrowthFrontArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -637,30 +423,8 @@ pub(crate) struct MaxTCalibrationProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV of fixed patient endpoint vectors: patient_id, then one numeric column per endpoint.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Number of simulated patients assigned to the first group.
-    #[arg(long)]
-    pub(super) group_a_count: usize,
-    /// Endpoint counts for the declared calibration families.
-    #[arg(long, value_delimiter = ',')]
-    pub(super) family_sizes: Vec<usize>,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Upper bound on assignments.
-    #[arg(long)]
-    pub(super) maximum_assignments: usize,
-    /// Upper bound on assignment endpoint evaluations.
-    #[arg(long)]
-    pub(super) maximum_assignment_endpoint_evaluations: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::max_t_calibration::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -928,24 +692,8 @@ pub(crate) struct CohortEquivalenceProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id and effect columns, one effect per patient.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Lower prespecified equivalence margin.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) lower_margin: f64,
-    /// Upper prespecified equivalence margin.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) upper_margin: f64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Scientific rationale for the declared equivalence or noninferiority margin.
-    #[arg(long)]
-    pub(super) margin_rationale: String,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::EquivalenceArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -953,24 +701,8 @@ pub(crate) struct CohortNoninferiorityProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id and effect columns, one effect per patient.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Direction in which the noninferiority margin is interpreted.
-    #[arg(long, value_enum)]
-    pub(super) direction: ProjectNoninferiorityDirection,
-    /// Prespecified noninferiority margin.
-    #[arg(long)]
-    pub(super) margin: f64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Scientific rationale for the declared equivalence or noninferiority margin.
-    #[arg(long)]
-    pub(super) margin_rationale: String,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::NoninferiorityArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -978,42 +710,8 @@ pub(crate) struct PatientNestedFieldsProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV with patient_id, specimen_id, group, endpoint and value columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    pub(super) maximum_patients: usize,
-    /// Upper bound on specimens.
-    #[arg(long)]
-    pub(super) maximum_specimens: usize,
-    /// Upper bound on endpoints.
-    #[arg(long)]
-    pub(super) maximum_endpoints: usize,
-    /// Upper bound on permutation endpoint evaluations.
-    #[arg(long)]
-    pub(super) maximum_permutation_endpoint_evaluations: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::cohort::patient_nested_fields::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1180,30 +878,8 @@ pub(crate) struct ProjectedEmbeddingVariogramsProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV: object_id, biological_unit, split, permutation_stratum, x_um, y_um, embedding columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Distance-bin edges used to group spatial observation pairs.
-    #[arg(long)]
-    pub(super) bins: PathBuf,
-    /// Projection components used for the embedding variograms.
-    #[arg(long)]
-    pub(super) components: u32,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: u32,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Upper bound on pair visits.
-    #[arg(long)]
-    pub(super) maximum_pair_visits: u64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    #[command(flatten)]
+    pub(super) command: crate::bayes::ProjectedEmbeddingVariogramsArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1415,14 +1091,14 @@ pub(crate) struct GraphDirichletEnergyProjectArgs {
     pub(super) normalization: String,
 
     #[command(flatten)]
-    pub(super) limits: GraphDirichletEnergyLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct GraphDirichletEnergyLimits {
+pub(crate) struct GraphSignalLimits {
     /// Upper bound on nodes.
     #[arg(long)]
     pub(super) maximum_nodes: usize,
@@ -1462,29 +1138,10 @@ pub(crate) struct GraphSmoothnessPermutationTestProjectArgs {
     pub(super) seed: u64,
 
     #[command(flatten)]
-    pub(super) limits: GraphSmoothnessPermutationTestLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct GraphSmoothnessPermutationTestLimits {
-    /// Upper bound on nodes.
-    #[arg(long)]
-    pub(super) maximum_nodes: usize,
-    /// Upper bound on edges.
-    #[arg(long)]
-    pub(super) maximum_edges: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on component edge visits.
-    #[arg(long)]
-    pub(super) maximum_component_edge_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1503,29 +1160,10 @@ pub(crate) struct LocalEmbeddingRoughnessProjectArgs {
     pub(super) epsilon: f64,
 
     #[command(flatten)]
-    pub(super) limits: LocalEmbeddingRoughnessLimits,
+    pub(super) limits: GraphSignalLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct LocalEmbeddingRoughnessLimits {
-    /// Upper bound on nodes.
-    #[arg(long)]
-    pub(super) maximum_nodes: usize,
-    /// Upper bound on edges.
-    #[arg(long)]
-    pub(super) maximum_edges: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on component edge visits.
-    #[arg(long)]
-    pub(super) maximum_component_edge_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1627,6 +1265,10 @@ pub(crate) struct MarkedPrepostProjectArgs {
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
+    /// Patient whose same lesion both analyses sample, before and after treatment. Declares
+    /// the pair comparable when the two analyses carry different case IDs.
+    #[arg(long)]
+    pub(super) patient_id: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1938,148 +1580,39 @@ pub(crate) struct HierarchicalNormalProjectArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialHierarchyProjectArgs {
+pub(crate) struct ModelProjectArgs<M: clap::Args> {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
     #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialHierarchyModelArgs,
+    pub(super) model: M,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupRegressionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupRegressionModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct DirichletMultinomialGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::DirichletMultinomialGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalGroupSiteHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalGroupSiteHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct NonproportionalOrdinalGroupSiteProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::NonproportionalOrdinalGroupSiteModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct OrdinalSiteHeldoutComparisonProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::OrdinalSiteHeldoutComparisonModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct HurdleBetaBinomialGroupProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::HurdleBetaBinomialGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupGenderRegressionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupGenderRegressionModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct BetaBinomialGroupGenderSlideHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::BetaBinomialGroupGenderSlideHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct StudentTHierarchyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::StudentTHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct GriddedLgcpProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::GriddedLgcpModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
+pub(crate) type BetaBinomialHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialHierarchyModelArgs>;
+pub(crate) type BetaBinomialGroupRegressionProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupRegressionModelArgs>;
+pub(crate) type DirichletMultinomialGroupProjectArgs =
+    ModelProjectArgs<crate::bayes::DirichletMultinomialGroupModelArgs>;
+pub(crate) type OrdinalGroupProjectArgs = ModelProjectArgs<crate::bayes::OrdinalGroupModelArgs>;
+pub(crate) type OrdinalGroupSiteHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::OrdinalGroupSiteHierarchyModelArgs>;
+pub(crate) type NonproportionalOrdinalGroupSiteProjectArgs =
+    ModelProjectArgs<crate::bayes::NonproportionalOrdinalGroupSiteModelArgs>;
+pub(crate) type OrdinalSiteHeldoutComparisonProjectArgs =
+    ModelProjectArgs<crate::bayes::OrdinalSiteHeldoutComparisonModelArgs>;
+pub(crate) type HurdleBetaBinomialGroupProjectArgs =
+    ModelProjectArgs<crate::bayes::HurdleBetaBinomialGroupModelArgs>;
+pub(crate) type BetaBinomialGroupGenderRegressionProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderRegressionModelArgs>;
+pub(crate) type BetaBinomialGroupGenderSlideHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderSlideHierarchyModelArgs>;
+pub(crate) type StudentTHierarchyProjectArgs =
+    ModelProjectArgs<crate::bayes::StudentTHierarchyModelArgs>;
+pub(crate) type GriddedLgcpProjectArgs = ModelProjectArgs<crate::bayes::GriddedLgcpModelArgs>;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct FusedGromovWassersteinProjectArgs {

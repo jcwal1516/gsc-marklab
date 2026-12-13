@@ -1,3 +1,4 @@
+mod columns;
 mod compact;
 #[allow(clippy::all)]
 #[rustfmt::skip]

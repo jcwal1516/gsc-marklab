@@ -10,6 +10,35 @@ pub(crate) struct MeanStandardError {
 pub(crate) fn mean_standard_error(
     values: &[f64],
 ) -> Result<MeanStandardError, CohortInferenceError> {
+    require_spread(unchecked_mean_standard_error(values)?)
+}
+
+/// Studentized mean of one sign-flip replicate: the mean of [`mean_standard_error`] over its
+/// standard error. Flipped values with zero spread have no such ratio, so they score
+/// [`zero_spread_statistic`] of their mean instead of failing the whole test.
+pub(crate) fn sign_flip_replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
+    let summary = unchecked_mean_standard_error(values)?;
+    if summary.standard_error == 0.0 {
+        return Ok(zero_spread_statistic(summary.mean));
+    }
+    let summary = require_spread(summary)?;
+    Ok(summary.mean / summary.standard_error)
+}
+
+/// Statistic of a replicate whose studentized contrast is undefined because its values have
+/// zero spread: infinite in the direction of a nonzero `contrast`, so the replicate counts as at
+/// least as extreme as any finite statistic on that side, and zero when `contrast` is zero.
+pub(crate) fn zero_spread_statistic(contrast: f64) -> f64 {
+    if contrast == 0.0 {
+        0.0
+    } else {
+        f64::INFINITY.copysign(contrast)
+    }
+}
+
+fn unchecked_mean_standard_error(
+    values: &[f64],
+) -> Result<MeanStandardError, CohortInferenceError> {
     if values.len() < 2 {
         return Err(CohortInferenceError::InvalidInput(
             "at least two patient effects are required".into(),
@@ -20,17 +49,30 @@ pub(crate) fn mean_standard_error(
         let centered = value - mean;
         centered * centered
     })) / (values.len() - 1) as f64;
-    let standard_error = (variance / values.len() as f64).sqrt();
-    if !mean.is_finite() || !standard_error.is_finite() || standard_error == 0.0 {
+    Ok(MeanStandardError {
+        count: values.len(),
+        mean,
+        standard_error: (variance / values.len() as f64).sqrt(),
+        degrees_of_freedom: (values.len() - 1) as f64,
+    })
+}
+
+fn require_spread(summary: MeanStandardError) -> Result<MeanStandardError, CohortInferenceError> {
+    if !summary.mean.is_finite()
+        || !summary.standard_error.is_finite()
+        || summary.standard_error == 0.0
+    {
         return Err(CohortInferenceError::NumericalFailure(
             "patient effects have zero or non-finite standard error".into(),
         ));
     }
     Ok(MeanStandardError {
-        count: values.len(),
-        mean: if mean == 0.0 { 0.0 } else { mean },
-        standard_error,
-        degrees_of_freedom: (values.len() - 1) as f64,
+        mean: if summary.mean == 0.0 {
+            0.0
+        } else {
+            summary.mean
+        },
+        ..summary
     })
 }
 

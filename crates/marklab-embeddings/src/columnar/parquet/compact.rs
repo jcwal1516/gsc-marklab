@@ -320,6 +320,11 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
         Ok(f64::from_le_bytes(bytes))
     }
 
+    // The supported Parquet metadata schema has no Thrift UUID fields.
+    fn read_uuid(&mut self) -> thrift::Result<uuid::Uuid> {
+        Err(protocol_error(ProtocolErrorKind::InvalidData))
+    }
+
     fn read_string(&mut self) -> thrift::Result<String> {
         String::from_utf8(self.read_bytes()?)
             .map_err(|_| protocol_error(ProtocolErrorKind::InvalidData))
@@ -463,5 +468,10 @@ mod tests {
 
         let mut skipped = BoundedCompactProtocol::new(&[], limits());
         assert!(skipped.skip(TType::String).is_err());
+
+        let mut uuid = BoundedCompactProtocol::new(&[0x1d; 17], limits());
+        uuid.read_struct_begin().expect("root struct");
+        assert!(uuid.read_field_begin().is_err());
+        assert!(uuid.read_uuid().is_err());
     }
 }

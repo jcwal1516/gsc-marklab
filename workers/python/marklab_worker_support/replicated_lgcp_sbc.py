@@ -8,28 +8,33 @@ coverage of the monitored parameters and of one physical latent node.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
-import arviz as az
 import jax
 import numpy as np
 import numpyro
+from numpyro.infer import MCMC
 
-from . import versions
-from .diagnostics import divergence_count, minimum_ebfmi, rank_convergence, tree_depth_hits
+from . import numpyro_sbc, versions
+from .numpyro_nuts import nuts_diagnostics
 from .protocol import (
+    MIB,
     ContractError,
-    backend_identity,
+    envelope,
     exact,
     integer,
     number,
     obj,
+    read_request,
+    require_versions,
     sha256_digest,
-    validate_backend,
+    worker_digests,
+    write_result,
 )
 from .replicated_lgcp import center_within_groups, expected_counts
-from .sbc import calibration_passes, rank_and_coverage, rank_summary
 
 
 def validate_sbc_request(
@@ -40,7 +45,7 @@ def validate_sbc_request(
     validate_source: Callable[[Any], dict[str, Any]],
 ) -> dict[str, Any]:
     """Validate an SBC request whose source request ``validate_source`` turns into a config."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -52,17 +57,8 @@ def validate_sbc_request(
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], request_format, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        request_format,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_digest = sha256_digest(request["source_request_sha256"], "source request digest")
@@ -188,9 +184,9 @@ def simulate_counts(
 
 def run_sbc(
     config: dict[str, Any],
-    *,
-    simulate: Callable[[int], tuple[dict[str, float], np.ndarray]],
-    sample_posterior: Callable[[int, np.ndarray], Any],
+    seed_for: Callable[..., int],
+    simulate: numpyro_sbc.Simulate,
+    sample_posterior: Callable[[dict[str, Any], np.ndarray, int], tuple[MCMC, Any]],
     monitored: Sequence[str],
     calibrated: Sequence[str],
     latent_draws: Callable[[dict[str, np.ndarray]], np.ndarray],
@@ -198,104 +194,68 @@ def run_sbc(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Run every replicate; a replicate that fails or misses the diagnostic policy is a failure.
 
-    ``sample_posterior(replicate, counts)`` returns the finished sampler, ``calibrated`` names
-    the sampled parameters whose ranks are recorded, and ``latent_draws`` maps the samples to
-    ``(chain, draw, node)`` latent-field draws.
+    ``simulate`` returns the truth and the node counts; ``sample_posterior(config, counts,
+    seed)`` returns the finished sampler and its float64 samples by chain (``run_chains``).
+    ``calibrated`` names the sampled parameters whose ranks are recorded, and ``latent_draws``
+    maps the samples to ``(chain, draw, node)`` latent-field draws.
     """
-    policy = config["policy"]
-    completed: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    for replicate in range(config["replicates"]):
-        try:
-            truth, counts = simulate(replicate)
-            sampler = sample_posterior(replicate, counts)
-            samples = {
-                name: np.asarray(value, dtype=np.float64)
-                for name, value in sampler.get_samples(group_by_chain=True).items()
-            }
-            posterior = az.from_dict({"posterior": {name: samples[name] for name in monitored}})
-            r_hat, bulk, tail = rank_convergence(posterior, monitored)
-            extra = sampler.get_extra_fields(group_by_chain=True)
-            ebfmi = minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64))
-            divergences = divergence_count(extra["diverging"])
-            depth_hits = tree_depth_hits(extra["num_steps"], maximum_tree_depth)
-            if not (
-                r_hat <= policy["maximum_r_hat"]
-                and bulk >= policy["minimum_bulk_ess"]
-                and tail >= policy["minimum_tail_ess"]
-                and ebfmi >= policy["minimum_ebfmi"]
-                and divergences <= policy["maximum_divergences"]
-                and depth_hits <= policy["maximum_tree_depth_hits"]
-            ):
-                reason = (
-                    f"diagnostics_failed:r_hat={r_hat:.17g},bulk={bulk:.17g},"
-                    f"tail={tail:.17g},ebfmi={ebfmi:.17g},"
-                    f"divergences={divergences},depth_hits={depth_hits}"
-                )
-                failures.append({"replicate": replicate, "reason": reason})
-                continue
-            draws = {name: samples[name].reshape(-1) for name in calibrated}
-            latent = latent_draws(samples)
-            draws["latent_node"] = latent[..., config["latent_node_index"]].reshape(-1)
-            row: dict[str, Any] = {
-                "replicate": replicate,
-                "simulated_total_events": int(counts.sum()),
-                "r_hat": r_hat,
-                "ess_bulk": bulk,
-                "ess_tail": tail,
-                "minimum_ebfmi": ebfmi,
-                "divergences": divergences,
-                "max_tree_depth_hits": depth_hits,
-            }
-            for parameter, values in draws.items():
-                rank, covered = rank_and_coverage(values, truth[parameter])
-                row[f"true_{parameter}"] = truth[parameter]
-                row[f"{parameter}_rank"] = rank
-                row[f"{parameter}_covered"] = covered
-            completed.append(row)
-        except Exception as error:
-            reason = f"{type(error).__name__}:{str(error)[:400]}"
-            failures.append({"replicate": replicate, "reason": reason})
-    return completed, failures
+
+    def fit(
+        config: dict[str, Any], counts: np.ndarray, seed: int
+    ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        sampler, samples = sample_posterior(config, counts, seed)
+        extra = sampler.get_extra_fields(group_by_chain=True)
+        return samples, nuts_diagnostics(samples, monitored, extra, maximum_tree_depth)
+
+    def ranks(
+        config: dict[str, Any],
+        samples: dict[str, np.ndarray],
+        truth: dict[str, Any],
+        counts: np.ndarray,
+        index: int,
+    ) -> dict[str, Any]:
+        draws = {name: samples[name].reshape(-1) for name in calibrated}
+        latent = latent_draws(samples)
+        draws["latent_node"] = latent[..., config["latent_node_index"]].reshape(-1)
+        return {
+            "simulated_total_events": int(counts.sum()),
+            **numpyro_sbc.scalar_ranks(truth, draws),
+        }
+
+    failure = partial(numpyro_sbc.diagnostics_failure, config=config["policy"])
+    return numpyro_sbc.calibrate(config, seed_for, simulate, fit, ranks, failure)
 
 
-def sbc_result(
-    config: dict[str, Any],
-    completed: list[dict[str, Any]],
-    failures: list[dict[str, Any]],
+def serve(
+    worker_file: str,
+    validate: Callable[[Any, str, str], dict[str, Any]],
+    run: Callable[[dict[str, Any]], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
     parameters: Sequence[str],
     result_format: str,
-    request_sha256: str,
-    lock_digest: str,
-    worker_digest: str,
-) -> dict[str, Any]:
-    """Assemble the SBC result with per-parameter rank summaries and the overall verdict."""
-    draws = config["chains"] * config["draws"]
-    diagnostics = {}
-    for parameter in parameters:
-        ranks = [row[f"{parameter}_rank"] for row in completed]
-        covered = [row[f"{parameter}_covered"] for row in completed]
-        diagnostics[parameter] = rank_summary(ranks, covered, draws, config["rank_bins"])
-    passes = calibration_passes(
-        diagnostics.values(),
-        failures,
-        config["minimum_rank_p"],
-        config["minimum_coverage"],
-        config["maximum_coverage"],
-    )
+) -> None:
+    """Answer one SBC request: ``validate(request, lock, worker)`` returns the configuration,
+    ``run(config)`` the completed replicates and failures, and the result summarizes the ranks
+    of ``parameters`` and of the monitored physical latent node."""
+    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
+    lock_digest, worker_digest = worker_digests(worker_file)
+    raw = read_request(16 * MIB)
+    config = validate(json.loads(raw), lock_digest, worker_digest)
+    completed, failures = run(config)
+    diagnostics = numpyro_sbc.summarize((*parameters, "latent_node"), completed, config)
     node = config["request"]["nodes"][config["latent_node_index"]]
-    return {
-        "format": result_format,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_digest, worker_digest),
-        "jax_version": jax.__version__,
-        "input_sha256": config["request"]["input_sha256"],
-        "request_sha256": request_sha256,
-        "source_request_sha256": config["source_request_sha256"],
-        "fit_state": "complete" if passes else "nonconverged",
-        "replicates": completed,
-        "failures": failures,
-        "diagnostics": diagnostics,
-        "physical_latent_pattern_id": node["pattern_id"],
-        "physical_latent_node_id": node["node_id"],
-    }
+    result = numpyro_sbc.result(
+        result_format,
+        raw,
+        lock_digest,
+        worker_digest,
+        config,
+        completed,
+        failures,
+        diagnostics,
+        diagnostics.values(),
+        input_sha256=config["request"]["input_sha256"],
+        source_request_sha256=config["source_request_sha256"],
+        physical_latent_pattern_id=node["pattern_id"],
+        physical_latent_node_id=node["node_id"],
+    )
+    write_result(result, max_bytes=config["maximum_output_bytes"])

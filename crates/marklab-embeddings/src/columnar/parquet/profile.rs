@@ -9,7 +9,9 @@ use parquet::{
     },
 };
 
-use super::super::{CellEmbeddingTablePhysicalBindings, ColumnarError};
+use super::super::{
+    arrow::physical::validity_bytes, CellEmbeddingTablePhysicalBindings, ColumnarError,
+};
 
 pub(super) const PARQUET_MAGIC: &[u8; 4] = b"PAR1";
 pub(super) const TRAILER_BYTES: usize = 8;
@@ -22,7 +24,7 @@ pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const ROW_GROUP_ROWS: usize = 8_192;
 pub(super) const PUBLIC_BATCH_ROWS: usize = 8_192;
 const PARQUET_WRITE_BATCH_SIZE: usize = 1_024;
-const PAGE_ROWS: usize = 1_024;
+pub(super) const PAGE_ROWS: usize = 1_024;
 const PAGE_BYTES: usize = 1024 * 1024;
 
 pub(super) const SCHEMA_ID: &str = "marklab.cell_embedding_table";
@@ -73,11 +75,21 @@ pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [
     ]
 }
 
-pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {
-    let metadata = METADATA_KEYS
+/// Application metadata of the table in key order.
+pub(super) fn metadata_entries(
+    bindings: CellEmbeddingTablePhysicalBindings,
+) -> Vec<(String, String)> {
+    METADATA_KEYS
         .iter()
         .zip(metadata_values(bindings))
-        .map(|(key, value)| KeyValue::new((*key).to_owned(), Some(value)))
+        .map(|(key, value)| ((*key).to_owned(), value))
+        .collect()
+}
+
+pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {
+    let metadata = metadata_entries(bindings)
+        .into_iter()
+        .map(|(key, value)| KeyValue::new(key, Some(value)))
         .collect();
     writer_properties_with_metadata(metadata)
 }
@@ -126,9 +138,9 @@ pub(super) fn embedding_decoded_bytes(
             .and_then(|value| value.checked_mul(size_of::<i32>()))
             .and_then(|value| value.checked_mul(2))
             .ok_or(ColumnarError::SizeOverflow)?;
-        let validity = bitmap_bytes(rows)?
+        let validity = validity_bytes(rows)?
             .checked_mul(3)
-            .and_then(|value| value.checked_add(bitmap_bytes(components).ok()?))
+            .and_then(|value| value.checked_add(validity_bytes(components).ok()?))
             .ok_or(ColumnarError::SizeOverflow)?;
         required = required
             .checked_add(
@@ -146,11 +158,4 @@ pub(super) fn embedding_decoded_bytes(
         .and_then(|value| value.checked_add(status_bytes))
         .ok_or(ColumnarError::SizeOverflow)?;
     u64::try_from(required).map_err(|_| ColumnarError::SizeOverflow)
-}
-
-fn bitmap_bytes(values: usize) -> Result<usize, ColumnarError> {
-    values
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)
 }

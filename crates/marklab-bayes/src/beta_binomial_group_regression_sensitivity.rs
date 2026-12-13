@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
-use crate::agreement_metric::{SensitivityKind, SensitivityVerdict};
+use crate::agreement_metric::{
+    check_prior_scale_runs, patient_rms_shifts, SensitivityKind, SensitivityVerdict,
+};
 use crate::ClaimStatus;
 use crate::SensitivityStatus;
 use crate::{
@@ -74,48 +74,27 @@ impl BetaBinomialGroupSensitivityResult {
         material_standardized_shift: f64,
         runs: Vec<BetaBinomialGroupSensitivityScenarioRun>,
     ) -> Result<Self, BayesError> {
-        if !material_standardized_shift.is_finite()
-            || material_standardized_shift <= 0.0
-            || runs.len() != 7
-            || runs[0].scenario.scenario_id != "baseline"
-        {
-            return Err(BayesError::InvalidSpec(
-                "beta-binomial group sensitivity controls are invalid".into(),
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for run in &runs {
-            if run.scenario.scenario_id.is_empty()
-                || !names.insert(run.scenario.scenario_id.as_str())
-                || [
-                    run.scenario.intercept_prior_sd,
-                    run.scenario.group_effect_prior_sd,
-                    run.scenario.concentration_prior_sd,
-                ]
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-            {
-                return Err(BayesError::InvalidSpec(
-                    "beta-binomial group sensitivity scenarios are invalid".into(),
-                ));
-            }
-        }
+        check_prior_scale_runs(
+            "beta-binomial group",
+            material_standardized_shift,
+            7,
+            runs.iter().map(|run| {
+                let scenario = &run.scenario;
+                (
+                    scenario.scenario_id.as_str(),
+                    [
+                        scenario.intercept_prior_sd,
+                        scenario.group_effect_prior_sd,
+                        scenario.concentration_prior_sd,
+                    ],
+                )
+            }),
+        )?;
         let baseline = &runs[0].result;
-        let scales = [
-            baseline.posterior.intercept_log_odds.sd,
-            baseline.posterior.group_log_odds_effect.sd,
-            baseline.posterior.reference_probability.sd,
-            baseline.posterior.comparison_probability.sd,
-            baseline
-                .posterior
-                .probability_difference_comparison_minus_reference
-                .sd,
-            baseline.posterior.odds_ratio.sd,
-            baseline.posterior.concentration.sd,
-        ];
-        if scales
+        let baseline_parameters = parameters(&baseline.posterior);
+        if baseline_parameters
             .iter()
-            .any(|scale| !scale.is_finite() || *scale <= 0.0)
+            .any(|parameter| !parameter.sd.is_finite() || parameter.sd <= 0.0)
             || baseline
                 .patients
                 .iter()
@@ -125,70 +104,34 @@ impl BetaBinomialGroupSensitivityResult {
                 "beta-binomial group baseline cannot scale sensitivity".into(),
             ));
         }
-        let baseline_means = [
-            baseline.posterior.intercept_log_odds.mean,
-            baseline.posterior.group_log_odds_effect.mean,
-            baseline.posterior.reference_probability.mean,
-            baseline.posterior.comparison_probability.mean,
-            baseline
-                .posterior
-                .probability_difference_comparison_minus_reference
-                .mean,
-            baseline.posterior.odds_ratio.mean,
-            baseline.posterior.concentration.mean,
-        ];
-        let baseline_patients = baseline
-            .patients
-            .iter()
-            .map(|patient| {
-                (
-                    patient.patient_id.clone(),
-                    patient.group.clone(),
-                    patient.posterior_probability.mean,
-                    patient.posterior_probability.sd,
-                )
-            })
-            .collect::<Vec<_>>();
         let all_complete = runs
             .iter()
             .all(|run| run.result.fit_state == FitState::Complete);
         let mut material_shift_scenarios = Vec::new();
-        let mut scenarios = Vec::with_capacity(runs.len());
+        let mut scenarios: Vec<BetaBinomialGroupSensitivityScenarioResult> =
+            Vec::with_capacity(runs.len());
         for run in runs {
+            // The baseline is the first run, then the first output owns its patient rows.
+            let baseline_patients = scenarios
+                .first()
+                .map_or(&run.result.patients, |base| &base.patients);
             if run.result.patients.len() != baseline_patients.len() {
                 return Err(BayesError::WorkerContract(
                     "beta-binomial group sensitivity patient dimensions differ".into(),
                 ));
             }
-            let means = [
-                run.result.posterior.intercept_log_odds.mean,
-                run.result.posterior.group_log_odds_effect.mean,
-                run.result.posterior.reference_probability.mean,
-                run.result.posterior.comparison_probability.mean,
-                run.result
-                    .posterior
-                    .probability_difference_comparison_minus_reference
-                    .mean,
-                run.result.posterior.odds_ratio.mean,
-                run.result.posterior.concentration.mean,
-            ];
-            let shifts: [f64; 7] =
-                std::array::from_fn(|index| (means[index] - baseline_means[index]) / scales[index]);
-            let mut patient_squared = 0.0;
-            for (patient, (baseline_id, baseline_group, baseline_mean, baseline_sd)) in
-                run.result.patients.iter().zip(&baseline_patients)
-            {
-                if patient.patient_id != baseline_id.as_str()
-                    || patient.group != baseline_group.as_str()
-                {
-                    return Err(BayesError::WorkerContract(
-                        "beta-binomial group sensitivity patient identities differ".into(),
-                    ));
-                }
-                patient_squared +=
-                    ((patient.posterior_probability.mean - baseline_mean) / baseline_sd).powi(2);
-            }
-            let patient_shift = (patient_squared / baseline_patients.len() as f64).sqrt();
+            let current = parameters(&run.result.posterior);
+            let shifts: [f64; 7] = std::array::from_fn(|index| {
+                let base = baseline_parameters[index];
+                (current[index].mean - base.mean) / base.sd
+            });
+            let [patient_shift] = patient_rms_shifts(
+                "beta-binomial group",
+                baseline_patients,
+                &run.result.patients,
+                |base, row| base.patient_id == row.patient_id && base.group == row.group,
+                |row| [row.posterior_probability],
+            )?;
             let maximum = shifts
                 .iter()
                 .map(|shift| shift.abs())
@@ -242,4 +185,16 @@ impl BetaBinomialGroupSensitivityResult {
             claim_status: verdict.claim_status,
         })
     }
+}
+
+fn parameters(posterior: &BetaBinomialGroupRegressionPosterior) -> [crate::McseScalarSummary; 7] {
+    [
+        posterior.intercept_log_odds,
+        posterior.group_log_odds_effect,
+        posterior.reference_probability,
+        posterior.comparison_probability,
+        posterior.probability_difference_comparison_minus_reference,
+        posterior.odds_ratio,
+        posterior.concentration,
+    ]
 }

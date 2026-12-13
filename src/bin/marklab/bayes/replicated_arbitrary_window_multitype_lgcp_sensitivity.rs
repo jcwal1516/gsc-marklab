@@ -7,13 +7,19 @@ use std::thread;
 
 use marklab_bayes::FitState;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp;
 use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::Output as FitOutput;
 use super::replicated_arbitrary_window_multitype_lgcp::Prepared;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+};
 use super::replicated_arbitrary_window_multitype_lgcp_numpyro;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -27,81 +33,16 @@ pub(crate) struct Args {
     /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
     #[arg(long)]
     input: PathBuf,
-    /// Group level used as the regression reference.
-    #[arg(long)]
-    reference_group: String,
-    /// Group level whose effect is compared with the reference group.
-    #[arg(long)]
-    comparison_group: String,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for group effect.
-    #[arg(long)]
-    group_effect_prior_sd: f64,
-    /// Prior scale for covariate effect.
-    #[arg(long)]
-    covariate_effect_prior_sd: f64,
-    /// Prior scale for patient standard deviation.
-    #[arg(long)]
-    patient_sd_prior_scale: f64,
-    /// Prior scale for pattern standard deviation.
-    #[arg(long)]
-    pattern_sd_prior_scale: f64,
-    /// Amplitude of the latent spatial field covariance.
-    #[arg(long)]
-    field_amplitude: f64,
-    /// Spatial covariance length scale in micrometers.
-    #[arg(long)]
-    field_length_scale_um: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    jitter: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on patients.
-    #[arg(long)]
-    maximum_patients: usize,
-    /// Upper bound on patterns.
-    #[arg(long)]
-    maximum_patterns: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on nodes per pattern.
-    #[arg(long)]
-    maximum_nodes_per_pattern: usize,
-    /// Upper bound on total nodes.
-    #[arg(long)]
-    maximum_total_nodes: usize,
-    /// Upper bound on total node type rows.
-    #[arg(long)]
-    maximum_total_node_type_rows: usize,
-    /// Upper bound on total events.
-    #[arg(long)]
-    maximum_total_events: u64,
-    /// Upper bound on draw node type work.
-    #[arg(long)]
-    maximum_draw_node_type_work: u64,
+    #[command(flatten)]
+    levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    field: LgcpFieldArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
@@ -135,12 +76,16 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     }
     let baseline_prepared = prepare(
         &args,
-        args.patient_sd_prior_scale,
-        args.pattern_sd_prior_scale,
-        args.field_amplitude,
-        args.field_length_scale_um,
+        args.priors.patient_sd_prior_scale,
+        args.priors.pattern_sd_prior_scale,
+        args.field.field_amplitude,
+        args.field.field_length_scale_um,
     )?;
-    let pymc: FitOutput = serde_json::from_slice(&read_bounded(&args.pymc_result)?)?;
+    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC multitype LGCP result is absent or oversized",
+    )?)?;
     baseline_prepared.validate_result(&pymc)?;
     let baseline: BaselineView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
     if baseline.request_sha256 != baseline_prepared.request_sha256() {
@@ -171,10 +116,10 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
     let scenarios = values
         .into_iter()
         .map(|(name, patient, pattern, amplitude, length)| {
-            let patient_scale = args.patient_sd_prior_scale * patient;
-            let pattern_scale = args.pattern_sd_prior_scale * pattern;
-            let field_amplitude = args.field_amplitude * amplitude;
-            let field_length = args.field_length_scale_um * length;
+            let patient_scale = args.priors.patient_sd_prior_scale * patient;
+            let pattern_scale = args.priors.pattern_sd_prior_scale * pattern;
+            let field_amplitude = args.field.field_amplitude * amplitude;
+            let field_length = args.field.field_length_scale_um * length;
             Ok(ScenarioSpec {
                 name,
                 patient_scale,
@@ -342,42 +287,25 @@ fn prepare(
 ) -> Result<Prepared, CliError> {
     replicated_arbitrary_window_multitype_lgcp::prepare(FitArgs {
         input: args.input.clone(),
-        reference_group: args.reference_group.clone(),
-        comparison_group: args.comparison_group.clone(),
-        reference_type: args.reference_type.clone(),
-        intercept_prior_mean: args.intercept_prior_mean,
-        intercept_prior_sd: args.intercept_prior_sd,
-        group_effect_prior_sd: args.group_effect_prior_sd,
-        covariate_effect_prior_sd: args.covariate_effect_prior_sd,
-        patient_sd_prior_scale: patient_scale,
-        pattern_sd_prior_scale: pattern_scale,
-        field_amplitude,
-        field_length_scale_um: field_length,
-        jitter: args.jitter,
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
-        maximum_patients: args.maximum_patients,
-        maximum_patterns: args.maximum_patterns,
-        maximum_types: args.maximum_types,
-        maximum_nodes_per_pattern: args.maximum_nodes_per_pattern,
-        maximum_total_nodes: args.maximum_total_nodes,
-        maximum_total_node_type_rows: args.maximum_total_node_type_rows,
-        maximum_total_events: args.maximum_total_events,
-        maximum_draw_node_type_work: args.maximum_draw_node_type_work,
+        levels: args.levels.clone(),
+        priors: ReplicatedWindowPriorArgs {
+            intercept_prior_mean: args.priors.intercept_prior_mean,
+            intercept_prior_sd: args.priors.intercept_prior_sd,
+            group_effect_prior_sd: args.priors.group_effect_prior_sd,
+            covariate_effect_prior_sd: args.priors.covariate_effect_prior_sd,
+            patient_sd_prior_scale: patient_scale,
+            pattern_sd_prior_scale: pattern_scale,
+        },
+        field: LgcpFieldArgs {
+            field_amplitude,
+            field_length_scale_um: field_length,
+            jitter: args.field.jitter,
+        },
+        nuts: args.nuts.clone(),
+        limits: args.limits.clone(),
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),
     })
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_RESULT_BYTES,
-        "PyMC multitype LGCP result is absent or oversized",
-    )
 }
 
 struct ScenarioSpec {

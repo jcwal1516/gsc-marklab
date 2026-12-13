@@ -162,11 +162,7 @@ impl GraphSparseRadiusFourierEnergyResult {
             || self.signal_policy
                 != "project_exact_scalar_signal_with_component_mean_energy_separated"
             || self.claim_status != ClaimStatus::ExperimentalDescriptiveSparseFourierEnergy
-            || self.graph_digest.len() != 64
-            || !self
-                .graph_digest
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || self.signal_digest != signal_digest(&sorted_nodes)
             || self.node_count != spec.basis.nodes.len()
             || self.component_sizes.iter().sum::<usize>() != self.node_count

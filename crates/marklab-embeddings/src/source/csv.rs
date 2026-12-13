@@ -1,10 +1,10 @@
-use std::io::{Cursor, ErrorKind, SeekFrom, Write};
+use std::io::{Cursor, SeekFrom, Write};
 
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 
 use super::{
-    enforce_retained, CellVitCsvField, CsvFailure, SourceBundleBudgets, SourceBundleError,
-    SourceFileKind, SourceIoFailure, SourceIoOperation,
+    enforce_retained, io_error, CellVitCsvField, CsvFailure, SourceBundleBudgets,
+    SourceBundleError, SourceFileKind, SourceIoFailure, SourceIoOperation,
 };
 
 const MAX_CSV_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -677,17 +677,6 @@ fn csv_library_error(error: ::csv::Error) -> SourceBundleError {
     match error.into_kind() {
         ::csv::ErrorKind::Io(error) => io_error(SourceIoOperation::Read, &error),
         _ => record_syntax(),
-    }
-}
-
-fn io_error(operation: SourceIoOperation, error: &std::io::Error) -> SourceBundleError {
-    SourceBundleError::Io {
-        operation,
-        reason: if error.kind() == ErrorKind::UnexpectedEof {
-            SourceIoFailure::UnexpectedEnd
-        } else {
-            SourceIoFailure::Other
-        },
     }
 }
 

@@ -131,14 +131,16 @@ impl PrimaryLabelEncoding {
     }
 }
 
+/// The label a fused cell contributes. A missing, empty or whitespace-only H&E `cell_type`
+/// contributes none. Fusion rejects every other value that is not an identifier, so a label is
+/// used as given and never trimmed.
 pub(crate) fn primary_label(cell: &FusedCell) -> Option<&str> {
     match cell.source_section {
         CellSection::Ihc => ihc_mmr_label(cell),
         CellSection::He => cell
             .cell_type
             .as_deref()
-            .map(str::trim)
-            .filter(|label| !label.is_empty()),
+            .filter(|label| !label.trim().is_empty()),
     }
 }
 

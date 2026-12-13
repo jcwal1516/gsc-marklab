@@ -1,11 +1,12 @@
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
-use marklab_topology::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use super::super::topology::{publish_json, read_input, read_required, run_worker};
+use super::super::topology::{publish_json, read_input};
+use super::lddmm_landmarks::{require_identifiers, unique_points};
 use crate::cli_error::CliError;
+use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -53,12 +54,10 @@ pub(super) fn run_landmark_uncertainty(input: PathBuf, out: PathBuf) -> Result<(
     spec.target_cells
         .sort_by(|left, right| left.cell_id.cmp(&right.cell_id));
     validate_landmark_uncertainty(&spec)?;
-    let repository = marklab::backend::python_backend_assets_root()?;
-    let lock_path = repository.join("workers/python/uv.lock");
-    let worker_path =
-        repository.join("workers/python/marklab_scipy_landmark_uncertainty_worker.py");
-    let lock = read_required(&lock_path)?;
-    let worker = read_required(&worker_path)?;
+    let assets = worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        "marklab_scipy_landmark_uncertainty_worker.py",
+    )?;
     let request = serde_json::json!({
         "format": "marklab.scipy_landmark_uncertainty_request",
         "version": 1,
@@ -68,8 +67,8 @@ pub(super) fn run_landmark_uncertainty(input: PathBuf, out: PathBuf) -> Result<(
             "numpy_version": NUMPY_VERSION,
             "python_version": PYTHON_VERSION,
             "license": "BSD-3-Clause",
-            "environment_lock_sha256": sha256_hex(&lock),
-            "worker_sha256": sha256_hex(&worker)
+            "environment_lock_sha256": assets.environment_lock_sha256,
+            "worker_sha256": assets.worker_sha256
         },
         "source_frame": spec.source_frame,
         "target_frame": spec.target_frame,
@@ -86,34 +85,40 @@ pub(super) fn run_landmark_uncertainty(input: PathBuf, out: PathBuf) -> Result<(
         "dustbin_cost": spec.dustbin_cost,
         "seed": spec.seed
     });
-    let request_bytes = serde_json::to_vec(&request)?;
-    let response = run_worker(
-        &repository,
-        &worker_path,
-        &request_bytes,
+    let result = round_trip(
+        &assets,
+        &request,
         spec.timeout_seconds,
+        WorkerBackend::jax_cpu("SciPy worker"),
+        "landmark uncertainty result identity mismatch",
+        |result| {
+            result["format"] == "marklab.landmark_uncertainty_and_correspondence"
+                && result["claim_status"] == "probabilistic_compatibility_not_cell_identity"
+        },
     )?;
-    let result: serde_json::Value = serde_json::from_slice(&response)?;
-    if result["format"] != "marklab.landmark_uncertainty_and_correspondence"
-        || result["backend"] != request["backend"]
-        || result["request_sha256"] != sha256_hex(&request_bytes)
-        || result["claim_status"] != "probabilistic_compatibility_not_cell_identity"
-    {
-        return Err(CliError::Backend(
-            "landmark uncertainty result identity mismatch".into(),
-        ));
-    }
     publish_json(&out, &result)
 }
 
 fn validate_landmark_uncertainty(spec: &LandmarkUncertaintySpec) -> Result<(), CliError> {
-    let unique_points = |points: &[[f64; 2]]| {
-        let mut unique = HashSet::new();
-        points.iter().all(|point| {
-            point.iter().all(|value| value.is_finite())
-                && unique.insert((point[0].to_bits(), point[1].to_bits()))
-        })
-    };
+    require_identifiers(
+        [
+            (
+                "landmark uncertainty source_frame",
+                spec.source_frame.as_str(),
+            ),
+            (
+                "landmark uncertainty target_frame",
+                spec.target_frame.as_str(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            spec.source_cells
+                .iter()
+                .chain(&spec.target_cells)
+                .map(|cell| ("landmark uncertainty cell_id", cell.cell_id.as_str())),
+        ),
+    )?;
     let feature_count = spec
         .source_cells
         .first()
@@ -122,19 +127,13 @@ fn validate_landmark_uncertainty(spec: &LandmarkUncertaintySpec) -> Result<(), C
     let valid_cells = |cells: &[RegistrationCell]| {
         let mut ids = HashSet::new();
         cells.iter().all(|cell| {
-            !cell.cell_id.trim().is_empty()
-                && cell.cell_id.trim() == cell.cell_id
-                && ids.insert(cell.cell_id.as_str())
+            ids.insert(cell.cell_id.as_str())
                 && cell.coordinates_um.iter().all(|value| value.is_finite())
                 && cell.features.len() == feature_count
                 && cell.features.iter().all(|value| value.is_finite())
         })
     };
-    if spec.source_frame.trim().is_empty()
-        || spec.source_frame.trim() != spec.source_frame
-        || spec.target_frame.trim().is_empty()
-        || spec.target_frame.trim() != spec.target_frame
-        || spec.source_frame == spec.target_frame
+    if spec.source_frame == spec.target_frame
         || !(4..=128).contains(&spec.source_landmarks.len())
         || spec.source_landmarks.len() != spec.target_landmarks.len()
         || !unique_points(&spec.source_landmarks)

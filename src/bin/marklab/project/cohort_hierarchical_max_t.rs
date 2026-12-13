@@ -1,6 +1,6 @@
 use crate::codecs::hierarchical_max_t::{read_input, Input, Output};
 
-use std::{borrow::Cow, collections::HashSet, io, path::Path};
+use std::{borrow::Cow, collections::HashSet, io};
 
 use marklab_cohort::{
     hierarchical_gatekeeping_max_t, MaxTCorrection, MaxTPermutationSpec, OrderedEndpointFamily,
@@ -12,8 +12,9 @@ use marklab_workflow::NodeError;
 use super::cli_schema::{CohortHierarchicalMaxTLimits, CohortHierarchicalMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.hierarchical-max-t-patient-endpoints-csv;version=1";
@@ -62,7 +63,7 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "hierarchical Max-T input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
     let input = read_input(input_bytes.as_slice())?;
     let requirements = preflight(&input, &group_a, &group_b, permutations, alpha, limits)?;
@@ -137,18 +138,6 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
     )
 }
 
-fn read_bounded(path: &Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "hierarchical Max-T input must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
-
 #[derive(Clone, Copy)]
 struct Requirements {
     patient_count: usize,
@@ -176,14 +165,11 @@ fn preflight(
         maximum_permutation_endpoint_evaluations: maximum_evaluations,
         ..
     } = limits;
-    if group_a.is_empty()
-        || group_b.is_empty()
-        || group_a.trim() != group_a
-        || group_b.trim() != group_b
-        || group_a == group_b
-    {
+    require_identifier("hierarchical Max-T group label", group_a)?;
+    require_identifier("hierarchical Max-T group label", group_b)?;
+    if group_a == group_b {
         return Err(CliError::Input(
-            "hierarchical Max-T group labels must be distinct exact nonempty values".into(),
+            "hierarchical Max-T group labels must be distinct".into(),
         ));
     }
     if permutations == 0 || permutations > 1_000_000 {
@@ -209,20 +195,24 @@ fn preflight(
     let endpoints = &input.patients[0].endpoints;
     if endpoints.len() < 2
         || endpoints.len() > maximum_endpoints
-        || endpoints.iter().any(|endpoint| endpoint.trim().is_empty())
         || endpoints.iter().collect::<HashSet<_>>().len() != endpoints.len()
     {
         return Err(CliError::Input(format!(
             "endpoint count or identities exceed maximum_endpoints {maximum_endpoints}"
         )));
     }
+    for endpoint in endpoints {
+        require_identifier("hierarchical Max-T endpoint name", endpoint)?;
+    }
+    for family in &input.families {
+        require_identifier("ordered endpoint family name", &family.family)?;
+    }
     let mut family_names = HashSet::new();
-    if input.families.iter().any(|family| {
-        family.family.is_empty()
-            || family.family.trim() != family.family
-            || !family_names.insert(family.family.as_str())
-            || family.endpoints.is_empty()
-    }) {
+    if input
+        .families
+        .iter()
+        .any(|family| !family_names.insert(family.family.as_str()) || family.endpoints.is_empty())
+    {
         return Err(CliError::Input(
             "ordered endpoint families require exact unique names and nonempty members".into(),
         ));
@@ -241,9 +231,8 @@ fn preflight(
     let mut group_a_count = 0;
     let mut group_b_count = 0;
     for patient in &input.patients {
-        if patient.patient_id.is_empty()
-            || patient.patient_id.trim() != patient.patient_id
-            || !patient_ids.insert(patient.patient_id.as_str())
+        require_identifier("hierarchical Max-T patient_id", &patient.patient_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str())
             || patient.endpoints != *endpoints
             || patient.values.len() != endpoints.len()
             || patient.values.iter().any(|value| !value.is_finite())

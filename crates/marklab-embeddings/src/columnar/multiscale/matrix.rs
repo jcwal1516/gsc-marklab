@@ -10,6 +10,7 @@ use crate::{
 };
 
 use super::ColumnarError;
+use crate::columnar::arrow::physical::validity_bytes;
 
 pub(crate) use crate::multiscale::MultiscaleMatrixTable;
 
@@ -121,8 +122,8 @@ pub(crate) fn matrix_decoded_bytes(
             ))
         },
     )?;
-    let row_validity = bitmap_bytes(rows)?;
-    let component_validity = bitmap_bytes(components)?;
+    let row_validity = validity_bytes(rows)?;
+    let component_validity = validity_bytes(components)?;
     let offsets = rows
         .checked_add(1)
         .and_then(|value| value.checked_mul(2 * size_of::<i32>()))
@@ -137,13 +138,6 @@ pub(crate) fn matrix_decoded_bytes(
         .and_then(|value| value.checked_add(identifier_bytes))
         .and_then(|value| value.checked_add(status_bytes))
         .and_then(|value| value.checked_add(values))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-fn bitmap_bytes(values: usize) -> Result<usize, ColumnarError> {
-    values
-        .checked_add(7)
-        .map(|value| value / 8)
         .ok_or(ColumnarError::SizeOverflow)
 }
 

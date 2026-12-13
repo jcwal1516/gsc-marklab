@@ -1,6 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
-use crate::validation::{is_exact_name, is_sha256};
+use crate::validation::is_sha256;
+use crate::validation::{is_valid_identifier, require_identifier};
 use marklab_numerics::relative_eq;
 
 use std::collections::BTreeSet;
@@ -69,12 +70,11 @@ impl PsisLooWorkerRequest {
         worker_sha256: String,
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
-        if !is_exact_name(&spec.model_name)
-            || !is_exact_name(&spec.likelihood_target)
-            || !is_sha256(&spec.data_identity_sha256)
+        require_identifier("PSIS-LOO model_name", &spec.model_name)?;
+        require_identifier("PSIS-LOO likelihood_target", &spec.likelihood_target)?;
+        require_identifier("PSIS-LOO heldout_unit", &spec.heldout_unit)?;
+        if !is_sha256(&spec.data_identity_sha256)
             || !is_sha256(&spec.preprocessing_identity_sha256)
-            || spec.heldout_unit.is_empty()
-            || spec.heldout_unit.trim() != spec.heldout_unit
             || !spec.relative_efficiency.is_finite()
             || spec.relative_efficiency <= 0.0
             || spec.relative_efficiency > 1.0
@@ -82,7 +82,7 @@ impl PsisLooWorkerRequest {
             || spec.draws.len() > MAXIMUM_LOG_LIKELIHOOD_VALUES
         {
             return Err(BayesError::InvalidSpec(
-                "PSIS-LOO held-out unit, relative efficiency, timeout, or matrix size is invalid"
+                "PSIS-LOO input digests, relative efficiency, timeout, or matrix size is invalid"
                     .into(),
             ));
         }
@@ -93,14 +93,13 @@ impl PsisLooWorkerRequest {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        if !(2..=10_000).contains(&unit_ids.len())
-            || unit_ids
-                .iter()
-                .any(|unit| unit.is_empty() || unit.trim() != unit)
-        {
+        if !(2..=10_000).contains(&unit_ids.len()) {
             return Err(BayesError::InvalidSpec(
                 "PSIS-LOO requires 2-10000 exact held-out unit IDs".into(),
             ));
+        }
+        for unit in &unit_ids {
+            require_identifier("PSIS-LOO unit_id", unit)?;
         }
         if spec
             .draws
@@ -158,13 +157,12 @@ impl PsisLooWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "arviz",
-                version: ARVIZ_BACKEND,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "arviz",
+                ARVIZ_BACKEND,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model_name: spec.model_name,
             likelihood_target: spec.likelihood_target,
             data_identity_sha256: spec.data_identity_sha256,
@@ -332,9 +330,9 @@ impl PsisLooResult {
             || !is_sha256(&self.request_sha256)
             || !is_sha256(&self.data_identity_sha256)
             || !is_sha256(&self.preprocessing_identity_sha256)
-            || !is_exact_name(&self.model_name)
-            || !is_exact_name(&self.likelihood_target)
-            || !is_exact_name(&self.heldout_unit)
+            || !is_valid_identifier(&self.model_name)
+            || !is_valid_identifier(&self.likelihood_target)
+            || !is_valid_identifier(&self.heldout_unit)
             || !(2..=8).contains(&self.chains)
             || !(100..=100_000).contains(&self.draws_per_chain)
             || self.sample_count != u64::from(self.chains) * u64::from(self.draws_per_chain)
@@ -365,7 +363,7 @@ impl PsisLooResult {
         let mut prior_unit = "";
         let mut refit_units = Vec::new();
         for point in &self.pointwise {
-            if !is_exact_name(&point.unit_id)
+            if !is_valid_identifier(&point.unit_id)
                 || point.unit_id.as_str() <= prior_unit
                 || !finite(&[point.elpd_loo, point.pareto_k])
                 || point.reliability

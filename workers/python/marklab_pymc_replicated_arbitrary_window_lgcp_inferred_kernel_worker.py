@@ -27,11 +27,10 @@ from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
-    file_sha256,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
     worker_digests,
     write_result,
@@ -52,8 +51,7 @@ RESULT_FORMAT = "marklab.bayesian_replicated_arbitrary_window_lgcp_inferred_kern
 SUMMARIZED_PARAMETERS = (*HIERARCHY_PARAMETERS, "field_amplitude", "field_length_scale_um")
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed(INFERRED_KERNEL_SEED_DOMAIN, seed, purpose)
+seed_for = seeder(INFERRED_KERNEL_SEED_DOMAIN)
 
 
 def fit(
@@ -201,7 +199,7 @@ def fit(
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
-    source_worker_digest = file_sha256(Path(__file__).with_name(FIXED_KERNEL_WORKER))
+    source_worker_digest = worker_digests(Path(__file__).with_name(FIXED_KERNEL_WORKER))[1]
     raw = read_request(16 * MIB)
     config = validate_inferred_kernel_request(
         json.loads(raw), lock_digest, worker_digest, source_worker_digest

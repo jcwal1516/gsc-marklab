@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::PolicyError;
+use crate::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -62,9 +63,14 @@ pub fn evaluate_validation_ladder(
 }
 
 fn validate(spec: &ValidationLadderSpec) -> Result<(), PolicyError> {
-    if spec.method_id.trim().is_empty() || spec.stages.len() != 6 {
+    if !is_valid_identifier(&spec.method_id) {
+        return Err(PolicyError::Invalid(format!(
+            "validation ladder method_id {IDENTIFIER_RULE}"
+        )));
+    }
+    if spec.stages.len() != 6 {
         return Err(PolicyError::Invalid(
-            "method ID and exactly six validation stages are required".into(),
+            "exactly six validation stages are required".into(),
         ));
     }
     let mut seen_incomplete = false;
@@ -146,5 +152,29 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.to_string().contains("cannot resume"));
+    }
+
+    #[test]
+    fn method_id_follows_the_identifier_rule() {
+        let spec = |method_id: String| ValidationLadderSpec {
+            method_id,
+            stages: (0..6)
+                .map(|stage| ValidationStageRecord {
+                    stage,
+                    completed: false,
+                    evidence_refs: Vec::new(),
+                    unresolved_risks: Vec::new(),
+                })
+                .collect(),
+        };
+        evaluate_validation_ladder(spec("m".repeat(255))).expect("255-byte method_id");
+        for invalid in ["m".repeat(256), "m\u{0}1".into(), "method ".into()] {
+            let error = evaluate_validation_ladder(spec(invalid.clone())).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("invalid policy input: validation ladder method_id {IDENTIFIER_RULE}"),
+                "{invalid:?}"
+            );
+        }
     }
 }

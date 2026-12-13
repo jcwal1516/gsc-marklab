@@ -5,9 +5,10 @@ use crate::validation::is_sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::JAX_VERSION;
-use crate::backend_versions::NUMPYRO_VERSION;
-use crate::backend_versions::PYTHON_VERSION;
-use crate::sbc::{validate_sbc_replicates, SbcCalibration, SbcReplicateRow, SbcSamplerRow};
+use crate::model::numpyro_contract;
+use crate::sbc::{
+    sbc_claim_status, validate_sbc_replicates, SbcCalibration, SbcReplicateRow, SbcSamplerRow,
+};
 use crate::ClaimStatus;
 use crate::{
     hierarchical::{GaussianHierarchyModelIr, GaussianHierarchySpec, HierarchicalPatientData},
@@ -146,13 +147,7 @@ impl NumpyroHierarchySbcWorkerRequest {
         Ok(Self {
             format: REQUEST_FORMAT,
             version: 1,
-            backend: BackendContract {
-                name: "numpyro",
-                version: NUMPYRO_VERSION,
-                python_version: PYTHON_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: numpyro_contract(environment_lock_sha256, worker_sha256),
             jax_version: JAX_VERSION,
             model: template.model,
             sampling,
@@ -300,11 +295,7 @@ impl NumpyroHierarchySbcWorkerResult {
             replicates: self.replicates,
             failures: self.failures,
             diagnostics: self.diagnostics,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalSimulationCalibration
-            } else {
-                ClaimStatus::DiagnosticOnlyFailedCalibration
-            },
+            claim_status: sbc_claim_status(self.fit_state),
             request_sha256: self.request_sha256,
         }
     }

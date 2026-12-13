@@ -9,6 +9,11 @@ pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// Preserve a codec or validation error's display message as invalid input data.
+pub(crate) fn invalid_owned(error: impl std::fmt::Display) -> io::Error {
+    invalid(error.to_string())
+}
+
 /// Whether `value` is a finite number in [0, 1].
 pub(crate) fn unit_interval(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)

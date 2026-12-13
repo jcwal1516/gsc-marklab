@@ -15,7 +15,6 @@ use marklab_core::vocabulary::NullHypothesis;
 const MAXIMUM_FORWARD_WEDGES: u64 = 2_000_000;
 const MAXIMUM_TRIANGLES: usize = 250_000;
 const MAXIMUM_DENSE_ADJACENCY_BYTES: usize = 128 * 1024 * 1024;
-const MAXIMUM_TOKEN_BYTES: usize = 256;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -97,11 +96,7 @@ impl TypedTriangleMotifSummaryResult {
         let expected_p_value = (1 + exceedance_count) as f64 / (spec.permutations + 1) as f64;
         if self.format != "marklab.typed_triangle_motif_summary"
             || self.version != 1
-            || self.graph_digest.len() != 64
-            || !self
-                .graph_digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !marklab_core::backend::is_sha256(&self.graph_digest)
             || self.motif_id != spec.motif_id
             || self.required_labels != required_labels
             || self.node_count != spec.nodes.len()
@@ -418,13 +413,6 @@ fn zero_motif_adjacency(node_count: usize) -> Result<Vec<Vec<u64>>, GraphError> 
 fn validate(spec: &TypedTriangleMotifSpec) -> Result<(), GraphError> {
     if !(3..=10_000).contains(&spec.nodes.len())
         || spec.edges.len() > 1_000_000
-        || spec.motif_id.is_empty()
-        || spec.motif_id.trim() != spec.motif_id
-        || spec.motif_id.len() > MAXIMUM_TOKEN_BYTES
-        || spec
-            .required_labels
-            .iter()
-            .any(|label| label.is_empty() || label.len() > MAXIMUM_TOKEN_BYTES)
         || !(20..=100_000).contains(&spec.permutations)
         || spec.maximum_triples == 0
     {
@@ -432,19 +420,31 @@ fn validate(spec: &TypedTriangleMotifSpec) -> Result<(), GraphError> {
             "typed triangle dimensions, motif, permutations, or work are invalid".into(),
         ));
     }
+    if !marklab_core::is_valid_identifier(&spec.motif_id) {
+        return Err(GraphError::Invalid(crate::identifier_error("motif_id")));
+    }
+    if !spec
+        .required_labels
+        .iter()
+        .all(|label| marklab_core::is_valid_identifier(label))
+    {
+        return Err(GraphError::Invalid(crate::identifier_error(
+            "motif required label",
+        )));
+    }
+    for node in &spec.nodes {
+        for (subject, value) in [
+            ("motif node id", &node.id),
+            ("motif node label", &node.label),
+            ("motif node stratum", &node.stratum),
+        ] {
+            if !marklab_core::is_valid_identifier(value) {
+                return Err(GraphError::Invalid(crate::identifier_error(subject)));
+            }
+        }
+    }
     let mut ids = HashSet::new();
-    if spec.nodes.iter().any(|node| {
-        node.id.is_empty()
-            || node.id.trim() != node.id
-            || !ids.insert(node.id.as_str())
-            || node.label.is_empty()
-            || node.stratum.is_empty()
-            || node.id.len() > MAXIMUM_TOKEN_BYTES
-            || node.label.len() > MAXIMUM_TOKEN_BYTES
-            || node.stratum.len() > MAXIMUM_TOKEN_BYTES
-            || node.label.trim() != node.label
-            || node.stratum.trim() != node.stratum
-    }) {
+    if spec.nodes.iter().any(|node| !ids.insert(node.id.as_str())) {
         return Err(GraphError::Invalid(
             "motif nodes require unique exact IDs, labels, and strata".into(),
         ));

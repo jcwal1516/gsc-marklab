@@ -8,8 +8,11 @@ use marklab_bayes::FitState;
 
 use super::conditional_multitype_mark;
 use super::conditional_multitype_mark::Args as FitArgs;
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
+use super::cross_backend;
 use super::publish_json;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::SensitivityStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -19,48 +22,12 @@ pub(crate) struct Args {
     /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
     #[arg(long)]
     input: PathBuf,
-    /// Point-type label used as the model reference.
-    #[arg(long)]
-    reference_type: String,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    radius_um: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for interaction.
-    #[arg(long)]
-    interaction_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
-    /// Upper bound on points.
-    #[arg(long)]
-    maximum_points: usize,
-    /// Upper bound on types.
-    #[arg(long)]
-    maximum_types: usize,
-    /// Upper bound on neighbor visits.
-    #[arg(long)]
-    maximum_neighbor_visits: u64,
-    /// Upper bound on edges.
-    #[arg(long)]
-    maximum_edges: usize,
-    /// Upper bound on draw parameter work.
-    #[arg(long)]
-    maximum_draw_parameter_work: u64,
+    #[command(flatten)]
+    model: ConditionalMarkModelArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: ConditionalMarkLimitArgs,
     /// Upper bound on total draw parameter work.
     #[arg(long)]
     maximum_total_draw_parameter_work: u64,
@@ -88,17 +55,19 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         ));
     }
     let conservative_parameters = args
+        .limits
         .maximum_types
         .checked_sub(1)
         .and_then(|value| {
-            args.maximum_types
-                .checked_mul(args.maximum_types + 1)
+            args.limits
+                .maximum_types
+                .checked_mul(args.limits.maximum_types + 1)
                 .and_then(|pairs| pairs.checked_div(2))
                 .and_then(|pairs| value.checked_add(pairs.checked_sub(1)?))
         })
         .ok_or_else(|| CliError::Input("sensitivity parameter work overflows".into()))?;
-    let total_work = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let total_work = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .and_then(|value| value.checked_mul(conservative_parameters as u64))
         .and_then(|value| value.checked_mul(5))
         .ok_or_else(|| CliError::Input("sensitivity total work overflows".into()))?;
@@ -108,51 +77,27 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             args.maximum_total_draw_parameter_work
         )));
     }
-    let specifications = [
-        (
-            "baseline",
-            args.intercept_prior_sd,
-            args.interaction_prior_sd,
-        ),
-        (
-            "intercept_sd_lower",
-            args.intercept_prior_sd * 0.5,
-            args.interaction_prior_sd,
-        ),
-        (
-            "intercept_sd_upper",
-            args.intercept_prior_sd * 2.0,
-            args.interaction_prior_sd,
-        ),
-        (
-            "interaction_sd_lower",
-            args.intercept_prior_sd,
-            args.interaction_prior_sd * 0.5,
-        ),
-        (
-            "interaction_sd_upper",
-            args.intercept_prior_sd,
-            args.interaction_prior_sd * 2.0,
-        ),
-    ];
+    let specifications = cross_backend::scale_scenarios(
+        ["intercept_sd", "interaction_sd"],
+        [
+            args.model.intercept_prior_sd,
+            args.model.interaction_prior_sd,
+        ],
+        0.5,
+        2.0,
+    );
     let mut fitted = Vec::with_capacity(specifications.len());
-    for (name, intercept_sd, interaction_sd) in specifications {
+    for (name, [intercept_sd, interaction_sd]) in specifications {
         let result = conditional_multitype_mark::execute(FitArgs {
             input: args.input.clone(),
-            reference_type: args.reference_type.clone(),
-            radius_um: args.radius_um,
-            intercept_prior_sd: intercept_sd,
-            interaction_prior_sd: interaction_sd,
-            chains: args.chains,
-            tune: args.tune,
-            draws: args.draws,
-            target_accept: args.target_accept,
-            seed: args.seed,
-            maximum_points: args.maximum_points,
-            maximum_types: args.maximum_types,
-            maximum_neighbor_visits: args.maximum_neighbor_visits,
-            maximum_edges: args.maximum_edges,
-            maximum_draw_parameter_work: args.maximum_draw_parameter_work,
+            model: ConditionalMarkModelArgs {
+                reference_type: args.model.reference_type.clone(),
+                radius_um: args.model.radius_um,
+                intercept_prior_sd: intercept_sd,
+                interaction_prior_sd: interaction_sd,
+            },
+            nuts: args.nuts.clone(),
+            limits: args.limits.clone(),
             maximum_working_bytes: args.maximum_working_bytes,
             maximum_tree_depth: args.maximum_tree_depth,
             timeout_seconds: args.timeout_seconds,

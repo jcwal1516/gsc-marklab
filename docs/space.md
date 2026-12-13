@@ -71,8 +71,13 @@ Cells come directly from inputs Marklab already reads. You do not need a SPACE-s
   `census_table` measures X, Y and Z, and census discs report their centre's `z_um`. The
   window bounds x and y; depths need only be finite.
 - **`multiplex_study_recipe`**: `path` to a [multiplex study recipe](multiplex-study.md).
-  Every slide becomes a specimen and its group becomes the factor `group`. The recipe's Moran
-  design is ignored.
+  Every slide becomes a specimen and its group becomes the factor `group`. Slides are checked
+  as `marklab study` checks them: channel declarations, bounded and unique slide and patient
+  IDs, one group per patient, cell IDs unique across the recipe and increasing within each
+  slide, the exact channel set and the window limits. The recipe's Moran design, including
+  its two group names, and its `limits` are not applied. A version 2 recipe's file-backed
+  slides read their cell table and mask relative to the recipe file, under SPACE's own cell
+  and memory limits, and take their values from the study's typed mark table.
 - **`cellvit_he_csv`**: `specimens`, one entry per CellViT H&E classification table (`cell_id`,
   `x_centroid_um`, `y_centroid_um`, `predicted_class`, `class_probability`; the
   [multimodal](capabilities.md) reader), each with `path`, `window_path`, `specimen_id`,
@@ -575,7 +580,7 @@ counting visits every disc once and stops at the request's work limit.
     without zeros;
   - pixel placement, 8-connected patch labelling by hand, and patch refills that keep every
     disc's count and every layer's totals.
-- **Integration tests (`tests/space.rs`):**
+- **Integration tests (`tests/pathology/space.rs`):**
   - hand-computed census values, including the inclusive radius and unclassified cells, and
     spheres instead of discs in a three-dimensional table;
   - a striped pattern detected against random labels;

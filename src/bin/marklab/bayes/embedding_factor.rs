@@ -6,7 +6,6 @@ use marklab_embeddings::analysis::{
     EmbeddingFactorSpec,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: BuildJointLocationEmbeddingFactorModelArgs) -> Result<(), CliError> {
     let BuildJointLocationEmbeddingFactorModelArgs {
         points,
@@ -37,14 +36,14 @@ pub(super) fn run(args: BuildJointLocationEmbeddingFactorModelArgs) -> Result<()
     let length = field_length_scale_um;
     let loading_sd = loading_prior_sd;
     let noise_sd = noise_prior_sd;
-    let pb = fs::read(&pp).map_err(|source| CliError::Io {
-        path: pp.clone(),
-        source,
-    })?;
-    let gb = fs::read(&gp).map_err(|source| CliError::Io {
-        path: gp.clone(),
-        source,
-    })?;
+    let pb = super::read_input(
+        &pp,
+        "embedding-factor input must be a regular file within 16 MiB",
+    )?;
+    let gb = super::read_input(
+        &gp,
+        "embedding-factor input must be a regular file within 16 MiB",
+    )?;
     let (points, names) = read_points(&pb)?;
     let grid = read_grid(&gb)?;
     let m = joint_location_embedding_latent_factor_model(EmbeddingFactorSpec {
@@ -129,16 +128,13 @@ fn read_points(b: &[u8]) -> Result<(Vec<EmbeddingFactorPoint>, Vec<String>), Cli
     Ok((points, names))
 }
 fn read_grid(b: &[u8]) -> Result<Vec<JointLocationGridRow>, CliError> {
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(b);
-    if r.headers()?.iter().collect::<Vec<_>>()
-        != ["ix", "iy", "location_covariate", "location_offset"]
-    {
-        return Err(CliError::Input("embedding grid headers differ".into()));
-    }
-    Ok(r.deserialize().collect::<Result<Vec<_>, _>>()?)
+    super::exact_csv_rows(
+        &mut csv::Reader::from_reader(b),
+        &["ix", "iy", "location_covariate", "location_offset"],
+        "embedding grid headers differ",
+        None,
+        std::convert::identity,
+    )
 }
 #[derive(Serialize)]
 struct Output {

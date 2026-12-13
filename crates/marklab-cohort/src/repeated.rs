@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    ols::OlsContext, CohortInferenceError, InferenceDesign,
+    ols::OlsContext, CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
     MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
 };
 
@@ -90,9 +90,11 @@ pub fn repeated_measures_freedman_lane(
             permuted_outcomes[index] =
                 reduced_fit.fitted[index] + f64::from(signs[row.subject_index]) * residuals[index];
         }
-        let statistic = OlsContext::Repeated
-            .fit(&full, &permuted_outcomes, Some(subject_count), 0)?
-            .target_statistic;
+        let statistic = OlsContext::Repeated.sign_flip_replicate_statistic(
+            &full,
+            &permuted_outcomes,
+            subject_count,
+        )?;
         upper_tail += usize::from(statistic.abs() >= observed.target_statistic.abs());
     }
     let p_value = (upper_tail as f64 + 1.0) / (spec.permutations + 1) as f64;
@@ -125,15 +127,16 @@ fn canonicalize(records: &[RepeatedMeasureRecord]) -> Result<Vec<Row>, CohortInf
             "repeated inference requires at least eight rows".into(),
         ));
     }
+    if records.len() > MAXIMUM_PATIENTS {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "input exceeds the {MAXIMUM_PATIENTS}-row repeated limit"
+        )));
+    }
     let mut grouped = BTreeMap::<&str, BTreeMap<&str, (f64, f64)>>::new();
     for record in records {
-        if record.subject_id.is_empty()
-            || record.subject_id.trim() != record.subject_id
-            || record.visit_id.is_empty()
-            || record.visit_id.trim() != record.visit_id
-            || !record.outcome.is_finite()
-            || !record.target.is_finite()
-        {
+        crate::require_identifier("repeated subject_id", &record.subject_id)?;
+        crate::require_identifier("repeated visit_id", &record.visit_id)?;
+        if !record.outcome.is_finite() || !record.target.is_finite() {
             return Err(CohortInferenceError::InvalidInput(
                 "repeated rows require exact non-empty IDs and finite outcome/target".into(),
             ));
@@ -218,5 +221,81 @@ mod tests {
             },
         );
         assert!(matches!(result, Err(CohortInferenceError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn repeated_design_rejects_more_rows_than_the_patient_limit() {
+        let record = RepeatedMeasureRecord {
+            subject_id: String::new(),
+            visit_id: String::new(),
+            outcome: 0.0,
+            target: 0.0,
+        };
+        let result = repeated_measures_freedman_lane(
+            &vec![record; MAXIMUM_PATIENTS + 1],
+            &RepeatedFreedmanLaneSpec {
+                permutations: 1,
+                seed: 1,
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(CohortInferenceError::InvalidInput(message))
+                if message == format!("input exceeds the {MAXIMUM_PATIENTS}-row repeated limit")
+        ));
+    }
+
+    #[test]
+    fn zero_spread_sign_flip_replicates_exceed_the_observed_statistic() {
+        // Two visits per subject make the target coefficient the mean within-subject change.
+        // The changes share one magnitude with mixed signs, so a replicate that flips them all
+        // to one sign fits exactly: its statistic is infinite and must count as extreme.
+        let changes = [2.0, 2.0, 2.0, -2.0];
+        let records = changes
+            .iter()
+            .enumerate()
+            .flat_map(|(subject, change)| {
+                [(0.0, 0.0), (1.0, *change)].into_iter().enumerate().map(
+                    move |(visit, (target, offset))| RepeatedMeasureRecord {
+                        subject_id: format!("s-{subject}"),
+                        visit_id: format!("v-{visit}"),
+                        outcome: subject as f64 + offset,
+                        target,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let spec = RepeatedFreedmanLaneSpec {
+            permutations: 199,
+            seed: 7,
+        };
+        let result = repeated_measures_freedman_lane(&records, &spec)
+            .expect("a zero-spread replicate is scored, not an error");
+        let zero_spread = (0..spec.permutations)
+            .filter(|replicate| {
+                let signs = result
+                    .inference_design
+                    .subject_residual_signs(*replicate)
+                    .expect("signs");
+                changes
+                    .iter()
+                    .zip(signs.iter())
+                    .all(|(change, sign)| change * f64::from(*sign) > 0.0)
+                    || changes
+                        .iter()
+                        .zip(signs.iter())
+                        .all(|(change, sign)| change * f64::from(*sign) < 0.0)
+            })
+            .count();
+        assert!(
+            zero_spread > 0,
+            "the seed must draw a zero-spread replicate"
+        );
+        let at_least = (zero_spread as f64 + 1.0) / (spec.permutations + 1) as f64;
+        assert!(
+            result.p_value >= at_least,
+            "{} < {at_least}",
+            result.p_value
+        );
     }
 }

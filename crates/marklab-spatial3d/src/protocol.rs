@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use marklab_core::backend::is_worker_timeout;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::is_valid_identifier;
 use marklab_core::vocabulary::{ValidationStatus, ValidationSuiteStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
@@ -487,10 +488,11 @@ pub struct CloneModelsSpec {
 
 pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
     let mut nodes = HashSet::new();
-    let valid_nodes =
-        spec.tree.nodes.iter().all(|node| {
-            !node.trim().is_empty() && node.trim() == node && nodes.insert(node.as_str())
-        });
+    let valid_nodes = spec
+        .tree
+        .nodes
+        .iter()
+        .all(|node| is_valid_identifier(node) && nodes.insert(node.as_str()));
     let mut children = HashSet::new();
     let valid_branches = spec.tree.branches.iter().all(|branch| {
         nodes.contains(branch.parent.as_str())
@@ -501,9 +503,10 @@ pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
             && branch.length > 0.0
     });
     let mut labels = HashSet::new();
-    let valid_labels = spec.clone_labels.iter().all(|label| {
-        !label.trim().is_empty() && label.trim() == label && labels.insert(label.as_str())
-    });
+    let valid_labels = spec
+        .clone_labels
+        .iter()
+        .all(|label| is_valid_identifier(label) && labels.insert(label.as_str()));
     let mut location_ids = HashSet::new();
     let valid_locations = spec.clone_locations.iter().all(|location| {
         let covariance = location.covariance_um2;
@@ -525,10 +528,9 @@ pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
     let mut patients = HashSet::new();
     let valid_cells = spec.cells.iter().all(|cell| {
         patients.insert(cell.patient_id.as_str());
-        !cell.cell_id.trim().is_empty()
-            && cell.cell_id.trim() == cell.cell_id
+        is_valid_identifier(&cell.cell_id)
             && cell_ids.insert(cell.cell_id.as_str())
-            && !cell.patient_id.trim().is_empty()
+            && is_valid_identifier(&cell.patient_id)
             && cell.coordinates_um.iter().all(|value| value.is_finite())
             && cell.clone_probabilities.len() == spec.clone_labels.len()
             && cell
@@ -542,7 +544,7 @@ pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
                 .iter()
                 .all(|value| value.is_finite())
     });
-    if spec.tree.tree_id.trim().is_empty()
+    if !is_valid_identifier(&spec.tree.tree_id)
         || !(3..=128).contains(&spec.tree.nodes.len())
         || !valid_nodes
         || !nodes.contains(spec.tree.root_id.as_str())
@@ -597,27 +599,25 @@ pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// Exact identity of one position; either signed zero is the same coordinate on every axis.
+fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
+    coordinates.map(|value| (if value == 0.0 { 0.0_f64 } else { value }).to_bits())
+}
+
 pub fn validate_deformation_biology(spec: &DeformationBiologySpec) -> Result<(), String> {
     let mut point_ids = HashSet::new();
     let mut pre_coordinates = HashSet::new();
     let mut post_coordinates = HashSet::new();
     let valid_points = spec.points.iter().all(|point| {
-        !point.point_id.trim().is_empty()
-            && point.point_id.trim() == point.point_id
+        is_valid_identifier(&point.point_id)
             && point_ids.insert(point.point_id.as_str())
             && point
                 .pre_coordinates
                 .iter()
                 .chain(&point.post_coordinates)
                 .all(|value| value.is_finite())
-            && pre_coordinates.insert((
-                point.pre_coordinates[0].to_bits(),
-                point.pre_coordinates[1].to_bits(),
-            ))
-            && post_coordinates.insert((
-                point.post_coordinates[0].to_bits(),
-                point.post_coordinates[1].to_bits(),
-            ))
+            && pre_coordinates.insert(position_key(point.pre_coordinates))
+            && post_coordinates.insert(position_key(point.post_coordinates))
             && [
                 point.pre_value,
                 point.post_value,
@@ -629,8 +629,7 @@ pub fn validate_deformation_biology(spec: &DeformationBiologySpec) -> Result<(),
             .all(|value| value.is_finite())
             && matches!(point.domain_indicator, 0.0 | 1.0)
     });
-    if spec.coordinate_frame.trim().is_empty()
-        || spec.coordinate_frame.trim() != spec.coordinate_frame
+    if !is_valid_identifier(&spec.coordinate_frame)
         || !(16..=10_000).contains(&spec.points.len())
         || !valid_points
         || !spec
@@ -662,18 +661,12 @@ pub fn validate_alpha_complex(spec: &AlphaComplex3dSpec) -> Result<(), String> {
     let mut point_ids = HashSet::new();
     let mut coordinates = HashSet::new();
     let valid_points = spec.points.iter().all(|point| {
-        !point.point_id.trim().is_empty()
-            && point.point_id.trim() == point.point_id
+        is_valid_identifier(&point.point_id)
             && point_ids.insert(point.point_id.as_str())
             && point.coordinates_um.iter().all(|value| value.is_finite())
-            && coordinates.insert((
-                point.coordinates_um[0].to_bits(),
-                point.coordinates_um[1].to_bits(),
-                point.coordinates_um[2].to_bits(),
-            ))
+            && coordinates.insert(position_key(point.coordinates_um))
     });
-    if spec.coordinate_frame.trim().is_empty()
-        || spec.coordinate_frame.trim() != spec.coordinate_frame
+    if !is_valid_identifier(&spec.coordinate_frame)
         || !(4..=128).contains(&spec.points.len())
         || !valid_points
         || !spec.maximum_squared_alpha_um2.is_finite()
@@ -697,18 +690,16 @@ pub fn validate_serial_stack(spec: &SerialStackSpec) -> Result<(), String> {
     let mut section_ids = HashSet::new();
     let valid_sections = spec.sections.iter().all(|section| {
         let mut landmarks = HashSet::new();
-        !section.section_id.trim().is_empty()
-            && section.section_id.trim() == section.section_id
+        is_valid_identifier(&section.section_id)
             && section_ids.insert(section.section_id.as_str())
             && section.z_um.is_finite()
             && section.observed_landmarks.len() == landmark_count
             && section.observed_landmarks.iter().all(|point| {
                 point.iter().all(|value| value.is_finite())
-                    && landmarks.insert((point[0].to_bits(), point[1].to_bits()))
+                    && landmarks.insert(position_key(*point))
             })
     });
-    if spec.stack_id.trim().is_empty()
-        || spec.stack_id.trim() != spec.stack_id
+    if !is_valid_identifier(&spec.stack_id)
         || spec.coordinate_unit != "um"
         || !(3..=128).contains(&spec.sections.len())
         || !(4..=128).contains(&landmark_count)
@@ -731,96 +722,64 @@ pub fn validate_serial_stack(spec: &SerialStackSpec) -> Result<(), String> {
     Ok(())
 }
 
-impl AdvancedValidationResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ValidationBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.advanced_3d_longitudinal_validation_suite"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status
-                != ClaimStatus::Synthetic3dLongitudinalValidationWithExplicitRealGap
-        {
-            return Err("advanced 3-D validation result identity mismatch");
+/// Each worker result binds one backend type, format, and scientific claim.
+macro_rules! result_identity {
+    ($result:ident, $backend:ident, $format:literal, $claim:ident, $message:literal $(,)?) => {
+        impl $result {
+            pub fn validate_identity(
+                &self,
+                backend: &$backend,
+                request_sha256: &str,
+            ) -> Result<(), &'static str> {
+                if self.format != $format
+                    || self.version != 1
+                    || &self.backend != backend
+                    || self.request_sha256 != request_sha256
+                    || self.claim_status != ClaimStatus::$claim
+                {
+                    return Err($message);
+                }
+                Ok(())
+            }
         }
-        Ok(())
-    }
+    };
 }
 
-impl CloneModelsResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.clone_phylogeography_and_niche_models"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticCloneModelsNoIdentifiedHistory
-        {
-            return Err("clone model result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl DeformationBiologyResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.deformation_biology_model"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticDeformationBiologySeparation
-        {
-            return Err("deformation-biology result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl AlphaComplexResult {
-    pub fn validate_identity(
-        &self,
-        backend: &AlphaBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.alpha_complex_3d"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticExact3dAlphaComplex
-        {
-            return Err("3-D alpha result identity mismatch");
-        }
-        Ok(())
-    }
-}
-
-impl SerialStackResult {
-    pub fn validate_identity(
-        &self,
-        backend: &ScipyBackend,
-        request_sha256: &str,
-    ) -> Result<(), &'static str> {
-        if self.format != "marklab.bayesian_serial_section_stack"
-            || self.version != 1
-            || &self.backend != backend
-            || self.request_sha256 != request_sha256
-            || self.claim_status != ClaimStatus::ExperimentalSyntheticSerialStackReconstruction
-        {
-            return Err("serial stack result identity mismatch");
-        }
-        Ok(())
-    }
-}
+result_identity!(
+    AdvancedValidationResult,
+    ValidationBackend,
+    "marklab.advanced_3d_longitudinal_validation_suite",
+    Synthetic3dLongitudinalValidationWithExplicitRealGap,
+    "advanced 3-D validation result identity mismatch",
+);
+result_identity!(
+    CloneModelsResult,
+    ScipyBackend,
+    "marklab.clone_phylogeography_and_niche_models",
+    ExperimentalSyntheticCloneModelsNoIdentifiedHistory,
+    "clone model result identity mismatch",
+);
+result_identity!(
+    DeformationBiologyResult,
+    ScipyBackend,
+    "marklab.deformation_biology_model",
+    ExperimentalSyntheticDeformationBiologySeparation,
+    "deformation-biology result identity mismatch",
+);
+result_identity!(
+    AlphaComplexResult,
+    AlphaBackend,
+    "marklab.alpha_complex_3d",
+    ExperimentalSyntheticExact3dAlphaComplex,
+    "3-D alpha result identity mismatch",
+);
+result_identity!(
+    SerialStackResult,
+    ScipyBackend,
+    "marklab.bayesian_serial_section_stack",
+    ExperimentalSyntheticSerialStackReconstruction,
+    "serial stack result identity mismatch",
+);
 
 #[cfg(test)]
 mod tests {
@@ -847,6 +806,9 @@ mod tests {
         result
             .validate_identity(&result.backend, "request")
             .unwrap();
+        assert!(result
+            .validate_identity(&result.backend, "different-request")
+            .is_err());
         assert_eq!(serde_json::to_value(result).unwrap(), response);
 
         response["entries"][0]["value"] = serde_json::json!([1.0, 2.0, 3.0]);
@@ -864,5 +826,77 @@ mod tests {
             r#"{"birth_squared_alpha_um2":0.0,"essential":true}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn signed_zero_positions_are_one_coordinate_in_every_point_set() {
+        let mut alpha: AlphaComplex3dSpec = serde_json::from_value(serde_json::json!({
+            "coordinate_frame": "frame",
+            "points": (0..4).map(|index| serde_json::json!({
+                "point_id": format!("p{index}"),
+                "coordinates_um": [index as f64, 5.0, 1.0],
+            })).collect::<Vec<_>>(),
+            "maximum_squared_alpha_um2": 1.0,
+            "maximum_homology_dimension": 2,
+            "timeout_seconds": 30,
+        }))
+        .unwrap();
+        validate_alpha_complex(&alpha).expect("distinct points");
+        alpha.points[1].coordinates_um[0] = -0.0;
+        let error = validate_alpha_complex(&alpha).expect_err("(0, 5, 1) and (-0, 5, 1)");
+        assert!(
+            error.contains("require unique finite physical points"),
+            "{error}"
+        );
+
+        let mut stack: SerialStackSpec = serde_json::from_value(serde_json::json!({
+            "stack_id": "stack",
+            "coordinate_unit": "um",
+            "sections": (0..3).map(|index| serde_json::json!({
+                "section_id": format!("s{index}"),
+                "z_um": index as f64,
+                "observed_landmarks": [[0.0, 5.0], [1.0, 5.0], [2.0, 0.0], [3.0, 0.0]],
+            })).collect::<Vec<_>>(),
+            "reference_section_id": "s0",
+            "landmark_noise_standard_deviation_um": 1.0,
+            "posterior_draws": 100,
+            "seed": 1,
+            "timeout_seconds": 30,
+        }))
+        .unwrap();
+        validate_serial_stack(&stack).expect("distinct landmarks");
+        stack.sections[0].observed_landmarks[1] = [-0.0, 5.0];
+        let error = validate_serial_stack(&stack).expect_err("(0, 5) and (-0, 5)");
+        assert!(error.contains("paired unique landmarks"), "{error}");
+
+        let deformation = |pre_x: f64, post_x: f64| -> DeformationBiologySpec {
+            let mut spec: DeformationBiologySpec = serde_json::from_value(serde_json::json!({
+                "coordinate_frame": "frame",
+                "points": (0..16).map(|index| serde_json::json!({
+                    "point_id": format!("p{index}"),
+                    "pre_coordinates": [index as f64, 5.0],
+                    "pre_value": 1.0,
+                    "post_coordinates": [index as f64, 5.0],
+                    "post_value": 1.0,
+                    "negative_control_post_value": 1.0,
+                    "domain_indicator": (index % 2) as f64,
+                    "independent_change_measurement": 0.0,
+                })).collect::<Vec<_>>(),
+                "deformation_translation_draws": vec![[0.0, 0.0]; 100],
+                "change_model": "intercept_plus_prespecified_domain",
+                "interpolation": "thin_plate_spline",
+                "timeout_seconds": 30,
+            }))
+            .unwrap();
+            spec.points[1].pre_coordinates[0] = pre_x;
+            spec.points[1].post_coordinates[0] = post_x;
+            spec
+        };
+        validate_deformation_biology(&deformation(1.0, 1.0)).expect("distinct fields");
+        for (pre_x, post_x) in [(-0.0, 1.0), (1.0, -0.0)] {
+            let error = validate_deformation_biology(&deformation(pre_x, post_x))
+                .expect_err("(0, 5) and (-0, 5)");
+            assert!(error.contains("requires paired finite fields"), "{error}");
+        }
     }
 }

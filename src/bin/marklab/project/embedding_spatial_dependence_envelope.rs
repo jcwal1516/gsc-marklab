@@ -21,8 +21,9 @@ use super::cli_schema::{
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    CliError, MAXIMUM_RESULT_BYTES,
 };
+use crate::cli_error::require_identifier;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.embedding-envelope-rows-csv;version=1";
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
@@ -64,8 +65,8 @@ pub(super) fn run(args: EmbeddingSpatialDependenceEnvelopeProjectArgs) -> Result
         ));
     }
     let curve_function = EmbeddingSpatialCurveFunction::parse(&curve).map_err(map_error)?;
-    let input_bytes = read_bounded(&input_path, memory_bytes)?;
-    let bins_bytes = read_bounded(&bins_path, memory_bytes)?;
+    let input_bytes = super::read_bounded(&input_path, memory_bytes, "embedding envelope source")?;
+    let bins_bytes = super::read_bounded(&bins_path, memory_bytes, "embedding envelope source")?;
     let source_bytes = input_bytes
         .len()
         .checked_add(bins_bytes.len())
@@ -146,18 +147,6 @@ pub(super) fn run(args: EmbeddingSpatialDependenceEnvelopeProjectArgs) -> Result
         &output_path,
         &run.output,
         run.cache_status,
-    )
-}
-
-fn read_bounded(path: &std::path::Path, memory_bytes: usize) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "embedding envelope source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 
@@ -280,13 +269,14 @@ fn validate_input(
             "envelope dimensions, alpha, permutations, or resource bound are invalid".into(),
         ));
     }
+    for name in feature_names {
+        require_identifier("envelope feature name", name)?;
+    }
     let mut features = HashSet::new();
-    if feature_names.iter().any(|name| {
-        name.is_empty()
-            || name.trim() != name
-            || !name.starts_with("embedding_")
-            || !features.insert(name.as_str())
-    }) {
+    if feature_names
+        .iter()
+        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
+    {
         return Err(CliError::Input(
             "envelope feature names must be unique exact embedding_* names".into(),
         ));
@@ -294,11 +284,9 @@ fn validate_input(
     let mut identifiers = HashSet::new();
     let mut strata = BTreeMap::<&str, usize>::new();
     for row in rows {
-        if row.object_id.is_empty()
-            || row.object_id.trim() != row.object_id
-            || !identifiers.insert(row.object_id.as_str())
-            || row.permutation_stratum.is_empty()
-            || row.permutation_stratum.trim() != row.permutation_stratum
+        require_identifier("envelope object_id", &row.object_id)?;
+        require_identifier("envelope permutation_stratum", &row.permutation_stratum)?;
+        if !identifiers.insert(row.object_id.as_str())
             || !row.x_um.is_finite()
             || !row.y_um.is_finite()
             || row.embedding.len() != feature_names.len()

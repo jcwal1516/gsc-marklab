@@ -123,12 +123,7 @@ pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
     let cover = request.cover;
     if request.format != "marklab.mapper_graph_request"
         || request.version != 1
-        || request.lens_name.trim().is_empty()
         || !(1..=256).contains(&dimensions)
-        || request
-            .feature_names
-            .iter()
-            .any(|name| name.trim().is_empty())
         || !(2..=request.limits.maximum_cells).contains(&request.cells.len())
         || !(1..=1000).contains(&cover.intervals)
         || !(0.0..=0.95).contains(&cover.overlap_fraction)
@@ -140,10 +135,22 @@ pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
              (0 to 0.95), distance threshold or shared-cell minimum are invalid",
         ));
     }
+    super::require_identifiers([("lens_name", request.lens_name.as_str())])?;
+    super::require_identifiers(
+        request
+            .feature_names
+            .iter()
+            .map(|name| ("feature name", name.as_str())),
+    )?;
+    super::require_identifiers(
+        request
+            .cells
+            .iter()
+            .map(|cell| ("cell id", cell.id.as_str())),
+    )?;
     let mut ids = std::collections::HashSet::new();
     if !request.cells.iter().all(|cell| {
-        !cell.id.trim().is_empty()
-            && ids.insert(cell.id.as_str())
+        ids.insert(cell.id.as_str())
             && cell.lens.is_finite()
             && cell.features.len() == dimensions
             && cell.features.iter().all(|value| value.is_finite())

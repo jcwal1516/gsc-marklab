@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from functools import partial
@@ -31,18 +30,16 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
+    identifier,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 
 REQUEST_FORMAT = "marklab.numpyro_negative_binomial_hierarchy_request"
@@ -83,14 +80,6 @@ def finite_number(value: Any, path: str, *, positive: bool = False) -> float:
     if positive and result <= 0.0:
         raise ContractError(f"{path} must be a finite positive number")
     return result
-
-
-def identifier(value: Any, path: str) -> str:
-    if not isinstance(value, str) or not value or len(value) > 128 or value.strip() != value:
-        raise ContractError(
-            f"{path} must be a nonempty trimmed identifier of at most 128 characters"
-        )
-    return value
 
 
 def _compensated_sum(values: list[float] | np.ndarray) -> float:
@@ -196,20 +185,12 @@ def _validate_observations(raw: Any) -> list[dict[str, Any]]:
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {"format", "version", "backend", "jax_version", "spec", "design", "diagnostic_policy"},
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     spec = obj(
@@ -370,8 +351,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     }
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-negative-binomial-hierarchy-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-negative-binomial-hierarchy-v1")
 
 
 def model(
@@ -785,11 +765,7 @@ def fit(
 
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_INPUT_BYTES)
-    config = validate(json.loads(raw), lock_digest, worker_digest)
-    result = fit(config, sha256_hex(raw), lock_digest, worker_digest)
-    write_result(result, max_bytes=MAXIMUM_OUTPUT_BYTES)
+    serve(__file__, MAXIMUM_INPUT_BYTES, validate, fit, output_limit=MAXIMUM_OUTPUT_BYTES)
 
 
 if __name__ == "__main__":

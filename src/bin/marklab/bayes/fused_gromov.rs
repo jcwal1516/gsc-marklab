@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_transport::{
     FgwPlanEntry, FgwSupport, FusedGromovWassersteinSpec, FusedGromovWassersteinWorkerRequest,
@@ -7,7 +7,10 @@ use marklab_transport::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::FusedGromovWassersteinArgs;
+use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
+
+const WORKER: &str = "marklab_pot_fused_gromov_worker.py";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,18 +79,7 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedFusedGromovWasse
     let input_bytes = embedding_spatial::read(&input)?;
     let input: Input = serde_json::from_slice(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_directory = repository.join("workers/python");
-    let lock_path = worker_directory.join("uv.lock");
-    let lock_bytes = fs::read(&lock_path).map_err(|source| CliError::Io {
-        path: lock_path,
-        source,
-    })?;
-    let worker_name = "marklab_pot_fused_gromov_worker.py";
-    let worker_path = worker_directory.join(worker_name);
-    let worker_bytes = fs::read(&worker_path).map_err(|source| CliError::Io {
-        path: worker_path,
-        source,
-    })?;
+    let identity = worker_identity(repository, WORKER)?;
     let request = FusedGromovWassersteinWorkerRequest::new(
         FusedGromovWassersteinSpec {
             source: input.source,
@@ -102,8 +94,8 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedFusedGromovWasse
             maximum_iterations,
             timeout_seconds,
         },
-        marklab_bayes::sha256_hex(&lock_bytes),
-        marklab_bayes::sha256_hex(&worker_bytes),
+        identity.environment_lock_sha256,
+        identity.worker_sha256,
     )?;
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
@@ -121,7 +113,7 @@ pub(crate) fn execute(
     let repository = &marklab::backend::python_backend_assets_root()?;
     let result_bytes = run_worker(
         repository,
-        "marklab_pot_fused_gromov_worker.py",
+        WORKER,
         &prepared.request_bytes,
         prepared.request.resources.timeout_seconds,
     )?;

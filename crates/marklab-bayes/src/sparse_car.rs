@@ -5,6 +5,7 @@ use rand_distr::StandardNormal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::validation::{identifier_error, is_valid_identifier};
 use crate::ClaimStatus;
 use crate::FitState;
 use crate::{
@@ -344,10 +345,10 @@ struct Prepared<'a> {
 
 impl<'a> Prepared<'a> {
     fn new(spec: &'a SparseCarSpec) -> Result<Self, SparseCarError> {
-        let valid_text =
-            |text: &str, max: usize| !text.is_empty() && text.trim() == text && text.len() <= max;
-        if !valid_text(&spec.graph_definition, 4096)
-            || !valid_text(&spec.coordinate_frame, 256)
+        let graph = spec.graph_definition.as_str();
+        if graph.is_empty()
+            || graph.trim() != graph
+            || graph.len() > 4096
             || !(2..=100_000).contains(&spec.observations.len())
             || spec.edges.len() > 2_000_000
             || !(256..=16_384).contains(&spec.draws)
@@ -359,21 +360,31 @@ impl<'a> Prepared<'a> {
             || !(1..=500_000_000).contains(&spec.maximum_work)
             || !(1..=1_073_741_824).contains(&spec.memory_budget_bytes)
         {
-            return Err(SparseCarError::InvalidInput("require explicit graph/frame, 2–100000 regions, at most 2000000 directed edges, 256–16384 draws, rho in [0,1), positive tau, tolerance 1e-12–1e-8 and bounded solver resources".into()));
+            return Err(SparseCarError::InvalidInput("require explicit graph, 2–100000 regions, at most 2000000 directed edges, 256–16384 draws, rho in [0,1), positive tau, tolerance 1e-12–1e-8 and bounded solver resources".into()));
+        }
+        if !is_valid_identifier(&spec.coordinate_frame) {
+            return Err(SparseCarError::InvalidInput(identifier_error(
+                "sparse CAR coordinate_frame",
+            )));
+        }
+        let mut region_ids = spec.observations.iter().map(|o| &o.region_id).chain(
+            spec.edges
+                .iter()
+                .flat_map(|e| [&e.source_region, &e.target_region]),
+        );
+        if region_ids.any(|id| !is_valid_identifier(id)) {
+            return Err(SparseCarError::InvalidInput(identifier_error(
+                "sparse CAR region ID",
+            )));
         }
         if spec.observations.iter().any(|o| {
-            !valid_text(&o.region_id, 256)
-                || !o.prior_mean.is_finite()
+            !o.prior_mean.is_finite()
                 || o.value.is_some_and(|v| !v.is_finite())
                 || !o.noise_sd.is_finite()
                 || o.noise_sd <= 0.0
         }) || !spec.observations.iter().any(|o| o.value.is_some())
-            || spec
-                .edges
-                .iter()
-                .any(|e| !valid_text(&e.source_region, 256) || !valid_text(&e.target_region, 256))
         {
-            return Err(SparseCarError::InvalidInput("exact bounded region IDs, finite observations/means, positive noise SDs and at least one observed region are required".into()));
+            return Err(SparseCarError::InvalidInput("finite observations/means, positive noise SDs and at least one observed region are required".into()));
         }
         // Includes input/canonicalization maps and their strings, work vectors, summaries,
         // serialization, and a fixed allowance. No draws-by-regions or n-by-n allocation.

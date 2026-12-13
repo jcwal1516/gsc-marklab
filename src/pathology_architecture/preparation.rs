@@ -7,8 +7,9 @@ use rstar::{
 };
 
 use crate::{
-    CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    ObservationWindow2D, ObservationWindowLimits, Result, SpatialAxis,
+    common::{bounded_label, finite::coordinate_key},
+    geom::window::single_frame_registry,
+    CoordinateFrameId, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
 use super::{
@@ -115,8 +116,8 @@ pub(super) fn prepare(bytes: &[u8]) -> Result<Prepared> {
         slide.spots.sort_by(|left, right| left.id.cmp(&right.id));
     }
     for slide in &recipe.slides {
-        if !text(&slide.slide_id)
-            || !text(&slide.patient_id)
+        if !bounded_label(&slide.slide_id)
+            || !bounded_label(&slide.patient_id)
             || !slide_ids.insert(slide.slide_id.clone())
             || !frames.insert(slide.coordinate_frame_id.clone())
         {
@@ -164,14 +165,14 @@ fn validate_recipe(recipe: &Recipe) -> Result<()> {
     );
     if recipe.format != "marklab.pathology_architecture_recipe"
         || recipe.version != 1
-        || !text(&recipe.study_id)
+        || !bounded_label(&recipe.study_id)
         || recipe.slides.is_empty()
         || recipe.slides.len() > 64
         || classes.is_empty()
         || classes.len() > MAXIMUM_CLASSES
         || classes
             .iter()
-            .any(|name| !text(name) || name == UNCLASSIFIED)
+            .any(|name| !bounded_label(name) || name == UNCLASSIFIED)
         || classes.iter().collect::<BTreeSet<_>>().len() != classes.len()
     {
         return Err(invalid(
@@ -179,7 +180,7 @@ fn validate_recipe(recipe: &Recipe) -> Result<()> {
         ));
     }
     for (status, provenance) in layers {
-        if crate::measurement_status_wire::parse(status).is_none() || !text(provenance) {
+        if crate::measurement_status_wire::parse(status).is_none() || !bounded_label(provenance) {
             return Err(invalid("invalid layer measurement status or provenance"));
         }
     }
@@ -252,15 +253,7 @@ fn prepare_slide(
     let limits = recipe.limits;
     let frame = CoordinateFrameId::new(&slide.coordinate_frame_id)
         .map_err(|error| invalid(error.to_string()))?;
-    let declared = CoordinateFrame::new(
-        frame.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    let registry = CoordinateRegistry::new(vec![declared], vec![], vec![], vec![])
-        .map_err(|error| invalid(error.to_string()))?;
+    let registry = single_frame_registry(&frame).map_err(|error| invalid(error.to_string()))?;
     let window_limits = ObservationWindowLimits::new(
         maximum_layer_bytes,
         limits.maximum_components,
@@ -270,10 +263,14 @@ fn prepare_slide(
     )
     .map_err(|error| invalid(error.to_string()))?;
     let parse = |value: &serde_json::Value, layer: &str| -> Result<MultiPolygon<f64>> {
-        ObservationWindow2D::from_geojson_str(&serde_json::to_string(value)?, window_limits)
-            .and_then(|window| window.with_coordinate_frame(&registry, frame.clone()))
-            .map(|window| window.geo_multipolygon().clone())
-            .map_err(|error| invalid(format!("slide {} {layer}: {error}", slide.slide_id)))
+        ObservationWindow2D::framed_from_geojson_str(
+            &serde_json::to_string(value)?,
+            window_limits,
+            &registry,
+            frame.clone(),
+        )
+        .map(|window| window.geo_multipolygon().clone())
+        .map_err(|error| invalid(format!("slide {} {layer}: {error}", slide.slide_id)))
     };
     let edges = &recipe.design.band_edges_um;
     let uncertainty = slide.boundary_uncertainty_um;
@@ -306,7 +303,7 @@ fn prepare_slide(
             .iter()
             .position(|name| *name == region.class)
             .ok_or_else(|| invalid(format!("region {} has an undeclared class", region.id)))?;
-        if !text(&region.id) || !region_ids.insert(&region.id) {
+        if !bounded_label(&region.id) || !region_ids.insert(&region.id) {
             return Err(invalid("invalid or duplicate architecture region identity"));
         }
         let geometry = parse(&region.geometry, "architecture region")?;
@@ -402,7 +399,7 @@ fn prepare_slide(
     validate_cells(slide, &window_index)?;
     let mut spot_ids = BTreeSet::new();
     if slide.spots.iter().any(|spot| {
-        !text(&spot.id)
+        !bounded_label(&spot.id)
             || !spot_ids.insert(&spot.id)
             || !spot.x_um.is_finite()
             || !spot.y_um.is_finite()
@@ -492,7 +489,6 @@ fn region_overlap_area(polygons: &[Polygon<f64>], remaining: &mut usize) -> Resu
 fn validate_cells(slide: &Slide, window: &RingIndex) -> Result<()> {
     let mut ids = BTreeSet::new();
     let mut locations = BTreeSet::new();
-    let bits = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
     for cell in &slide.cells {
         let nucleus_valid = cell.nucleus.is_none_or(|n| {
             [
@@ -509,12 +505,12 @@ fn validate_cells(slide: &Slide, window: &RingIndex) -> Result<()> {
                 && n.major_axis_angle_rad.is_finite()
                 && n.major_axis_angle_rad.abs() <= std::f64::consts::PI
         });
-        if !text(&cell.id)
+        if !bounded_label(&cell.id)
             || !ids.insert(&cell.id)
             || !cell.x_um.is_finite()
             || !cell.y_um.is_finite()
             || window.locate([cell.x_um, cell.y_um]).is_none()
-            || !locations.insert((bits(cell.x_um), bits(cell.y_um)))
+            || !locations.insert(coordinate_key(cell.x_um, cell.y_um))
             || !nucleus_valid
         {
             return Err(invalid(format!(
@@ -545,11 +541,4 @@ fn contained(
         )));
     }
     Ok(())
-}
-
-pub(super) fn text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
 }

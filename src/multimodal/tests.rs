@@ -282,7 +282,10 @@ fn he_csv_rejects_blank_cell_id() {
     .expect("write");
 
     let err = load_he_cell_table_csv(&path).expect_err("blank cell_id should fail");
-    assert!(err.to_string().contains("cell_id is required"));
+    assert!(err.to_string().contains(
+        "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
+         whitespace or control characters"
+    ));
 }
 
 #[test]
@@ -297,6 +300,24 @@ fn he_csv_rejects_whitespace_only_cell_type() {
 
     let err = load_he_cell_table_csv(&path).expect_err("blank cell_type should fail");
     assert!(err.to_string().contains("H&E cell_type is required"));
+}
+
+#[test]
+fn library_input_rejects_a_padded_cell_type_instead_of_trimming_it() {
+    let mut input = multimodal_input();
+    input.he_cells[1].cell_type = Some(" tumor".into());
+
+    let err = multimodal_engine()
+        .analyze_run(&input)
+        .expect_err("a padded cell_type is rejected, never trimmed");
+
+    assert!(
+        err.to_string().contains(&format!(
+            "he_cells[1].cell_type {}",
+            marklab_core::IDENTIFIER_RULE
+        )),
+        "{err}"
+    );
 }
 
 #[test]
@@ -374,7 +395,10 @@ fn ihc_csv_rejects_blank_cell_id() {
     .expect("write");
 
     let err = load_ihc_cell_table_csv(&path).expect_err("blank cell_id should fail");
-    assert!(err.to_string().contains("cell_id is required"));
+    assert!(err.to_string().contains(
+        "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
+         whitespace or control characters"
+    ));
 }
 
 #[test]
@@ -391,6 +415,49 @@ fn ihc_csv_rejects_row_without_mark_or_probability() {
     assert!(err
         .to_string()
         .contains("IHC row requires mmr_mark or mmr_probability"));
+}
+
+#[test]
+fn cell_csvs_reject_a_repeated_cell_id_naming_both_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).expect("write");
+        path
+    };
+    let he = write(
+        "he.csv",
+        "cell_id,x_um,y_um,cell_type,cell_type_probability\n\
+         h1,1.0,2.0,lymphocyte,0.9\nh2,2.0,2.0,stroma,0.9\nh1,3.0,2.0,tumor,0.9\n",
+    );
+    let ihc = write(
+        "ihc.csv",
+        "cell_id,x_um,y_um,mmr_mark,mmr_probability\n\
+         m1,1.0,2.0,1,0.9\nm2,2.0,2.0,0,0.1\nm1,3.0,2.0,0,0.2\n",
+    );
+    let cellvit = write(
+        "cellvit.csv",
+        "cell_id,x_centroid_um,y_centroid_um,predicted_class,class_probability\n\
+         c1,1.0,2.0,tumor,0.9\nc2,2.0,2.0,stroma,0.9\nc1,3.0,2.0,tumor,0.9\n",
+    );
+    for (result, id) in [
+        (load_he_cell_table_csv(&he).map(drop), "h1"),
+        (load_ihc_cell_table_csv(&ihc).map(drop), "m1"),
+        (
+            crate::multimodal::load_cellvit_he_cell_table_csv(&cellvit, 0.5).map(drop),
+            "c1",
+        ),
+    ] {
+        let message = result
+            .expect_err("a repeated cell_id makes fused rows ambiguous")
+            .to_string();
+        assert!(
+            message.contains(&format!(
+                "row 4, cell_id {id}: cell_id is repeated; it first appears in row 2"
+            )),
+            "{message}"
+        );
+    }
 }
 
 #[test]
@@ -588,13 +655,24 @@ fn fusion_rejects_blank_metadata_fields() {
                 registration_error_um: Some(8.0),
             },
         ),
+        // Padded values are rejected, never trimmed.
+        (
+            "protein",
+            FusionMeta {
+                analysis: analysis_metadata("case1", "pre", "MSH6 "),
+                registration_error_um: Some(8.0),
+            },
+        ),
     ] {
         let err = fuse_registered_cells(&[], &[], &Transform2D::identity(), &meta)
             .expect_err("blank metadata field should fail");
         let message = err.to_string();
         assert!(message.contains("input schema error"));
         assert!(message.contains(field_name));
-        assert!(message.contains("must not be blank"));
+        assert!(message.contains(&format!(
+            "FusionMeta.{field_name} {}",
+            marklab_core::IDENTIFIER_RULE
+        )));
     }
 }
 

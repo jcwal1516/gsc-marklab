@@ -26,6 +26,7 @@
 
 pub mod advanced;
 mod agreement_metric;
+mod agreement_refit;
 mod agreement_status;
 mod anisotropic_gp3d;
 mod areal_contract;

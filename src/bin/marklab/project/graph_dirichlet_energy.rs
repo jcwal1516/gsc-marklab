@@ -1,251 +1,75 @@
-use crate::codecs::graph_signal::{read_edges, read_nodes};
-
-use std::{borrow::Cow, io, path::Path};
+use std::{borrow::Cow, io};
 
 use marklab_graph::{
     graph_dirichlet_energy, summarize_graph_signal_input, GraphDirichletEnergySpec,
-    GraphEnergyNormalization, GraphLaplacian, GraphSignalEdge, GraphSignalNode,
+    GraphEnergyNormalization, GraphLaplacian, GraphSignalNode,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::{GraphDirichletEnergyLimits, GraphDirichletEnergyProjectArgs};
 use super::{
-    durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    cli_schema::{GraphDirichletEnergyProjectArgs, GraphSignalLimits},
+    durable::{Codec, NodeContract},
+    graph_signal::{
+        check_degrees, check_variation, invalid, laplacian_name, Analysis, GraphProject, Prepared,
+    },
+    CliError,
 };
-
-const NODES_KIND: &str = "application/vnd.marklab.source.graph-signal-nodes-csv;version=1";
-const EDGES_KIND: &str = "application/vnd.marklab.source.graph-signal-edges-csv;version=1";
+use crate::codecs::graph_signal::{map_error, GraphInput};
 const OUTPUT_KIND: &str = "application/vnd.marklab.graph-dirichlet-energy+json;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-graph-dirichlet-energy-node-v1";
 
 pub(super) fn run(args: GraphDirichletEnergyProjectArgs) -> Result<(), CliError> {
     let GraphDirichletEnergyProjectArgs {
-        project: project_path,
-        nodes: nodes_path,
-        edges: edges_path,
+        project,
+        nodes,
+        edges,
         laplacian,
         normalization,
         limits,
-        out: output_path,
+        out,
     } = args;
-    let GraphDirichletEnergyLimits {
-        maximum_nodes,
-        maximum_edges,
-        maximum_dimension,
-        maximum_component_edge_visits,
-        memory_budget_mib,
-    } = limits;
-    const LABEL: &str = "graph Dirichlet energy sources";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
-    if maximum_nodes < 2
-        || maximum_edges == 0
-        || maximum_dimension == 0
-        || maximum_component_edge_visits == 0
-        || memory_bytes == 0
-    {
-        return Err(CliError::Input(
-            "graph Dirichlet energy resource limits must be positive and admit at least two nodes"
-                .into(),
-        ));
-    }
+    let analysis = Analysis::DirichletEnergy;
+    let memory_bytes = analysis.memory_bytes(limits)?;
     let laplacian = GraphLaplacian::parse(&laplacian).map_err(map_error)?;
     let normalization = GraphEnergyNormalization::parse(&normalization).map_err(map_error)?;
-
-    let node_bytes = read_bounded(&nodes_path, memory_bytes, "node")?;
-    let edge_bytes = read_bounded(&edges_path, memory_bytes, "edge")?;
-    let source_bytes = node_bytes
-        .len()
-        .checked_add(edge_bytes.len())
-        .ok_or_else(|| CliError::Input("graph source-byte total overflowed".into()))?;
-    if source_bytes > memory_bytes {
-        return Err(CliError::Input(
-            "graph source files exceed the retained-memory budget".into(),
-        ));
-    }
-    let sources = vec![
-        Source::from_bytes(nodes_path, NODES_KIND, &node_bytes)?,
-        Source::from_bytes(edges_path, EDGES_KIND, &edge_bytes)?,
-    ];
-    let (nodes, feature_names) = read_nodes(&node_bytes)?;
-    let edges = read_edges(&edge_bytes)?;
-    let requirements = preflight(
-        &nodes,
-        &feature_names,
-        &edges,
+    GraphProject {
+        project,
+        nodes,
+        edges,
+        out,
         limits,
-        laplacian,
-        normalization,
-    )?;
-    let retained = retained_bytes(source_bytes, nodes.len(), feature_names.len(), edges.len())?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "graph Dirichlet energy retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
-    Source::ensure_all_unchanged(&sources, LABEL)?;
-
-    let nodes_sha256 = sources[0].artifact().digest().to_string();
-    let edges_sha256 = sources[1].artifact().digest().to_string();
-    let (analysis, contract) = GraphDirichletEnergy::new(
-        GraphDirichletEnergySpec {
-            nodes,
-            feature_names,
-            edges,
-            laplacian,
-            normalization,
-            maximum_component_edge_visits,
-        },
-        requirements,
-        nodes_sha256,
-        edges_sha256,
-        limits,
-    )?;
-    let node = SourceNode::new(
-        contract,
-        LABEL,
-        sources,
         analysis,
+    }
+    .run(
+        memory_bytes,
+        |input: &GraphInput<GraphSignalNode>| {
+            let summary =
+                summarize_graph_signal_input(&input.nodes, &input.feature_names, &input.edges)
+                    .map_err(|error| CliError::Input(error.to_string()))?;
+            check_degrees(&summary, laplacian)?;
+            if normalization == GraphEnergyNormalization::Signal {
+                let mut sorted_nodes = input.nodes.iter().collect::<Vec<_>>();
+                sorted_nodes.sort_by(|left, right| left.node_id.cmp(&right.node_id));
+                check_variation(
+                    sorted_nodes.iter().map(|node| node.signal.as_slice()),
+                    input.feature_names.len(),
+                    "graph signal mean overflowed",
+                    "selected graph-energy normalization has a zero denominator",
+                )?;
+            }
+            Ok(summary.graph_digest)
+        },
+        |prepared| GraphDirichletEnergy::new(prepared, laplacian, normalization, limits),
         GraphDirichletEnergy::execute,
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
-    )?;
-
-    let run = durable::execute_node(
-        &project_path,
-        &node,
-        ("marklab.graph_dirichlet_energy", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "graph-dirichlet-energy",
-        &output_path,
-        &run.output,
-        run.cache_status,
-    )
-}
-
-fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "graph {label} source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
     )
 }
 
 struct Requirements {
     component_edge_visits: u64,
     graph_digest: String,
-}
-
-fn preflight(
-    nodes: &[GraphSignalNode],
-    feature_names: &[String],
-    edges: &[GraphSignalEdge],
-    limits: GraphDirichletEnergyLimits,
-    laplacian: GraphLaplacian,
-    normalization: GraphEnergyNormalization,
-) -> Result<Requirements, CliError> {
-    let GraphDirichletEnergyLimits {
-        maximum_nodes,
-        maximum_edges,
-        maximum_dimension,
-        maximum_component_edge_visits,
-        ..
-    } = limits;
-    if nodes.len() > maximum_nodes {
-        return Err(CliError::Input(format!(
-            "node count exceeds maximum_nodes {maximum_nodes}"
-        )));
-    }
-    if edges.len() > maximum_edges {
-        return Err(CliError::Input(format!(
-            "edge count exceeds maximum_edges {maximum_edges}"
-        )));
-    }
-    if feature_names.len() > maximum_dimension {
-        return Err(CliError::Input(format!(
-            "signal dimension exceeds maximum_dimension {maximum_dimension}"
-        )));
-    }
-    let summary = summarize_graph_signal_input(nodes, feature_names, edges)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    if laplacian == GraphLaplacian::SymmetricNormalized && summary.neighbor_counts.contains(&0) {
-        return Err(CliError::Input(
-            "symmetric-normalized Laplacian requires positive degree at every node".into(),
-        ));
-    }
-    if normalization == GraphEnergyNormalization::Signal {
-        let mut sorted_nodes = nodes.to_vec();
-        sorted_nodes.sort_by(|left, right| left.node_id.cmp(&right.node_id));
-        let mut means = vec![0.0; feature_names.len()];
-        for node in &sorted_nodes {
-            for (mean, value) in means.iter_mut().zip(&node.signal) {
-                *mean += *value;
-                if !mean.is_finite() {
-                    return Err(CliError::Input("graph signal mean overflowed".into()));
-                }
-            }
-        }
-        for mean in &mut means {
-            *mean /= sorted_nodes.len() as f64;
-        }
-        let mut variation = 0.0;
-        for node in &sorted_nodes {
-            for (value, mean) in node.signal.iter().zip(&means) {
-                variation += (value - mean) * (value - mean);
-                if !variation.is_finite() {
-                    return Err(CliError::Input("graph signal variation overflowed".into()));
-                }
-            }
-        }
-        if variation <= 1e-14 {
-            return Err(CliError::Input(
-                "selected graph-energy normalization has a zero denominator".into(),
-            ));
-        }
-    }
-
-    let component_edge_visits = (edges.len() as u64)
-        .checked_mul(feature_names.len() as u64)
-        .ok_or_else(|| CliError::Input("graph Dirichlet energy work overflowed".into()))?;
-    if component_edge_visits > maximum_component_edge_visits
-        || maximum_component_edge_visits > 250_000_000
-    {
-        return Err(CliError::Input(format!(
-            "{component_edge_visits} component-edge visits exceed the declared or fixed resource bound"
-        )));
-    }
-
-    Ok(Requirements {
-        component_edge_visits,
-        graph_digest: summary.graph_digest,
-    })
-}
-
-fn retained_bytes(
-    source_bytes: usize,
-    nodes: usize,
-    dimension: usize,
-    edges: usize,
-) -> Result<usize, CliError> {
-    let signal_bytes = nodes
-        .checked_mul(dimension)
-        .and_then(|value| value.checked_mul(2 * std::mem::size_of::<f64>()))
-        .ok_or_else(|| CliError::Input("graph signal memory overflowed".into()))?;
-    source_bytes
-        .checked_add(signal_bytes)
-        .and_then(|value| value.checked_add(nodes.saturating_mul(768)))
-        .and_then(|value| value.checked_add(edges.saturating_mul(256)))
-        .and_then(|value| value.checked_add(dimension.saturating_mul(128)))
-        .ok_or_else(|| CliError::Input("graph Dirichlet energy memory estimate overflowed".into()))
 }
 
 struct GraphDirichletEnergy {
@@ -257,13 +81,29 @@ struct GraphDirichletEnergy {
 
 impl GraphDirichletEnergy {
     fn new(
-        analysis: GraphDirichletEnergySpec,
-        requirements: Requirements,
-        nodes_sha256: String,
-        edges_sha256: String,
-        limits: GraphDirichletEnergyLimits,
-    ) -> Result<(Self, NodeContract), CliError> {
-        let GraphDirichletEnergyLimits {
+        prepared: Prepared<GraphSignalNode, String>,
+        laplacian: GraphLaplacian,
+        normalization: GraphEnergyNormalization,
+        limits: GraphSignalLimits,
+    ) -> (Self, NodeContract) {
+        let requirements = Requirements {
+            component_edge_visits: prepared.component_edge_visits,
+            graph_digest: prepared.summary,
+        };
+        let GraphInput {
+            nodes,
+            feature_names,
+            edges,
+        } = prepared.input;
+        let analysis = GraphDirichletEnergySpec {
+            nodes,
+            feature_names,
+            edges,
+            laplacian,
+            normalization,
+            maximum_component_edge_visits: limits.maximum_component_edge_visits,
+        };
+        let GraphSignalLimits {
             maximum_nodes,
             maximum_edges,
             maximum_dimension,
@@ -290,12 +130,12 @@ impl GraphDirichletEnergy {
             analysis.maximum_component_edge_visits
         )
         .into_bytes();
-        Ok((
+        (
             Self {
                 analysis,
                 requirements,
-                nodes_sha256,
-                edges_sha256,
+                nodes_sha256: prepared.nodes_sha256,
+                edges_sha256: prepared.edges_sha256,
             },
             NodeContract {
                 id: "graph-dirichlet-energy",
@@ -307,7 +147,7 @@ impl GraphDirichletEnergy {
                 output_kind: OUTPUT_KIND,
                 codec: Codec::ExactFloatJson,
             },
-        ))
+        )
     }
 
     fn validate(&self, output: &Output) -> io::Result<()> {
@@ -384,28 +224,10 @@ struct Output {
     edge_representation: String,
 }
 
-fn laplacian_name(value: GraphLaplacian) -> &'static str {
-    match value {
-        GraphLaplacian::Combinatorial => "combinatorial",
-        GraphLaplacian::SymmetricNormalized => "symmetric_normalized",
-    }
-}
-
 fn normalization_name(value: GraphEnergyNormalization) -> &'static str {
     match value {
         GraphEnergyNormalization::None => "none",
         GraphEnergyNormalization::Signal => "signal",
         GraphEnergyNormalization::EdgeWeight => "edge_weight",
     }
-}
-
-fn map_error(error: marklab_graph::GraphSignalError) -> CliError {
-    match error {
-        marklab_graph::GraphSignalError::Invalid(message) => CliError::Input(message),
-        marklab_graph::GraphSignalError::Numeric(message) => CliError::Backend(message),
-    }
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

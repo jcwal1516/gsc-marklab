@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,13 +28,10 @@ from marklab_worker_support.nuts_contract import (
 from marklab_worker_support.protocol import (
     MIB,
     backend_identity,
-    derive_seed,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    seeder,
+    serve,
 )
 from marklab_worker_support.pymc_nuts import sample_nuts
 
@@ -43,8 +39,7 @@ RESULT_FORMAT = "marklab.pymc_hierarchical_worker_result"
 CONTRACT_VERSION = 1
 
 
-def derived_seed(seed: int, purpose: str, index: int = 0) -> int:
-    return derive_seed("marklab-pymc-hierarchical-v1", seed, purpose, index)
+derived_seed = seeder("marklab-pymc-hierarchical-v1", indexed=True)
 
 
 def fit_hierarchy(
@@ -143,11 +138,13 @@ def fit_hierarchy(
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw_request = read_request(16 * MIB)
-    config = validate_hierarchy_request(json.loads(raw_request), lock_digest, worker_digest)
-    result = fit_hierarchy(config, sha256_hex(raw_request), lock_digest, worker_digest)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(
+        __file__,
+        16 * MIB,
+        validate_hierarchy_request,
+        fit_hierarchy,
+        output_limit="maximum_output_bytes",
+    )
 
 
 if __name__ == "__main__":

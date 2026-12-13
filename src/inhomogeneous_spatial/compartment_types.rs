@@ -8,7 +8,10 @@ use crate::spatial::{
     ClassicalWindowSummary, InhomogeneousPairCorrelationPoint, PairCorrelationKernel,
 };
 
-use super::{InhomogeneousSpatialError, InhomogeneousSpatialInference, InhomogeneousSpatialPoint};
+use super::{
+    g_types::validate_pair_bandwidth, InhomogeneousSpatialError, InhomogeneousSpatialInference,
+    InhomogeneousSpatialPoint,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,38 +31,16 @@ pub struct PiecewiseCompartmentSpatialLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl PiecewiseCompartmentSpatialLimits {
-    /// Construct positive resource ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_radii: usize,
-        maximum_compartment_queries: usize,
-        maximum_pair_visits: usize,
-        maximum_null_draws: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, InhomogeneousSpatialError> {
-        if [
-            maximum_points,
-            maximum_radii,
-            maximum_compartment_queries,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(InhomogeneousSpatialError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_radii,
-            maximum_compartment_queries,
-            maximum_pair_visits,
-            maximum_null_draws,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    PiecewiseCompartmentSpatialLimits,
+    InhomogeneousSpatialError,
+    maximum_points,
+    maximum_radii,
+    maximum_compartment_queries,
+    maximum_pair_visits,
+    maximum_null_draws,
+    maximum_retained_bytes,
+);
 
 #[derive(Clone, Debug, PartialEq)]
 /// Configuration for exact binary-compartment piecewise intensity and border K/L.
@@ -82,17 +63,8 @@ impl PiecewiseCompartmentSpatialConfig {
     ) -> Result<Self, InhomogeneousSpatialError> {
         if radii_um.is_empty()
             || radii_um.len() > limits.maximum_radii
-            || radii_um.iter().any(|radius| {
-                !radius.is_finite()
-                    || *radius <= 0.0
-                    || !(std::f64::consts::PI * radius * radius).is_finite()
-            })
-            || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
-            || simulations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (simulations.saturating_add(1) as f64) * alpha < 1.0
+            || !crate::spatial_config::valid_kl_radii(&radii_um)
+            || !crate::spatial_config::resolvable_inference(simulations, alpha)
         {
             return Err(InhomogeneousSpatialError::InvalidConfig(
                 "radii or inference controls are invalid".into(),
@@ -248,17 +220,7 @@ impl PiecewiseCompartmentPairCorrelationConfig {
         intensity: PiecewiseCompartmentSpatialConfig,
         pair_bandwidth_um: f64,
     ) -> Result<Self, InhomogeneousSpatialError> {
-        if !pair_bandwidth_um.is_finite()
-            || pair_bandwidth_um <= 0.0
-            || intensity.radii_um().iter().any(|radius| {
-                *radius <= pair_bandwidth_um || !(*radius + pair_bandwidth_um).is_finite()
-            })
-        {
-            return Err(InhomogeneousSpatialError::InvalidConfig(
-                "pair bandwidth must be finite, positive, below every radius, and have finite support"
-                    .into(),
-            ));
-        }
+        validate_pair_bandwidth(intensity.radii_um(), pair_bandwidth_um)?;
         Ok(Self {
             intensity,
             pair_bandwidth_um,

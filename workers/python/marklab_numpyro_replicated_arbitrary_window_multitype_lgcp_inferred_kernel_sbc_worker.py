@@ -32,16 +32,15 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
     obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -83,7 +82,7 @@ RESOURCE_KEYS = frozenset(
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_inferred_sha: str, pymc_fixed_sha: str
 ) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -95,17 +94,8 @@ def validate(
             "calibration",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = lgcp.source_request_digest(request["source_request_sha256"])
@@ -178,8 +168,7 @@ def validate_resources(value: Any, config: dict[str, Any]) -> int:
     return integer(resources["maximum_output_bytes"], "resources.maximum_output", 1, 16 * MIB)
 
 
-def seed_for(seed: int, purpose: str, scenario: str, replicate: int) -> int:
-    return derive_seed("marklab-multitype-lgcp-sbc-v1", seed, purpose, scenario, replicate)
+seed_for = seeder("marklab-multitype-lgcp-sbc-v1")
 
 
 def spatial_latent(
@@ -399,8 +388,8 @@ def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
     worker_directory = Path(__file__).parent
-    pymc_inferred_sha = file_sha256(worker_directory / PYMC_INFERRED_WORKER)
-    pymc_fixed_sha = file_sha256(worker_directory / PYMC_FIXED_WORKER)
+    pymc_inferred_sha = worker_digests(worker_directory / PYMC_INFERRED_WORKER)[1]
+    pymc_fixed_sha = worker_digests(worker_directory / PYMC_FIXED_WORKER)[1]
     raw = read_request(64 * MIB)
     config = validate(json.loads(raw), lock_sha, worker_sha, pymc_inferred_sha, pymc_fixed_sha)
     rows: list[dict[str, Any]] = []

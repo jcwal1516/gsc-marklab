@@ -1,10 +1,12 @@
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
+use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend_versions::PYTHON_VERSION;
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
@@ -105,13 +107,12 @@ impl SarFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract {
-                name: "pymc",
-                version: PYMC_VERSION,
-                python_version: PYTHON_VERSION,
+            backend: BackendContract::new(
+                "pymc",
+                PYMC_VERSION,
                 environment_lock_sha256,
                 worker_sha256,
-            },
+            ),
             model: SarFitModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -160,23 +161,18 @@ fn validate_spec(spec: &SarFitSpec) -> Result<(), BayesError> {
         ));
     }
     for (index, region_id) in spec.region_ids.iter().enumerate() {
-        if region_id.is_empty()
-            || region_id.trim() != region_id
-            || (index > 0 && spec.region_ids[index - 1] >= *region_id)
-        {
+        require_identifier("SAR fit region_id", region_id)?;
+        if index > 0 && spec.region_ids[index - 1] >= *region_id {
             return Err(BayesError::InvalidSpec(
                 "SAR fit region IDs must be exact and strictly increasing".into(),
             ));
         }
     }
     for (index, predictor) in spec.predictor_names.iter().enumerate() {
-        if predictor.is_empty()
-            || predictor.trim() != predictor
-            || predictor == "intercept"
-            || spec.predictor_names[..index].contains(predictor)
-        {
+        require_identifier("SAR fit predictor name", predictor)?;
+        if predictor == "intercept" || spec.predictor_names[..index].contains(predictor) {
             return Err(BayesError::InvalidSpec(
-                "SAR fit predictor names must be exact, unique, and not intercept".into(),
+                "SAR fit predictor names must be unique and not intercept".into(),
             ));
         }
     }
@@ -210,12 +206,7 @@ fn validate_spec(spec: &SarFitSpec) -> Result<(), BayesError> {
             ));
         }
     }
-    if spec.weights_digest_sha256.len() != 64
-        || !spec
-            .weights_digest_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !is_sha256(&spec.weights_digest_sha256) {
         return Err(BayesError::InvalidSpec(
             "SAR fit requires a SHA-256 weights identity".into(),
         ));
@@ -353,12 +344,7 @@ impl SarFitWorkerResult {
                 "SAR fit result identity mismatch".into(),
             ));
         }
-        let expected_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
-        if self.sampling.chains != request.sampling.chains
-            || self.sampling.tune_per_chain != request.sampling.tune_per_chain
-            || self.sampling.draws_per_chain != request.sampling.draws_per_chain
-            || self.sampling.completed_draws != expected_draws
+        if !self.sampling.matches(&request.sampling)
             || self.posterior.coefficients.len() != request.predictor_names.len()
         {
             return Err(BayesError::WorkerContract(
@@ -527,6 +513,18 @@ mod tests {
             SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180),
             Err(BayesError::InvalidSpec(_))
         ));
+    }
+
+    #[test]
+    fn request_rejects_an_uppercase_weights_identity() {
+        let mut spec = fixture();
+        spec.weights_digest_sha256 = "A".repeat(64);
+        match SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180) {
+            Err(BayesError::InvalidSpec(message)) => {
+                assert_eq!(message, "SAR fit requires a SHA-256 weights identity");
+            }
+            _ => panic!("an uppercase weights identity must be rejected"),
+        }
     }
 
     #[test]

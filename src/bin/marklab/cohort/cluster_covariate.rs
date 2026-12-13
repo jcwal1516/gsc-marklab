@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use marklab_cohort::{
     cluster_covariate_matrix_freedman_lane, ClusterCovariatePatientRecord,
@@ -7,9 +7,11 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    input::validate_input_file_with_message, publication::publish_json, CliAlternative, CohortError,
-};
+use super::{input::read_input_file, publication::publish_json, CliAlternative, CohortError};
+
+/// The exchangeability assumption every cluster-covariate result declares.
+pub(crate) const EXCHANGEABILITY_ASSUMPTION: &str =
+    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,8 +156,7 @@ impl Output {
                 reduced_model_columns: result.reduced_model_columns,
                 full_model_columns: result.full_model_columns,
                 residual_degrees_of_freedom: result.residual_degrees_of_freedom,
-                exchangeability_assumption:
-                    "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix".into(),
+                exchangeability_assumption: EXCHANGEABILITY_ASSUMPTION.into(),
             },
             patients: result.patient_count,
             clusters: ClusterCounts {
@@ -187,11 +188,7 @@ impl Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<ClusterCovariatePatientRecord>, CohortError> {
-    validate_input_file_with_message(
-        path,
-        "cluster-covariate input must be a regular file within 16 MiB",
-    )?;
-    let bytes = fs::read(path).map_err(|error| CohortError::Input(error.to_string()))?;
+    let bytes = read_input_file(path, Some("cluster-covariate input"))?;
     read_records_from_bytes(&bytes)
 }
 

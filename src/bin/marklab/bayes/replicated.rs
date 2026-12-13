@@ -5,7 +5,6 @@ use marklab_bayes::{
     ReplicatedLgcpPattern, ReplicatedLgcpSpec,
 };
 use serde::Serialize;
-use std::fs;
 pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliError> {
     let BuildReplicatedHierarchicalLgcpArgs {
         input,
@@ -24,16 +23,13 @@ pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliEr
     let amplitude = population_field_amplitude;
     let length = population_field_length_scale_um;
     let rep_amp = replicate_field_amplitude;
-    let bytes = fs::read(&input).map_err(|source| CliError::Io {
-        path: input.clone(),
-        source,
-    })?;
-    let mut r = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    if r.headers()?.iter().collect::<Vec<_>>()
-        != [
+    let bytes = super::read_input(
+        &input,
+        "replicated LGCP input must be a regular file within 16 MiB",
+    )?;
+    let patterns: Vec<ReplicatedLgcpPattern> = super::exact_csv_rows(
+        &mut csv::Reader::from_reader(bytes.as_slice()),
+        &[
             "pattern_id",
             "patient_id",
             "window_sha256",
@@ -41,13 +37,11 @@ pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliEr
             "covariate_sha256",
             "event_count",
             "cell_count",
-        ]
-    {
-        return Err(CliError::Input("replicated LGCP headers differ".into()));
-    }
-    let patterns = r
-        .deserialize()
-        .collect::<Result<Vec<ReplicatedLgcpPattern>, _>>()?;
+        ],
+        "replicated LGCP headers differ",
+        None,
+        std::convert::identity,
+    )?;
     let m = replicated_hierarchical_lgcp(ReplicatedLgcpSpec {
         patterns,
         policy: ReplicatedFieldPolicy::parse(&policy).map_err(map_error)?,

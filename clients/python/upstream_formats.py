@@ -9,8 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from marklab_client import cell_table_slide
-
+from marklab_client import _MAXIMUM_CELL_VALUES, cell_table_slide
 
 MAXIMUM_STEINBOCK_CSV_BYTES = 64 * 1024 * 1024
 MAXIMUM_MCMICRO_CSV_BYTES = 64 * 1024 * 1024
@@ -35,6 +34,10 @@ def qupath_nuclei_slide(
     window: Mapping[str, Any],
     coordinate_scale_um: Sequence[float],
     classification_channel: Mapping[str, Any],
+    measurement_channels: Sequence[Mapping[str, Any]] = (),
+    he_rgb=None,
+    stain_vectors: Sequence[Sequence[float]] | None = None,
+    white_rgb: Sequence[float] | None = None,
     maximum_nuclei: int = 100_000,
     maximum_vertices: int = 2_000_000,
     maximum_file_bytes: int = MAXIMUM_QUPATH_GEOJSON_BYTES,
@@ -45,8 +48,10 @@ def qupath_nuclei_slide(
     objects with simple, hole-free Polygon geometry. Each polygon becomes one point
     at its area centroid. The caller supplies the categorical channel/codebook,
     explicit micrometres-per-source-unit scales, identities, and physical window.
-    Detection/cell measurements and general QuPath object graphs are outside this
-    classification-only profile.
+    Optional continuous channels measure the contour in physical units and aligned
+    RGB pixels inside it. The image must share the annotations' pixel origin and
+    resolution. Optical densities use the declared H and E vectors and background.
+    See docs/qupath-import.md for the channel IDs, units and pixel convention.
     """
     if (
         isinstance(maximum_file_bytes, bool)
@@ -76,6 +81,9 @@ def qupath_nuclei_slide(
     if len(features) > maximum_nuclei:
         raise ValueError("QuPath GeoJSON exceeds the nuclei limit")
 
+    if len(features) * (1 + len(measurement_channels)) > _MAXIMUM_CELL_VALUES:
+        raise ValueError("cell table exceeds the cell/marker materialization limit")
+
     try:
         from shapely.geometry import Polygon
     except ImportError as error:
@@ -83,7 +91,51 @@ def qupath_nuclei_slide(
             "QuPath nuclei import requires the upstream-formats optional dependency"
         ) from error
 
-    rows = []
+    channel_id = classification_channel.get("id")
+    if not isinstance(channel_id, str) or not channel_id:
+        raise ValueError("QuPath classification channel requires a nonempty string id")
+    measurements = None
+    contour_channels = measurement_channels
+    if measurement_channels or any(item is not None for item in (he_rgb, stain_vectors, white_rgb)):
+        from _nuclear_measurements import (
+            NEIGHBOR_DISTANCE,
+            NucleusMeasurements,
+            fragment_neighbor_distances,
+        )
+
+        _validate_qupath_scale(coordinate_scale_um)
+        measurements = NucleusMeasurements(
+            measurement_channels, coordinate_scale_um, he_rgb, stain_vectors, white_rgb
+        )
+        if any(c["id"] == channel_id for c in measurement_channels):
+            raise ValueError("classification and measurement channel IDs must be distinct")
+        contour_channels = [c for c in measurement_channels if c["id"] != NEIGHBOR_DISTANCE]
+    slide = cell_table_slide(
+        _nuclear_rows(features, maximum_vertices, Polygon, measurements),
+        slide_id=slide_id,
+        patient_id=patient_id,
+        group=group,
+        coordinate_frame_id=coordinate_frame_id,
+        window=window,
+        channels=[classification_channel, *contour_channels],
+        cell_id_column="id",
+        x_column="x",
+        y_column="y",
+        coordinate_scale_um=coordinate_scale_um,
+        channel_columns={
+            channel_id: "classification",
+            **{c["id"]: c["id"] for c in contour_channels},
+        },
+        maximum_cells=maximum_nuclei,
+    )
+    if measurements is not None and measurements.spacing:
+        slide["observations"][NEIGHBOR_DISTANCE] = fragment_neighbor_distances(
+            slide["coordinates_um"], window
+        )
+    return slide
+
+
+def _nuclear_rows(features, maximum_vertices, polygon_type, measurements):
     seen = set()
     vertex_count = 0
     for feature in features:
@@ -101,9 +153,7 @@ def qupath_nuclei_slide(
         if set(properties) != {"objectType", "classification"}:
             raise ValueError("QuPath nuclei must contain only annotation classification properties")
         classification = properties.get("classification")
-        if not isinstance(classification, dict):
-            raise ValueError("QuPath nucleus classification must be an object with a name")
-        class_name = classification.get("name")
+        class_name = classification.get("name") if isinstance(classification, dict) else None
         if not isinstance(class_name, str) or not class_name:
             raise ValueError("QuPath nucleus classification requires a nonempty name")
 
@@ -137,7 +187,7 @@ def qupath_nuclei_slide(
             positions.append((float(position[0]), float(position[1])))
         if positions[0] != positions[-1]:
             raise ValueError("QuPath Polygon exterior ring must be closed")
-        polygon = Polygon(positions)
+        polygon = polygon_type(positions)
         if (
             polygon.is_empty
             or not polygon.is_valid
@@ -148,33 +198,10 @@ def qupath_nuclei_slide(
         centroid = polygon.centroid
         if centroid.is_empty or not math.isfinite(centroid.x) or not math.isfinite(centroid.y):
             raise ValueError("QuPath nucleus Polygon must have a finite area centroid")
-        rows.append(
-            {
-                "id": identity,
-                "x": centroid.x,
-                "y": centroid.y,
-                "classification": class_name,
-            }
-        )
-
-    channel_id = classification_channel.get("id")
-    if not isinstance(channel_id, str) or not channel_id:
-        raise ValueError("QuPath classification channel requires a nonempty string id")
-    return cell_table_slide(
-        rows,
-        slide_id=slide_id,
-        patient_id=patient_id,
-        group=group,
-        coordinate_frame_id=coordinate_frame_id,
-        window=window,
-        channels=[classification_channel],
-        cell_id_column="id",
-        x_column="x",
-        y_column="y",
-        coordinate_scale_um=coordinate_scale_um,
-        channel_columns={channel_id: "classification"},
-        maximum_cells=maximum_nuclei,
-    )
+        row = {"id": identity, "x": centroid.x, "y": centroid.y, "classification": class_name}
+        if measurements is not None:
+            row.update(measurements.measure(polygon))
+        yield row
 
 
 def qupath_architecture_slide(
@@ -214,12 +241,7 @@ def qupath_architecture_slide(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"QuPath architecture {name} limit must be in {low}..={high}")
-    if len(coordinate_scale_um) != 2 or any(
-        isinstance(value, bool) or not isinstance(value, (int, float))
-        or not math.isfinite(value) or value <= 0
-        for value in coordinate_scale_um
-    ):
-        raise ValueError("coordinate_scale_um must be two finite positive micrometres per pixel")
+    _validate_qupath_scale(coordinate_scale_um)
     for name, value in (("boundary_uncertainty_um", boundary_uncertainty_um),
                         ("clearance_um", clearance_um)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not (
@@ -356,6 +378,15 @@ def qupath_architecture_slide(
             "coordinates": [[list(point) for point in line.coords] for line in lines],
         }
     return slide
+
+
+def _validate_qupath_scale(coordinate_scale_um):
+    if len(coordinate_scale_um) != 2 or any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        or not math.isfinite(value) or value <= 0
+        for value in coordinate_scale_um
+    ):
+        raise ValueError("coordinate_scale_um must be two finite positive micrometres per pixel")
 
 
 def _read_geojson(path, maximum_file_bytes):

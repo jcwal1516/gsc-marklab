@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -15,6 +15,7 @@ use marklab::space::{
 };
 use marklab::MarklabError;
 
+use super::exclusive_file_output::{publish_exclusive_file, ExclusiveFileError};
 use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
 
 mod tables;
@@ -753,25 +754,24 @@ fn publish(path: &Path, result: &impl serde::Serialize) -> marklab::Result<()> {
     })
 }
 
-/// Create `path` exclusively and write the whole table, removing it if the write fails.
+/// Publish the whole table at `path` exclusively: it is staged and synced beside `path`, then
+/// linked into place, so an existing file is never replaced and no partial table is left.
 fn write_new(path: &Path, bytes: &[u8]) -> marklab::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| MarklabError::Io {
-            path: path.to_owned(),
-            source,
-        })?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| {
-            let _ = fs::remove_file(path);
-            MarklabError::Io {
+    publish_exclusive_file(path, "space", false, |file| file.write_all(bytes)).map_err(|error| {
+        match error {
+            ExclusiveFileError::OutputExists => {
+                MarklabError::Config(format!("output already exists: {}", path.display()))
+            }
+            ExclusiveFileError::OutputMustNameFile => {
+                MarklabError::Config("output must name a file".into())
+            }
+            ExclusiveFileError::Io { path, source } => MarklabError::Io { path, source },
+            ExclusiveFileError::Write(source) => MarklabError::Io {
                 path: path.to_owned(),
                 source,
-            }
-        })
+            },
+        }
+    })
 }
 
 fn space_error(error: SpaceError) -> MarklabError {

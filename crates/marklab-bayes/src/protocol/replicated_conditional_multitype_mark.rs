@@ -12,6 +12,7 @@
 //! reference). The log-score comparison is in-sample against per-pattern independent labels;
 //! `fit_state` uses the single-pattern NUTS policy and the claim does not depend on it.
 
+use crate::validation::require_identifier;
 use crate::BackendContract;
 use crate::BayesError;
 use crate::FitState;
@@ -281,17 +282,12 @@ impl Output {
 pub fn validate_points(points: &[CsvPoint]) -> Result<(), BayesError> {
     let mut ids = HashSet::with_capacity(points.len());
     for point in points {
-        if point.pattern_id.is_empty()
-            || point.patient_id.is_empty()
-            || point.group.is_empty()
-            || point.point_id.is_empty()
-            || point.type_id.is_empty()
-            || point.pattern_id.len() > 256
-            || point.patient_id.len() > 256
-            || point.group.len() > 128
-            || point.point_id.len() > 256
-            || point.type_id.len() > 128
-            || !point.x_um.is_finite()
+        require_identifier("replicated conditional-mark pattern_id", &point.pattern_id)?;
+        require_identifier("replicated conditional-mark patient_id", &point.patient_id)?;
+        require_identifier("replicated conditional-mark group", &point.group)?;
+        require_identifier("replicated conditional-mark point_id", &point.point_id)?;
+        require_identifier("replicated conditional-mark type_id", &point.type_id)?;
+        if !point.x_um.is_finite()
             || !point.y_um.is_finite()
             || !ids.insert(point.point_id.as_str())
         {
@@ -351,11 +347,7 @@ pub fn validate_result(
         || !result.backend.matches(backend)
         || result.input_sha256 != request.input_sha256
         || result.request_sha256 != request_sha256
-        || result.sampling.chains != request.sampling.chains
-        || result.sampling.tune_per_chain != request.sampling.tune_per_chain
-        || result.sampling.draws_per_chain != request.sampling.draws_per_chain
-        || result.sampling.completed_draws
-            != u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain)
+        || !result.sampling.matches(&request.sampling)
         || result.baseline_affinities.len() != expected_pairs
         || result.group_affinity_shifts.len() != expected_pairs
         || result.patient_affinities.len() != request.patients.len() * expected_pairs
@@ -378,4 +370,43 @@ fn summary_finite(summary: &McseScalarSummary) -> bool {
         && summary.interval_upper.is_finite()
         && summary.sd >= 0.0
         && summary.interval_lower <= summary.interval_upper
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_group_and_type_ids_follow_the_identifier_rule_up_to_255_bytes() {
+        // Groups and types once stopped at 128 bytes; the shared rule allows 255.
+        let point = |group: &str, type_id: &str| CsvPoint {
+            pattern_id: "pattern-1".into(),
+            patient_id: "patient-1".into(),
+            group: group.into(),
+            point_id: "point-1".into(),
+            x_um: 0.0,
+            y_um: 0.0,
+            type_id: type_id.into(),
+        };
+        let long = "g".repeat(255);
+        validate_points(&[point(&long, &long)]).expect("255-byte group and type");
+        let too_long = "g".repeat(256);
+        for (group, type_id, field) in [
+            (too_long.as_str(), "tumor", "group"),
+            ("MSI", too_long.as_str(), "type_id"),
+            ("MSI ", "tumor", "group"),
+            ("MSI", "tu\tmor", "type_id"),
+        ] {
+            match validate_points(&[point(group, type_id)]) {
+                Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                    message,
+                    format!(
+                        "replicated conditional-mark {field} {}",
+                        marklab_core::IDENTIFIER_RULE
+                    )
+                ),
+                other => panic!("{group:?}/{type_id:?}: {other:?}"),
+            }
+        }
+    }
 }

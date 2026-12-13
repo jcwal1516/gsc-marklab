@@ -5,6 +5,7 @@ use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::LongitudinalError;
+use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,16 +209,24 @@ fn validate_records(spec: &PhylogeneticSpatialAssociationSpec) -> Result<(), Lon
     let mut clone_ids = HashSet::new();
     let mut tree_nodes = HashSet::new();
     for clone in &spec.clones {
-        if clone.clone_id.trim().is_empty()
-            || clone.tree_node.trim().is_empty()
-            || clone.patient_id.trim().is_empty()
-            || clone.specimen_id.trim().is_empty()
-            || !clone_ids.insert(clone.clone_id.as_str())
+        for (field, value) in [
+            ("clone_id", &clone.clone_id),
+            ("tree_node", &clone.tree_node),
+            ("patient_id", &clone.patient_id),
+            ("specimen_id", &clone.specimen_id),
+        ] {
+            if !is_valid_identifier(value) {
+                return Err(LongitudinalError::Invalid(format!(
+                    "clone {field} {IDENTIFIER_RULE}"
+                )));
+            }
+        }
+        if !clone_ids.insert(clone.clone_id.as_str())
             || !tree_nodes.insert(clone.tree_node.as_str())
             || clone.centroid_um.iter().any(|value| !value.is_finite())
         {
             return Err(LongitudinalError::Invalid(
-                "clone IDs/tree nodes must be unique and all clone fields finite/nonempty".into(),
+                "clone IDs/tree nodes must be unique and clone centroids finite".into(),
             ));
         }
     }
@@ -233,22 +242,25 @@ fn compile_tree(edges: &[TreeEdge]) -> Result<Tree, LongitudinalError> {
     let mut names = BTreeSet::new();
     let mut unique_edges = BTreeSet::new();
     for edge in edges {
-        let left = edge.left_node.trim();
-        let right = edge.right_node.trim();
+        let left = edge.left_node.as_str();
+        let right = edge.right_node.as_str();
+        if !is_valid_identifier(left) || !is_valid_identifier(right) {
+            return Err(LongitudinalError::Invalid(format!(
+                "tree edge node {IDENTIFIER_RULE}"
+            )));
+        }
         let key = if left <= right {
             (left.to_owned(), right.to_owned())
         } else {
             (right.to_owned(), left.to_owned())
         };
-        if left.is_empty()
-            || right.is_empty()
-            || left == right
+        if left == right
             || !edge.branch_length.is_finite()
             || edge.branch_length <= 0.0
             || !unique_edges.insert(key)
         {
             return Err(LongitudinalError::Invalid(
-                "tree edges must be unique, non-self, positive, finite, and named".into(),
+                "tree edges must be unique, non-self, positive, and finite".into(),
             ));
         }
         names.insert(left.to_owned());
@@ -266,8 +278,8 @@ fn compile_tree(edges: &[TreeEdge]) -> Result<Tree, LongitudinalError> {
         .collect::<BTreeMap<_, _>>();
     let mut adjacency = vec![Vec::new(); node_indices.len()];
     for edge in edges {
-        let left = node_indices[edge.left_node.trim()];
-        let right = node_indices[edge.right_node.trim()];
+        let left = node_indices[edge.left_node.as_str()];
+        let right = node_indices[edge.right_node.as_str()];
         adjacency[left].push((right, edge.branch_length));
         adjacency[right].push((left, edge.branch_length));
     }
@@ -370,5 +382,60 @@ fn shuffle_assignments(assignment: &mut [usize], members: &[usize], rng: &mut Ch
     for position in (1..members.len()).rev() {
         let target = rng.gen_range(0..=position);
         assignment.swap(members[position], members[target]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(first_node: &str) -> PhylogeneticSpatialAssociationSpec {
+        let nodes = [first_node, "n2", "n3", "n4"];
+        PhylogeneticSpatialAssociationSpec {
+            tree_provenance: "synthetic_path_v1".into(),
+            tree_edges: nodes
+                .windows(2)
+                .map(|pair| TreeEdge {
+                    left_node: pair[0].into(),
+                    right_node: pair[1].into(),
+                    branch_length: 1.0,
+                })
+                .collect(),
+            clones: nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| CloneSpatialRecord {
+                    clone_id: format!("c{index}"),
+                    tree_node: (*node).into(),
+                    centroid_um: [index as f64, 0.0, 0.0],
+                    patient_id: "p1".into(),
+                    specimen_id: "s1".into(),
+                })
+                .collect(),
+            permutations: 9,
+            seed: 7,
+            maximum_pair_permutation_evaluations: 10_000,
+        }
+    }
+
+    #[test]
+    fn tree_nodes_follow_the_identifier_rule_and_padded_edge_nodes_are_not_trimmed() {
+        phylogenetic_spatial_association(spec(&"n".repeat(255))).expect("255-byte node");
+        for invalid in ["n".repeat(256), "n\u{7}1".into(), " n1".into()] {
+            let error = phylogenetic_spatial_association(spec(&invalid)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("invalid longitudinal specification: clone tree_node {IDENTIFIER_RULE}"),
+                "{invalid:?}"
+            );
+        }
+        // A padded edge node is rejected rather than trimmed to match the clone's node.
+        let mut padded = spec("n1");
+        padded.tree_edges[0].left_node = "n1 ".into();
+        let error = phylogenetic_spatial_association(padded).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid longitudinal specification: tree edge node {IDENTIFIER_RULE}")
+        );
     }
 }

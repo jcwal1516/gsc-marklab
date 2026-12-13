@@ -34,16 +34,14 @@ from marklab_worker_support.numpyro_nuts import nuts_diagnostics
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    derive_seed,
+    envelope,
     exact,
-    file_sha256,
     integer,
-    obj,
     read_request,
     require_versions,
     run_worker,
+    seeder,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -77,7 +75,7 @@ def validate(
     pymc_inferred_sha: str,
     pymc_fixed_sha: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -88,17 +86,8 @@ def validate(
             "source_request",
             "maximum_tree_depth",
         },
-        "request",
-    )
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpyro",
-        version=versions.NUMPYRO,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        REQUEST_FORMAT,
+        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
     )
     exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = lgcp.source_request_digest(request["source_request_sha256"])
@@ -112,8 +101,7 @@ def validate(
     return request, config
 
 
-def seed_for(seed: int, purpose: str) -> int:
-    return derive_seed("marklab-numpyro-replicated-multitype-inferred-kernel-v1", seed, purpose)
+seed_for = seeder("marklab-numpyro-replicated-multitype-inferred-kernel-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:
@@ -207,8 +195,8 @@ def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
     worker_directory = Path(__file__).parent
-    pymc_inferred_sha = file_sha256(worker_directory / PYMC_INFERRED_WORKER)
-    pymc_fixed_sha = file_sha256(worker_directory / PYMC_FIXED_WORKER)
+    pymc_inferred_sha = worker_digests(worker_directory / PYMC_INFERRED_WORKER)[1]
+    pymc_fixed_sha = worker_digests(worker_directory / PYMC_FIXED_WORKER)[1]
     raw = read_request(64 * MIB)
     _, config = validate(json.loads(raw), lock_sha, worker_sha, pymc_inferred_sha, pymc_fixed_sha)
     write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))

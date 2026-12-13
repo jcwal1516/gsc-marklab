@@ -26,6 +26,11 @@ pub(super) fn write_available_json<T: Serialize>(
     Ok(())
 }
 
+/// Quote one text field for a hand-assembled CSV row, doubling embedded quotes.
+pub(crate) fn quoted_csv_field(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
 pub(super) fn write_json(path: PathBuf, value: &impl Serialize) -> Result<()> {
     validate_serializable_finite(value).map_err(|error| {
         MarklabError::Compute(format!(

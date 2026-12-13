@@ -132,10 +132,7 @@ pub fn validate(
         || result.input.window_logical_digest != request.input.window_logical_digest
         || result.request_sha256 != request_sha256
         || result.source_request_sha256 != source_request_sha256
-        || result.sampling.chains != source_request.sampling.chains
-        || result.sampling.tune_per_chain != source_request.sampling.tune_per_chain
-        || result.sampling.draws_per_chain != source_request.sampling.draws_per_chain
-        || result.sampling.completed_draws != draws
+        || !result.sampling.matches(&source_request.sampling)
         || (result.fit_state == FitState::Complete) != diagnostics_pass
         || result.observed_event_count != observed_event_count
         || result.quadrature_node_count != quadrature_node_count

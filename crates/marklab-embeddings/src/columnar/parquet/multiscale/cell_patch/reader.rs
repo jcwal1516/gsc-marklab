@@ -1,25 +1,16 @@
-use std::{
-    io::{Cursor, Read, Seek, SeekFrom},
-    sync::Arc,
-};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, RecordBatchReader, StringArray, UInt64Array};
-use bytes::Bytes;
+use arrow::array::Array;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
-use parquet::{
-    arrow::arrow_reader::{
-        ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
-    },
-    file::metadata::RowGroupMetaData,
-};
 
 use crate::{
-    CellPatchAssignmentMode, CellPatchLink, VerifiedCellPatchAssignmentArtifact,
-    VerifiedCellPatchEdgeArtifact, VerifiedCellPatchInputArtifactGraph,
+    CellPatchAssignment, CellPatchAssignmentMode, CellPatchAssignmentStatus, CellPatchEdge,
+    CellPatchLink, VerifiedCellPatchAssignmentArtifact, VerifiedCellPatchEdgeArtifact,
+    VerifiedCellPatchInputArtifactGraph,
 };
 
 use super::{
-    super::super::physical::validated_stock_group_range,
+    super::{string_column, u64_column},
     preflight::{
         parquet_failure, prepare_reader, CellPatchAssignmentParquetPreflight,
         CellPatchEdgeParquetPreflight, CommonParquetPreflight,
@@ -28,11 +19,12 @@ use super::{
 };
 use crate::{
     columnar::{
-        multiscale::{
-            assignment_decoded_bytes, cell_patch_dependencies, edge_decoded_bytes,
-            enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
+        admission::validate_identity,
+        logical::{decoded_bytes, validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
+        multiscale::{cell_patch_dependencies, enforce_file_budget},
+        parquet::columns::{
+            canonical_group, decode_row_groups, decode_stock_groups, row_group_peak, GroupPeak,
         },
-        parquet::{profile::ROW_GROUP_ROWS, reader::RowGroupWindow},
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
     multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
@@ -192,7 +184,7 @@ fn validate_borrowed<T>(
         link,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = summarize(&prepared);
     decode_parquet(&mut source, profile, link, prepared, budgets)?;
     Ok(summary)
@@ -219,7 +211,7 @@ fn validate_managed<R: Read + Seek + ?Sized, T>(
         link,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = summarize(&prepared);
     decode_parquet(reader, profile, link, prepared, budgets)?;
     Ok(summary)
@@ -232,138 +224,45 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     prepared: CommonParquetPreflight,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let maximum_group_peak = maximum_group_peak(&prepared.metadata, profile, link)?;
-    let retained = prepared
-        .metadata
-        .memory_size()
-        .checked_add(maximum_group_peak)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(prepared.retained_preflight_bytes);
-    enforce_retained_budget(retained, budgets)?;
-
-    let metadata = Arc::new(prepared.metadata);
     let schema = expected_schema(profile);
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(schema.clone())),
-    )
-    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let mut global_row = 0_usize;
-    for (group_index, group) in metadata.row_groups().iter().enumerate() {
-        let rows = usize::try_from(group.num_rows())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        let (start, length) = validated_stock_group_range(group, profile.column_count())?;
-        let peak = estimate_group_peak(group, profile, link, global_row)?;
-        enforce_row_group_budget(peak, budgets)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-        bytes.resize(length, 0);
-        source
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| source.read_exact(&mut bytes))
-            .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-        let end = start
-            .checked_add(u64::try_from(length).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![group_index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        if reader.schema().as_ref() != &schema {
-            return Err(parquet_failure(ParquetFailure::StockDecode));
-        }
-        let group_start = global_row;
-        for decoded in &mut reader {
-            let batch = decoded.map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-            validate_batch(&batch, profile, link, &mut global_row)?;
-        }
-        if global_row
-            .checked_sub(group_start)
-            .ok_or(ColumnarError::SizeOverflow)?
-            != rows
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-        }
-    }
-    if global_row != profile.row_count(link) {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    Ok(())
-}
-
-fn maximum_group_peak(
-    metadata: &parquet::file::metadata::ParquetMetaData,
-    profile: CellPatchParquetProfile,
-    link: &CellPatchLink,
-) -> Result<usize, ColumnarError> {
-    let mut maximum = 0_usize;
-    let mut group_start = 0_usize;
-    for group in metadata.row_groups() {
-        maximum = maximum.max(estimate_group_peak(group, profile, link, group_start)?);
-        group_start = group_start
-            .checked_add(
-                usize::try_from(group.num_rows())
-                    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    if group_start != profile.row_count(link) {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    Ok(maximum)
-}
-
-fn validate_batch(
-    batch: &arrow::record_batch::RecordBatch,
-    profile: CellPatchParquetProfile,
-    link: &CellPatchLink,
-    global_row: &mut usize,
-) -> Result<(), ColumnarError> {
-    if batch.num_columns() != profile.column_count() {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    for column in batch.columns() {
-        column
-            .to_data()
-            .validate_full()
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    }
     match profile {
-        CellPatchParquetProfile::Assignment => validate_assignment_batch(batch, link, global_row),
-        CellPatchParquetProfile::Edge => validate_edge_batch(batch, link, global_row),
+        CellPatchParquetProfile::Assignment => {
+            let canonical = link.assignments();
+            decode_stock_groups(
+                source,
+                canonical,
+                schema,
+                prepared.metadata,
+                prepared.retained_preflight_bytes,
+                GroupPeak::CanonicalDecoded,
+                budgets,
+                |index, row| {
+                    parse_assignment(row)?;
+                    let expected = canonical
+                        .get(index)
+                        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?;
+                    if !row.matches(expected) {
+                        return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
+                    }
+                    Ok(())
+                },
+            )
+        }
+        CellPatchParquetProfile::Edge => decode_row_groups(
+            source,
+            schema,
+            prepared.metadata,
+            prepared.retained_preflight_bytes,
+            link.edge_count(),
+            |group, group_start| {
+                row_group_peak(group, CellPatchEdge::COLUMNS.len(), |rows, _| {
+                    decoded_bytes(canonical_group(link.edges(), group_start, rows)?)
+                })
+            },
+            budgets,
+            |batch, global_row| validate_edge_batch(batch, link, global_row),
+        ),
     }
-}
-
-fn validate_assignment_batch(
-    batch: &arrow::record_batch::RecordBatch,
-    link: &CellPatchLink,
-    global_row: &mut usize,
-) -> Result<(), ColumnarError> {
-    visit_assignment_batch(
-        batch,
-        global_row,
-        |index, id, status, anchor, start, count| {
-            let row = link
-                .assignments()
-                .get(index)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?;
-            if id != row.cell_id().as_str()
-                || status != row.status()
-                || anchor.map(f64::to_bits) != row.anchor_px().map(f64::to_bits)
-                || start != row.edge_start()
-                || count != row.edge_count()
-            {
-                return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-            }
-            Ok(())
-        },
-    )
 }
 
 pub(in crate::columnar::parquet) fn visit_assignment_batch(
@@ -372,64 +271,50 @@ pub(in crate::columnar::parquet) fn visit_assignment_batch(
     mut visit: impl FnMut(
         usize,
         &str,
-        crate::CellPatchAssignmentStatus,
+        CellPatchAssignmentStatus,
         [f64; 2],
         u64,
         u64,
     ) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    crate::columnar::parquet::read::validate_batch_arrays(batch, 6)?;
-    let cells = string_column(batch, 0)?;
-    let statuses = string_column(batch, 1)?;
-    let x = u64_column(batch, 2)?;
-    let y = u64_column(batch, 3)?;
-    let starts = u64_column(batch, 4)?;
-    let counts = u64_column(batch, 5)?;
-    if [
-        cells.null_count(),
-        statuses.null_count(),
-        x.null_count(),
-        y.null_count(),
-        starts.null_count(),
-        counts.null_count(),
-    ]
-    .iter()
-    .any(|count| *count != 0)
+    let stock_decode = parquet_failure(ParquetFailure::StockDecode);
+    visit_stock_batch::<CellPatchAssignment>(batch, stock_decode, global_row, |index, row| {
+        let (id, status, anchor, start, count) = parse_assignment(row)?;
+        visit(index, id, status, anchor, start, count)
+    })
+}
+
+/// Cell ID, status, anchor, edge start and edge count of one decoded assignment.
+type ParsedAssignment<'a> = (&'a str, CellPatchAssignmentStatus, [f64; 2], u64, u64);
+
+/// Parse one decoded assignment: finite anchors without negative zero and a known status.
+fn parse_assignment<'a>(
+    row: &StockRow<'a, CellPatchAssignment>,
+) -> Result<ParsedAssignment<'a>, ColumnarError> {
+    let stock_decode = || parquet_failure(ParquetFailure::StockDecode);
+    let anchor = [
+        f64::from_bits(row.unsigned(2).ok_or_else(stock_decode)?),
+        f64::from_bits(row.unsigned(3).ok_or_else(stock_decode)?),
+    ];
+    if anchor
+        .iter()
+        .any(|value| !value.is_finite() || (*value == 0.0 && value.to_bits() != 0))
     {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
+        return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
     }
-    for local in 0..batch.num_rows() {
-        let anchor = [
-            f64::from_bits(x.value(local)),
-            f64::from_bits(y.value(local)),
-        ];
-        if anchor
-            .iter()
-            .any(|value| !value.is_finite() || (*value == 0.0 && value.to_bits() != 0))
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-        }
-        let status = match statuses.value(local) {
-            "assigned" => crate::CellPatchAssignmentStatus::Assigned,
-            "outside_sampled_support" => crate::CellPatchAssignmentStatus::OutsideSampledSupport,
-            "interpolation_unavailable" => {
-                crate::CellPatchAssignmentStatus::InterpolationUnavailable
-            }
-            _ => return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows)),
-        };
-        visit(
-            *global_row,
-            cells.value(local),
-            status,
-            anchor,
-            starts.value(local),
-            counts.value(local),
-        )?;
-        *global_row = global_row
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok(())
+    let status = match row.text(1).ok_or_else(stock_decode)? {
+        "assigned" => CellPatchAssignmentStatus::Assigned,
+        "outside_sampled_support" => CellPatchAssignmentStatus::OutsideSampledSupport,
+        "interpolation_unavailable" => CellPatchAssignmentStatus::InterpolationUnavailable,
+        _ => return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows)),
+    };
+    Ok((
+        row.text(0).ok_or_else(stock_decode)?,
+        status,
+        anchor,
+        row.unsigned(4).ok_or_else(stock_decode)?,
+        row.unsigned(5).ok_or_else(stock_decode)?,
+    ))
 }
 
 fn validate_edge_batch(
@@ -464,7 +349,11 @@ pub(in crate::columnar::parquet) fn visit_edge_batch(
     global_row: &mut usize,
     mut visit: impl FnMut(usize, u64, &str, Option<u64>, Option<u64>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    crate::columnar::parquet::read::validate_batch_arrays(batch, 4)?;
+    validate_stock_columns(
+        batch,
+        CellPatchEdge::COLUMNS.len(),
+        parquet_failure(ParquetFailure::StockDecode),
+    )?;
     let assignment_rows = u64_column(batch, 0)?;
     let patches = string_column(batch, 1)?;
     let numerators = u64_column(batch, 2)?;
@@ -501,59 +390,6 @@ pub(in crate::columnar::parquet) fn visit_edge_batch(
     Ok(())
 }
 
-fn estimate_group_peak(
-    group: &RowGroupMetaData,
-    profile: CellPatchParquetProfile,
-    link: &CellPatchLink,
-    group_start: usize,
-) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_stock_group_range(group, profile.column_count())?;
-    let rows = usize::try_from(group.num_rows())
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let group_end = group_start
-        .checked_add(rows)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let decoded = match profile {
-        CellPatchParquetProfile::Assignment => assignment_decoded_bytes(
-            link.assignments()
-                .get(group_start..group_end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?,
-        )?,
-        CellPatchParquetProfile::Edge => edge_decoded_bytes(
-            link.edges()
-                .get(group_start..group_end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))?,
-        )?,
-    };
-    encoded
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(decoded.checked_mul(2)?))
-        .and_then(|value| value.checked_add(rows.checked_mul(4)?))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
-fn u64_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&UInt64Array, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
 pub(in crate::columnar::parquet) fn validate_record(
     record: &ArtifactRecord,
     encoded_len: u64,
@@ -569,18 +405,6 @@ pub(in crate::columnar::parquet) fn validate_record(
         row_count,
     ) || record.dependencies() != cell_patch_dependencies(link)
         || record.content().byte_len() != encoded_len
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn validate_identity(
-    prepared: &CommonParquetPreflight,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if prepared.content_digest != record.content().digest()
-        || prepared.encoded_byte_len != record.content().byte_len()
     {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }

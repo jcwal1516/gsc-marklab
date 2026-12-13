@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array, RecordBatchReader, StringArray};
+use arrow::array::{Array, FixedSizeListArray, Float32Array, RecordBatchReader};
 use bytes::Bytes;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 use parquet::{
@@ -23,6 +23,7 @@ use crate::{
 
 use super::{
     super::super::physical::validated_stock_group_range,
+    super::string_column,
     preflight::{
         parquet_failure, prepare_reader, MultiscaleMatrixParquetPreflight,
         PreparedMultiscaleMatrixParquet,
@@ -30,6 +31,7 @@ use super::{
     profile::{schema, COLUMN_COUNT},
 };
 use crate::columnar::{
+    admission::validate_identity,
     multiscale::{
         enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
         matrix_decoded_bytes, matrix_dependencies, MatrixPhysicalAccumulator,
@@ -200,7 +202,7 @@ fn validate_bytes(
         table,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     let summary = MultiscaleMatrixParquetPreflight::from_prepared(&prepared);
     decode_parquet(&mut source, table, prepared, budgets)?;
     Ok(summary)
@@ -225,7 +227,7 @@ fn validate_from_store(
             table,
             budgets,
         )?;
-        validate_identity(&prepared, record)?;
+        validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
         let summary = MultiscaleMatrixParquetPreflight::from_prepared(&prepared);
         decode_parquet(reader, table, prepared, budgets)?;
         Ok(summary)
@@ -465,29 +467,6 @@ pub(in crate::columnar::parquet) fn validate_record(
     Ok(())
 }
 
-fn validate_identity(
-    prepared: &PreparedMultiscaleMatrixParquet,
-    record: &ArtifactRecord,
-) -> Result<(), ColumnarError> {
-    if prepared.encoded_byte_len != record.content().byte_len()
-        || prepared.content_digest != record.content().digest()
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    index: usize,
-) -> Result<&StringArray, ColumnarError> {
-    batch
-        .column(index)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))
-}
-
 fn parse_embedding_status(value: &str) -> Result<EmbeddingStatus, ColumnarError> {
     match value {
         "present" => Ok(EmbeddingStatus::Present),
@@ -513,7 +492,7 @@ fn validate_trusted_reader<R: Read + Seek + ?Sized>(
         table,
         budgets,
     )?;
-    validate_identity(&prepared, record)?;
+    validate_identity(prepared.content_digest, prepared.encoded_byte_len, record)?;
     decode_parquet(reader, table, prepared, budgets)
 }
 
