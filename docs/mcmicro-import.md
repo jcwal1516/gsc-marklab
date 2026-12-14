@@ -1,14 +1,7 @@
 # MCMICRO quantification import
 
-Marklab's Python client imports one MCMICRO single-cell quantification table: the
-per-sample CSV that MCQuant writes under `quantification/`. Each row is one segmented cell:
-
-- `CellID`, the label in the segmentation mask, kept inside Marklab's slide-qualified cell
-  identity;
-- one mean-intensity column per marker;
-- `X_centroid` (column) and `Y_centroid` (row) in mask pixels;
-- the morphology columns `Area`, `MajorAxisLength`, `MinorAxisLength`, `Eccentricity`,
-  `Solidity`, `Extent` and `Orientation`.
+`mcmicro_csv_slide`, in the Python client, imports one MCMICRO single-cell quantification table,
+the per-sample CSV that MCQuant writes under `quantification/`, as a Marklab slide.
 
 ```python
 from upstream_formats import mcmicro_csv_slide
@@ -26,43 +19,37 @@ slide = mcmicro_csv_slide(
 )
 ```
 
-The table carries no physical calibration, so the adapter requires both micrometres-per-pixel
-values and a window in the same local micrometre frame. Read them from the segmentation
-mask's or registered image's OME-XML `PhysicalSizeX` and `PhysicalSizeY`; the adapter never
-infers them. Only continuous marker channels are admitted, and the identity, centroid and
-morphology columns cannot be declared as channels. One sample per call, at most 100,000 cells
-by default and at most 64 MiB per CSV. A missing, empty or duplicated `CellID` fails rather
-than dropping a cell; empty marker fields become missing values and zero stays observed.
+| Input | Meaning |
+|---|---|
+| `CellID` | Segmentation-mask label, kept inside Marklab's slide-qualified cell ID |
+| `X_centroid`, `Y_centroid` | Column and row in mask pixels |
+| `channel_columns` | Marklab channel ID to mean-intensity column; continuous channels only |
+| `coordinate_scale_um` | Micrometres per pixel on X and Y, from the mask's or image's OME-XML `PhysicalSizeX` and `PhysicalSizeY` |
+| `window` | Observation window in the same micrometre frame |
 
-## Validation on public MCMICRO output
+A missing, empty or duplicated `CellID` is an error. An empty marker field is a missing value; a
+zero is an observed zero.
 
-[`validate_mcmicro.py`](../examples/public-cohorts/validate_mcmicro.py) downloads, into a new
-directory outside the checkout, the tonsil CyCIF test files of
-[nf-core/test-datasets](https://github.com/nf-core/test-datasets) at commit `58806b1` (MIT
-licence; tissue from Schapiro et al. 2021): the MCQuant table `cycif_tonsil_cell.csv`
-(1,621 cells) and its segmentation mask `cell.ome.tif`, written by s3segmenter v1.3.11. Checks
-fixed before the first run:
+## Evidence
 
-1. **Mask link:** the mask's label set equals the `CellID` set, every `Area` equals its label's
-   pixel count, and every centroid equals the mean row and column of its label's pixels. This
-   shows the table was measured on this mask.
-2. **Calibration:** the scale is the mask's OME-XML physical size.
-3. **Adapter:** it returns the IDs, the scaled centroids and every marker value exactly as an
-   independent reading of the CSV.
-
-Result: all checks passed, with centroid error 0.0 px and a scale of 0.65 µm per pixel.
+[`validate_mcmicro.py`](../examples/public-cohorts/validate_mcmicro.py) reads the tonsil CyCIF test
+output of [nf-core/test-datasets](https://github.com/nf-core/test-datasets) at commit `58806b1`
+(MIT license, 1,621 cells). The table's cell IDs, areas and centroids match its segmentation mask
+exactly, the mask's OME-XML gives 0.65 µm per pixel, and the adapter returns the IDs, scaled
+centroids and marker values of an independent reading of the CSV.
 
 ```bash
 target/spatial-reference-venv/bin/python -I examples/public-cohorts/validate_mcmicro.py \
-  /absolute/new/path/mcmicro-raw /absolute/new/path/results
+  ../marklab-data/mcmicro-raw ../marklab-data/mcmicro-validation
 ```
 
-**Limits of this evidence:**
+The output directory must be new.
 
-- The files were produced by MCMICRO's component tools (ASHLAR, s3segmenter, MCQuant), not
-  by one documented MCMICRO pipeline run, and the MCQuant version is not recorded.
-- The 0.65 µm pixel size is written by the test-data build script, not read from instrument
-  files. It agrees with the instrument metadata of MCMICRO's exemplar-001 (0.65 µm), which
-  has no stated data licence and so was not used.
-- The tile is a semi-synthetic test layout, not a cohort, so no biological claim follows.
-- Legacy MCMICRO tables with other centroid column names are not admitted.
+## Limits
+
+- The files come from MCMICRO's component tools, not one documented pipeline run, and the MCQuant
+  version is not recorded.
+- The 0.65 µm pixel size is written by the test-data build script, not read from instrument files.
+- The tile is a semi-synthetic test layout, not a cohort.
+- The morphology columns (`Area`, `Eccentricity` and the rest) cannot be channels, and older
+  tables with other centroid column names are not read.
