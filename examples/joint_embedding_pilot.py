@@ -2,7 +2,7 @@
 """Synthetic paired-representation pilot, not a Marklab CLI or tissue validation.
 
 Run with the existing worker environment:
-  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 workers/python/.venv/bin/python \
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$MARKLAB_PYTHON" \
       examples/joint_embedding_pilot.py --out runs/joint-embedding-pilot.json
 
 Three fixed datasets each have 120 patients, four paired regions per patient and
