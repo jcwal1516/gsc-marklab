@@ -1,4 +1,4 @@
-use super::cli_schema::BuildJointLocationEmbeddingFactorModelArgs;
+use super::cli_schema::EmbeddingFactorArgs;
 use super::{publish_json, CliError};
 use marklab_bayes::{sha256_hex, JointLocationGridRow, RectangularWindow};
 use marklab_embeddings::analysis::{
@@ -6,8 +6,8 @@ use marklab_embeddings::analysis::{
     EmbeddingFactorSpec,
 };
 use serde::Serialize;
-pub(super) fn run(args: BuildJointLocationEmbeddingFactorModelArgs) -> Result<(), CliError> {
-    let BuildJointLocationEmbeddingFactorModelArgs {
+pub(super) fn run(args: EmbeddingFactorArgs) -> Result<(), CliError> {
+    let EmbeddingFactorArgs {
         points,
         grid,
         xmin_um,

@@ -3,14 +3,16 @@ use marklab_bayes::{
     StudentTHierarchyWorkerRequest, StudentTHierarchyWorkerResult,
 };
 
-use super::cli_schema::{StudentTHierarchyArgs, StudentTHierarchyModelArgs};
+use super::cli_schema::{Fit, StudentTArgs};
 use super::worker_identity;
 use super::Prepared;
 use super::{hierarchical, publish_json, CliError};
 
-pub(super) fn run(args: StudentTHierarchyArgs) -> Result<(), CliError> {
-    let StudentTHierarchyArgs { model, out } = args;
-    let output_path = out;
+pub(super) fn run(args: Fit<StudentTArgs>) -> Result<(), CliError> {
+    let Fit {
+        model,
+        out: output_path,
+    } = args;
     let prepared = prepare(model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -24,10 +26,8 @@ const WORKER: &str = "marklab_pymc_student_t_hierarchy_worker.py";
 pub(crate) type PreparedStudentTHierarchy =
     Prepared<StudentTHierarchyWorkerRequest, GaussianHierarchyInputIdentity>;
 
-pub(crate) fn prepare(
-    model: StudentTHierarchyModelArgs,
-) -> Result<PreparedStudentTHierarchy, CliError> {
-    let StudentTHierarchyModelArgs {
+pub(crate) fn prepare(model: StudentTArgs) -> Result<PreparedStudentTHierarchy, CliError> {
+    let StudentTArgs {
         input: input_path,
         global_prior_mean,
         global_prior_sd,

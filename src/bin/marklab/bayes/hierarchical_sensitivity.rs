@@ -2,13 +2,12 @@ use marklab_bayes::{
     HierarchicalPriorScenario, HierarchicalPriorScenarioRun, HierarchicalPriorSensitivityResult,
 };
 
-use super::cli_schema::{HierarchicalNormalModelArgs, HierarchicalNormalPriorSensitivityArgs};
+use super::cli_schema::{HierarchicalNormalModelArgs, NormalObservations, Sensitivity};
 use super::{cross_backend, hierarchical, publish_json, CliError};
 
-pub(super) fn run(args: HierarchicalNormalPriorSensitivityArgs) -> Result<(), CliError> {
-    let HierarchicalNormalPriorSensitivityArgs {
-        model,
-        input,
+pub(super) fn run(args: Sensitivity<NormalObservations>) -> Result<(), CliError> {
+    let Sensitivity {
+        model: NormalObservations { model, input },
         lower_scale_multiplier,
         upper_scale_multiplier,
         material_standardized_shift,

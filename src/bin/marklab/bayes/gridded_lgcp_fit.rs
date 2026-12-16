@@ -3,8 +3,8 @@ use marklab_bayes::{
     GriddedLgcpFitWorkerResult, GriddedLgcpSpec, RectangularWindow,
 };
 
-use super::cli_schema::SimulateGriddedLgcpPosteriorPredictiveArgs;
-use super::cli_schema::{FitGriddedLgcpArgs, GriddedLgcpModelArgs};
+use super::cli_schema::SimulateLgcpPpcArgs;
+use super::cli_schema::{Fit, GriddedLgcpModelArgs};
 use super::worker_identity;
 use super::Prepared;
 use super::{
@@ -12,9 +12,11 @@ use super::{
     publish_json, CliError,
 };
 
-pub(super) fn run(args: FitGriddedLgcpArgs) -> Result<(), CliError> {
-    let FitGriddedLgcpArgs { model, out } = args;
-    let output_path = out;
+pub(super) fn run(args: Fit<GriddedLgcpModelArgs>) -> Result<(), CliError> {
+    let Fit {
+        model,
+        out: output_path,
+    } = args;
     let prepared = prepare(None, model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -23,10 +25,8 @@ pub(super) fn run(args: FitGriddedLgcpArgs) -> Result<(), CliError> {
     )
 }
 
-pub(super) fn run_predictive(
-    args: SimulateGriddedLgcpPosteriorPredictiveArgs,
-) -> Result<(), CliError> {
-    let SimulateGriddedLgcpPosteriorPredictiveArgs {
+pub(super) fn run_predictive(args: SimulateLgcpPpcArgs) -> Result<(), CliError> {
+    let SimulateLgcpPpcArgs {
         model,
         replicates,
         prediction_seed,

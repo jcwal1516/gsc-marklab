@@ -1,12 +1,12 @@
-use super::cli_schema::PointProcessPosteriorPredictiveDiagnosticsArgs;
+use super::cli_schema::PointProcessPpcArgs;
 use super::{publish_json, CliError};
 use marklab_bayes::{
     posterior_predictive_point_process_diagnostics, sha256_hex, PointProcessPpcError,
     PointProcessPpcSpec, PpcPoint, PpcReplicatedPoint, RectangularWindow,
 };
 use serde::Serialize;
-pub(super) fn run(args: PointProcessPosteriorPredictiveDiagnosticsArgs) -> Result<(), CliError> {
-    let PointProcessPosteriorPredictiveDiagnosticsArgs {
+pub(super) fn run(args: PointProcessPpcArgs) -> Result<(), CliError> {
+    let PointProcessPpcArgs {
         observed,
         replicated,
         radii,

@@ -464,13 +464,10 @@ fn input_error(
 }
 
 pub(crate) use cli_schema::{
-    execute, BayesCommand, BetaBinomialGroupGenderRegressionModelArgs,
-    BetaBinomialGroupGenderSlideHierarchyModelArgs, BetaBinomialGroupRegressionModelArgs,
-    BetaBinomialHierarchyModelArgs, DirichletMultinomialGroupModelArgs, GriddedLgcpModelArgs,
-    HierarchicalNormalModelArgs, HurdleBetaBinomialGroupModelArgs,
-    NonproportionalOrdinalGroupSiteModelArgs, OrdinalGroupModelArgs,
-    OrdinalGroupSiteHierarchyModelArgs, OrdinalSiteHeldoutComparisonModelArgs,
-    ProjectedEmbeddingVariogramsArgs, SmcAbcGrowthFrontArgs, StudentTHierarchyModelArgs,
+    execute, BayesCommand, BetaBinomialArgs, BetaBinomialGenderArgs, BetaBinomialGroupArgs,
+    BetaBinomialSlideArgs, DirichletGroupArgs, GriddedLgcpModelArgs, HierarchicalNormalModelArgs,
+    HurdleBetaBinomialArgs, NonproportionalOrdinalArgs, OrdinalGroupArgs, OrdinalHeldoutArgs,
+    OrdinalSiteArgs, ProjectedEmbeddingVariogramsArgs, SmcAbcGrowthFrontArgs, StudentTArgs,
     TestCellPatchComplementarityArgs,
 };
 

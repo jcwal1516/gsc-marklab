@@ -3,13 +3,11 @@ use marklab_bayes::{
     BetaBinomialGroupSensitivityScenarioRun,
 };
 
-use super::cli_schema::{
-    BetaBinomialGroupRegressionModelArgs, BetaBinomialGroupRegressionSensitivityArgs,
-};
+use super::cli_schema::{BetaBinomialGroupArgs, Sensitivity};
 use super::{beta_binomial_group_regression, cross_backend, publish_json, CliError};
 
-pub(super) fn run(args: BetaBinomialGroupRegressionSensitivityArgs) -> Result<(), CliError> {
-    let BetaBinomialGroupRegressionSensitivityArgs {
+pub(super) fn run(args: Sensitivity<BetaBinomialGroupArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -36,7 +34,7 @@ pub(super) fn run(args: BetaBinomialGroupRegressionSensitivityArgs) -> Result<()
         ),
         "beta-binomial group input changed across sensitivity scenarios",
         |[intercept_sd, group_sd, concentration_sd]| {
-            beta_binomial_group_regression::prepare(BetaBinomialGroupRegressionModelArgs {
+            beta_binomial_group_regression::prepare(BetaBinomialGroupArgs {
                 intercept_prior_sd: intercept_sd,
                 group_effect_prior_sd: group_sd,
                 concentration_prior_sd: concentration_sd,

@@ -5,7 +5,7 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
-use super::cli_schema::{BetaBinomialGroupRegressionArgs, BetaBinomialGroupRegressionModelArgs};
+use super::cli_schema::{BetaBinomialGroupArgs, Fit, GroupContrast};
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -19,9 +19,11 @@ struct PatientRow {
     trials: u64,
 }
 
-pub(super) fn run(args: BetaBinomialGroupRegressionArgs) -> Result<(), CliError> {
-    let BetaBinomialGroupRegressionArgs { model, out } = args;
-    let output_path = out;
+pub(super) fn run(args: Fit<BetaBinomialGroupArgs>) -> Result<(), CliError> {
+    let Fit {
+        model,
+        out: output_path,
+    } = args;
     let prepared = prepare(model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -36,12 +38,14 @@ pub(crate) type PreparedBetaBinomialGroupRegression =
     Prepared<BetaBinomialGroupRegressionWorkerRequest, BetaBinomialGroupRegressionInputIdentity>;
 
 pub(crate) fn prepare(
-    model: BetaBinomialGroupRegressionModelArgs,
+    model: BetaBinomialGroupArgs,
 ) -> Result<PreparedBetaBinomialGroupRegression, CliError> {
-    let BetaBinomialGroupRegressionModelArgs {
+    let BetaBinomialGroupArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         intercept_prior_mean,
         intercept_prior_sd,
         group_effect_prior_sd,

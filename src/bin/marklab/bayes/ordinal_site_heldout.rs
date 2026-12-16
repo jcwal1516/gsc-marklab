@@ -1,20 +1,11 @@
-use super::OrdinalSiteHeldoutComparisonModelArgs;
+use super::cli_schema::{Fit, GroupContrast, OrdinalHeldoutArgs};
 use super::{publish_json, CliError};
-use clap::Args;
 use marklab_bayes::{
     ordinal_site_heldout_comparison, OrdinalGroupSitePatientData, OrdinalSiteHeldoutComparison,
     OrdinalSiteHeldoutSpec,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
-#[derive(Debug, Args)]
-pub(crate) struct OrdinalSiteHeldoutComparisonArgs {
-    #[command(flatten)]
-    pub(super) model: OrdinalSiteHeldoutComparisonModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -23,20 +14,20 @@ struct Row {
     group: String,
     outcome: String,
 }
-pub(super) fn run(a: OrdinalSiteHeldoutComparisonArgs) -> Result<(), CliError> {
+pub(super) fn run(a: Fit<OrdinalHeldoutArgs>) -> Result<(), CliError> {
     let prepared = prepare(a.model)?;
     publish_json(&a.out, &execute(&prepared)?)
 }
 pub(crate) struct PreparedOrdinalSiteHeldout {
     pub(crate) spec: OrdinalSiteHeldoutSpec,
 }
-pub(crate) fn prepare(
-    model: OrdinalSiteHeldoutComparisonModelArgs,
-) -> Result<PreparedOrdinalSiteHeldout, CliError> {
-    let OrdinalSiteHeldoutComparisonModelArgs {
+pub(crate) fn prepare(model: OrdinalHeldoutArgs) -> Result<PreparedOrdinalSiteHeldout, CliError> {
+    let OrdinalHeldoutArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         ordered_levels,
         smoothing,
         optimizer_tolerance,

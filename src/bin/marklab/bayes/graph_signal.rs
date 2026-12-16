@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::codecs::graph_signal::{map_error, GraphInput, SignalNode};
 
 use super::cli_schema::{
-    GraphDirichletEnergyArgs, GraphSmoothnessPermutationTestArgs, LocalEmbeddingRoughnessArgs,
+    GraphDirichletEnergyArgs, GraphPermutationArgs, LocalEmbeddingRoughnessArgs,
 };
 use super::{embedding_spatial, publish_json, CliError};
 
@@ -40,7 +40,7 @@ pub(super) fn run_local(args: LocalEmbeddingRoughnessArgs) -> Result<(), CliErro
     })
 }
 
-pub(super) fn run_smoothness(args: GraphSmoothnessPermutationTestArgs) -> Result<(), CliError> {
+pub(super) fn run_smoothness(args: GraphPermutationArgs) -> Result<(), CliError> {
     run(&args.nodes, &args.edges, &args.out, |input| {
         graph_smoothness_permutation_test(GraphSmoothnessPermutationSpec {
             nodes: input.nodes,

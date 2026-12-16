@@ -45,19 +45,14 @@ use marklab_bayes::backend_versions::{PYMC_VERSION, PYTHON_VERSION};
 
 use cli_schema::{
     ArbitraryWindowIppFitProjectArgs, ArbitraryWindowIppProjectArgs,
-    ArbitraryWindowLgcpFitProjectArgs, BetaBinomialGroupGenderRegressionProjectArgs,
-    BetaBinomialGroupGenderSlideHierarchyProjectArgs, BetaBinomialGroupRegressionProjectArgs,
-    BetaBinomialHierarchyProjectArgs, DirichletMultinomialGroupProjectArgs,
-    FusedGromovWassersteinProjectArgs, GriddedLgcpProjectArgs, HierarchicalNormalProjectArgs,
-    HurdleBetaBinomialGroupProjectArgs, MarkedPrepostProjectArgs,
-    NonproportionalOrdinalGroupSiteProjectArgs, NormalMeanProjectArgs, OrdinalGroupProjectArgs,
-    OrdinalGroupSiteHierarchyProjectArgs, ReplicatedArbitraryWindowLgcpFitProjectArgs,
+    ArbitraryWindowLgcpFitProjectArgs, FusedGromovWassersteinProjectArgs,
+    HierarchicalNormalProjectArgs, MarkedPrepostProjectArgs, NormalMeanProjectArgs,
+    ReplicatedArbitraryWindowLgcpFitProjectArgs,
     ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, SparseRadiusBasisProjectArgs,
     SparseRadiusDiffusionWaveletProjectArgs, SparseRadiusFourierEnergyProjectArgs,
     SparseRadiusHeatProjectArgs, SparseRadiusHeatStabilityProjectArgs,
-    SparseRadiusScatteringProjectArgs, StudentTHierarchyProjectArgs,
-    WitnessPersistenceBottleneckStabilityProjectArgs, WitnessPersistenceProjectArgs,
-    WitnessPersistenceStabilityProjectArgs,
+    SparseRadiusScatteringProjectArgs, WitnessPersistenceBottleneckStabilityProjectArgs,
+    WitnessPersistenceProjectArgs, WitnessPersistenceStabilityProjectArgs,
 };
 pub(super) use durable::native_runtime_provenance;
 use durable::{

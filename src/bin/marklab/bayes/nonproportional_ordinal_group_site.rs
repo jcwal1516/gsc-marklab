@@ -1,24 +1,15 @@
+use super::cli_schema::{Fit, GroupContrast, NonproportionalOrdinalArgs};
 use super::worker_identity;
-use super::NonproportionalOrdinalGroupSiteModelArgs;
 use super::Prepared;
 use super::{publish_json, CliError};
-use clap::Args;
 use marklab_bayes::{
     json_sha256, NonproportionalOrdinalGroupSiteInputIdentity, NonproportionalOrdinalGroupSiteSpec,
     NonproportionalOrdinalGroupSiteWorkerRequest, NonproportionalOrdinalGroupSiteWorkerResult,
     OrdinalGroupSitePatientData,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
-#[derive(Debug, Args)]
-pub(crate) struct NonproportionalOrdinalGroupSiteArgs {
-    #[command(flatten)]
-    pub(super) model: NonproportionalOrdinalGroupSiteModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -28,7 +19,7 @@ struct Row {
     outcome: String,
 }
 
-pub(super) fn run(a: NonproportionalOrdinalGroupSiteArgs) -> Result<(), CliError> {
+pub(super) fn run(a: Fit<NonproportionalOrdinalArgs>) -> Result<(), CliError> {
     let prepared = prepare(a.model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -45,12 +36,14 @@ pub(crate) type PreparedNonproportionalOrdinalGroupSite = Prepared<
 >;
 
 pub(crate) fn prepare(
-    model: NonproportionalOrdinalGroupSiteModelArgs,
+    model: NonproportionalOrdinalArgs,
 ) -> Result<PreparedNonproportionalOrdinalGroupSite, CliError> {
-    let NonproportionalOrdinalGroupSiteModelArgs {
+    let NonproportionalOrdinalArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         ordered_levels,
         cutpoint_prior_sd,
         site_intercept_sd_prior_sd,

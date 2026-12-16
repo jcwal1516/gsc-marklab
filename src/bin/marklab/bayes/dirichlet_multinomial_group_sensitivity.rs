@@ -3,13 +3,11 @@ use marklab_bayes::{
     DirichletMultinomialGroupSensitivityScenarioRun,
 };
 
-use super::cli_schema::{
-    DirichletMultinomialGroupModelArgs, DirichletMultinomialGroupSensitivityArgs,
-};
+use super::cli_schema::{DirichletGroupArgs, Sensitivity};
 use super::{cross_backend, dirichlet_multinomial_group, publish_json, CliError};
 
-pub(super) fn run(args: DirichletMultinomialGroupSensitivityArgs) -> Result<(), CliError> {
-    let DirichletMultinomialGroupSensitivityArgs {
+pub(super) fn run(args: Sensitivity<DirichletGroupArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -35,7 +33,7 @@ pub(super) fn run(args: DirichletMultinomialGroupSensitivityArgs) -> Result<(), 
         ),
         "Dirichlet-multinomial input changed across sensitivity scenarios",
         |[logit_sd, group_sd, concentration_sd]| {
-            dirichlet_multinomial_group::prepare(DirichletMultinomialGroupModelArgs {
+            dirichlet_multinomial_group::prepare(DirichletGroupArgs {
                 logit_prior_sd: logit_sd,
                 group_effect_prior_sd: group_sd,
                 concentration_prior_sd: concentration_sd,

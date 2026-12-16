@@ -4,7 +4,7 @@ use marklab_transport::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::PartialFusedGromovWassersteinArgs;
+use super::cli_schema::PartialFgwArgs;
 use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
@@ -17,8 +17,8 @@ struct Input {
     target_structure_row_major: Vec<f64>,
 }
 
-pub(super) fn run(args: PartialFusedGromovWassersteinArgs) -> Result<(), CliError> {
-    let PartialFusedGromovWassersteinArgs {
+pub(super) fn run(args: PartialFgwArgs) -> Result<(), CliError> {
+    let PartialFgwArgs {
         input,
         transported_mass,
         alpha,

@@ -2,7 +2,7 @@ use marklab_sbi::{synthetic_likelihood_growth_front, SyntheticLikelihoodGrowthFr
 use marklab_simulation::GrowthFrontInitialPoint;
 use serde::Deserialize;
 
-use super::cli_schema::SyntheticLikelihoodGrowthFrontArgs;
+use super::cli_schema::GrowthFrontLikelihoodArgs;
 use super::{publish_json, CliError};
 
 #[derive(Deserialize)]
@@ -18,8 +18,8 @@ struct InitialPoint {
     density: f64,
 }
 
-pub(super) fn run(args: SyntheticLikelihoodGrowthFrontArgs) -> Result<(), CliError> {
-    let SyntheticLikelihoodGrowthFrontArgs {
+pub(super) fn run(args: GrowthFrontLikelihoodArgs) -> Result<(), CliError> {
+    let GrowthFrontLikelihoodArgs {
         input,
         diffusion_um2_per_time,
         carrying_capacity,

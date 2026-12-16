@@ -368,29 +368,29 @@ pub(crate) enum ProjectCommand {
     /// Fit a Gaussian hierarchy across patients; cache results in a durable project.
     HierarchicalNormal(HierarchicalNormalProjectArgs),
     /// Fit a robust Student-t hierarchy across patients; cache results in a durable project.
-    StudentTHierarchy(StudentTHierarchyProjectArgs),
+    StudentTHierarchy(ModelProjectArgs<crate::bayes::StudentTArgs>),
     /// Fit patient success counts with beta-binomial overdispersion; cache results in a durable project.
-    BetaBinomialHierarchy(BetaBinomialHierarchyProjectArgs),
+    BetaBinomialHierarchy(ModelProjectArgs<crate::bayes::BetaBinomialArgs>),
     /// Estimate a group contrast in beta-binomial counts; cache results in a durable project.
-    BetaBinomialGroupRegression(BetaBinomialGroupRegressionProjectArgs),
+    BetaBinomialGroupRegression(ModelProjectArgs<crate::bayes::BetaBinomialGroupArgs>),
     /// Estimate group differences in multitype count compositions; cache results in a durable project.
-    DirichletMultinomialGroup(DirichletMultinomialGroupProjectArgs),
+    DirichletMultinomialGroup(ModelProjectArgs<crate::bayes::DirichletGroupArgs>),
     /// Estimate group effects on ordered outcomes; cache results in a durable project.
-    OrdinalGroup(OrdinalGroupProjectArgs),
+    OrdinalGroup(ModelProjectArgs<crate::bayes::OrdinalGroupArgs>),
     /// Fit ordered outcomes with site variation; cache results in a durable project.
-    OrdinalGroupSiteHierarchy(OrdinalGroupSiteHierarchyProjectArgs),
+    OrdinalGroupSiteHierarchy(ModelProjectArgs<crate::bayes::OrdinalSiteArgs>),
     /// Allow group effects to vary across ordered-outcome cutpoints; cache results in a durable project.
-    NonproportionalOrdinalGroupSite(NonproportionalOrdinalGroupSiteProjectArgs),
+    NonproportionalOrdinalGroupSite(ModelProjectArgs<crate::bayes::NonproportionalOrdinalArgs>),
     /// Compare ordinal models by holding out entire sites; cache results in a durable project.
-    OrdinalSiteHeldoutComparison(OrdinalSiteHeldoutComparisonProjectArgs),
+    OrdinalSiteHeldoutComparison(ModelProjectArgs<crate::bayes::OrdinalHeldoutArgs>),
     /// Separate group effects on presence and positive abundance; cache results in a durable project.
-    HurdleBetaBinomialGroup(HurdleBetaBinomialGroupProjectArgs),
+    HurdleBetaBinomialGroup(ModelProjectArgs<crate::bayes::HurdleBetaBinomialArgs>),
     /// Estimate group and gender effects in beta-binomial counts; cache results in a durable project.
-    BetaBinomialGroupGenderRegression(BetaBinomialGroupGenderRegressionProjectArgs),
+    BetaBinomialGroupGenderRegression(ModelProjectArgs<crate::bayes::BetaBinomialGenderArgs>),
     /// Fit beta-binomial counts with patient and slide variation; cache results in a durable project.
-    BetaBinomialGroupGenderSlideHierarchy(BetaBinomialGroupGenderSlideHierarchyProjectArgs),
+    BetaBinomialGroupGenderSlideHierarchy(ModelProjectArgs<crate::bayes::BetaBinomialSlideArgs>),
     /// Fit a log-Gaussian Cox-process intensity on a rectangular grid; cache results in a durable project.
-    GriddedLgcp(GriddedLgcpProjectArgs),
+    GriddedLgcp(ModelProjectArgs<crate::bayes::GriddedLgcpModelArgs>),
     /// Align samples using both feature costs and within-sample structure; cache results in a durable project.
     FusedGromovWasserstein(FusedGromovWassersteinProjectArgs),
 }
@@ -1590,29 +1590,6 @@ pub(crate) struct ModelProjectArgs<M: clap::Args> {
     #[arg(long)]
     pub(super) out: PathBuf,
 }
-
-pub(crate) type BetaBinomialHierarchyProjectArgs =
-    ModelProjectArgs<crate::bayes::BetaBinomialHierarchyModelArgs>;
-pub(crate) type BetaBinomialGroupRegressionProjectArgs =
-    ModelProjectArgs<crate::bayes::BetaBinomialGroupRegressionModelArgs>;
-pub(crate) type DirichletMultinomialGroupProjectArgs =
-    ModelProjectArgs<crate::bayes::DirichletMultinomialGroupModelArgs>;
-pub(crate) type OrdinalGroupProjectArgs = ModelProjectArgs<crate::bayes::OrdinalGroupModelArgs>;
-pub(crate) type OrdinalGroupSiteHierarchyProjectArgs =
-    ModelProjectArgs<crate::bayes::OrdinalGroupSiteHierarchyModelArgs>;
-pub(crate) type NonproportionalOrdinalGroupSiteProjectArgs =
-    ModelProjectArgs<crate::bayes::NonproportionalOrdinalGroupSiteModelArgs>;
-pub(crate) type OrdinalSiteHeldoutComparisonProjectArgs =
-    ModelProjectArgs<crate::bayes::OrdinalSiteHeldoutComparisonModelArgs>;
-pub(crate) type HurdleBetaBinomialGroupProjectArgs =
-    ModelProjectArgs<crate::bayes::HurdleBetaBinomialGroupModelArgs>;
-pub(crate) type BetaBinomialGroupGenderRegressionProjectArgs =
-    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderRegressionModelArgs>;
-pub(crate) type BetaBinomialGroupGenderSlideHierarchyProjectArgs =
-    ModelProjectArgs<crate::bayes::BetaBinomialGroupGenderSlideHierarchyModelArgs>;
-pub(crate) type StudentTHierarchyProjectArgs =
-    ModelProjectArgs<crate::bayes::StudentTHierarchyModelArgs>;
-pub(crate) type GriddedLgcpProjectArgs = ModelProjectArgs<crate::bayes::GriddedLgcpModelArgs>;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct FusedGromovWassersteinProjectArgs {

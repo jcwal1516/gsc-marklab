@@ -1,29 +1,16 @@
-use marklab_bayes::{NumpyroBetaBinomialSbcWorkerRequest, SbcControls};
+use marklab_bayes::NumpyroBetaBinomialSbcWorkerRequest;
 
-use super::cli_schema::BetaBinomialHierarchySbcArgs;
+use super::cli_schema::{BetaBinomialArgs, Sbc};
 use super::{beta_binomial_hierarchy, cross_backend, CliError};
 
-pub(super) fn run(args: BetaBinomialHierarchySbcArgs) -> Result<(), CliError> {
-    let BetaBinomialHierarchySbcArgs {
-        model,
-        replicates,
-        minimum_rank_uniformity_p_value,
-        minimum_coverage_90,
-        maximum_coverage_90,
-        out,
-    } = args;
-    let output_path = out;
-    let prepared = beta_binomial_hierarchy::prepare(model)?;
+pub(super) fn run(args: Sbc<BetaBinomialArgs>) -> Result<(), CliError> {
+    let controls = args.controls();
+    let prepared = beta_binomial_hierarchy::prepare(args.model)?;
     let timeout_seconds = prepared.timeout_seconds;
-    cross_backend::sbc(timeout_seconds, &output_path, |identity| {
+    cross_backend::sbc(timeout_seconds, &args.out, |identity| {
         Ok(NumpyroBetaBinomialSbcWorkerRequest::new(
             prepared.request,
-            SbcControls {
-                replicates,
-                minimum_rank_uniformity_p_value,
-                minimum_coverage: minimum_coverage_90,
-                maximum_coverage: maximum_coverage_90,
-            },
+            controls,
             identity.environment_lock_sha256,
             identity.worker_sha256,
             timeout_seconds,

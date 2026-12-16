@@ -11,7 +11,7 @@ use marklab_embeddings::{EmbeddingNpyMatrix, SourceBundleBudgets};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use super::cli_schema::EmbeddingCrossCovarianceByDistanceArgs;
+use super::cli_schema::EmbeddingCovarianceArgs;
 use super::cli_schema::ProjectedEmbeddingVariogramsArgs;
 use super::cli_schema::VectorSemivariogramArgs;
 use super::worker_identity;
@@ -72,10 +72,8 @@ pub(super) fn run_vector_semivariogram(args: VectorSemivariogramArgs) -> Result<
     )
 }
 
-pub(super) fn run_cross_covariance(
-    args: EmbeddingCrossCovarianceByDistanceArgs,
-) -> Result<(), CliError> {
-    let EmbeddingCrossCovarianceByDistanceArgs {
+pub(super) fn run_cross_covariance(args: EmbeddingCovarianceArgs) -> Result<(), CliError> {
+    let EmbeddingCovarianceArgs {
         input,
         bins,
         maximum_pair_visits,

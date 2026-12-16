@@ -5,11 +5,11 @@ use marklab_embeddings::analysis::{
 };
 use serde::Serialize;
 
-use super::cli_schema::CrossModalCovarianceByDistanceArgs;
+use super::cli_schema::CrossModalCovarianceArgs;
 use super::{embedding_spatial, publish_json, CliError};
 
-pub(super) fn run(args: CrossModalCovarianceByDistanceArgs) -> Result<(), CliError> {
-    let CrossModalCovarianceByDistanceArgs {
+pub(super) fn run(args: CrossModalCovarianceArgs) -> Result<(), CliError> {
+    let CrossModalCovarianceArgs {
         a_input,
         b_input,
         pairs,

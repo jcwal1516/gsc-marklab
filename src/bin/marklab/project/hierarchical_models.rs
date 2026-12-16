@@ -1,14 +1,10 @@
+use super::cli_schema::ModelProjectArgs;
 use super::durable;
 
 use super::{
-    bayes, cache_status_name, BetaBinomialGroupGenderRegressionProjectArgs,
-    BetaBinomialGroupGenderSlideHierarchyProjectArgs, BetaBinomialGroupRegressionProjectArgs,
-    BetaBinomialHierarchyProjectArgs, CliError, Codec, DirichletMultinomialGroupProjectArgs,
-    FusedGromovWassersteinProjectArgs, FusedGromovWassersteinWorkerResult, GriddedLgcpProjectArgs,
-    HierarchicalNormalProjectArgs, HurdleBetaBinomialGroupProjectArgs, NodeError,
-    NonproportionalOrdinalGroupSiteProjectArgs, NormalMeanProjectArgs, OrdinalGroupProjectArgs,
-    OrdinalGroupSiteHierarchyProjectArgs, Source, SourceNode, StaticBackendWorkflow,
-    StudentTHierarchyProjectArgs, MAXIMUM_RESULT_BYTES,
+    bayes, cache_status_name, CliError, Codec, FusedGromovWassersteinProjectArgs,
+    FusedGromovWassersteinWorkerResult, HierarchicalNormalProjectArgs, NodeError,
+    NormalMeanProjectArgs, Source, SourceNode, StaticBackendWorkflow, MAXIMUM_RESULT_BYTES,
 };
 
 // The PyMC workers have distinct request and result types, but validate a replay against
@@ -98,7 +94,7 @@ pub(super) fn run_hierarchical_normal(args: HierarchicalNormalProjectArgs) -> Re
 }
 
 pub(super) fn run_beta_binomial_hierarchy(
-    args: BetaBinomialHierarchyProjectArgs,
+    args: ModelProjectArgs<bayes::BetaBinomialArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -110,7 +106,7 @@ pub(super) fn run_beta_binomial_hierarchy(
 }
 
 pub(super) fn run_beta_binomial_group_regression(
-    args: BetaBinomialGroupRegressionProjectArgs,
+    args: ModelProjectArgs<bayes::BetaBinomialGroupArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -122,7 +118,7 @@ pub(super) fn run_beta_binomial_group_regression(
 }
 
 pub(super) fn run_dirichlet_multinomial_group(
-    args: DirichletMultinomialGroupProjectArgs,
+    args: ModelProjectArgs<bayes::DirichletGroupArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -133,7 +129,9 @@ pub(super) fn run_dirichlet_multinomial_group(
     )
 }
 
-pub(super) fn run_ordinal_group(args: OrdinalGroupProjectArgs) -> Result<(), CliError> {
+pub(super) fn run_ordinal_group(
+    args: ModelProjectArgs<bayes::OrdinalGroupArgs>,
+) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcOrdinalGroup,
@@ -144,7 +142,7 @@ pub(super) fn run_ordinal_group(args: OrdinalGroupProjectArgs) -> Result<(), Cli
 }
 
 pub(super) fn run_ordinal_group_site_hierarchy(
-    args: OrdinalGroupSiteHierarchyProjectArgs,
+    args: ModelProjectArgs<bayes::OrdinalSiteArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -156,7 +154,7 @@ pub(super) fn run_ordinal_group_site_hierarchy(
 }
 
 pub(super) fn run_nonproportional_ordinal_group_site(
-    args: NonproportionalOrdinalGroupSiteProjectArgs,
+    args: ModelProjectArgs<bayes::NonproportionalOrdinalArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -171,7 +169,7 @@ pub(super) fn run_nonproportional_ordinal_group_site(
 }
 
 pub(super) fn run_hurdle_beta_binomial_group(
-    args: HurdleBetaBinomialGroupProjectArgs,
+    args: ModelProjectArgs<bayes::HurdleBetaBinomialArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -183,7 +181,7 @@ pub(super) fn run_hurdle_beta_binomial_group(
 }
 
 pub(super) fn run_beta_binomial_group_gender_regression(
-    args: BetaBinomialGroupGenderRegressionProjectArgs,
+    args: ModelProjectArgs<bayes::BetaBinomialGenderArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -195,7 +193,7 @@ pub(super) fn run_beta_binomial_group_gender_regression(
 }
 
 pub(super) fn run_beta_binomial_group_gender_slide_hierarchy(
-    args: BetaBinomialGroupGenderSlideHierarchyProjectArgs,
+    args: ModelProjectArgs<bayes::BetaBinomialSlideArgs>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -206,7 +204,9 @@ pub(super) fn run_beta_binomial_group_gender_slide_hierarchy(
     )
 }
 
-pub(super) fn run_student_t_hierarchy(args: StudentTHierarchyProjectArgs) -> Result<(), CliError> {
+pub(super) fn run_student_t_hierarchy(
+    args: ModelProjectArgs<bayes::StudentTArgs>,
+) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcStudentTHierarchy,
@@ -216,7 +216,9 @@ pub(super) fn run_student_t_hierarchy(args: StudentTHierarchyProjectArgs) -> Res
     )
 }
 
-pub(super) fn run_gridded_lgcp(args: GriddedLgcpProjectArgs) -> Result<(), CliError> {
+pub(super) fn run_gridded_lgcp(
+    args: ModelProjectArgs<bayes::GriddedLgcpModelArgs>,
+) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcGriddedLgcp,

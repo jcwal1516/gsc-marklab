@@ -7,7 +7,7 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
-use super::cli_schema::{DirichletMultinomialGroupArgs, DirichletMultinomialGroupModelArgs};
+use super::cli_schema::{DirichletGroupArgs, Fit, GroupContrast};
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -21,8 +21,8 @@ struct CountRow {
     count: u64,
 }
 
-pub(super) fn run(args: DirichletMultinomialGroupArgs) -> Result<(), CliError> {
-    let DirichletMultinomialGroupArgs {
+pub(super) fn run(args: Fit<DirichletGroupArgs>) -> Result<(), CliError> {
+    let Fit {
         model,
         out: output_path,
     } = args;
@@ -40,12 +40,14 @@ pub(crate) type PreparedDirichletMultinomialGroup =
     Prepared<DirichletMultinomialGroupWorkerRequest, DirichletMultinomialGroupInputIdentity>;
 
 pub(crate) fn prepare(
-    model: DirichletMultinomialGroupModelArgs,
+    model: DirichletGroupArgs,
 ) -> Result<PreparedDirichletMultinomialGroup, CliError> {
-    let DirichletMultinomialGroupModelArgs {
+    let DirichletGroupArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         logit_prior_sd,
         group_effect_prior_sd,
         concentration_prior_sd,

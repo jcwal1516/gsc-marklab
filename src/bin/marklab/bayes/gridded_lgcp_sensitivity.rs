@@ -2,11 +2,11 @@ use marklab_bayes::{
     GriddedLgcpSensitivityResult, GriddedLgcpSensitivityScenario, GriddedLgcpSensitivityScenarioRun,
 };
 
-use super::cli_schema::{GriddedLgcpModelArgs, GriddedLgcpSensitivityArgs};
+use super::cli_schema::{GriddedLgcpModelArgs, Sensitivity};
 use super::{cross_backend, gridded_lgcp_fit, publish_json, CliError};
 
-pub(super) fn run(args: GriddedLgcpSensitivityArgs) -> Result<(), CliError> {
-    let GriddedLgcpSensitivityArgs {
+pub(super) fn run(args: Sensitivity<GriddedLgcpModelArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
