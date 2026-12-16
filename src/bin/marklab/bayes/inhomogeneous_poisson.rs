@@ -7,7 +7,7 @@ use marklab_bayes::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::InhomogeneousPoissonLikelihoodArgs;
+use super::cli_schema::IppLikelihoodArgs;
 use super::{publish_json, CliError};
 
 #[derive(Debug, Deserialize)]
@@ -29,8 +29,8 @@ struct QuadratureRow {
     offset: f64,
 }
 
-pub(super) fn run(args: InhomogeneousPoissonLikelihoodArgs) -> Result<(), CliError> {
-    let InhomogeneousPoissonLikelihoodArgs {
+pub(super) fn run(args: IppLikelihoodArgs) -> Result<(), CliError> {
+    let IppLikelihoodArgs {
         events,
         quadrature,
         xmin_um,

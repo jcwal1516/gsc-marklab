@@ -7,11 +7,11 @@ use marklab_embeddings::analysis::{
 };
 use serde::Serialize;
 
-use super::cli_schema::EmbeddingSpatialDependenceEnvelopeArgs;
+use super::cli_schema::EmbeddingEnvelopeArgs;
 use super::{embedding_spatial, publish_json, CliError};
 
-pub(super) fn run(args: EmbeddingSpatialDependenceEnvelopeArgs) -> Result<(), CliError> {
-    let EmbeddingSpatialDependenceEnvelopeArgs {
+pub(super) fn run(args: EmbeddingEnvelopeArgs) -> Result<(), CliError> {
+    let EmbeddingEnvelopeArgs {
         input,
         bins,
         curve,

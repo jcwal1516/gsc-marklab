@@ -1,6 +1,3 @@
-use std::path::PathBuf;
-
-use clap::Args;
 use marklab_bayes::{
     json_sha256, HurdleBetaBinomialGroupInputIdentity, HurdleBetaBinomialGroupPatientData,
     HurdleBetaBinomialGroupSpec, HurdleBetaBinomialGroupWorkerRequest,
@@ -8,19 +5,10 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
+use super::cli_schema::{Fit, GroupContrast, HurdleBetaBinomialArgs};
 use super::worker_identity;
-use super::HurdleBetaBinomialGroupModelArgs;
 use super::Prepared;
 use super::{publish_json, CliError};
-
-#[derive(Debug, Args)]
-pub(crate) struct HurdleBetaBinomialGroupArgs {
-    #[command(flatten)]
-    pub(super) model: HurdleBetaBinomialGroupModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +19,7 @@ struct PatientRow {
     trials: u64,
 }
 
-pub(super) fn run(args: HurdleBetaBinomialGroupArgs) -> Result<(), CliError> {
+pub(super) fn run(args: Fit<HurdleBetaBinomialArgs>) -> Result<(), CliError> {
     let prepared = prepare(args.model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -46,12 +34,14 @@ pub(crate) type PreparedHurdleBetaBinomialGroup =
     Prepared<HurdleBetaBinomialGroupWorkerRequest, HurdleBetaBinomialGroupInputIdentity>;
 
 pub(crate) fn prepare(
-    model: HurdleBetaBinomialGroupModelArgs,
+    model: HurdleBetaBinomialArgs,
 ) -> Result<PreparedHurdleBetaBinomialGroup, CliError> {
-    let HurdleBetaBinomialGroupModelArgs {
+    let HurdleBetaBinomialArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         presence_intercept_prior_mean,
         presence_intercept_prior_sd,
         presence_group_effect_prior_sd,

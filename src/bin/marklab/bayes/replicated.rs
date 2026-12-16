@@ -1,12 +1,12 @@
-use super::cli_schema::BuildReplicatedHierarchicalLgcpArgs;
+use super::cli_schema::ReplicatedLgcpArgs;
 use super::{publish_json, CliError};
 use marklab_bayes::{
     replicated_hierarchical_lgcp, sha256_hex, ReplicatedError, ReplicatedFieldPolicy,
     ReplicatedLgcpPattern, ReplicatedLgcpSpec,
 };
 use serde::Serialize;
-pub(super) fn run(args: BuildReplicatedHierarchicalLgcpArgs) -> Result<(), CliError> {
-    let BuildReplicatedHierarchicalLgcpArgs {
+pub(super) fn run(args: ReplicatedLgcpArgs) -> Result<(), CliError> {
+    let ReplicatedLgcpArgs {
         input,
         field_policy,
         global_prior_sd,

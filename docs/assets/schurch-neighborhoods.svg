@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="990" height="508" viewBox="0 0 990 508" role="img" aria-labelledby="title desc">
+  <title id="title">Cellular neighborhoods in 35 colorectal cancer patients</title>
+  <desc id="desc">Bars show the mean difference in percentage points between CLR and DII. Follicle neighborhoods accounted for 9.68% of labeled cells in CLR and 0.66% in DII, the only difference below the 0.05 adjusted p-value threshold.</desc>
+  <rect width="990" height="508" fill="white"/>
+  <g fill="#192f42" font-family="Arial, Helvetica, sans-serif" font-size="17" style="font-variant-numeric:tabular-nums">
+    <text x="24" y="34" font-size="24" font-weight="700">Share of labeled cells by neighborhood</text>
+    <text x="24" y="61" fill="#415870">Schürch CODEX  ·  Four cores per patient  ·  17 CLR and 18 DII patients</text>
+    <rect x="12" y="280" width="966" height="39" fill="#e1f5ef"/>
+    <g font-weight="700" font-size="16">
+      <text x="24" y="101">Neighborhood</text>
+      <text x="485" y="101" text-anchor="middle">CLR − DII in percentage points</text>
+      <g text-anchor="end">
+        <text x="746" y="101">CLR</text>
+        <text x="840" y="101">DII</text>
+        <text x="960" y="101">Adjusted p</text>
+      </g>
+    </g>
+    <path d="M24 114 H966 M24 480 H966" stroke="#bdcbd6"/>
+    <path d="M310 119 V479 M397.5 119 V479 M572.5 119 V479 M660 119 V479" stroke="#dbe3eb" stroke-dasharray="3 4"/>
+    <path d="M485 119 V479" stroke="#395065"/>
+    <g fill="#425b72" text-anchor="middle" font-size="15">
+      <text x="310" y="500">−10</text>
+      <text x="397.5" y="500">−5</text>
+      <text x="485" y="500">0</text>
+      <text x="572.5" y="500">+5</text>
+      <text x="660" y="500">+10</text>
+    </g>
+    <g transform="translate(0 144)">
+      <text x="24" fill="#56687a">CN1</text>
+      <text x="77">T cell enriched</text>
+      <rect x="485.00" y="-12" width="85.75" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">23.90%</text>
+        <text x="840">19.00%</text>
+        <text x="960">0.94920</text>
+      </g>
+    </g>
+    <g transform="translate(0 184)">
+      <text x="24" fill="#56687a">CN2</text>
+      <text x="77">Bulk tumor</text>
+      <rect x="485.00" y="-12" width="27.75" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">13.67%</text>
+        <text x="840">12.09%</text>
+        <text x="960">1.00000</text>
+      </g>
+    </g>
+    <g transform="translate(0 224)">
+      <text x="24" fill="#56687a">CN3</text>
+      <text x="77">Immune-infiltrated stroma</text>
+      <rect x="485.00" y="-12" width="9.08" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">10.62%</text>
+        <text x="840">10.11%</text>
+        <text x="960">1.00000</text>
+      </g>
+    </g>
+    <g transform="translate(0 264)">
+      <text x="24" fill="#56687a">CN4</text>
+      <text x="77">Macrophage enriched</text>
+      <rect x="398.19" y="-12" width="86.81" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">15.31%</text>
+        <text x="840">20.27%</text>
+        <text x="960">0.87735</text>
+      </g>
+    </g>
+    <g transform="translate(0 304)" font-weight="700">
+      <text x="24" fill="#56687a">CN5</text>
+      <text x="77">Follicle</text>
+      <rect x="485.00" y="-12" width="157.93" height="13" fill="#067261"/>
+      <g text-anchor="end">
+        <text x="746">9.68%</text>
+        <text x="840">0.66%</text>
+        <text x="960">0.03305</text>
+      </g>
+    </g>
+    <g transform="translate(0 344)">
+      <text x="24" fill="#56687a">CN6</text>
+      <text x="77">Tumor boundary</text>
+      <rect x="430.38" y="-12" width="54.62" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">7.90%</text>
+        <text x="840">11.02%</text>
+        <text x="960">0.75005</text>
+      </g>
+    </g>
+    <g transform="translate(0 384)">
+      <text x="24" fill="#56687a">CN7</text>
+      <text x="77">Vascularized smooth muscle</text>
+      <rect x="448.99" y="-12" width="36.01" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">8.79%</text>
+        <text x="840">10.85%</text>
+        <text x="960">0.99500</text>
+      </g>
+    </g>
+    <g transform="translate(0 424)">
+      <text x="24" fill="#56687a">CN8</text>
+      <text x="77">Smooth muscle</text>
+      <rect x="485.00" y="-12" width="2.16" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">5.01%</text>
+        <text x="840">4.89%</text>
+        <text x="960">1.00000</text>
+      </g>
+    </g>
+    <g transform="translate(0 464)">
+      <text x="24" fill="#56687a">CN9</text>
+      <text x="77">Granulocyte enriched</text>
+      <rect x="379.77" y="-12" width="105.23" height="13" fill="#71879d"/>
+      <g text-anchor="end">
+        <text x="746">5.11%</text>
+        <text x="840">11.12%</text>
+        <text x="960">0.64060</text>
+      </g>
+    </g>
+  </g>
+</svg>

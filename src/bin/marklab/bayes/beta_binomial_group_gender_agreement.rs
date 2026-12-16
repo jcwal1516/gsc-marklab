@@ -2,17 +2,22 @@ use marklab_bayes::{
     BetaBinomialGroupGenderAgreementPolicy, BetaBinomialGroupGenderAgreementResult,
 };
 
-use super::cli_schema::BetaBinomialGroupGenderRegressionAgreementArgs;
+use super::cli_schema::{Agreement, BetaBinomialGenderArgs, RegressionTolerances};
 use super::{beta_binomial_group_gender_regression, cross_backend, CliError};
 
-pub(super) fn run(args: BetaBinomialGroupGenderRegressionAgreementArgs) -> Result<(), CliError> {
-    let BetaBinomialGroupGenderRegressionAgreementArgs {
+pub(super) fn run(
+    args: Agreement<BetaBinomialGenderArgs, RegressionTolerances>,
+) -> Result<(), CliError> {
+    let Agreement {
         model,
         maximum_standardized_difference,
-        minimum_probability_tolerance,
-        minimum_log_odds_tolerance,
-        minimum_concentration_tolerance,
-        minimum_patient_tolerance,
+        tolerances:
+            RegressionTolerances {
+                minimum_probability_tolerance,
+                minimum_log_odds_tolerance,
+                minimum_concentration_tolerance,
+                minimum_patient_tolerance,
+            },
         out,
     } = args;
     let output_path = out;

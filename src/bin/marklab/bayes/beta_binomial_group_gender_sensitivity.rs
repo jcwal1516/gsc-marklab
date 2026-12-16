@@ -3,13 +3,11 @@ use marklab_bayes::{
     BetaBinomialGroupGenderSensitivityScenarioRun,
 };
 
-use super::cli_schema::{
-    BetaBinomialGroupGenderRegressionModelArgs, BetaBinomialGroupGenderRegressionSensitivityArgs,
-};
+use super::cli_schema::{BetaBinomialGenderArgs, Sensitivity};
 use super::{beta_binomial_group_gender_regression, cross_backend, publish_json, CliError};
 
-pub(super) fn run(args: BetaBinomialGroupGenderRegressionSensitivityArgs) -> Result<(), CliError> {
-    let BetaBinomialGroupGenderRegressionSensitivityArgs {
+pub(super) fn run(args: Sensitivity<BetaBinomialGenderArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -42,15 +40,13 @@ pub(super) fn run(args: BetaBinomialGroupGenderRegressionSensitivityArgs) -> Res
         ),
         "group/gender input changed across sensitivity scenarios",
         |[intercept_sd, group_sd, gender_sd, concentration_sd]| {
-            beta_binomial_group_gender_regression::prepare(
-                BetaBinomialGroupGenderRegressionModelArgs {
-                    intercept_prior_sd: intercept_sd,
-                    group_effect_prior_sd: group_sd,
-                    gender_effect_prior_sd: gender_sd,
-                    concentration_prior_sd: concentration_sd,
-                    ..model.clone()
-                },
-            )
+            beta_binomial_group_gender_regression::prepare(BetaBinomialGenderArgs {
+                intercept_prior_sd: intercept_sd,
+                group_effect_prior_sd: group_sd,
+                gender_effect_prior_sd: gender_sd,
+                concentration_prior_sd: concentration_sd,
+                ..model.clone()
+            })
         },
         |scenario_id, [intercept_sd, group_sd, gender_sd, concentration_sd], _prepared, result| {
             BetaBinomialGroupGenderSensitivityScenarioRun {

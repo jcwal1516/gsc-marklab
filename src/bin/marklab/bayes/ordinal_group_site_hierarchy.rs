@@ -1,6 +1,5 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
-use clap::Args;
 use marklab_bayes::{
     json_sha256, OrdinalGroupSiteHierarchyInputIdentity, OrdinalGroupSiteHierarchySpec,
     OrdinalGroupSiteHierarchyWorkerRequest, OrdinalGroupSiteHierarchyWorkerResult,
@@ -8,19 +7,10 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
+use super::cli_schema::{Fit, GroupContrast, OrdinalSiteArgs};
 use super::worker_identity;
-use super::OrdinalGroupSiteHierarchyModelArgs;
 use super::Prepared;
 use super::{publish_json, CliError};
-
-#[derive(Debug, Args)]
-pub(crate) struct OrdinalGroupSiteHierarchyArgs {
-    #[command(flatten)]
-    pub(super) model: OrdinalGroupSiteHierarchyModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +21,7 @@ struct PatientRow {
     outcome: String,
 }
 
-pub(super) fn run(args: OrdinalGroupSiteHierarchyArgs) -> Result<(), CliError> {
+pub(super) fn run(args: Fit<OrdinalSiteArgs>) -> Result<(), CliError> {
     let prepared = prepare(args.model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -46,12 +36,14 @@ pub(crate) type PreparedOrdinalGroupSiteHierarchy =
     Prepared<OrdinalGroupSiteHierarchyWorkerRequest, OrdinalGroupSiteHierarchyInputIdentity>;
 
 pub(crate) fn prepare(
-    model: OrdinalGroupSiteHierarchyModelArgs,
+    model: OrdinalSiteArgs,
 ) -> Result<PreparedOrdinalGroupSiteHierarchy, CliError> {
-    let OrdinalGroupSiteHierarchyModelArgs {
+    let OrdinalSiteArgs {
         input: input_path,
-        reference_group,
-        comparison_group,
+        groups: GroupContrast {
+            reference_group,
+            comparison_group,
+        },
         ordered_levels,
         cutpoint_prior_sd,
         group_effect_prior_sd,

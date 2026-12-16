@@ -6,7 +6,7 @@ use marklab_transport::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::FusedGromovWassersteinArgs;
+use super::cli_schema::FgwArgs;
 use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
@@ -21,8 +21,8 @@ struct Input {
     target_structure_row_major: Vec<f64>,
 }
 
-pub(super) fn run(args: FusedGromovWassersteinArgs) -> Result<(), CliError> {
-    let FusedGromovWassersteinArgs {
+pub(super) fn run(args: FgwArgs) -> Result<(), CliError> {
+    let FgwArgs {
         input,
         alpha,
         epsilon,

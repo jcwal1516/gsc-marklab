@@ -6,7 +6,7 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
-use super::cli_schema::{HierarchicalNormalArgs, HierarchicalNormalModelArgs};
+use super::cli_schema::{Fit, HierarchicalNormalModelArgs, NormalObservations};
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -18,8 +18,11 @@ struct ObservationRow {
     observation: f64,
 }
 
-pub(super) fn run(args: HierarchicalNormalArgs) -> Result<(), CliError> {
-    let HierarchicalNormalArgs { model, input, out } = args;
+pub(super) fn run(args: Fit<NormalObservations>) -> Result<(), CliError> {
+    let Fit {
+        model: NormalObservations { model, input },
+        out,
+    } = args;
     let input_path = input;
     let output_path = out;
     let prepared = prepare(input_path, model)?;

@@ -4,7 +4,7 @@ use marklab_sbi::{
 use marklab_simulation::GrowthFrontInitialPoint;
 use serde::Deserialize;
 
-use super::cli_schema::GrowthFrontPosteriorPredictiveLabArgs;
+use super::cli_schema::GrowthFrontPpcArgs;
 use super::{publish_json, CliError};
 
 #[derive(Deserialize)]
@@ -21,8 +21,8 @@ struct InitialPoint {
     density: f64,
 }
 
-pub(super) fn run(args: GrowthFrontPosteriorPredictiveLabArgs) -> Result<(), CliError> {
-    let GrowthFrontPosteriorPredictiveLabArgs {
+pub(super) fn run(args: GrowthFrontPpcArgs) -> Result<(), CliError> {
+    let GrowthFrontPpcArgs {
         input,
         diffusion_um2_per_time,
         carrying_capacity,

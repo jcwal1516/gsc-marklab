@@ -3,16 +3,11 @@ use marklab_bayes::{
     BetaBinomialGroupGenderSlideSensitivityScenarioRun,
 };
 
-use super::cli_schema::{
-    BetaBinomialGroupGenderSlideHierarchyModelArgs,
-    BetaBinomialGroupGenderSlideHierarchySensitivityArgs,
-};
+use super::cli_schema::{BetaBinomialSlideArgs, Sensitivity};
 use super::{beta_binomial_group_gender_slide_hierarchy, cross_backend, publish_json, CliError};
 
-pub(super) fn run(
-    args: BetaBinomialGroupGenderSlideHierarchySensitivityArgs,
-) -> Result<(), CliError> {
-    let BetaBinomialGroupGenderSlideHierarchySensitivityArgs {
+pub(super) fn run(args: Sensitivity<BetaBinomialSlideArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -46,16 +41,14 @@ pub(super) fn run(
         ),
         "slide hierarchy input changed across sensitivity scenarios",
         |[intercept_sd, group_sd, gender_sd, patient_sd, concentration_sd]| {
-            beta_binomial_group_gender_slide_hierarchy::prepare(
-                BetaBinomialGroupGenderSlideHierarchyModelArgs {
-                    intercept_prior_sd: intercept_sd,
-                    group_effect_prior_sd: group_sd,
-                    gender_effect_prior_sd: gender_sd,
-                    patient_log_odds_sd_prior_sd: patient_sd,
-                    slide_concentration_prior_sd: concentration_sd,
-                    ..model.clone()
-                },
-            )
+            beta_binomial_group_gender_slide_hierarchy::prepare(BetaBinomialSlideArgs {
+                intercept_prior_sd: intercept_sd,
+                group_effect_prior_sd: group_sd,
+                gender_effect_prior_sd: gender_sd,
+                patient_log_odds_sd_prior_sd: patient_sd,
+                slide_concentration_prior_sd: concentration_sd,
+                ..model.clone()
+            })
         },
         |scenario_id,
          [intercept_sd, group_sd, gender_sd, patient_sd, concentration_sd],

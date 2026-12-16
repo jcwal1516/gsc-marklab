@@ -1,42 +1,28 @@
 use marklab_bayes::NumpyroHierarchySbcWorkerRequest;
 
-use super::cli_schema::{HierarchicalNormalModelArgs, HierarchicalNormalSbcArgs};
+use super::cli_schema::{NormalSimulation, Sbc};
 use super::{cross_backend, CliError};
 
-pub(super) fn run(args: HierarchicalNormalSbcArgs) -> Result<(), CliError> {
-    let HierarchicalNormalSbcArgs {
-        model:
-            HierarchicalNormalModelArgs {
-                global_prior_mean,
-                global_prior_sd,
-                between_patient_sd_prior,
-                known_sigma,
-                timeout_seconds,
-                nuts,
-            },
+pub(super) fn run(args: Sbc<NormalSimulation>) -> Result<(), CliError> {
+    let NormalSimulation {
+        model,
         patients,
         observations_per_patient,
-        replicates,
-        minimum_rank_uniformity_p_value,
-        minimum_coverage_90,
-        maximum_coverage_90,
-        out,
-    } = args;
-    let sampling = nuts.spec();
-    let output_path = out;
-    cross_backend::sbc(timeout_seconds, &output_path, |identity| {
+    } = args.model;
+    let timeout_seconds = model.timeout_seconds;
+    cross_backend::sbc(timeout_seconds, &args.out, |identity| {
         Ok(NumpyroHierarchySbcWorkerRequest::new(
-            global_prior_mean,
-            global_prior_sd,
-            between_patient_sd_prior,
-            known_sigma,
+            model.global_prior_mean,
+            model.global_prior_sd,
+            model.between_patient_sd_prior,
+            model.known_sigma,
             patients,
             observations_per_patient,
-            replicates,
-            sampling,
-            minimum_rank_uniformity_p_value,
-            minimum_coverage_90,
-            maximum_coverage_90,
+            args.replicates,
+            model.nuts.spec(),
+            args.minimum_rank_uniformity_p_value,
+            args.minimum_coverage_90,
+            args.maximum_coverage_90,
             identity.environment_lock_sha256,
             identity.worker_sha256,
             timeout_seconds,

@@ -3,11 +3,11 @@ use marklab_bayes::{
     BetaBinomialSensitivityScenarioRun,
 };
 
-use super::cli_schema::{BetaBinomialHierarchyModelArgs, BetaBinomialHierarchySensitivityArgs};
+use super::cli_schema::{BetaBinomialArgs, Sensitivity};
 use super::{beta_binomial_hierarchy, cross_backend, publish_json, CliError};
 
-pub(super) fn run(args: BetaBinomialHierarchySensitivityArgs) -> Result<(), CliError> {
-    let BetaBinomialHierarchySensitivityArgs {
+pub(super) fn run(args: Sensitivity<BetaBinomialArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -34,7 +34,7 @@ pub(super) fn run(args: BetaBinomialHierarchySensitivityArgs) -> Result<(), CliE
         ),
         "beta-binomial input changed across sensitivity scenarios",
         |[alpha, beta, concentration_sd]| {
-            beta_binomial_hierarchy::prepare(BetaBinomialHierarchyModelArgs {
+            beta_binomial_hierarchy::prepare(BetaBinomialArgs {
                 population_alpha: alpha,
                 population_beta: beta,
                 concentration_prior_sd: concentration_sd,

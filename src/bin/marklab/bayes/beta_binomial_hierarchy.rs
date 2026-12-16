@@ -4,7 +4,7 @@ use marklab_bayes::{
 };
 use serde::Deserialize;
 
-use super::cli_schema::{BetaBinomialHierarchyArgs, BetaBinomialHierarchyModelArgs};
+use super::cli_schema::{BetaBinomialArgs, Fit};
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -17,9 +17,11 @@ struct PatientRow {
     trials: u64,
 }
 
-pub(super) fn run(args: BetaBinomialHierarchyArgs) -> Result<(), CliError> {
-    let BetaBinomialHierarchyArgs { model, out } = args;
-    let output_path = out;
+pub(super) fn run(args: Fit<BetaBinomialArgs>) -> Result<(), CliError> {
+    let Fit {
+        model,
+        out: output_path,
+    } = args;
     let prepared = prepare(model)?;
     let result = execute(&prepared)?;
     publish_json(
@@ -33,10 +35,8 @@ const WORKER: &str = "marklab_pymc_beta_binomial_hierarchy_worker.py";
 pub(crate) type PreparedBetaBinomialHierarchy =
     Prepared<BetaBinomialHierarchyWorkerRequest, BetaBinomialHierarchyInputIdentity>;
 
-pub(crate) fn prepare(
-    model: BetaBinomialHierarchyModelArgs,
-) -> Result<PreparedBetaBinomialHierarchy, CliError> {
-    let BetaBinomialHierarchyModelArgs {
+pub(crate) fn prepare(model: BetaBinomialArgs) -> Result<PreparedBetaBinomialHierarchy, CliError> {
+    let BetaBinomialArgs {
         input: input_path,
         population_alpha,
         population_beta,

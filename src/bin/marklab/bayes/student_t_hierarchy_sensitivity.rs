@@ -2,11 +2,11 @@ use marklab_bayes::{
     StudentTHierarchySensitivityResult, StudentTSensitivityScenario, StudentTSensitivityScenarioRun,
 };
 
-use super::cli_schema::{StudentTHierarchyModelArgs, StudentTHierarchySensitivityArgs};
+use super::cli_schema::{Sensitivity, StudentTArgs};
 use super::{cross_backend, publish_json, student_t_hierarchy, CliError};
 
-pub(super) fn run(args: StudentTHierarchySensitivityArgs) -> Result<(), CliError> {
-    let StudentTHierarchySensitivityArgs {
+pub(super) fn run(args: Sensitivity<StudentTArgs>) -> Result<(), CliError> {
+    let Sensitivity {
         model,
         lower_scale_multiplier,
         upper_scale_multiplier,
@@ -39,7 +39,7 @@ pub(super) fn run(args: StudentTHierarchySensitivityArgs) -> Result<(), CliError
         ),
         "Student-t input changed across sensitivity scenarios",
         |[global_sd, between_sd, observation_sd, df_rate]| {
-            student_t_hierarchy::prepare(StudentTHierarchyModelArgs {
+            student_t_hierarchy::prepare(StudentTArgs {
                 global_prior_sd: global_sd,
                 between_patient_sd_prior: between_sd,
                 observation_sd_prior: observation_sd,

@@ -1,15 +1,18 @@
 use marklab_bayes::{StudentTHierarchyAgreementPolicy, StudentTHierarchyAgreementResult};
 
-use super::cli_schema::StudentTHierarchyAgreementArgs;
+use super::cli_schema::{Agreement, StudentTArgs, StudentTolerances};
 use super::{cross_backend, student_t_hierarchy, CliError};
 
-pub(super) fn run(args: StudentTHierarchyAgreementArgs) -> Result<(), CliError> {
-    let StudentTHierarchyAgreementArgs {
+pub(super) fn run(args: Agreement<StudentTArgs, StudentTolerances>) -> Result<(), CliError> {
+    let Agreement {
         model,
         maximum_standardized_difference,
-        minimum_location_scale_tolerance,
-        minimum_degrees_of_freedom_tolerance,
-        minimum_patient_tolerance,
+        tolerances:
+            StudentTolerances {
+                minimum_location_scale_tolerance,
+                minimum_degrees_of_freedom_tolerance,
+                minimum_patient_tolerance,
+            },
         out,
     } = args;
     let output_path = out;

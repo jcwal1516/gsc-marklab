@@ -2,15 +2,20 @@ use marklab_bayes::{
     DirichletMultinomialGroupAgreementPolicy, DirichletMultinomialGroupAgreementResult,
 };
 
-use super::cli_schema::DirichletMultinomialGroupAgreementArgs;
+use super::cli_schema::{Agreement, CompositionTolerances, DirichletGroupArgs};
 use super::{cross_backend, dirichlet_multinomial_group, CliError};
 
-pub(super) fn run(args: DirichletMultinomialGroupAgreementArgs) -> Result<(), CliError> {
-    let DirichletMultinomialGroupAgreementArgs {
+pub(super) fn run(
+    args: Agreement<DirichletGroupArgs, CompositionTolerances>,
+) -> Result<(), CliError> {
+    let Agreement {
         model,
         maximum_standardized_difference,
-        minimum_probability_tolerance,
-        minimum_concentration_tolerance,
+        tolerances:
+            CompositionTolerances {
+                minimum_probability_tolerance,
+                minimum_concentration_tolerance,
+            },
         out: output_path,
     } = args;
     let prepared = dirichlet_multinomial_group::prepare(model)?;

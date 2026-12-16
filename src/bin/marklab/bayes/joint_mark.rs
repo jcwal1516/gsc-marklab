@@ -1,13 +1,13 @@
-use super::cli_schema::BuildJointContinuousMarkModelArgs;
-use super::cli_schema::BuildJointLocationMarkModelArgs;
+use super::cli_schema::ContinuousMarkArgs;
+use super::cli_schema::LocationMarkArgs;
 use super::{publish_json, CliError};
 use marklab_bayes::{
     build_joint_location_mark_model, sha256_hex, JointCategoricalMarkSpec, JointCategoricalPoint,
     JointLocationGridRow, JointMarkError, RectangularWindow,
 };
 use serde::Serialize;
-pub(super) fn run(args: BuildJointLocationMarkModelArgs) -> Result<(), CliError> {
-    let BuildJointLocationMarkModelArgs {
+pub(super) fn run(args: LocationMarkArgs) -> Result<(), CliError> {
+    let LocationMarkArgs {
         points,
         grid,
         xmin_um,
@@ -108,8 +108,8 @@ struct Output {
     mark_counts: std::collections::BTreeMap<String, u32>,
 }
 
-pub(super) fn run_continuous(args: BuildJointContinuousMarkModelArgs) -> Result<(), CliError> {
-    let BuildJointContinuousMarkModelArgs {
+pub(super) fn run_continuous(args: ContinuousMarkArgs) -> Result<(), CliError> {
+    let ContinuousMarkArgs {
         points,
         grid,
         xmin_um,

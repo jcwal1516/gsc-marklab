@@ -5,7 +5,7 @@ use marklab_transport::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::UnbalancedFusedGromovWassersteinArgs;
+use super::cli_schema::UnbalancedFgwArgs;
 use super::worker_identity;
 use super::{embedding_spatial, publish_json, run_worker, CliError};
 
@@ -20,8 +20,8 @@ struct Input {
     target_structure_row_major: Vec<f64>,
 }
 
-pub(super) fn run(args: UnbalancedFusedGromovWassersteinArgs) -> Result<(), CliError> {
-    let UnbalancedFusedGromovWassersteinArgs {
+pub(super) fn run(args: UnbalancedFgwArgs) -> Result<(), CliError> {
+    let UnbalancedFgwArgs {
         input,
         linear_weight,
         marginal_relaxation,
