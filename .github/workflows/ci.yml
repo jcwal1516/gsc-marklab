@@ -211,6 +211,12 @@ jobs:
         with:
           toolchain: 1.99.0
       - run: cargo run --release --locked --package marklab --features wsi --bin marklab -- smoke --suite synthetic --replicates 10 --out smoke-ci
+      - name: Run the README analysis on the bundled synthetic section
+        run: |
+          target/release/marklab analyze \
+            --cells examples/synthetic/cells.csv --mask examples/synthetic/mask.geojson \
+            --config examples/config.toml --out quick-start
+          grep -Fx 'Status: ok' quick-start/report.md
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: synthetic-smoke
