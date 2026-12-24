@@ -72,8 +72,7 @@ impl CellPatchLink {
     /// footprint candidates in the four neighboring buckets. Degenerate same-bucket layouts can
     /// make `k` approach `c * p`; `maximum_candidate_checks` closes that CPU-resource boundary
     /// independently on both deterministic passes. Retained output remains `O(c + e)` and working
-    /// storage adds `O(p)`. A scale benchmark must characterize the cliff before a more complex
-    /// index is justified.
+    /// storage adds `O(p)`.
     #[allow(clippy::too_many_arguments)]
     pub fn derive_contained_shared(
         hierarchy: &CohortHierarchy,

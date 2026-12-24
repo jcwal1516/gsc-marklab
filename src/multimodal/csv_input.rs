@@ -94,15 +94,13 @@ pub(crate) fn load_ihc_cell_table_csv(path: impl AsRef<Path>) -> Result<Vec<IhcC
     })
 }
 
-/// Reject a cell ID that two rows of one table share, naming both rows. Every data row becomes
-/// one cell, so `cells[index]` comes from row `index + 2` (the header is row 1).
 pub(super) fn reject_duplicate_cell_ids<T>(
     path: &Path,
     cells: &[T],
     cell_id: impl Fn(&T) -> &str,
 ) -> Result<()> {
     let mut order = (0..cells.len()).collect::<Vec<_>>();
-    // The sort is stable, so the rows sharing one ID stay in file order.
+    // A stable sort reports the second occurrence at its original file position.
     order.sort_by(|left, right| cell_id(&cells[*left]).cmp(cell_id(&cells[*right])));
     for pair in order.windows(2) {
         let id = cell_id(&cells[pair[1]]);
@@ -121,7 +119,6 @@ pub(super) fn reject_duplicate_cell_ids<T>(
     Ok(())
 }
 
-/// Parse the `label` CSV at `path`, a regular file of at most the cell-table limit.
 pub(super) fn read_bounded_csv<T>(
     path: &Path,
     label: &str,

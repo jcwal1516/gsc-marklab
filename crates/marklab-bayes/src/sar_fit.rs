@@ -29,7 +29,6 @@ use marklab_core::backend::ModelMaturity;
 /// intercept_prior_sd)`, independent `beta_j ~ Normal(0, coefficient_prior_sd)`, `rho ~
 /// Uniform(-rho_bound, rho_bound)`, and `sigma ~ HalfNormal(sigma_prior_sd)`. Normal and
 /// half-normal parameters are scales.
-///
 #[derive(Clone, Debug)]
 pub struct SarFitSpec {
     pub model_type: SarModelType,

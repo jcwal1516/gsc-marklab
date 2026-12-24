@@ -90,7 +90,6 @@ pub(in crate::columnar::parquet) fn validate_pages_profile(
                     }
                 }
                 1 => validate_fixed_width(data, values, size_of::<u64>())?,
-                // Without a canonical link, a cell has an embedding row when its status says so.
                 2 => {
                     let absolute_start = group_start_row
                         .checked_add(page_start_row)

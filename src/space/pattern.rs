@@ -1,8 +1,3 @@
-//! The spatial pattern of one ensemble (R `learn_pattern`): a one-dimensional self-organizing
-//! map drawn through the discs' values orders every disc along a latent path, and rolling
-//! summaries along that path show how the variables covary. A reference census, randomized or
-//! from other specimens, adds the enrichment of each part of the path.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -19,8 +14,6 @@ use crate::permutation::labels::deterministic_shuffle;
 
 pub const SPACE_PATTERN_FORMAT: &str = "marklab.space_pattern_result";
 
-/// R subsamples the pooled focal discs, and the pooled reference discs, to this many when
-/// `sub_sample` is set.
 const SUBSAMPLE: usize = 10_000;
 /// R's largest map.
 const MAXIMUM_NODES: usize = 1_000;
@@ -145,7 +138,6 @@ pub struct SpacePatternResult {
     pub curves: Vec<SpacePatternCurve>,
 }
 
-/// One specimen's census for an ensemble at one radius.
 pub(super) struct EnsembleCensus {
     pub discs: Discs,
     /// Disc-major: `values[disc * variables + variable]`; a variable the specimen lacks is 0,
@@ -153,8 +145,6 @@ pub(super) struct EnsembleCensus {
     pub values: Vec<f64>,
 }
 
-/// Census one specimen for the declared variables `variables` (positions in the request's
-/// variable list), observed or randomized with `randomized`, within the bytes left after `held`.
 pub(super) fn ensemble_census(
     input: &SpaceInput,
     position: usize,
@@ -209,7 +199,6 @@ pub(super) fn ensemble_census(
     Ok(EnsembleCensus { discs, values })
 }
 
-/// Positions in the request's variable list of the named ensemble.
 pub(super) fn ensemble_variables(
     input: &SpaceInput,
     names: &[String],
@@ -230,7 +219,6 @@ pub(super) fn ensemble_variables(
         .collect()
 }
 
-/// Uniform draws from SplitMix64 in counter mode.
 struct Draws {
     seed: u64,
     count: u64,
@@ -241,14 +229,12 @@ impl Draws {
         Self { seed, count: 0 }
     }
 
-    /// A uniform index below `bound`.
     fn index(&mut self, bound: usize) -> usize {
         let value = splitmix64(self.seed.wrapping_add(self.count.wrapping_mul(GAMMA)));
         self.count += 1;
         (value % bound as u64) as usize
     }
 
-    /// `count` values drawn from `values` with replacement (R `sample(x, size, replace = TRUE)`).
     fn sample(&mut self, values: &[f64], count: usize) -> Vec<f64> {
         (0..count)
             .map(|_| values[self.index(values.len())])
@@ -258,7 +244,6 @@ impl Draws {
 
 const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// Random streams of one pattern run, each derived from the census seed.
 #[derive(Clone, Copy)]
 enum Stream {
     FocalSample,
@@ -269,7 +254,6 @@ enum Stream {
     Randomized,
 }
 
-/// Which specimens draw the path and which are compared with it.
 struct Design {
     factor: Option<String>,
     focal: Vec<usize>,
@@ -304,7 +288,6 @@ pub fn space_pattern(
     );
     let stream = |stream: Stream| derive_seed(base, SeedEndpoint::SpacePattern, stream as usize);
 
-    // The focal and reference discs, each subsampled as R does.
     let mut held = 0_usize;
     let mut gather = |positions: &[usize],
                       randomized: Option<u64>,
@@ -362,8 +345,7 @@ pub fn space_pattern(
             input.limits.maximum_entropy_visits
         )));
     }
-    // The censuses, the map, and per focal disc its node, order and eight curve values per
-    // variable (padded windows included).
+    // Allow for simultaneous censuses, the map, per-disc indices and padded rolling windows.
     let result_bytes = (focal_count + 2 * parameters.smooth_window)
         .saturating_mul(8 * dims + 3)
         .saturating_mul(8);
@@ -404,7 +386,6 @@ pub fn space_pattern(
         .flat_map(|&node| codes[node * dims..(node + 1) * dims].iter().copied())
         .collect::<Vec<_>>();
 
-    // Order the focal discs by their nearest node along the path (R `order(SOM_nn)`).
     let focal_nodes = nearest_nodes(&codes, dims, &focal);
     let mut sorted = (0..focal_count).collect::<Vec<_>>();
     sorted.sort_by_key(|&row| focal_nodes[row]);
@@ -543,8 +524,6 @@ pub fn space_pattern(
     })
 }
 
-/// R: one census with a patch list, focal and reference groups of several censuses, or every
-/// census pooled.
 fn design(input: &SpaceInput, parameters: &SpacePatternParameters) -> Result<Design, SpaceError> {
     let selected = selected_specimens(input, &parameters.specimens)?;
     let grouped = !parameters.focal.is_empty() || !parameters.reference.is_empty();
@@ -587,7 +566,6 @@ fn design(input: &SpaceInput, parameters: &SpacePatternParameters) -> Result<Des
         match &parameters.factor {
             Some(factor) => factor.clone(),
             None => {
-                // R: the factor whose levels include every focal and reference level.
                 let candidates = selected
                     .iter()
                     .flat_map(|&position| input.specimens[position].groups.keys())
@@ -639,7 +617,6 @@ fn design(input: &SpaceInput, parameters: &SpacePatternParameters) -> Result<Des
     })
 }
 
-/// Each row's nearest node (R `FNN::knnx.index(..., k = 1)`; the first node on ties).
 pub(super) fn nearest_nodes(codes: &[f64], dims: usize, rows: &[f64]) -> Vec<usize> {
     let mut nodes = vec![0_usize; rows.len() / dims];
     let chunk = 1024;
@@ -657,8 +634,7 @@ pub(super) fn nearest_nodes(codes: &[f64], dims: usize, rows: &[f64]) -> Vec<usi
     nodes
 }
 
-/// Per node, the summed weights `1 - D/sqrt(k)` of its rows over the number of rows, with `D`
-/// the distance to the node on SPACE's 0 to 100 scale.
+/// Weight each row by 1 − D/√k, with Euclidean distance D after scaling each axis by 1/100.
 fn node_frequencies(
     codes: &[f64],
     dims: usize,
@@ -690,7 +666,6 @@ fn node_frequencies(
         .collect())
 }
 
-/// Rescale the curves of one kind so their largest upper bound becomes 100.
 fn normalize(
     curves: &mut [SpacePatternCurve],
     normalization: Option<SpaceNormalization>,
@@ -726,8 +701,7 @@ fn normalize(
     }
 }
 
-/// R `zoo::rollapply(x, width, mean)`, which zoo computes as `rollmean`: the first window's sum,
-/// then a running sum of each entering value minus the leaving one, divided by the width.
+/// Match zoo's rolling sum. Recomputing each mean changes rounding.
 fn rolling_mean(values: &[f64], width: usize) -> Vec<f64> {
     let count = width as f64;
     let mut sum = values[..width].iter().sum::<f64>();
@@ -798,8 +772,6 @@ mod tests {
                 2.8, 4.0, 4.2, 4.6, 5.4, 5.0, 4.2, 5.4, 6.0, 6.4, 7.6, 7.2, 6.0, 4.8, 5.0, 4.0,
             ],
         );
-        // zoo's running sum rounds differently from averaging each window: 7 of these 10 means
-        // differ from R mean() of the window, and every one equals zoo's bit for bit.
         let thirds = [
             32.96366666666667,
             13.258333333333333,

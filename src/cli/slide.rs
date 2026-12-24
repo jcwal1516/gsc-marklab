@@ -12,9 +12,9 @@ const MAX_CLI_REGION_PIXELS: u64 = 16_777_216;
 
 #[derive(clap::Args, Debug)]
 pub struct ExtractRequest {
-    /// Whole-slide image to inspect or extract from.
+    /// Whole-slide image to extract from.
     pub slide: PathBuf,
-    /// Image scene index to inspect or extract.
+    /// Image scene index to extract.
     #[arg(long, default_value_t = 0)]
     pub scene: usize,
     /// Image series index to extract.
@@ -32,16 +32,16 @@ pub struct ExtractRequest {
     /// Image time index to extract.
     #[arg(long, default_value_t = 0)]
     pub t: u32,
-    /// Horizontal origin of the extracted image region.
+    /// Zero-based horizontal origin in pixels of the selected level.
     #[arg(long)]
     pub x: u64,
-    /// Vertical origin of the extracted image region.
+    /// Zero-based vertical origin in pixels of the selected level.
     #[arg(long)]
     pub y: u64,
-    /// Width of the extracted region in pixels.
+    /// Width in pixels of the selected level.
     #[arg(long)]
     pub width: u32,
-    /// Height of the extracted region in pixels.
+    /// Height in pixels of the selected level.
     #[arg(long)]
     pub height: u32,
     /// Destination for the generated output.
@@ -113,8 +113,7 @@ pub fn extract(request: ExtractRequest) -> Result<()> {
     }
 }
 
-/// Replace `path` with what `write` produces: published exclusively as a staging file beside
-/// `path` and then renamed over it, so `path` holds the previous file or the complete new one.
+/// Stage beside the destination so replacement exposes only the old or the complete new file.
 fn replace_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     let file_name = path.file_name().ok_or_else(|| {
         MarklabError::Validation(format!("output path must name a file: {}", path.display()))

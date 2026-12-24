@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC patch-region link in two passes (size/digest, replay).
 pub fn publish_patch_region_link_arrow(
     store: &LocalArtifactStore,
     link: &PatchRegionLink,

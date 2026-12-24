@@ -2,9 +2,7 @@ use crate::columnar::parquet::format::{
     ColumnOrder, ConvertedType, FieldRepetitionType, LogicalType, SchemaElement, Type,
 };
 
-/// Whether each leaf column has an order that Marklab's writer produces: the order its type
-/// defines, or, for `FLOAT` and `DOUBLE` columns, the IEEE 754 total order that parquet 60 writes
-/// where parquet 56 wrote the type-defined order.
+/// Parquet 56 used type order for floats. Parquet 60 uses IEEE 754 total order.
 pub(super) fn has_writer_column_orders(schema: &[SchemaElement], orders: &[ColumnOrder]) -> bool {
     let leaves = schema.iter().filter_map(|element| element.type_);
     leaves.clone().count() == orders.len()
@@ -14,9 +12,6 @@ pub(super) fn has_writer_column_orders(schema: &[SchemaElement], orders: &[Colum
         })
 }
 
-/// Whether `schema` is the embedding-table schema under `root`: a required UTF-8 `id_column`, a
-/// required list of required single-precision `element` values, and a required UTF-8
-/// `embedding_status`.
 pub(super) fn is_embedding_schema(schema: &[SchemaElement], root: &str, id_column: &str) -> bool {
     schema.len() == 6
         && is_group(&schema[0], root, None, 3, None, false)
@@ -54,8 +49,6 @@ fn is_f32_element(element: &SchemaElement) -> bool {
         && element.logical_type.is_none()
 }
 
-/// Whether `element` is a group named `name` with `children` children, the given repetition and
-/// converted type, and the `LIST` logical type when `list` is set (no logical type otherwise).
 fn is_group(
     element: &SchemaElement,
     name: &str,

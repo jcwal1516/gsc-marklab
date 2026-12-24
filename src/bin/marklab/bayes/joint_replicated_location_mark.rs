@@ -24,10 +24,10 @@ const WORKER: &str = "marklab_numpyro_joint_replicated_location_mark_worker.py";
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
-    /// Observed locations and their replicate bindings.
+    /// Replicated location counts by quadrature node, keyed by pattern_id and node_id.
     #[arg(long)]
     pub(crate) location_input: PathBuf,
-    /// Observed marks and their location or replicate bindings.
+    /// Marked points CSV keyed by pattern_id.
     #[arg(long)]
     pub(crate) mark_input: PathBuf,
     /// Group level used as the regression reference.
@@ -102,7 +102,7 @@ pub(crate) struct Args {
     /// Upper bound on working bytes.
     #[arg(long)]
     pub(crate) maximum_working_bytes: u64,
-    /// Upper bound on tree depth.
+    /// Maximum NUTS tree depth (10–14).
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
     /// Maximum worker execution time in seconds.
@@ -313,7 +313,6 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
     })
 }
 
-/// Bounded read of one joint location input file.
 pub(super) fn read(path: &std::path::Path) -> Result<Vec<u8>, CliError> {
     super::read_input(
         path,

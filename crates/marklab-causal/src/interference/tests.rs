@@ -100,7 +100,6 @@ fn identifiers_follow_the_shared_rule_and_padded_references_are_rejected() {
             "{invalid:?}"
         );
     }
-    // A padded reference to a declared unit or cluster is rejected, never trimmed to a match.
     let mut padded_edge = spec(false);
     padded_edge.graph_edges[0].left_unit = "a1 ".into();
     let error = randomized_binary_interference(padded_edge).unwrap_err();

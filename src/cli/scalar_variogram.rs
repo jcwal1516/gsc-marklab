@@ -33,7 +33,7 @@ pub struct Request {
     /// Distance-bin edges in micrometers.
     #[arg(long, value_delimiter = ',')]
     pub lag_edges_um: Vec<f64>,
-    /// Restrict comparisons to the declared histologic compartments.
+    /// Permute marks within histologic compartments.
     #[arg(long)]
     pub condition_by_histologic_compartment: bool,
     /// Number of label permutations.

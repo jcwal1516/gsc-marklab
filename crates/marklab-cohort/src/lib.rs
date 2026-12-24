@@ -138,8 +138,6 @@ const MAXIMUM_PERMUTATIONS: usize = 1_000_000;
 const MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS: usize = 100_000_000;
 const PATIENT_PERMUTATION_NAMESPACE: u64 = 0x7061_7469_656e_745f;
 
-/// Reject `value` as invalid input unless it satisfies [`marklab_core::is_valid_identifier`];
-/// the message is `"{subject} {IDENTIFIER_RULE}"`.
 pub(crate) fn require_identifier(subject: &str, value: &str) -> Result<(), CohortInferenceError> {
     if marklab_core::is_valid_identifier(value) {
         Ok(())
@@ -151,12 +149,12 @@ pub(crate) fn require_identifier(subject: &str, value: &str) -> Result<(), Cohor
     }
 }
 
-/// Direction of a patient-level permutation alternative.
+/// Direction relative to the declared contrast (group A − B or paired condition B − A).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermutationAlternative {
-    /// Smaller studentized group-A-minus-group-B contrasts are more extreme.
+    /// Smaller studentized contrasts are more extreme.
     Less,
-    /// Larger studentized group-A-minus-group-B contrasts are more extreme.
+    /// Larger studentized contrasts are more extreme.
     Greater,
     /// Either tail is extreme, using the inclusive equal-tail definition.
     TwoSided,
@@ -171,7 +169,7 @@ pub struct PatientEndpoint {
     pub group: String,
     /// Prespecified scalar endpoint.
     pub endpoint: f64,
-    /// Optional exact exchangeability block; `None` is the common block.
+    /// Declare exchangeability blocks for every patient or none. All `None` gives one block.
     pub block: Option<String>,
 }
 

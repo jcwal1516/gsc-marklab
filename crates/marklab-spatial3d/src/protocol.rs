@@ -1,4 +1,4 @@
-//! Strict wire contracts for the existing 3-D research workers.
+//! Wire contracts for the 3-D research workers.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -599,7 +599,6 @@ pub fn validate_clone_models(spec: &CloneModelsSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// Exact identity of one position; either signed zero is the same coordinate on every axis.
 fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
     coordinates.map(|value| (if value == 0.0 { 0.0_f64 } else { value }).to_bits())
 }
@@ -722,7 +721,6 @@ pub fn validate_serial_stack(spec: &SerialStackSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// Each worker result binds one backend type, format, and scientific claim.
 macro_rules! result_identity {
     ($result:ident, $backend:ident, $format:literal, $claim:ident, $message:literal $(,)?) => {
         impl $result {

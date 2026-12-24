@@ -30,7 +30,7 @@ pub(crate) enum EmbeddingsCommands {
 
 #[derive(Debug, Args)]
 pub(crate) struct VectorSemivariogramArgs {
-    /// CSV with object_id,x_um,y_um and feature columns; coordinates only when --vectors is set.
+    /// CSV with object_id,x_um,y_um. Append embedding_* columns only without --vectors.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
     /// Optional row-aligned, finite float32 NPY matrix from any embedding model.
@@ -58,10 +58,10 @@ pub(crate) struct ProjectedEmbeddingVariogramsArgs {
     /// Distance-bin edges used to group spatial observation pairs.
     #[arg(long)]
     pub(crate) bins: PathBuf,
-    /// Projection components used for the embedding variograms.
+    /// Number of projection components for the variograms.
     #[arg(long)]
     pub(crate) components: u32,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum embedding-row permutations.
     #[arg(long)]
     pub(crate) permutations: u32,
     /// Random seed for reproducible simulation or inference.
@@ -105,7 +105,7 @@ pub(crate) struct CrossModalCovarianceArgs {
     /// Input embedding table for the second modality.
     #[arg(long)]
     pub(in crate::bayes) b_input: PathBuf,
-    /// Declared cross-modal observation pairs and their distances.
+    /// Pair CSV with a_object_id,b_object_id,source_section,compartment,bin_id,weight.
     #[arg(long)]
     pub(in crate::bayes) pairs: PathBuf,
     /// Distance-bin edges used to group spatial observation pairs.
@@ -214,7 +214,7 @@ pub(crate) struct GraphPermutationArgs {
     /// Graph Laplacian.
     #[arg(long, value_parser = ["combinatorial", "symmetric_normalized"])]
     pub(in crate::bayes) laplacian: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of graph signal permutations.
     #[arg(long)]
     pub(in crate::bayes) permutations: u32,
     /// Random seed for reproducible simulation or inference.
@@ -306,7 +306,7 @@ pub(crate) struct MultiscaleEmbeddingKernelArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct RetrieveAnalogousRegionsArgs {
-    /// Training observations used to fit or define the reference model.
+    /// Reference regions to search for nearest neighbors.
     #[arg(long)]
     pub(in crate::bayes) training: PathBuf,
     /// Query regions to compare with the reference embedding collection.
@@ -315,7 +315,7 @@ pub(crate) struct RetrieveAnalogousRegionsArgs {
     /// Number of neighboring regions to retrieve.
     #[arg(long)]
     pub(in crate::bayes) k: u32,
-    /// Rules excluding related observations from region retrieval.
+    /// Exclusion rule: exclude_same_patient or exclude_same_patient_and_site.
     #[arg(long)]
     pub(in crate::bayes) leakage_policy: String,
     /// Upper bound on component candidate visits.

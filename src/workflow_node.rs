@@ -1,5 +1,3 @@
-//! Shared lifecycle for the crate's typed scientific workflow adapters.
-
 use std::borrow::Cow;
 
 use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
@@ -14,7 +12,6 @@ use crate::{
     Pattern,
 };
 
-/// Model-specific work; codecs and input validation remain with the analysis.
 pub(crate) trait NodeAnalysis {
     type Output;
     type Inputs: AsRef<[ArtifactRef]>;
@@ -30,7 +27,6 @@ pub(crate) trait NodeAnalysis {
     fn output_kind(&self) -> &'static str;
 }
 
-/// Own the ordered references and exact cache identity without imposing codec bounds.
 pub(crate) struct TypedNode<A: NodeAnalysis> {
     pub(crate) spec: NodeSpec,
     pub(crate) analysis: A,
@@ -40,7 +36,6 @@ pub(crate) struct TypedNode<A: NodeAnalysis> {
     pub(crate) implementation_identity: String,
 }
 
-/// Graph kind, graph version and execution policy of one node kind.
 pub(crate) struct NodeKind {
     pub(crate) kind: &'static str,
     pub(crate) version: u32,
@@ -48,7 +43,6 @@ pub(crate) struct NodeKind {
 }
 
 impl NodeKind {
-    /// A node kind whose execution policy is fixed when the crate is built.
     pub(crate) const fn fixed(kind: &'static str, version: u32, policy: &'static [u8]) -> Self {
         Self {
             kind,
@@ -59,7 +53,6 @@ impl NodeKind {
 }
 
 impl<A: NodeAnalysis> TypedNode<A> {
-    /// Register the ordered inputs with the project, then bind the analysis as a node of `kind`.
     pub(crate) fn register(
         project: &mut MarklabProject,
         id: NodeId,
@@ -91,7 +84,6 @@ impl<A: NodeAnalysis> TypedNode<A> {
     }
 }
 
-/// Implementation identity of one adapter revision in this crate version.
 pub(crate) fn adapter_identity(revision: &str) -> String {
     format!("marklab/{};adapter={revision}", env!("CARGO_PKG_VERSION"))
 }
@@ -140,7 +132,6 @@ impl<A: NodeAnalysis> WorkflowNode for TypedNode<A> {
     }
 }
 
-/// Check one recomputed reference at the analysis's existing verification point.
 pub(crate) fn verify_input(
     inputs: &[ArtifactRef],
     index: usize,
@@ -151,7 +142,6 @@ pub(crate) fn verify_input(
         .map_err(NodeError::input)
 }
 
-/// Preserve the adapters that recompute a complete input group before checking it.
 pub(crate) fn verify_inputs(
     inputs: &[ArtifactRef],
     current: impl IntoIterator<Item = ArtifactRef>,
@@ -162,8 +152,6 @@ pub(crate) fn verify_inputs(
     Ok(())
 }
 
-/// Recompute and check the pattern, declared marks, frame-bound window and configuration of a
-/// declared-input node one at a time, in that order.
 pub(crate) fn verify_declared_window_inputs(
     inputs: &[ArtifactRef],
     input: &DeclaredScalarPatternInput<'_>,
@@ -177,8 +165,7 @@ pub(crate) fn verify_declared_window_inputs(
     verify_input(inputs, 3, &config()?)
 }
 
-/// Recompute the declared marks, the configuration bound to their digest, the pattern and the
-/// frame-bound window of a declared-input node, then check them as one group.
+/// The configuration depends on the marks digest, so derive both before verifying the group.
 pub(crate) fn verify_declared_window_group(
     inputs: &[ArtifactRef],
     input: &DeclaredScalarPatternInput<'_>,
@@ -196,15 +183,12 @@ pub(crate) fn verify_declared_window_group(
     verify_inputs(inputs, current)
 }
 
-/// Pretty JSON bytes of a node output that has already been validated.
 pub(crate) fn pretty_json(output: &impl serde::Serialize) -> Result<Box<[u8]>, NodeError> {
     serde_json::to_vec_pretty(output)
         .map(Vec::into_boxed_slice)
         .map_err(NodeError::encoding)
 }
 
-/// Four random-labeling curves share the same inputs and stored-result protocol.
-/// Each estimator checks its decoded curve against the original marks and controls.
 pub(crate) trait MarkCurveEstimator {
     type Curve: Stored<Wire: serde::Serialize + serde::de::DeserializeOwned>;
     const KIND: NodeKind;
@@ -299,10 +283,8 @@ where
     }
 }
 
-/// Configuration of an estimator that analyses one pattern in one observation window.
-///
-/// [`PatternWindowAnalysis`] binds the pattern, the full window and this configuration as the
-/// node's first three ordered inputs; the implementation supplies the identities and codec.
+/// Pattern, full observation window and configuration must be the first three inputs in that
+/// order.
 pub(crate) trait PatternWindowEstimator {
     type Output;
     const NODE_KIND: &'static str;
@@ -319,7 +301,6 @@ pub(crate) trait PatternWindowEstimator {
     fn decode(text: &str) -> crate::errors::Result<Self::Output>;
 }
 
-/// Generic analysis behind the pattern-window-configuration nodes.
 pub(crate) struct PatternWindowAnalysis<'a, C> {
     pattern: &'a Pattern,
     window: &'a ObservationWindow2D,
@@ -327,7 +308,6 @@ pub(crate) struct PatternWindowAnalysis<'a, C> {
 }
 
 impl<'a, C: PatternWindowEstimator> PatternWindowAnalysis<'a, C> {
-    /// Register the pattern, window, configuration and source identities and build the node.
     pub(crate) fn node(
         project: &mut MarklabProject,
         id: NodeId,
@@ -394,7 +374,6 @@ impl<C: PatternWindowEstimator> NodeAnalysis for PatternWindowAnalysis<'_, C> {
     }
 }
 
-/// Preserve named public wrappers without exposing the private analysis types.
 macro_rules! impl_workflow_node {
     ($node:ty => $output:ty) => {
         impl marklab_workflow::WorkflowNode for $node {

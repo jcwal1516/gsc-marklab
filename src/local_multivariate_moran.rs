@@ -25,7 +25,7 @@ pub struct LocalMultivariateMoranPoint {
     pub values: Vec<f64>,
 }
 
-/// Prespecified inference and resource controls for local multivariate Moran statistics.
+/// Resource ceilings for local multivariate Moran statistics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LocalMultivariateMoranLimits {
     pub maximum_points: usize,

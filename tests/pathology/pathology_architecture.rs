@@ -147,14 +147,10 @@ fn front_excludes_tissue_edges_and_declared_exclusions() {
     assert!(number(&slide["front"]["bulk_area_um2"]) > 159_000.0);
 }
 
-/// Three isosceles triangles with 80 um legs, 120 degrees apart, each apex `apex_distance` from
-/// (1000, 1000) and pointing at it. With apex turns near 60 degrees the facing sides of neighbours
-/// are nearly parallel and about 173 um apart, so the 100 um closing joins them into one bulk of
-/// about 44,000 um2. A dilation hole at the centre makes the erosion cut a disc of the closing
-/// radius that reaches the bulk edge and leaves three components of about 16,500 um2 in all. The
-/// round join at an apex is split into equal chords of about 0.05 rad, symmetric about the apex
-/// direction: a turn of 1.05 rad gets 21 chords, centring one on that direction, and a turn of
-/// 1.0 rad gets 20, putting a vertex there.
+/// Three triangles with 80 um legs face a common centre 120 degrees apart. Their 173 um
+/// gaps close at radius 100 um. A central hole makes erosion split one 44,000 um² bulk into
+/// three components totalling about 16,500 um². A 1.05 rad turn puts the middle of 21 chords
+/// opposite the centre. A 1.0 rad turn puts a vertex there between two of 20 chords.
 fn apex_triangle_front(apex_distance: f64, turn: f64) -> Value {
     let half_apex = 0.5 * (PI - turn);
     let triangles = (0..3)
@@ -190,10 +186,8 @@ fn apex_triangle_front(apex_distance: f64, turn: f64) -> Value {
 
 #[test]
 fn bulk_closing_fills_holes_opened_only_by_polygonal_arcs() {
-    // The middle chord faces the centre 0.031 um inside the 100 um arc. Apexes 0.01 um inside the
-    // closing radius are covered by the round dilation but leave a polygonal hole at the centre,
-    // which the erosion used to grow into a cut. The bulk must match apexes 0.2 um inside, where
-    // no hole opens.
+    // The middle chord lies 0.031 um inside the 100 um arc. At 0.01 um inside the radius only
+    // the polygonal dilation leaves a hole. At 0.2 um neither does.
     let artifact = apex_triangle_front(99.99, 1.05);
     let reference = apex_triangle_front(99.8, 1.05);
     assert_eq!(artifact["bulk_component_count"], 1);
@@ -206,9 +200,8 @@ fn bulk_closing_fills_holes_opened_only_by_polygonal_arcs() {
 
 #[test]
 fn bulk_closing_keeps_thin_holes_the_round_dilation_leaves_open() {
-    // A vertex faces the centre, so there the polygonal arcs follow the round ones. Apexes 0.01 um
-    // beyond the closing radius leave a hole thinner than the chord error that the round dilation
-    // also leaves open, so the closing must cut the bulk as it does for apexes 0.2 um beyond.
+    // A vertex facing the centre preserves a genuine hole 0.01 um beyond the radius even
+    // though it is thinner than the chord error.
     let thin = apex_triangle_front(100.01, 1.0);
     let clear = apex_triangle_front(100.2, 1.0);
     assert_eq!(thin["bulk_component_count"], 3);
@@ -221,10 +214,8 @@ fn bulk_closing_keeps_thin_holes_the_round_dilation_leaves_open() {
 
 #[test]
 fn empty_bands_tolerate_overlay_rounding_of_wide_front_offsets() {
-    // The whole bulk and host tissue lie within 2,000 um of the front, so both bands beyond
-    // 2,000 um are empty. Each is the difference of two clipped offsets, and the overlay snaps
-    // coordinates to a grid set by each offset's extent: the 20,000 um offset clipped the bulk
-    // slightly smaller than the 2,000 um one, and the slide was rejected as non-monotone.
+    // Both bands beyond 2,000 um are empty. Different snap grids at 2,000 and 20,000 um can
+    // make the larger clipped offset slightly smaller.
     let fixture: Value = serde_json::from_str(include_str!(
         "../fixtures/pathology_architecture/empty_outer_band_blob.json"
     ))
@@ -458,9 +449,8 @@ fn recipes_above_the_former_64_mib_cap_are_admitted() {
 
 #[test]
 fn many_disjoint_jagged_regions_are_not_reported_as_overlapping() {
-    // 64 disjoint tiles with jagged top edges, as when region tiles are clipped to a
-    // tissue outline. Unioning them all loses more area to overlay rounding than the
-    // overlap tolerance, so an overlap test based on that union rejected them.
+    // Unioning these disjoint jagged tiles loses more area to rounding than the overlap
+    // tolerance.
     let mut input = recipe();
     let mut seed = 7_u64;
     let regions = input["slides"][0]["architecture_regions"]
@@ -528,7 +518,6 @@ fn nuclei_are_placed_in_components_and_report_shape_and_front_alignment() {
     close(&nucleus["circularity"], 4.0 * PI * 20.0 / 256.0, 1e-12);
     close(&nucleus["solidity"], 20.0 / 21.0, 1e-12);
     close(&nucleus["aspect_ratio"], 1.5, 1e-12);
-    // A vertical nucleus is parallel to the right side and perpendicular to the bottom.
     close(&nucleus["front_alignment"], 1.0, 1e-9);
     close(&cell("g2")["nucleus"]["front_alignment"], -1.0, 1e-9);
     let nuclei = &class_band(&slide["bands"][1], "glandular")["epithelial_nuclei"];
@@ -555,7 +544,6 @@ fn buds_and_the_front_centred_hotspot_follow_the_itbcc_count() {
         2
     );
 
-    // Twelve 4-um buds 80 um outside the right side, 25 um apart, one nucleus each.
     let mut input = recipe();
     let slide = &mut input["slides"][0];
     let mut epithelium = vec![slide["epithelium"]["coordinates"][0].clone()];
@@ -572,7 +560,6 @@ fn buds_and_the_front_centred_hotspot_follow_the_itbcc_count() {
     let field = hotspot(&input);
     assert_eq!(field["bud_count"], 12);
     assert_eq!(field["grade"], "Bd3");
-    // The first maximal centre lies on the gland boundary, the only front.
     let center = field["center_um"].as_array().unwrap();
     let (x, y) = (number(&center[0]), number(&center[1]));
     let edge = (x - 300.0)
@@ -660,7 +647,6 @@ fn spots_report_tissue_bulk_and_class_cover_with_front_bands() {
     close(&gland["signed_front_distance_um"], -50.0, 0.01);
     assert_eq!(gland["band"], 1);
     assert_eq!(gland["dominant_class"], "glandular");
-    // A spot centred on the front is split by it.
     let front = spot("spot-front");
     close(&front["class_fractions"][class("glandular")], 0.5, 1e-3);
     close(&front["tumor_bulk_fraction"], 0.5, 1e-3);
@@ -712,7 +698,6 @@ fn cli_publishes_result_tables_and_overlays_atomically() {
     assert_eq!(spots.lines().count(), 6);
     assert!(spots.lines().next().unwrap().ends_with("\"glandular_fraction\",\"solid_fraction\",\"moderately_fragmented_fraction\",\"highly_fragmented_fraction\",\"unclassified_fraction\""));
     let bands = fs::read_to_string(out.join("bands.csv")).unwrap();
-    // Four bands times four declared classes plus unclassified, and a header.
     assert_eq!(bands.lines().count(), 21);
     let overlay: Value =
         serde_json::from_slice(&fs::read(out.join("slide-000-architecture.geojson")).unwrap())

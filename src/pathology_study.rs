@@ -1,5 +1,3 @@
-//! Native patient-replicated pathology studies with explicit observation support.
-
 mod common;
 mod composition;
 mod publication;

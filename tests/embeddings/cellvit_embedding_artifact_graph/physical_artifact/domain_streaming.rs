@@ -62,9 +62,8 @@ fn public_sthelar_vectors_round_trip_through_native_npy_arrow_and_parquet() {
         assert!(vectors.insert(cell(&row.cell_id), values).is_none());
     }
 
-    // Reuse the ordinary synthetic provenance fixture solely to exercise file codecs.
-    // STHELAR does not publish an exact checkpoint identity; this is not a verified
-    // checkpoint/provenance claim or admission through the fixed-calibration v1 bundle.
+    // STHELAR supplies no exact checkpoint identity. This synthetic codec fixture cannot
+    // establish provenance or admission through the fixed-calibration v1 bundle.
     let fixture = build_fixture_with_rows(
         "marklab.model_checkpoint",
         LicenseAvailability::Managed,

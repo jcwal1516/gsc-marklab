@@ -19,7 +19,6 @@ pub struct SamplingSummary {
 }
 
 impl SamplingSummary {
-    /// Match each chain's schedule as well as the total number of retained draws.
     pub(crate) fn matches(&self, request: &crate::NutsSamplingSpec) -> bool {
         self.chains == request.chains
             && self.tune_per_chain == request.tune_per_chain

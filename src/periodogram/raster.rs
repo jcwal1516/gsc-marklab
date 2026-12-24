@@ -24,10 +24,6 @@ pub struct RasterSpec {
     pub cell_size_um: f64,
 }
 
-/// Fixed mapping from pattern cells to a rectangular raster.
-///
-/// Geometry is resolved once. Alternate binary mark assignments only clear
-/// and refill the raster through the retained linear bin indices.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RasterAssignmentPlan {
     spec: RasterSpec,

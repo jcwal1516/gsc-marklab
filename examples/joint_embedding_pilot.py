@@ -9,8 +9,8 @@ Three fixed datasets each have 120 patients, four paired regions per patient and
 24/20 features. Three outer and two inner patient folds evaluate ridge prediction
 of shared, view-private and unrelated outcomes. Representation hyperparameters are
 fixed; scaling and projection fitting are repeated inside every training split.
-The linear kernel-fusion baseline follows the documented centered unit-trace
-kernels, implemented here in NumPy; it does not execute the Rust CLI.
+The NumPy baseline centers each linear kernel and scales it to unit mean
+diagonal without running the Rust CLI.
 """
 
 from __future__ import annotations
@@ -42,7 +42,6 @@ MODELS = (
 
 
 def vicreg_loss(parameters, first, second, dimensions):
-    """Mean agreement, mean variance hinge, and summed off-diagonal covariance."""
     split = first.shape[1] * dimensions
     left = first @ parameters[:split].reshape(first.shape[1], dimensions)
     right = second @ parameters[split:].reshape(second.shape[1], dimensions)
@@ -76,7 +75,6 @@ def projection_features(
     left = normalized[0][0].reshape(-1, first.shape[-1])
     right_regions = normalized[1][0]
     if shuffled:
-        # Shuffle whole patients, retaining each patient's four-region block.
         order = np.random.default_rng(seed + 10_000).permutation(len(training))
         right_regions = right_regions[order]
     right = right_regions.reshape(-1, second.shape[-1])
@@ -159,7 +157,6 @@ def kernel_predict(features, target, alpha, weight):
 
 
 def synthetic_data(seed):
-    """Shared latent signal plus private factors and measurement noise; no tissue model."""
     rng = np.random.default_rng(seed)
     patients, regions = 120, 4
     shared = rng.normal(size=(patients, 1, 3)) + 0.4 * rng.normal(size=(patients, regions, 3))
@@ -283,7 +280,6 @@ def main():
         },
         "replicates": [evaluate(seed) for seed in SEEDS],
     }
-    # Serialization checks every reported value before creating the result file.
     encoded = json.dumps(result, indent=2, allow_nan=False) + "\n"
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x") as stream:

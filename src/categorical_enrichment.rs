@@ -1,5 +1,3 @@
-//! Fixed-count categorical edge enrichment on a declared tissue radius graph.
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -125,9 +123,7 @@ pub fn categorical_enrichment_from_json(input: &[u8]) -> Result<CategoricalEnric
             "categorical enrichment format, radius or limits are invalid",
         ));
     }
-    // Typed rows and the temporary generic GeoJSON tree remain alive during
-    // preparation. This deliberately conservative bound includes their storage
-    // and the window serialization, before the index or algorithm buffers exist.
+    // Charge typed rows and the generic GeoJSON tree while preparing the window.
     let decoded_request_bytes = input
         .len()
         .checked_mul(64)
@@ -456,10 +452,8 @@ fn exact_null_moments(
     } else {
         add(multiply(a, falling(b, 2)?)?, multiply(b, falling(a, 2)?)?)?
     };
-    // Use one common denominator and subtract integer numerators before any f64
-    // conversion. Complete graphs must retain their exact zero variance. The products
-    // exceed u128 from about 60,000 cells, so they use 256-bit integers; inputs within
-    // the 16 MiB cap stay far below that range.
+    // Subtract exact numerators to preserve zero variance on complete graphs.
+    // Products can exceed u128, but the 16 MiB input cap keeps them within 256 bits.
     let (denominator_factor, second_moment_numerator) = if n == 3 {
         (
             n - 2,
@@ -558,7 +552,6 @@ impl Wide {
         Ok(Self([limbs[0], limbs[1], limbs[2], limbs[3]]))
     }
 
-    /// Correctly rounded conversion.
     fn to_f64(self) -> f64 {
         let low = u128::from(self.0[0]) | (u128::from(self.0[1]) << 64);
         let high = u128::from(self.0[2]) | (u128::from(self.0[3]) << 64);
@@ -596,7 +589,6 @@ mod tests {
     #[test]
     fn exact_null_moments_support_whole_slide_counts() {
         let cases = [
-            // 200,000 cells, degree 6, two equal classes.
             (
                 200_000,
                 100_000,
@@ -611,7 +603,6 @@ mod tests {
                     149_996.999_951_249_37,
                 ],
             ),
-            // 400,000 cells, degree 30, classes of 150,000 and 250,000.
             (
                 400_000,
                 150_000,

@@ -42,7 +42,7 @@ pub struct OrdinalClassCompositionConfig {
 }
 
 impl OrdinalClassCompositionConfig {
-    /// Construct a request from already validated limits.
+    /// Wrap the supplied limits without validating them. Use [`OrdinalClassCompositionLimits::new`] first.
     pub fn new(limits: OrdinalClassCompositionLimits) -> Self {
         Self { limits }
     }

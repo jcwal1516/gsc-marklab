@@ -1,4 +1,3 @@
-//! Two-sample permutation tests over a symmetric patient-by-patient matrix.
 use std::collections::HashSet;
 
 use super::{

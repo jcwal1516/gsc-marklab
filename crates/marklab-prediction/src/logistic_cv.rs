@@ -1,17 +1,3 @@
-//! Cross-fitted ensembles of L2-penalised logistic regression, their calibration, conformal
-//! p-values and evaluation.
-//!
-//! Fitting an ensemble deals the groups (such as patients) to `inner_folds` folds, stratified by
-//! whether a group has any positive row after a seeded shuffle. Every candidate `C` is fitted on
-//! each fold's complement and scored on the held-out fold; the `C` with the highest mean held-out
-//! AUROC is kept, and its fold models are the members. Platt scaling is fitted to all held-out
-//! margins. The held-out margins of each class, kept per member, calibrate class-conditional
-//! (Mondrian) cross-conformal p-values. A new row's probability is the mean of the members'
-//! calibrated probabilities.
-//!
-//! Evaluation repeats the whole fit within each of `folds` outer training sets and predicts the
-//! outer test fold, so it measures the procedure that produces the final ensemble.
-
 use std::collections::BTreeMap;
 
 use rand::{seq::SliceRandom, SeedableRng};
@@ -53,9 +39,8 @@ pub struct LogisticEnsemble {
     members: Vec<LogisticModel>,
     platt: PlattScaling,
     significance: f64,
-    /// Held-out margins of positive rows, one increasing list per member.
+    /// Both classes store sorted held-out margins per member for conformal ranking.
     positive_margins: Vec<Vec<f64>>,
-    /// Held-out margins of negative rows, one increasing list per member.
     negative_margins: Vec<Vec<f64>>,
 }
 
@@ -174,7 +159,6 @@ impl LogisticEnsemble {
         {
             let margin = member.margin(row)?;
             probability += self.platt.probability(margin);
-            // A held-out positive at or below this margin is at least as unusual for a positive.
             positive_count += positives.partition_point(|&value| value <= margin);
             negative_count += negatives.len() - negatives.partition_point(|&value| value < margin);
         }
@@ -350,7 +334,7 @@ pub fn fit_and_evaluate_logistic_ensemble(
 }
 
 /// Area under the ROC curve for positive `labels`, counting tied scores as one half (the
-/// Mann–Whitney statistic). `None` unless both classes are present.
+/// Mann–Whitney statistic). `None` unless lengths match and both classes are present.
 pub fn area_under_roc(labels: &[bool], scores: &[f64]) -> Option<f64> {
     let positives = labels.iter().filter(|&&label| label).count();
     let negatives = labels.len() - positives;
@@ -376,7 +360,7 @@ pub fn area_under_roc(labels: &[bool], scores: &[f64]) -> Option<f64> {
 }
 
 /// Average precision, `Σ (Rₖ − Rₖ₋₁) Pₖ` over decreasing score thresholds, as in
-/// scikit-learn's `average_precision_score`. `None` without a positive label.
+/// scikit-learn's `average_precision_score`. `None` for unequal lengths or no positives.
 pub fn average_precision(labels: &[bool], scores: &[f64]) -> Option<f64> {
     let positives = labels.iter().filter(|&&label| label).count();
     if positives == 0 || scores.len() != labels.len() {
@@ -421,7 +405,6 @@ impl Data<'_> {
     }
 }
 
-/// Fit the ensemble on `rows` (increasing).
 fn fit_ensemble(
     data: &Data,
     rows: &[usize],
@@ -606,8 +589,7 @@ fn validate_spec(spec: &LogisticEnsembleSpec) -> Result<(), LogisticError> {
     Ok(())
 }
 
-/// Deal the groups of `rows` to `folds` folds: groups with a positive row first, then the rest,
-/// each list shuffled and dealt round-robin. Returns each fold's rows in increasing order.
+/// Keep each fold in input order so its rows can be binary-searched during exclusion.
 fn assign_folds(
     rows: &[usize],
     labels: &[bool],
@@ -645,7 +627,6 @@ fn assign_folds(
     Ok(assigned)
 }
 
-/// The rows of `rows` (increasing) that are not in `excluded` (increasing).
 fn complement(rows: &[usize], excluded: &[usize]) -> Vec<usize> {
     rows.iter()
         .copied()

@@ -68,7 +68,6 @@ pub(crate) fn decode_footer(bytes: &[u8]) -> Result<arrow_ipc::Footer<'_>, Colum
     Ok(footer)
 }
 
-/// Admit the schema frame without interpreting its family-specific fields.
 pub(crate) fn schema_message_end<R: Read + Seek + ?Sized>(
     reader: &mut R,
     file_len: usize,
@@ -213,7 +212,6 @@ pub(crate) fn validate_required_utf8_field(
     Ok(())
 }
 
-/// Require one non-dictionary unsigned 64-bit field with exact name and nullability.
 pub(super) fn validate_u64_field(
     field: arrow_ipc::Field<'_>,
     name: &str,
@@ -237,7 +235,6 @@ pub(super) fn validate_u64_field(
     Ok(())
 }
 
-/// Require one required, non-dictionary signed 64-bit field with exact name.
 pub(super) fn validate_i64_field(
     field: arrow_ipc::Field<'_>,
     name: &str,
@@ -619,14 +616,10 @@ pub(crate) fn validity_bytes(rows: usize) -> Result<usize, ColumnarError> {
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-/// Expected length of one buffer in an IPC record batch body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BufferLength {
-    /// A data buffer of exactly this many bytes.
     Exact(usize),
-    /// A validity bitmap of this many bytes. Arrow 60 writes an empty buffer for a column without
-    /// nulls where Arrow 56 wrote an all-valid bitmap, so both lengths are accepted; callers check
-    /// the bitmap's contents.
+    /// For all-valid columns Arrow 56 emits a full bitmap and Arrow 60 may omit it.
     Validity(usize),
 }
 
@@ -638,7 +631,7 @@ impl BufferLength {
         }
     }
 
-    /// Bytes charged to the decoded budget; a validity bitmap counts whether or not it was written.
+    /// Charge the bitmap even when omitted.
     pub(crate) fn decoded_bytes(self) -> usize {
         match self {
             Self::Exact(bytes) | Self::Validity(bytes) => bytes,

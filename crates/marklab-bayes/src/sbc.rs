@@ -24,8 +24,6 @@ const RELATIVE_TOLERANCE: f64 = 1e-10;
 const Z_975: f64 = 1.959_963_984_540_054;
 const EXACT_MULTINOMIAL_MAXIMUM_COUNT: u64 = 50;
 const EXACT_MULTINOMIAL_MAXIMUM_BINS: u64 = 20;
-// The default 10- and 20-bin policies visit fewer than four million simulated ranks. Custom
-// policies remain bounded by this budget times their declared completed-replicate count.
 const MONTE_CARLO_REPLICATES: u64 = 20_000;
 const MONTE_CARLO_SEED: u64 = 0x6a09_e667_f3bc_c909;
 
@@ -179,7 +177,6 @@ fn splitmix64(state: &mut u64) -> u64 {
 /// autocorrelation to correct. For `n` observations its posterior variance is `v = 1 / (1 /
 /// prior_sd^2 + n / known_sigma^2)` and its mean is `v * (prior_mean / prior_sd^2 + sum(y) /
 /// known_sigma^2)`. Replicate and posterior-draw controls do not alter the model.
-///
 #[derive(Clone, Debug)]
 pub struct NormalMeanSbcSpec {
     pub prior_mean: f64,
@@ -361,10 +358,8 @@ pub struct SbcParameterDiagnostics {
 }
 
 impl SbcParameterDiagnostics {
-    /// Whether these worker-reported summaries equal the ones recomputed from the replicate
-    /// `(rank, covered)` rows: the rank histogram over `rank_bins` equal bins of
-    /// `0..=posterior_draws`, the finite-sample-safe uniformity p-value against exact discrete
-    /// bin probabilities, interval coverage, and normalized mean rank.
+    /// Rank bins partition the discrete support `0..=posterior_draws`, so the uniform null can
+    /// assign them unequal probabilities.
     pub(crate) fn matches_replicates(
         &self,
         rows: impl IntoIterator<Item = (u32, bool)>,
@@ -453,7 +448,6 @@ impl SbcCalibrationPolicy {
     }
 }
 
-/// Calibration fields used by the shared validator, independent of the model's JSON layout.
 pub(crate) trait SbcCalibration {
     fn replicates(&self) -> u32;
     fn rank_bins(&self) -> u32;
@@ -473,24 +467,21 @@ impl SbcCalibration for SbcCalibrationPolicy {
     }
 }
 
-/// NUTS diagnostics that every SBC replicate reports for its posterior fit.
 pub(crate) struct SbcSamplerRow {
     pub(crate) r_hat: f64,
     pub(crate) ess_bulk: f64,
     pub(crate) ess_tail: f64,
-    // The original Gaussian hierarchy format omits E-BFMI; its worker enforces that
-    // gate before emitting ranks. Other formats report it for independent validation.
+    // The Gaussian hierarchy worker checks E-BFMI before emitting ranks and omits it from the
+    // wire format.
     pub(crate) minimum_ebfmi: Option<f64>,
     pub(crate) divergences: u64,
     pub(crate) max_tree_depth_hits: u64,
 }
 
-/// One fitted SBC replicate as [`validate_sbc_replicates`] sees it.
 pub(crate) trait SbcReplicateRow {
     fn replicate(&self) -> u32;
     /// `(rank, covered)` for each calibrated quantity, in the order of the result's diagnostics.
     fn ranks(&self) -> Vec<(u32, bool)>;
-    /// Whether every simulated true value is finite and inside its parameter's support.
     fn truths_valid(&self) -> bool;
     fn sampler(&self) -> SbcSamplerRow;
 }
@@ -509,7 +500,6 @@ impl SbcFailureRow for HierarchicalSbcFailure {
     }
 }
 
-/// Which part of an SBC worker result broke the contract.
 #[derive(Debug)]
 pub(crate) enum SbcViolation {
     Replicate,
@@ -530,11 +520,6 @@ impl SbcViolation {
     }
 }
 
-/// Check an SBC worker's replicates, failures and diagnostics against the request.
-///
-/// Every replicate index must be disposed exactly once, every fit must meet the request's
-/// sampler policy, the per-quantity diagnostics must equal the ones recomputed from the
-/// replicate ranks, and the reported fit state must match whether every quantity passes.
 pub(crate) fn validate_sbc_replicates<R: SbcReplicateRow>(
     replicates: &[R],
     failures: &[impl SbcFailureRow],
@@ -601,27 +586,19 @@ pub(crate) fn validate_sbc_replicates<R: SbcReplicateRow>(
     Ok(())
 }
 
-/// Ceiling on the NUTS iterations of one NumPyro SBC run, across replicates and chains.
+/// Includes every replicate and chain in a NumPyro SBC run.
 const MAXIMUM_SBC_ITERATIONS: u64 = 1_000_000;
 
-/// What one model supplies to the shared construction and validation of a NumPyro SBC
-/// request: its name, formats and simulation ceiling.
 pub(crate) struct NumpyroSbc {
-    /// Names the model in errors, as in "{label} SBC replicate is invalid".
     pub(crate) label: &'static str,
     pub(crate) request_format: &'static str,
     pub(crate) result_format: &'static str,
-    /// Ceiling on the trials, cells or observations simulated across all replicates.
     pub(crate) maximum_simulated: u64,
-    /// Rejection when the simulated units of all replicates overflow.
     pub(crate) work_overflow: &'static str,
-    /// Rejection when the NUTS iteration count overflows.
     pub(crate) iterations_overflow: &'static str,
-    /// Rejection when the simulated units or the NUTS iterations exceed their ceilings.
     pub(crate) over_limit: &'static str,
 }
 
-/// The fields a NumPyro SBC request derives from its controls and worker identities.
 pub(crate) struct NumpyroSbcRequest {
     pub(crate) backend: BackendContract,
     pub(crate) source_request_sha256: String,
@@ -629,7 +606,6 @@ pub(crate) struct NumpyroSbcRequest {
     pub(crate) maximum_total_iterations: u64,
 }
 
-/// The identity, fit state and rows every NumPyro SBC reply carries; see [`numpyro_sbc_reply`].
 pub(crate) struct NumpyroSbcReply<'a, Row, Failure> {
     pub(crate) format: &'a str,
     pub(crate) version: u32,
@@ -641,7 +617,6 @@ pub(crate) struct NumpyroSbcReply<'a, Row, Failure> {
     pub(crate) failures: &'a [Failure],
 }
 
-/// Borrow the [`NumpyroSbcReply`] fields of a NumPyro SBC worker result.
 macro_rules! numpyro_sbc_reply {
     ($result:expr) => {
         $crate::sbc::NumpyroSbcReply {
@@ -658,8 +633,6 @@ macro_rules! numpyro_sbc_reply {
 }
 pub(crate) use numpyro_sbc_reply;
 
-/// [`SbcReplicateRow::sampler`] for a row with NumPyro's NUTS fields `r_hat`, `ess_bulk`,
-/// `ess_tail`, `minimum_ebfmi`, `divergences` and `max_tree_depth_hits`.
 macro_rules! nuts_sampler_row {
     () => {
         fn sampler(&self) -> $crate::sbc::SbcSamplerRow {
@@ -676,8 +649,6 @@ macro_rules! nuts_sampler_row {
 }
 pub(crate) use nuts_sampler_row;
 
-/// Source-backed calibrations have the same request layout. Each model names its
-/// simulated unit and counts those units only after the controls pass validation.
 macro_rules! source_sbc_request {
     (
         spec: $spec:ident,
@@ -749,8 +720,7 @@ macro_rules! source_sbc_request {
 }
 pub(crate) use source_sbc_request;
 
-/// The fixed scalar diagnostics are declared in the same order used to check
-/// replicate ranks. Vector-valued models keep their own dimension checks.
+/// Field order must match `SbcReplicateRow::ranks`.
 macro_rules! scalar_sbc_diagnostics {
     (
         spec: $spec:ident,
@@ -790,8 +760,7 @@ macro_rules! scalar_sbc_diagnostics {
 }
 pub(crate) use scalar_sbc_diagnostics;
 
-/// Keep each model's concrete public types and field order while moving the
-/// worker's rows and the source model into the published calibration result.
+/// Preserve each model's public types and serialized field order.
 macro_rules! source_sbc_result {
     (
         request: $request:ty,
@@ -859,7 +828,6 @@ macro_rules! source_sbc_result {
 }
 pub(crate) use source_sbc_result;
 
-/// The claim an SBC result supports: calibration only when every replicate passed.
 pub(crate) fn sbc_claim_status(fit_state: FitState) -> ClaimStatus {
     if fit_state == FitState::Complete {
         ClaimStatus::ExperimentalSimulationCalibration
@@ -869,10 +837,7 @@ pub(crate) fn sbc_claim_status(fit_state: FitState) -> ClaimStatus {
 }
 
 impl NumpyroSbc {
-    /// Validate `controls` and the worker identities, bound the simulated units and NUTS
-    /// iterations of `sampling`, and derive the backend contract and source-request digest.
-    ///
-    /// `units` counts the trials, cells or observations one replicate simulates.
+    /// `units` counts trials, cells or observations per replicate.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn request(
         &self,
@@ -918,8 +883,6 @@ impl NumpyroSbc {
         })
     }
 
-    /// Reject a reply whose format, version, backend, JAX release or request digest is not
-    /// the request's, or whose replicates and failures do not number `replicates`.
     pub(crate) fn check_identity<Row, Failure>(
         &self,
         reply: &NumpyroSbcReply<'_, Row, Failure>,
@@ -942,8 +905,6 @@ impl NumpyroSbc {
         Ok(())
     }
 
-    /// Check the reply's rows, failures, per-quantity `diagnostics` and fit state against
-    /// the calibration and the sampler policy; see [`validate_sbc_replicates`].
     pub(crate) fn check_rows<Row: SbcReplicateRow>(
         &self,
         reply: &NumpyroSbcReply<'_, Row, impl SbcFailureRow>,

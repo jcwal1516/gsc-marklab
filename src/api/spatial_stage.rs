@@ -49,10 +49,8 @@ pub(super) struct ExecutionContext<'a> {
     pub(super) threads: usize,
 }
 
-/// Reject geometry plans that cannot fit the remaining budget before any
-/// permutation stage runs. Pair and neighborhood counts are taken from a
-/// temporary spatial index and use the same byte accounting as the plans
-/// built later by [`run`], which still enforce the budget themselves.
+/// Admission must use the same byte accounting as plan construction so over-budget
+/// permutations fail before execution.
 pub(super) fn admit_geometry(
     config: &AnalysisConfig,
     pattern: &Pattern,

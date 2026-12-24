@@ -1,4 +1,4 @@
-//! Closed result vocabularies serialized with their exact existing spellings.
+//! Closed result vocabularies with fixed wire spellings.
 
 /// Define a closed vocabulary whose variants serialize as the given wire spellings.
 ///
@@ -41,7 +41,7 @@ macro_rules! vocabulary_enum {
         }
 
         impl $name {
-            /// Exact spelling in existing JSON and tabular result formats.
+            /// Exact spelling in JSON and tabular results.
             pub const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $wire,)+

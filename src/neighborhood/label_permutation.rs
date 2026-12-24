@@ -19,7 +19,6 @@ struct PermutationGroup {
     indices: Box<[usize]>,
 }
 
-/// Fixed grouping plan for repeated compact-label permutations.
 #[derive(Clone, Debug)]
 pub(crate) struct LabelPermutationPlan {
     len: usize,

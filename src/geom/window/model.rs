@@ -161,7 +161,7 @@ pub enum ObservationWindowError {
     /// GeoJSON cannot represent the exact accepted input shape.
     #[error("invalid observation-window GeoJSON: {reason}")]
     InvalidGeoJson {
-        /// Redacted structural reason.
+        /// Structural reason or GeoJSON parser message.
         reason: String,
     },
     /// Polygon topology is invalid or ambiguous.
@@ -187,7 +187,7 @@ pub enum ObservationWindowError {
         "observation-window coordinate frame mismatch: expected {expected}, observed {observed}"
     )]
     CoordinateFrameMismatch {
-        /// The frame.
+        /// Frame already bound to the window.
         expected: CoordinateFrameId,
         /// Attempted exact frame.
         observed: CoordinateFrameId,

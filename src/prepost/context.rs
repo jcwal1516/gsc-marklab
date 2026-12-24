@@ -7,8 +7,6 @@ pub(super) struct ComparisonContext {
 }
 
 impl ComparisonContext {
-    /// A declared patient stands in for the case-ID match; protein and the `pre`/`post`
-    /// timepoint labels must still match.
     pub(super) fn from_metadata(
         pre_case_id: &str,
         pre_timepoint: &str,
@@ -49,7 +47,6 @@ impl ComparisonContext {
         }
     }
 
-    /// `text`, followed by the caller's patient declaration when there is one.
     fn comparable_text(&self, text: &str) -> String {
         match &self.declared_patient_id {
             Some(patient) => format!(

@@ -36,7 +36,6 @@ pub use interference::{
     RandomizedInterferenceSpec, UnitExposureProbabilities,
 };
 
-/// Reject `value` as an invalid design unless it satisfies [`marklab_core::is_valid_identifier`].
 fn require_identifier(subject: &str, value: &str) -> Result<(), CausalError> {
     if marklab_core::is_valid_identifier(value) {
         Ok(())

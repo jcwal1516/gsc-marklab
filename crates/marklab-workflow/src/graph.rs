@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::WorkflowError;
 use marklab_project::ContentDigest;
 
-/// Stable, path-safe workflow node identity.
+/// Stable workflow node identity. The grammar permits `.` and `..`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(String);
 
 impl NodeId {
-    /// Validate a non-empty 1-128 byte ID using `[A-Za-z0-9_.-]`.
+    /// Validate a 1–128 byte ID using `[A-Za-z0-9_.-]`.
     pub fn new(value: impl Into<String>) -> Result<Self, WorkflowError> {
         let value = value.into();
         if value.is_empty()

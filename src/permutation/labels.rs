@@ -69,7 +69,6 @@ pub(crate) fn deterministic_shuffle<T>(values: &mut [T], seed: u64) {
     }
 }
 
-/// One two-sided envelope for a curve obtained by relabeling complete mark rows.
 pub(crate) struct RandomLabeling {
     pub(crate) permutations: usize,
     pub(crate) seed: u64,

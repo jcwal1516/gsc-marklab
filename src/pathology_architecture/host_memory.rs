@@ -1,19 +1,12 @@
-//! Architecture resource ceilings scaled to the host's physical memory.
-//!
-//! The CLI includes this file too (`#[path]`), so its recipe read cap and the library's
-//! admission check follow one rule. Physical memory, not currently free memory, sets the
-//! ceiling, so the same recipe is admitted the same way on a given machine.
+//! The CLI read cap and library admission share this file. Physical memory keeps the ceiling
+//! independent of transient load.
 
-/// Bytes the preparation memory estimate charges per recipe byte.
 pub(crate) const ESTIMATE_BYTES_PER_INPUT_BYTE: u64 = 16;
-/// The fixed memory-budget ceiling before host scaling; never lowered by it.
 const MINIMUM_BUDGET_CEILING: u64 = 8 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AdmittedResources {
-    /// Largest `limits.memory_budget_bytes` a recipe may declare.
     pub memory_budget_ceiling: u64,
-    /// Largest recipe accepted, the most the budget ceiling can cover at the estimate's rate.
     pub recipe_bytes: u64,
 }
 
@@ -21,7 +14,6 @@ pub(crate) fn admitted_resources() -> AdmittedResources {
     admitted_for(physical_memory_bytes())
 }
 
-/// Three quarters of physical memory, at least the former fixed 8 GiB; 8 GiB when unknown.
 pub(crate) fn admitted_for(physical_bytes: Option<u64>) -> AdmittedResources {
     let ceiling = physical_bytes
         .map_or(MINIMUM_BUDGET_CEILING, |bytes| bytes / 4 * 3)

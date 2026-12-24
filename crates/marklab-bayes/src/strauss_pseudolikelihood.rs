@@ -22,7 +22,6 @@ const RELATIVE_TOLERANCE: f64 = 1e-8;
 /// and zero at dummy nodes. It optimizes within the declared log-parameter bounds with `gamma
 /// <= 1`. No prior is used; inverse Fisher information and a spatial-block sandwich supply
 /// the reported uncertainty estimates.
-///
 #[derive(Clone, Debug)]
 pub struct StraussPseudolikelihoodSpec {
     pub points: Vec<StraussPoint>,

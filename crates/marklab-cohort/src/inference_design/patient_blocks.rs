@@ -93,7 +93,6 @@ impl InferenceDesign {
     }
 }
 
-/// Whole-patient label permutations for upper-tail two-sample statistics.
 pub(crate) struct LabelPermutation {
     pub(crate) design: InferenceDesign,
     pub(crate) observed: Vec<bool>,
@@ -145,7 +144,6 @@ impl LabelPermutation {
     }
 }
 
-/// Validated patient hierarchy plus one shared typed permutation schedule.
 pub(crate) struct PatientPermutationDesign {
     design: InferenceDesign,
     blocked: bool,

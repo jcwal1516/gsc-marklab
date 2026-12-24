@@ -498,7 +498,6 @@ mod tests {
 
     #[test]
     fn patient_ids_follow_the_identifier_rule_up_to_255_bytes() {
-        // Patient IDs once stopped at 128 bytes; the shared rule allows 255.
         assert!(request(&"p".repeat(255), false).is_ok());
         for invalid in ["p-0 ".to_owned(), "p".repeat(256)] {
             match request(&invalid, false) {

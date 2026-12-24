@@ -1,6 +1,5 @@
 use crate::errors::{MarklabError, Result};
 
-// A single shared cache, independent of permutation count and worker count.
 const MAXIMUM_SPECTRUM_PHASE_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn spectrum_phase_cache_modes(n_points: usize, requested_modes: usize) -> usize {
@@ -100,9 +99,7 @@ pub fn estimate_peak_memory(inputs: MemoryInputs) -> MemoryEstimate {
     let phase_cache_bytes = spectrum_phase_cache_modes(inputs.n_points, inputs.k_chunk_modes)
         .saturating_mul(inputs.n_points)
         .saturating_mul(std::mem::size_of::<[f64; 2]>());
-    // The largest mark-field worker uses one index vector plus reusable label
-    // and stratum-label bytes. Continuous workers use one f64 value vector and
-    // are bounded by the same conservative per-point estimate.
+    // Ten bytes per point cover an index and two label bytes, or one f64 for continuous marks.
     let worker_scratch_bytes = inputs.worker_threads.saturating_mul(
         inputs
             .n_points
@@ -153,7 +150,6 @@ mod tests {
 
         assert_eq!(estimate.spectrum_bytes, 2_048);
         assert_eq!(estimate.permutation_summary_bytes, 207_504);
-        // Include one shared f64 sine/cosine pair per cell and mode, not per worker.
         assert_eq!(estimate.k_chunk_bytes, 17_696 + 100 * 16 * 16);
         assert_eq!(
             estimate.total_bytes,

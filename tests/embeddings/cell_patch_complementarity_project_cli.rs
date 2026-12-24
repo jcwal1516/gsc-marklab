@@ -88,7 +88,6 @@ fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
     );
     assert!(!invalid_output.exists(), "admission precedes publication");
 
-    // The worker request is built by the direct command's code, so it is rejected in its words.
     let short = directory.path().join("short.csv");
     let rows = fs::read_to_string(&input).expect("fixture rows");
     fs::write(

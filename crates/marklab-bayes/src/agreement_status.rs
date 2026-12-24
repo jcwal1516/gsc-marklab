@@ -1,5 +1,3 @@
-//! The [`AgreementStatus`] vocabulary.
-
 marklab_core::vocabulary_enum! {
     /// Whether two backends' posterior summaries agree within Monte Carlo error.
     pub enum AgreementStatus {

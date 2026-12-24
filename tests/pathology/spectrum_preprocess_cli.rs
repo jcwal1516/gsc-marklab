@@ -84,7 +84,6 @@ fn preprocesses_a_bruker_acquisition_into_bins() {
     };
     let (mz, intensity) = (values("mz"), values("intensity"));
     assert_eq!(mz.len(), 4, "trim keeps the first four points");
-    // The square roots 2, 3, 4, 0 share one total-ion-current divisor.
     assert!((intensity[1] / intensity[0] - 1.5).abs() < 1e-12);
     assert!((intensity[2] / intensity[0] - 2.0).abs() < 1e-12);
     assert_eq!(intensity[3], 0.0);
@@ -96,7 +95,6 @@ fn preprocesses_a_bruker_acquisition_into_bins() {
         .collect();
     assert_eq!(binned, [intensity[0] + intensity[1], intensity[2], 0.0]);
     assert_eq!(result["binned"]["points_outside"], 0);
-    // Summed bins are written without `aggregate`, as before it existed.
     let keys: Vec<&String> = result["binned"].as_object().unwrap().keys().collect();
     assert_eq!(
         keys,

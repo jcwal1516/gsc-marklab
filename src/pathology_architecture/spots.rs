@@ -15,7 +15,6 @@ use super::{
     result::SpotRow,
 };
 
-/// Polygons with bounding-box and boundary indexes for local disk overlaps.
 struct Coverage<'a> {
     polygons: &'a [Polygon<f64>],
     boxes: RTree<GeomWithData<Rectangle<Point>, usize>>,
@@ -44,8 +43,7 @@ impl<'a> Coverage<'a> {
         }
     }
 
-    /// Covered area of the polygonal disk. A disk farther than its radius from every
-    /// boundary is wholly inside or outside; only boundary-crossing disks are overlaid.
+    /// Only disks within one radius of a boundary need polygon clipping.
     fn overlap(
         &self,
         center: Point,
@@ -83,8 +81,6 @@ impl<'a> Coverage<'a> {
     }
 }
 
-/// Tissue, tumor-bulk and per-class epithelial cover of each spot disk, with the
-/// signed front distance and band of its centre.
 pub(super) fn attach(
     spots: &[Spot],
     slide: &SlideGeometry,

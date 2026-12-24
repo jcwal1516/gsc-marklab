@@ -1,5 +1,3 @@
-//! The [`NullHypothesis`] vocabulary.
-
 crate::vocabulary_enum! {
     /// The null hypothesis a fitted model or test is compared against.
     pub enum NullHypothesis {

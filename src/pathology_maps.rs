@@ -1,5 +1,3 @@
-//! One concrete H&E/IHC workflow; numerical and geometry owners remain shared.
-
 mod input;
 mod local;
 mod neighborhoods;
@@ -17,7 +15,7 @@ use crate::{MarklabError, Result};
 /// Analyze strict version-one pathology-map JSON with bounded native computations.
 ///
 /// Produces annotation-relative profiles, descriptive composition maps, and a single-marker
-/// local random-labeling family per slide. The combined location/slide family uses existing
+/// local random-labeling family per slide. The combined location/slide family uses
 /// within-slide Max-absolute adjustment and Bonferroni across slides. No filesystem I/O.
 pub fn analyze_pathology_maps(recipe_json: &[u8]) -> Result<PathologyMapsResult> {
     let prepared = preparation::prepare(recipe_json)?;

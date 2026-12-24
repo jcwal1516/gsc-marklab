@@ -42,7 +42,7 @@ pub(crate) struct GpRegressionArgs {
     /// CSV with exactly observation_id, x_um and value columns.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
-    /// Locations and covariates at which predictions are requested.
+    /// Prediction CSV with prediction_id,x_um.
     #[arg(long)]
     pub(in crate::bayes) predict: PathBuf,
     /// Prior mean of the constant GP mean function.
@@ -78,7 +78,7 @@ pub(crate) struct AnisotropicGp3dArgs {
     /// CSV with exactly observation_id, x_um, y_um, z_um and value columns.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
-    /// Locations and covariates at which predictions are requested.
+    /// Prediction CSV with prediction_id,x_um,y_um,z_um.
     #[arg(long)]
     pub(in crate::bayes) predict: PathBuf,
     /// Prior mean of the constant GP mean function.
@@ -120,7 +120,7 @@ pub(crate) struct MultiOutputGpArgs {
     /// CSV with exactly coordinate_id, x_um, output_a and output_b columns.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
-    /// Locations and covariates at which predictions are requested.
+    /// Prediction CSV with prediction_id,x_um.
     #[arg(long)]
     pub(in crate::bayes) predict: PathBuf,
     /// Name identifying the first modeled output.
@@ -165,7 +165,7 @@ pub(crate) struct VariationalGpArgs {
     /// CSV with exactly observation_id, x_um and value columns.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
-    /// Locations and covariates at which predictions are requested.
+    /// Prediction CSV with prediction_id,x_um.
     #[arg(long)]
     pub(in crate::bayes) predict: PathBuf,
     /// Prior mean of the constant GP mean function.
@@ -192,7 +192,7 @@ pub(crate) struct VariationalGpArgs {
     /// Number of optimization initializations.
     #[arg(long)]
     pub(in crate::bayes) starts: u32,
-    /// Number of optimization or sampling iterations.
+    /// Number of variational optimization iterations.
     #[arg(long)]
     pub(in crate::bayes) iterations: u32,
     /// Step size for variational optimization.
@@ -310,7 +310,7 @@ pub(crate) struct CarDensityArgs {
     /// Spatial dependence coefficient.
     #[arg(long, allow_hyphen_values = true)]
     pub(in crate::bayes) rho: f64,
-    /// Numerical tolerance for the declared linear constraints.
+    /// Maximum absolute field sum per connected component for intrinsic CAR.
     #[arg(long)]
     pub(in crate::bayes) constraint_tolerance: f64,
     /// Treatment of graph nodes with no neighbors.
@@ -336,13 +336,13 @@ pub(crate) struct GmrfDensityArgs {
     /// Declared regions and their memberships.
     #[arg(long)]
     pub(in crate::bayes) regions: PathBuf,
-    /// Precision of the Gaussian field or declared prior.
+    /// Precision matrix CSV with source_region,target_region,value.
     #[arg(long)]
     pub(in crate::bayes) precision: PathBuf,
-    /// Latent spatial field values whose density is evaluated.
+    /// Field CSV with region_id,value.
     #[arg(long)]
     pub(in crate::bayes) field: PathBuf,
-    /// File containing linear constraints on the latent field.
+    /// Constraint CSV with constraint_id,region_id,coefficient.
     #[arg(long)]
     pub(in crate::bayes) constraints: PathBuf,
     /// Numerical tolerance for the declared linear constraints.
@@ -364,10 +364,10 @@ pub(crate) struct SarLikelihoodArgs {
     /// Observation table and regression covariates for the spatial model.
     #[arg(long)]
     pub(in crate::bayes) data: PathBuf,
-    /// Declared regression coefficients.
+    /// Regression coefficients CSV with predictor,coefficient.
     #[arg(long)]
     pub(in crate::bayes) coefficients: PathBuf,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// SAR model variant.
     #[arg(long, value_enum)]
     pub(in crate::bayes) model: sar::CliSarModel,
     /// Spatial dependence coefficient.
@@ -395,7 +395,7 @@ pub(crate) struct SarFitArgs {
     /// Observation table and regression covariates for the spatial model.
     #[arg(long)]
     pub(in crate::bayes) data: PathBuf,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// SAR model variant.
     #[arg(long, value_enum)]
     pub(in crate::bayes) model: sar::CliSarModel,
     /// Interpretation of the supplied spatial weight matrix.

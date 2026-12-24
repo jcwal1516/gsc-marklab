@@ -16,7 +16,6 @@ pub(super) fn wilson_interval(
     })
 }
 
-/// Wilson score interval bounds at the standard-normal quantile `z`.
 pub(super) fn wilson_bounds(successes: usize, completed: usize, z: f64) -> Option<(f64, f64)> {
     if completed == 0 || successes > completed {
         return None;

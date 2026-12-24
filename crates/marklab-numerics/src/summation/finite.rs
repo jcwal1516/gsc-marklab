@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn cancellation_recovers_the_exact_total() {
-        // 1 + 3 - 2 + 0.25 is exact in binary; naive summation loses the 1 and the 3.
+        // Naive summation rounds 1e16 + 1 back to 1e16.
         let values = [1.0e16, 1.0, -1.0e16, 3.0, -2.0, 0.25];
         let mut sum = FiniteNeumaierSum::default();
         for value in values {

@@ -20,7 +20,6 @@ use marklab_bayes::ClaimStatus;
 const TRAINING_KIND: &str =
     "application/vnd.marklab.source.region-retrieval-training+csv;version=1";
 const QUERY_KIND: &str = "application/vnd.marklab.source.region-retrieval-query+csv;version=1";
-/// v2: results are stored with the shared exact-float codec.
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-region-retrieval-node-v2";
 
 pub(super) fn run(args: RegionRetrievalProjectArgs) -> Result<(), CliError> {
@@ -135,8 +134,6 @@ impl RegionRetrieval {
         ))
     }
 
-    /// The document the crate computes for these inputs. Standardization, the inactive-feature
-    /// rule and ranking are those of `bayes retrieve-analogous-regions`; this node has no copy.
     fn compute(&self) -> Result<RegionRetrievalDocument, RegionRetrievalError> {
         let index = build_region_retrieval_index(
             self.training.clone(),
@@ -159,8 +156,6 @@ impl RegionRetrieval {
         Ok(document)
     }
 
-    /// Check a decoded document against the identity of this node and against the result the
-    /// crate recomputes from the same inputs.
     fn validate_document(&self, document: &RegionRetrievalDocument) -> Result<(), String> {
         self.validate_identity(document)?;
         let expected = self
@@ -200,9 +195,8 @@ impl RegionRetrieval {
     }
 }
 
-/// Compare the derived values of a decoded document with the recomputed one: the training
-/// moments within one ulp, inactive features and match identities exactly, and distances and
-/// the OOD score within the derived-value tolerance.
+/// Training moments tolerate one ulp. Match IDs and inactive features must be exact.
+/// Distances, squared component contributions and the OOD score use the derived-value tolerance.
 fn compare_derived(
     document: &RegionRetrievalDocument,
     expected: &RegionRetrievalDocument,
@@ -468,7 +462,6 @@ struct RegionRetrievalIndexDocument {
     training_population_sd: Vec<f64>,
     domain: String,
     provenance_sha256: String,
-    /// Features constant on the training regions, as the crate reports them; absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inactive_features: Vec<String>,
 }

@@ -159,7 +159,7 @@ struct PreparedKernels {
     inactive_features: Vec<String>,
 }
 
-/// Standardized values of the active features only; `inactive` marks every declared feature.
+/// Data omits inactive features, but the mask indexes the full declaration.
 struct StandardizedFeatures {
     train: Vec<Vec<f64>>,
     test: Vec<Vec<f64>>,
@@ -452,7 +452,6 @@ fn validate_limits(limits: &KernelFusionLimits, patients: usize) -> Result<(), K
     Ok(())
 }
 
-/// A lowercase `[a-z0-9_]` modality name that is also a valid identifier.
 fn valid_name(name: &str) -> bool {
     is_valid_identifier(name)
         && name
@@ -821,8 +820,7 @@ fn prepare_kernels(
                 .map(|(name, _)| format!("{}.{name}", modality.name)),
         );
         let (train, cross, is_inactive) = if standardized.inactive.iter().all(|value| *value) {
-            // A block without an active feature has a zero centered kernel. When every block is
-            // inactive the fit is the intercept-only null model, as for any zero kernel.
+            // An empty feature set would divide by zero in the kernel mean.
             (
                 vec![0.0; train_indices.len() * train_indices.len()],
                 vec![0.0; test_indices.len() * train_indices.len()],

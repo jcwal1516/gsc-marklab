@@ -9,21 +9,13 @@ use crate::{
 };
 
 #[cfg(test)]
-/// Cell layouts for the scheduled shuffle calibration, at 20 um spacing so that every layout
-/// meets the shipped validation minimums of 200 cells and 100,000 square micrometres.
-/// Clustered positions are redrawn for every replicate.
+/// At 20 µm spacing all layouts meet the 200-cell and 100,000 µm² validation minima.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::synthetic_smoke) enum CalibrationLayout {
-    /// 16 x 16 square lattice, 256 cells.
     Square,
-    /// 64 x 4 lattice, 256 cells: long and thin, with little interior.
     Strip,
-    /// Points of a 21 x 21 lattice 4 to 10 spacings from its centre: a ring with a hole,
-    /// 272 cells.
     Ring,
-    /// Sixteen uniform clusters of sixteen cells inside a 16 x 16 square: uneven density.
     ClusteredPositions,
-    /// 40 x 40 square lattice, 1,600 cells.
     LargeSquare,
 }
 
@@ -95,18 +87,12 @@ fn lattice(
     (x, y, area_um2, (width as f64).hypot(height as f64))
 }
 
-/// How a calibration pattern places its fixed number of marks.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::synthetic_smoke) enum CalibrationLabels {
-    /// A uniformly random subset: the random-labelling null.
     Uniform,
-    /// One Gaussian focus (sd two cell spacings) around a random cell. At 25% marked it is one
-    /// clone holding a quarter of the cells, comparable to or larger than the primary
-    /// endpoint's largest interpretable scale (0.33 of the window diagonal).
     SingleFocus,
-    /// Foci of about nine cells (sd one cell spacing) around randomly chosen cells, inside
-    /// the largest interpretable scale of every calibration layout.
+    /// Nine-cell foci fit inside the interpretable scale of every layout.
     SmallFoci,
 }
 
@@ -121,7 +107,6 @@ impl CalibrationLabels {
     }
 }
 
-/// A calibration pattern with a fixed marked count placed according to `labels`.
 #[cfg(test)]
 pub(in crate::synthetic_smoke) fn calibration_pattern(
     layout: CalibrationLayout,
@@ -171,8 +156,6 @@ pub(in crate::synthetic_smoke) fn calibration_pattern(
     )
 }
 
-/// Draws `count` marks with weight given by a Gaussian (standard deviation `sd`) of the
-/// distance to the nearest centre.
 #[cfg(test)]
 fn focused_marks(
     x: &[f64],

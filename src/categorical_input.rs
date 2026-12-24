@@ -212,7 +212,6 @@ pub(crate) fn prepare_categorical_input<'a>(
         )));
     }
 
-    // The exact polygon is no longer needed after containment validation.
     drop(window);
     drop(cell_ids);
     drop(class_lookup);
@@ -266,7 +265,6 @@ fn validate_identifier(value: &str, field: &str) -> Result<(), CategoricalInputE
     Ok(())
 }
 
-/// Free text (label, provenance) that is not an identifier.
 fn validate_text(value: &str, field: &str) -> Result<(), CategoricalInputError> {
     if value.is_empty() || value.chars().any(char::is_control) {
         return Err(invalid(format!(

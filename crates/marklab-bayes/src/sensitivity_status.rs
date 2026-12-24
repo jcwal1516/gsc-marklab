@@ -1,5 +1,3 @@
-//! The [`SensitivityStatus`] vocabulary.
-
 marklab_core::vocabulary_enum! {
     /// Whether any scenario in a declared sensitivity grid moved the result materially.
     pub enum SensitivityStatus {

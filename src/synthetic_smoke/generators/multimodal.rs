@@ -183,8 +183,6 @@ fn random_label_input(timepoint: &str, seed: u64) -> Result<MultimodalInput> {
     })
 }
 
-/// Fixed-count random lymphocyte classes on a square H&E lattice and fixed-count random
-/// MMR-abnormal marks on the supplied IHC cells.
 fn random_label_cells(
     columns: usize,
     mut position: impl FnMut(usize, usize) -> (f64, f64),
@@ -223,14 +221,11 @@ fn random_label_cells(
     Ok((he_cells, ihc_cells))
 }
 
-/// Cell layouts for the multimodal shuffle calibration.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(in crate::synthetic_smoke) enum MultimodalCalibrationLayout {
-    /// The original control: a 5 x 5 H&E lattice at 15 um spacing and 12 IHC cells.
     SparseGrid,
-    /// An 8 x 8 H&E lattice at 9 um spacing, jittered by up to 2 um, and 24 uniformly placed
-    /// IHC cells. The 12 um graph then has H&E-H&E edges and uneven degree.
+    /// Jitter produces unequal degrees and H&E–H&E edges at 12 µm.
     DenseJitteredGrid,
 }
 
@@ -244,7 +239,6 @@ impl MultimodalCalibrationLayout {
     }
 }
 
-/// Every source-section null model, each evaluated in the same production run.
 #[cfg(test)]
 pub(in crate::synthetic_smoke) const CALIBRATION_NULL_MODELS: [NeighborhoodNullModel; 4] = [
     NeighborhoodNullModel::SourceSection,
@@ -253,8 +247,7 @@ pub(in crate::synthetic_smoke) const CALIBRATION_NULL_MODELS: [NeighborhoodNullM
     NeighborhoodNullModel::SourceSectionRegistrationQc,
 ];
 
-/// Uniformly random fixed-count lymphocyte classes and MMR-abnormal marks: a hypothesis
-/// under which every source-section null model holds.
+/// Fixed-count random labels satisfy all source-section nulls simultaneously.
 #[cfg(test)]
 pub(in crate::synthetic_smoke) fn multimodal_calibration_scenario(
     layout: MultimodalCalibrationLayout,

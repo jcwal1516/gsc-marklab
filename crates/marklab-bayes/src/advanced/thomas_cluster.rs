@@ -70,7 +70,6 @@ impl RectangleUm {
         (self.xmax_um - self.xmin_um) * (self.ymax_um - self.ymin_um)
     }
 
-    /// Area of the window widened by `dilation` on every side, evaluated as the worker does.
     fn dilated_area(&self, dilation: f64) -> f64 {
         ((self.xmax_um + dilation) - (self.xmin_um - dilation))
             * ((self.ymax_um + dilation) - (self.ymin_um - dilation))

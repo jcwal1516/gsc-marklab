@@ -106,8 +106,7 @@ fn separate_npy_input_retains_file_and_decoded_memory_limits() {
     fs::write(&points, "object_id,x_um,y_um\na,0,0\nb,1,0\nc,3,0\n").unwrap();
     fs::write(&bins, "bin_id,lower_um,upper_um\nall,0,4\n").unwrap();
 
-    // A valid, zero-filled 93.75 MiB float32 matrix fits the file ceiling, but
-    // retaining it alongside its float64 spatial rows would exceed 256 MiB.
+    // The 93.75 MiB f32 matrix fits alone. Its f64 expansion pushes the combined size above 256 MiB.
     let dictionary = "{'descr': '<f4', 'fortran_order': False, 'shape': (12000, 2048), }";
     let padding = (16 - ((10 + dictionary.len() + 1) % 16)) % 16;
     let header = format!("{dictionary}{}\n", " ".repeat(padding));

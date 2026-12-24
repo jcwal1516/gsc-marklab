@@ -39,7 +39,6 @@ pub struct MultiOutputGpObservation {
 /// independent `Normal(0, mean_prior_sd)` on both means and half-normal priors on amplitude,
 /// length scale, and B's loading, using the corresponding supplied scales. Fixing A's loading
 /// identifies the shared-process scale.
-///
 #[derive(Clone, Debug)]
 pub struct MultiOutputGpSpec {
     pub output_a_name: String,

@@ -41,7 +41,7 @@ pub(crate) struct Args {
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
-    /// Number of simulated datasets used for posterior calibration.
+    /// Number of prior calibration replicates.
     #[arg(long)]
     replicates: u32,
     /// Upper bound on simulation node type work.
@@ -50,16 +50,16 @@ pub(crate) struct Args {
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: u64,
-    /// Largest posterior-mean error in standard-deviation units.
+    /// Maximum prior mean error in standard-deviation units.
     #[arg(long)]
     maximum_mean_error_sd: f64,
-    /// Largest admitted relative error in posterior standard deviation.
+    /// Maximum relative error in the prior standard deviation.
     #[arg(long)]
     maximum_relative_sd_error: f64,
     /// Largest admitted scaled covariance RMSE in field calibration.
     #[arg(long)]
     maximum_field_covariance_rmse_scale: f64,
-    /// Largest admitted mean of standardized Poisson residuals.
+    /// Maximum absolute mean of standardized Poisson residuals.
     #[arg(long)]
     maximum_poisson_residual_mean: f64,
     /// Largest admitted error in the Poisson residual second moment.

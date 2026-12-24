@@ -10,7 +10,6 @@ pub(super) enum Availability {
     Unavailable,
 }
 
-/// A study recipe. Version 1 slides are inline; version 2 slides are inline or file-backed.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename = "Recipe", deny_unknown_fields)]
 pub(crate) struct Recipe<S = RecipeSlide> {
@@ -25,9 +24,7 @@ pub(crate) struct Recipe<S = RecipeSlide> {
 }
 
 impl Recipe {
-    /// Read a recipe of either version. Only a recipe whose `version` is 2 may hold file-backed
-    /// slides; every other recipe is read exactly as version 1 always was, so a version 1 slide
-    /// with `cells` fails as an unknown field.
+    /// V1 must reject `cells` as unknown. Only v2 permits file-backed slides.
     pub(crate) fn from_slice(bytes: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
         struct Version {
@@ -73,7 +70,6 @@ pub(crate) enum ChannelKind {
     Categorical,
 }
 
-/// Decode one observed value of a binary channel, which must be exactly zero or one.
 pub(crate) fn binary_observation(value: f64) -> Option<bool> {
     if value == 0.0 {
         Some(false)
@@ -84,8 +80,6 @@ pub(crate) fn binary_observation(value: f64) -> Option<bool> {
     }
 }
 
-/// Decode one observed value of a categorical channel, which must be a whole-number index
-/// into its `level_count` declared levels.
 pub(crate) fn category_code(value: f64, level_count: usize) -> Option<u32> {
     (value.is_finite() && value >= 0.0 && value < level_count as f64 && value.fract() == 0.0)
         .then_some(value as u32)
@@ -120,7 +114,6 @@ pub(crate) struct Slide {
     pub observations: BTreeMap<String, Vec<Option<f64>>>,
 }
 
-/// A version 2 slide whose cells come from a native CSV or Parquet cell table.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CellTableSlide {
@@ -131,8 +124,6 @@ pub(crate) struct CellTableSlide {
     pub cells: CellTable,
 }
 
-/// A native cell table, its GeoJSON mask (the slide's window) and the native column read for
-/// each declared channel. Paths are relative to the recipe file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CellTable {
@@ -141,7 +132,6 @@ pub(crate) struct CellTable {
     pub columns: BTreeMap<String, String>,
 }
 
-/// One recipe slide: inline arrays (both versions) or a cell table (version 2).
 #[derive(Clone, Debug)]
 pub(crate) enum RecipeSlide {
     Inline(Slide),
@@ -172,7 +162,6 @@ impl RecipeSlide {
 }
 
 impl<'de> Deserialize<'de> for RecipeSlide {
-    /// A slide object with `cells` is file-backed; any other is inline.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         if value.get("cells").is_some() {

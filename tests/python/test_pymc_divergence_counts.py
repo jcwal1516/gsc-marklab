@@ -22,7 +22,6 @@ FLAG_CASES = [
 
 
 def sample_stats(flags: np.ndarray) -> dict[str, SimpleNamespace]:
-    """A PyMC-shaped ``sample_stats`` group with per-draw flags and cumulative counters."""
     chains, draws = flags.shape
     return {
         "diverging": SimpleNamespace(values=flags),

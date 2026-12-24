@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window multitype lgcp agreement.
+//! PyMC–NumPyro posterior agreement for replicated multitype LGCPs.
 
 use super::posterior_validation::diagnostics_pass;
 use super::replicated_arbitrary_window_lgcp_agreement::compare_vector;

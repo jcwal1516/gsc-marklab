@@ -43,7 +43,6 @@ mod study;
 mod topology;
 mod worker_process;
 
-/// Run the command and print a failure's display text, exiting 1 as a returned error did.
 fn main() -> std::process::ExitCode {
     let outcome = if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(

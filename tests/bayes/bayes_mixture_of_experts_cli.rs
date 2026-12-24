@@ -109,9 +109,6 @@ fn mixture_gate_learns_context_and_masks_unavailable_experts() {
     assert!(result["metrics"]["brier_score"].as_f64().unwrap() < 0.25);
 }
 
-/// The existing fixture with an optional `context_extra` column that is 0.5 on every
-/// `gate_train` patient and differs elsewhere; `constant_signal` makes `context_signal` 1.0 on
-/// every `gate_train` patient.
 fn experts_csv(extra: bool, constant_signal: bool) -> String {
     let mut csv = String::from("patient_id,split,expert_prediction_source,label,context_signal,");
     if extra {
@@ -204,7 +201,6 @@ fn a_context_feature_constant_on_gate_train_is_left_out_of_the_gate() {
         assert_eq!(row[2], 0.0);
         assert_eq!([&row[..2], &row[3..]].concat(), expected);
     }
-    // The gate is fitted on the same values in the same order, so every number is identical.
     for key in ["predictions", "calibrator", "ood_threshold", "metrics"] {
         assert_eq!(with_extra[key], without[key], "{key}");
     }

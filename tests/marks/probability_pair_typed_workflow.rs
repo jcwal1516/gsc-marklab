@@ -199,7 +199,6 @@ fn tiny_positive_pair_mass_matches_direct_pair_products() {
         .expect("declared input");
         let result = probability_mark_connection(&input, &window, &config(mark_id, 7))
             .expect("two strictly positive probabilities have positive pair mass");
-        // Exactly two ordered pairs have nonzero products among 4 * 3 pairs.
         let expected = 2.0 * f64::from(tiny) / 12.0;
         assert!(
             (result.expected_random_label_connection / expected - 1.0).abs() < 1e-14,

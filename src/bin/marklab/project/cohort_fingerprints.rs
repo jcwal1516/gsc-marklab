@@ -1,4 +1,3 @@
-//! Project admission and execution for patient fingerprint permutation tests.
 use std::{
     collections::{BTreeMap, HashSet},
     io,
@@ -62,7 +61,6 @@ impl Requirements {
     }
 }
 
-/// Model-specific parameters and diagnostics at the project boundary.
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Energy(CohortEnergyLimits),
@@ -252,7 +250,6 @@ impl Method {
         let mut patient_ids = HashSet::with_capacity(fingerprints.len());
         let mut group_a_count = 0;
         let mut group_b_count = 0;
-        // In the order and words of the direct command's check in `marklab_cohort`.
         for fingerprint in fingerprints {
             require_identifier(patient_label, &fingerprint.patient_id)?;
             if !patient_ids.insert(fingerprint.patient_id.as_str()) {

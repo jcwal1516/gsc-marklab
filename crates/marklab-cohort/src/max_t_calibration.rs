@@ -61,7 +61,7 @@ pub struct MaxTCalibrationWork {
     pub retained_memory_bytes: usize,
 }
 
-/// Exact exhaustive calibration result for all currently owned Max-T corrections.
+/// Exhaustive calibration of single-step, step-down and ordered step-down Max-T.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaxTCalibrationResult {
     /// Independent population unit.
@@ -92,7 +92,7 @@ pub struct MaxTCalibrationResult {
     pub work: MaxTCalibrationWork,
 }
 
-/// Exhaustively calibrate single-step, step-down, and ordered gatekeeping Max-T.
+/// Enumerate assignments for single-step, step-down and ordered step-down gatekeeping.
 pub fn exact_max_t_calibration(
     records: &[MaxTCalibrationRecord],
     spec: &MaxTCalibrationSpec,

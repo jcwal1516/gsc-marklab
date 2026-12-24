@@ -27,10 +27,9 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_lgcp_worker.py";
 
-// Quadrature input and compared groups of the replicated-window LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ReplicatedLgcpInputArgs {
-    /// Per-node quadrature CSV (pattern_id, patient_id, group, node_id, x_um, y_um, count, ...).
+    /// CSV with exactly pattern_id,patient_id,group,cohort,node_id,x_um,y_um,weight_um2,window_area_um2,covariate,count,window_sha256,event_sha256.
     #[arg(long)]
     pub(crate) input: PathBuf,
     /// Group level used as the regression reference.
@@ -41,8 +40,6 @@ pub(crate) struct ReplicatedLgcpInputArgs {
     pub(crate) comparison_group: String,
 }
 
-// Regression and variance priors shared by the replicated-window LGCP and multitype
-// LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ReplicatedWindowPriorArgs {
     /// Prior mean for intercept.
@@ -65,7 +62,6 @@ pub(crate) struct ReplicatedWindowPriorArgs {
     pub(crate) pattern_sd_prior_scale: f64,
 }
 
-// Input-size limits of the replicated-window LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ReplicatedLgcpLimitArgs {
     /// Upper bound on patients.

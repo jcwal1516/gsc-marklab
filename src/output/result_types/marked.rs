@@ -132,9 +132,8 @@ pub struct SpectrumSummary {
     pub alpha_p_value: Option<f64>,
 }
 
-/// Where the shell that sets `xi_um` sits among the inference-eligible shells, with the
-/// correlation lengths of its eligible neighbours (`lower_um` from the next higher `k`,
-/// `upper_um` from the next lower `k`).
+/// Wavelengths bracketing the eligible spectral peak. Higher `k` gives `lower_um`,
+/// lower `k` gives `upper_um`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct XiResolution {
@@ -165,7 +164,7 @@ impl XiResolution {
 #[serde(rename_all = "snake_case")]
 pub enum XiPeakShell {
     Interior,
-    /// The window may hide a longer correlation length.
+    /// The window may hide a longer wavelength.
     LowestK,
     HighestK,
     OnlyShell,

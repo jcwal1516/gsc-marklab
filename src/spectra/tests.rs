@@ -162,8 +162,6 @@ fn pair_plan_rejects_storage_over_budget() {
         .to_string()
         .contains("remaining geometry memory budget"));
 
-    // Admission without storing pairs must accept and reject exactly the
-    // budgets that plan construction does.
     let required = MarkPairCovariancePlan::new_with_index(&pattern, &index, 1.0, 2.0, usize::MAX)
         .expect("unbounded plan")
         .expect("plan")

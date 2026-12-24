@@ -1,16 +1,3 @@
-//! Landy–Szalay two-point correlation of cells against a declared random catalog.
-//!
-//! The random catalog samples the observed tissue: its points carry the window's shape,
-//! holes and any sampling design, which is how the estimator corrects for edges. For each
-//! distance bin `[e_b, e_{b+1})`, with `n` cells and `n_R` random points,
-//!
-//! `ξ(b) = (DD_n − 2 DR_n + RR_n) / RR_n`, where `DD_n = DD / (n(n−1)/2)`,
-//! `DR_n = DR / (n n_R)` and `RR_n = RR / (n_R(n_R−1)/2)`
-//!
-//! (Landy and Szalay 1993), counting each unordered pair once. `ξ` is unavailable for a bin
-//! without random pairs. No uncertainty is reported: pair counts are correlated across bins and
-//! Poisson errors understate the variance of clustered patterns.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};

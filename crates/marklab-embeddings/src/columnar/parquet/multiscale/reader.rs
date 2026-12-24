@@ -348,7 +348,6 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     }
 }
 
-/// Re-read every preflighted row group with the stock decoder and require the canonical rows.
 fn decode_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
     source: &mut S,
     canonical: &[R],
@@ -376,7 +375,6 @@ fn decode_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
     )
 }
 
-/// Visit each stock-decoded footprint row as its patch ID and origin.
 pub(in crate::columnar::parquet) fn visit_footprint_batch(
     batch: &arrow::record_batch::RecordBatch,
     global_row: &mut usize,
@@ -392,7 +390,6 @@ pub(in crate::columnar::parquet) fn visit_footprint_batch(
     })
 }
 
-/// Visit each stock-decoded overlap row as its left and right patch IDs.
 pub(in crate::columnar::parquet) fn visit_overlap_batch(
     batch: &arrow::record_batch::RecordBatch,
     global_row: &mut usize,

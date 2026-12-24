@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window lgcp sensitivity.
+//! Kernel sensitivity results and RMS shifts for the arbitrary-window log-Gaussian Cox process.
 
 use super::arbitrary_window_lgcp_fit::InputIdentity;
 use super::arbitrary_window_lgcp_fit::SpatialPpc;

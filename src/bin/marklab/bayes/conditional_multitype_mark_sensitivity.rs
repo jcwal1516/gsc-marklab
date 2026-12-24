@@ -19,7 +19,7 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
+    /// Exact CSV header point_id,x_um,y_um,type_id or all 12 CellViT columns (type from histologic_compartment).
     #[arg(long)]
     input: PathBuf,
     #[command(flatten)]

@@ -30,7 +30,7 @@ pub(crate) struct Arguments {
     nuts: PosteriorSamplingArgs,
     #[command(flatten)]
     limits: ReplicatedLgcpLimitArgs,
-    /// Upper bound on total draw node work.
+    /// Ceiling on chains × draws × maximum total nodes across scenarios (1–1,000,000,000).
     #[arg(long)]
     maximum_total_draw_node_work: u64,
     /// Smallest standardized posterior change considered material.

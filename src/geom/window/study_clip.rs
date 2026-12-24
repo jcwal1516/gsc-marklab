@@ -3,21 +3,16 @@ use rstar::AABB;
 
 use super::{ObservationWindow2D, ObservationWindowError};
 
-/// Exact intersection of a study tile with the window.
 pub(crate) enum StudyTile {
-    /// The closed tile meets no boundary segment and lies outside the window.
     Outside,
-    /// The closed tile meets no boundary segment and lies inside the window.
     Inside {
         area: f64,
         geometry: MultiPolygon<f64>,
     },
-    /// Some boundary segment's envelope meets the tile; it needs clipping.
     Boundary,
 }
 
 impl ObservationWindow2D {
-    /// Exact polygon intersection for study tiles and bounded polygonal scan displays.
     pub(crate) fn clip_study_polygon(
         &self,
         polygon: &Polygon<f64>,
@@ -47,15 +42,10 @@ impl ObservationWindow2D {
         Ok((area, clipped))
     }
 
-    /// Classify a closed tile without clipping when no boundary can cross it.
-    ///
-    /// A closed rectangle that meets no boundary segment is connected and
-    /// disjoint from the boundary, so it lies wholly inside or wholly outside
-    /// the window; its center decides which. Any segment envelope that meets
-    /// the tile, including at an edge or corner, conservatively requires the
-    /// exact clip. Inside tiles use the clipper's counterclockwise ring order,
-    /// starting at the upper-left corner, with exact corner coordinates; the
-    /// clipper itself can quantize slide-scale coordinates by nanometers.
+    /// A closed tile disjoint from the boundary lies on one side, so its centre decides
+    /// membership. Even edge or corner contacts require clipping. Interior tiles follow the
+    /// clipper's counterclockwise order from upper left but avoid nanometre-scale
+    /// quantization.
     pub(crate) fn classify_study_tile(&self, tile: &Rect<f64>) -> StudyTile {
         let (min, max) = (tile.min(), tile.max());
         if self
@@ -93,8 +83,6 @@ mod tests {
 
     #[test]
     fn unclipped_tiles_match_the_exact_clip() {
-        // A concave L-shaped window with a hole; 7.5-um tiles from a shifted
-        // origin touch edges, corners, and the hole in every arrangement.
         let window = ObservationWindow2D::from_geojson_str(
             r#"{"type":"MultiPolygon","coordinates":[[
                 [[0,0],[100,0],[100,40],[40,40],[40,100],[0,100],[0,0]],

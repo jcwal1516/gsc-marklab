@@ -110,7 +110,6 @@ fn borrowed_and_chunked_npy_parsers_have_exact_summary_parity() {
 
 #[test]
 fn model_independent_npy_readers_preserve_values_and_enforce_shared_bounds() {
-    // Common ViT, projected and concatenated widths, plus nonstandard and boundary widths.
     for dimension in [
         1, 3, 192, 384, 512, 768, 1_024, 1_152, 1_280, 1_536, 2_560, 4_096, 65_536,
     ] {

@@ -105,7 +105,7 @@ p-6,3.8\n",
         assert_eq!(scenario["between_patient_sd_prior"], between_sd);
         assert_eq!(scenario["fit_state"], "complete");
         assert_eq!(scenario["diagnostics"]["divergences"], 0);
-        // Existing request identities must differ: relabeling one baseline fit is insufficient.
+        // Relabeling one baseline fit would reuse its request identity.
         assert!(requests.insert(scenario["request_sha256"].as_str().unwrap()));
         let mut maximum = 0.0_f64;
         for (parameter, field) in [

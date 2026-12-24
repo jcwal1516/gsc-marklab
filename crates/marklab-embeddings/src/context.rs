@@ -22,7 +22,7 @@ pub struct PositiveRational {
 }
 
 impl PositiveRational {
-    /// Require positive, nonzero, already reduced numerator and denominator.
+    /// Require positive, coprime numerator and denominator.
     pub fn new(numerator: u64, denominator: u64) -> Result<Self, EmbeddingError> {
         if numerator == 0
             || denominator == 0

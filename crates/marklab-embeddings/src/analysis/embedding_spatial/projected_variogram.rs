@@ -64,7 +64,7 @@ pub struct ProjectedEmbeddingResourceLimits {
     pub maximum_components: u32,
     /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
-    /// Maximum permitted declared computation units.
+    /// Ceiling on pair visits × components × (permutations + 1).
     pub maximum_work_units: u64,
     /// Maximum permitted worker response size, in bytes.
     pub maximum_output_bytes: u64,
@@ -247,11 +247,11 @@ pub struct ProjectedVariogramRow {
     pub upper_inclusive: bool,
     /// Number of contributing pairs.
     pub pair_count: u64,
-    /// Half the mean squared vector difference, absent when no pairs contribute.
+    /// Half the mean squared difference in this component's scores, absent for an empty bin.
     pub semivariance: Option<f64>,
-    /// Mean statistic over the declared label permutations.
+    /// Mean over embedding-row permutations within strata.
     pub permutation_mean: Option<f64>,
-    /// Standard deviation over the declared label permutations.
+    /// Standard deviation over those permutations.
     pub permutation_sd: Option<f64>,
     /// Max-T adjusted permutation p-value, absent when inference is unavailable.
     pub max_t_adjusted_p: Option<f64>,
@@ -263,13 +263,13 @@ pub struct ProjectedVariogramRow {
 pub struct ProjectedSplitCurve {
     /// Declared training, validation, or held-out data split.
     pub split: String,
-    /// Number of rows in this data split.
+    /// Number of input points in this split.
     pub row_count: u32,
     /// Number of spatial pairs examined.
     pub pair_visits: u64,
     /// Number of component/bin hypotheses in the adjusted inference family.
     pub family_size: u32,
-    /// Ordered input or result rows.
+    /// One row per component and bin, in component order then request bin order.
     pub rows: Vec<ProjectedVariogramRow>,
 }
 

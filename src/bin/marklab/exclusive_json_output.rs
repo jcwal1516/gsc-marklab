@@ -40,15 +40,12 @@ pub(crate) fn publish_pretty_json(
     })
 }
 
-/// A command family's error type, as far as publishing a JSON result can fail.
 pub(crate) trait JsonPublicationError {
-    /// The output path already exists or does not name a file.
     fn invalid_output(message: String) -> Self;
     fn output_io(path: PathBuf, source: std::io::Error) -> Self;
     fn serialization(error: serde_json::Error) -> Self;
 }
 
-/// [`publish_pretty_json`], reporting a failure as the command family's own error.
 pub(crate) fn publish_json<E: JsonPublicationError>(
     path: &Path,
     result: &impl Serialize,
@@ -101,7 +98,6 @@ mod tests {
 
         impl Serialize for PublishFirst<'_> {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                // Publish after the existence check, without a timing-dependent thread race.
                 publish_pretty_json(self.0, &"first result", "test").unwrap();
                 42.serialize(serializer)
             }

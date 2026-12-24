@@ -418,7 +418,6 @@ mod tests {
         {
             assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
         }
-        // The prediction interval adds tau^2 to the pooled variance.
         let prediction = result.prediction_interval.expect("prediction interval");
         assert!((prediction[1] - 3.0 - z * 11.75_f64.sqrt()).abs() < 1e-6);
         assert_eq!(result.heterogeneity_q, 72.0);

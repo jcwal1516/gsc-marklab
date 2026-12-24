@@ -28,8 +28,6 @@ fn assert_probabilities(problem: &LogisticProblem, c: f64, test: &[f64], expecte
 // Its lbfgs solver agrees within 1e-8.
 #[test]
 fn l2_logistic_regression_matches_scikit_learn() {
-    // More features than rows (solved in the row space), balanced class weights, and a constant
-    // column whose test value differs from training.
     let features = table(10, 14, |i, j| {
         if j == 5 {
             2.5
@@ -53,7 +51,6 @@ fn l2_logistic_regression_matches_scikit_learn() {
         &[0.3981220065771219, 0.3457388245362915, 0.33208059021143255],
     );
 
-    // More rows than features, unweighted.
     let features = table(30, 4, |i, j| {
         (0.37 * i as f64 * (j + 1) as f64).sin() + 0.02 * i as f64 * j as f64
     });
@@ -99,8 +96,6 @@ fn platt_scaling_matches_the_smoothed_target_maximum_likelihood() {
 }
 
 fn grouped_data(groups: usize) -> (Vec<f64>, Vec<bool>, Vec<usize>) {
-    // Groups of two rows; a group's rows share a label and lie close together. The first two
-    // features carry a signal that overlaps between the classes.
     let rows = 2 * groups;
     let group_of: Vec<usize> = (0..rows).map(|row| row / 2).collect();
     let labels: Vec<bool> = group_of.iter().map(|group| group % 3 == 0).collect();
@@ -148,7 +143,6 @@ fn ensemble_evaluation_keeps_groups_together_covers_each_class_and_repeats_from_
         "signal: {}",
         evaluation.pooled_auroc
     );
-    // Class-conditional cross-conformal sets cover each true class at least 1 − 2ε of the time.
     let positive = &evaluation.conformal_positive_rows;
     let negative = &evaluation.conformal_negative_rows;
     for (covered, class_rows) in [
@@ -268,7 +262,6 @@ fn ensemble_fitting_rejects_unusable_settings() {
     }
 }
 
-/// Drop one column of a row-major table.
 fn without_column(features: &[f64], columns: usize, dropped: usize) -> Vec<f64> {
     features
         .chunks_exact(columns)
@@ -321,7 +314,6 @@ fn an_inactive_column_has_a_zero_coefficient_and_ignores_held_out_values() {
             }
             let expected = reduced.margin(&without_column(&row, columns, 2)).unwrap();
             if rows > columns {
-                // Full rank: the same arithmetic plus exact zeros.
                 assert_eq!(margin.to_bits(), expected.to_bits());
             } else {
                 // Row space: the Householder reflectors differ, so rounding differs.
@@ -336,10 +328,8 @@ fn an_inactive_column_has_a_zero_coefficient_and_ignores_held_out_values() {
 
 #[test]
 fn a_fit_whose_columns_are_all_inactive_is_intercept_only() {
-    // Row-space (6 × 9) and full-rank (8 × 2) problems whose columns are all constant on the
-    // training rows: exactly constant, or varying by 1e-14 inside the shared 1e-12 rule.
-    // The first `rows / 3 + 1` rows are positive, so the intercept is the logit of that fraction.
-    // Exactly constant columns gave this same model before the inactive-feature rule.
+    // Constant columns and 1e-14 variation both fall under the 1e-12 inactivity rule. The
+    // intercept is the logit of the positive fraction (rows / 3 + 1 positives).
     for (rows, columns) in [(6, 9), (8, 2)] {
         let positives = rows / 3 + 1;
         let labels = (0..rows).map(|i| i < positives).collect::<Vec<_>>();

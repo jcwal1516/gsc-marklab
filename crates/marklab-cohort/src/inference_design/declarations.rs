@@ -1,6 +1,6 @@
 use super::*;
 
-/// Shared name for the existing less/greater/two-sided permutation alternative.
+/// Less, greater or two-sided permutation alternative.
 pub type InferenceAlternative = PermutationAlternative;
 
 /// One exact patient-to-exchangeability-block assignment.
@@ -49,12 +49,12 @@ pub enum InferenceAnalysisLevel {
     Cluster,
 }
 
-/// Supported null families used by current patient and cell-mark callers.
+/// Supported null families for resampling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InferenceNullFamily {
     /// Whole scalar values move freely across fixed cell locations.
     RandomLabeling,
-    /// Whole scalar values move only within exact declared cell strata.
+    /// Whole marks move within declared cell strata, keeping multivariate rows intact.
     StratifiedRandomLabeling,
     /// Whole patient group labels move within exact declared patient blocks.
     PatientLabelPermutation,
@@ -110,7 +110,7 @@ pub enum InferenceMultiplicity {
     OrderedFamilyGatekeepingMaxT,
 }
 
-/// Complete exact blocked-permutation schedule shared by current production methods.
+/// Randomization or bootstrap schedule, including unit grouping and seed namespace.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InferenceDesign {
     pub(super) analysis_level: InferenceAnalysisLevel,
@@ -125,7 +125,7 @@ pub struct InferenceDesign {
     pub(super) multiplicity: InferenceMultiplicity,
 }
 
-/// Failure to compile one explicit blocked-permutation schedule.
+/// Failure to compile or draw from an inference schedule.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum InferenceDesignError {
     /// Patient identity breaks the identifier rule.
@@ -152,7 +152,7 @@ pub enum InferenceDesignError {
     /// A declared patient contains no nested specimens.
     #[error("hierarchical bootstrap patient blocks must contain at least one specimen")]
     EmptyHierarchicalBlock,
-    /// Index permutation was requested from a sign-symmetry design.
+    /// Index permutation was requested for sign flips or a hierarchical bootstrap.
     #[error("index permutation is unavailable for a subject-residual sign-symmetry design")]
     UnsupportedIndexOperation,
     /// Paired-difference signs were requested from another design.

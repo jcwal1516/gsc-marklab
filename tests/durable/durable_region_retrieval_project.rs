@@ -94,7 +94,6 @@ fn region_retrieval_project_matches_the_direct_command_with_an_inactive_feature(
     let second = directory.path().join("second.json");
     let direct = directory.path().join("direct.json");
     let provenance = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    // embedding_1 is constant on the training regions and differs on the query.
     fs::write(
         &training,
         format!(
@@ -144,7 +143,6 @@ fn region_retrieval_project_matches_the_direct_command_with_an_inactive_feature(
         .assert()
         .success();
 
-    // The project result, fresh and replayed, is byte-for-byte the direct command's result.
     let first_bytes = fs::read(&first).unwrap();
     assert_eq!(first_bytes, fs::read(&second).unwrap());
     assert_eq!(first_bytes, fs::read(&direct).unwrap());

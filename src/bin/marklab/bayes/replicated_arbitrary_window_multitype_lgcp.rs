@@ -31,7 +31,6 @@ const WORKER: &str = "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_wo
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
-// Compared group levels and reference point type of the multitype LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct MultitypeLgcpLevelArgs {
     /// Group level used as the regression reference.
@@ -45,7 +44,6 @@ pub(crate) struct MultitypeLgcpLevelArgs {
     pub(crate) reference_type: String,
 }
 
-// Input-size and work limits of the multitype LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct MultitypeLgcpLimitArgs {
     /// Upper bound on patients.

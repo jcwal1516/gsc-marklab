@@ -15,7 +15,7 @@ const RAW_CELLVIT_DIMENSION: u32 = 1_280;
 const MAX_DIMENSION: u32 = 65_536;
 const MAX_INPUT_CHANNELS: usize = 256;
 
-/// Canonical bounded fixed-point decimal represented as a JSON string.
+/// Canonical fixed-point decimal represented as a JSON string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalDecimal(String);
 
@@ -56,7 +56,7 @@ pub struct CellEmbeddingModelProvenance {
 }
 
 impl CellEmbeddingModelProvenance {
-    /// Validate all required version-one model and license declarations.
+    /// Validate the model and license declarations shared by both provenance versions.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         model_family: impl Into<String>,

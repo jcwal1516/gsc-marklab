@@ -1,10 +1,5 @@
 use crate::errors::{MarklabError, Result};
 
-/// Benjamini-Hochberg adjusted p-values in the caller's original order.
-///
-/// Every input must be finite and lie in `[0, 1]`. Inclusive ties are ordered
-/// deterministically by original index; the reverse cumulative minimum makes
-/// the adjusted values monotone in sorted p-value order.
 pub(crate) fn benjamini_hochberg(p_values: &[f64]) -> Result<Vec<f64>> {
     for (index, p_value) in p_values.iter().copied().enumerate() {
         if !p_value.is_finite() || !(0.0..=1.0).contains(&p_value) {

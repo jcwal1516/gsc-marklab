@@ -1,6 +1,3 @@
-//! Inputs must be regular files read within their limits, and outputs are published
-//! exclusively: a second run to the same path fails and leaves the first file untouched.
-
 use std::{fmt::Write as _, fs, path::Path};
 
 use assert_cmd::Command;
@@ -127,8 +124,7 @@ fn analyze_stops_loading_once_the_retained_cells_exceed_the_memory_budget() {
     let cells = dir.path().join("cells.csv");
     let mask = dir.path().join("mask.geojson");
     let config = dir.path().join("config.toml");
-    // 17 bytes of point storage per cell: 70,000 cells exceed a 1 MiB budget. A malformed row
-    // after them shows the load stopped there instead of reading the whole table first.
+    // At 17 bytes per cell, 70,000 cells exceed 1 MiB before the malformed row.
     let mut table =
         String::from("x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n");
     for index in 0..70_000 {
@@ -176,7 +172,6 @@ fn analyze_refuses_to_replace_an_existing_timings_file() {
             timings.display()
         )));
     assert_eq!(fs::read(&timings).expect("timings"), first);
-    // The existing timings file is refused before any work, so no output directory appears.
     assert!(!dir.path().join("second").exists());
 }
 

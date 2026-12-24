@@ -1,7 +1,5 @@
 name: Backend calibration
 
-# The Bayesian calibration tests (simulation-based calibration, prior-sensitivity grids and
-# PyMC/NumPyro agreement) left out of pull-request CI by the `pr` nextest profile.
 on:
   workflow_dispatch:
   schedule:
@@ -13,7 +11,6 @@ permissions:
 jobs:
   calibration-tests:
     runs-on: ubuntu-latest
-    # About 150 test-minutes on two threads.
     timeout-minutes: 240
     env:
       UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/target/pymc-venv

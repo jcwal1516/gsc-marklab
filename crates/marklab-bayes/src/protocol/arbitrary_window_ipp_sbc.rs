@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window ipp sbc.
+//! Poisson-process calibration by rank and coverage of coefficients and total expected count.
 
 use crate::backend_versions::JAX_VERSION;
 use crate::BackendContract;

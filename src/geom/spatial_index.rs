@@ -34,9 +34,7 @@ pub struct SpatialIndex2D {
 impl SpatialIndex2D {
     pub(crate) fn estimated_storage_bytes_for_len(point_count: usize) -> usize {
         let coordinate_bytes = point_count.saturating_mul(std::mem::size_of::<[f64; 2]>());
-        // R-tree node occupancy is backend-controlled. Three indexed-point
-        // records per input point conservatively account for leaves, internal
-        // bounds, and vector/node bookkeeping without depending on internals.
+        // Allow three point records per R-tree entry for backend-controlled occupancy and bookkeeping.
         let tree_bytes = point_count
             .saturating_mul(std::mem::size_of::<IndexedPoint>())
             .saturating_mul(3);

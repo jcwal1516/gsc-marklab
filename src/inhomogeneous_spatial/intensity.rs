@@ -18,8 +18,6 @@ use super::{
     },
 };
 
-/// Events farther than this many bandwidths are skipped only when their
-/// combined kernel mass is provably below one unit roundoff of the sum.
 const KERNEL_CUTOFF_BANDWIDTHS: f64 = 12.0;
 
 #[derive(Clone, Copy)]
@@ -33,7 +31,6 @@ pub(super) struct Probe {
     column: usize,
 }
 
-/// Row-major cell-center probes retained from a regular lattice.
 pub(super) struct Grid {
     pub(super) probes: Vec<Probe>,
     pub(super) spacing_um: [f64; 2],
@@ -52,11 +49,9 @@ pub(super) struct FittedIntensity {
     pub(super) fixed_grid_total_mass: f64,
     pub(super) fixed_grid: Vec<InhomogeneousIntensityGridPoint>,
     pub(super) cross_fit: Option<CrossFitPlan>,
-    /// Location index of the fitted events, reused by every null evaluation.
     event_index: SpatialIndex2D,
 }
 
-/// Per-location buffers reused across one batch of intensity evaluations.
 #[derive(Default)]
 struct KernelScratch {
     neighbors: Vec<usize>,
@@ -101,7 +96,6 @@ pub(super) fn fit_intensity(
     })
 }
 
-/// Leave-one-out or cross-fitted intensity at each event of `pattern`.
 pub(super) fn fit_event_intensity(
     pattern: &Pattern,
     grid: &Grid,
@@ -133,7 +127,6 @@ fn fit_events_on_index(
         .try_reserve_exact(pattern.len())
         .and_then(|()| observed_intensities.try_reserve_exact(pattern.len()))
         .map_err(|_| InhomogeneousSpatialError::AllocationFailed)?;
-    // An event's training set excludes itself, or its whole held-out fold.
     let same_fold = |left: usize, right: usize| {
         cross_fit
             .as_ref()
@@ -277,11 +270,7 @@ pub(super) fn build_grid(
     })
 }
 
-/// Cell-center quadrature of the Gaussian kernel mass inside the window.
-///
-/// The isotropic Gaussian factors into column and row terms, and every lattice
-/// probe shares its column and row centers. One exponential per column and per
-/// occupied row therefore replaces one per retained probe.
+/// The isotropic Gaussian separates. Lattice probes share one factor per row and column.
 fn boundary_mass(
     location: (f64, f64),
     grid: &Grid,
@@ -319,7 +308,6 @@ fn boundary_mass(
     )
 }
 
-/// Gaussian kernel sums over one fixed event set and its location index.
 struct KernelEvents<'a> {
     x: &'a [f64],
     y: &'a [f64],
@@ -349,7 +337,6 @@ impl<'a> KernelEvents<'a> {
         }
     }
 
-    /// Whether every event lies within `radius` of `location`.
     fn within(&self, location: (f64, f64), radius: f64) -> bool {
         let [min_x, min_y, max_x, max_y] = self.bounds;
         let dx = (location.0 - min_x).abs().max((max_x - location.0).abs());
@@ -357,12 +344,8 @@ impl<'a> KernelEvents<'a> {
         dx.hypot(dy) <= radius
     }
 
-    /// Leave-one-out or held-out-fold sums at every event from one kernel
-    /// evaluation per pair, when every pair lies within the cutoff.
-    ///
-    /// Each event still accumulates its terms in row order, so the sums equal
-    /// the per-event row-ordered sums exactly. Returns `None` when some pair
-    /// may lie beyond the cutoff, where per-event truncated sums are cheaper.
+    /// One kernel evaluation per pair preserves row-order sums exactly when the cutoff covers
+    /// every pair. Otherwise use per-event truncation.
     fn pairwise_sums(
         &self,
         excluded: impl Fn(usize, usize) -> bool,
@@ -391,14 +374,6 @@ impl<'a> KernelEvents<'a> {
         Ok(Some(sums.into_iter().map(|sum| sum.total()).collect()))
     }
 
-    /// Sum kernels from the events selected by `eligible` at `location`.
-    ///
-    /// Eligible events within the cutoff radius are summed; when the cutoff
-    /// covers every event this is the plain row-ordered sum. Each
-    /// skipped eligible event lies beyond the cutoff, so it contributes at most
-    /// the kernel peak times `exp(-cutoff_bandwidths^2 / 2)`. Skipping is kept
-    /// only when that bound over all skipped events is within one unit
-    /// roundoff of the evaluated sum; otherwise all eligible events are summed.
     fn sum(
         &self,
         location: (f64, f64),
@@ -425,10 +400,8 @@ impl<'a> KernelEvents<'a> {
         positive(value, "kernel intensity sum is nonpositive or non-finite")
     }
 
-    /// Fixed-intensity numerator at an arbitrary location.
-    ///
-    /// Cross-fitted sums average every fold's training-set sum. One kernel
-    /// evaluation per nearby event feeds all folds that train on that event.
+    /// Cross-fitting averages training sums across folds. Each event contributes the same
+    /// kernel value to every fold that trains on it.
     fn fixed_sum(
         &self,
         location: (f64, f64),
@@ -484,8 +457,7 @@ impl<'a> KernelEvents<'a> {
         )
     }
 
-    /// Indices of events within the cutoff radius of `location`: all events
-    /// in row order when the cutoff covers them, otherwise index visit order.
+    /// A full scan uses row order. Truncated sums use spatial-index order.
     fn collect_near(
         &self,
         location: (f64, f64),
@@ -535,8 +507,8 @@ impl<'a> KernelEvents<'a> {
     }
 }
 
-/// Whether `skipped` events beyond the cutoff cannot change `evaluated` by
-/// more than one unit roundoff.
+// Beyond the cutoff, each skipped term is at most peak × exp(−cutoff²/2).
+// Only omit the tail when that bound totals at most one unit roundoff of the partial sum.
 fn negligible_tail(skipped: usize, evaluated: f64, config: &InhomogeneousSpatialConfig) -> bool {
     if skipped == 0 {
         return true;

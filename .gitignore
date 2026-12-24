@@ -8,7 +8,6 @@ dhat-heap.json
 __pycache__/
 *.py[cod]
 
-# Keep study inputs and generated outputs outside the source checkout.
 /data/
 /datasets/
 /results/

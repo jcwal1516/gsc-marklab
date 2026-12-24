@@ -1,17 +1,3 @@
-//! Bond-orientational (k-atic) order of cell positions.
-//!
-//! For a cell `i` with neighbors `j`, `ψ_k(i) = (1/n_i) Σ_j e^{i k φ_ij}`, where `φ_ij` is the
-//! angle of the vector from `i` to `j` measured from the x axis. `|ψ_k(i)|` is 1 when the bonds
-//! repeat every `2π/k` (for `k = 6`, a hexagonal arrangement) and near 0 when they are
-//! disordered; the phase gives the local lattice orientation. Neighbors are either the
-//! declared number of nearest cells (ties at the cutoff broken by input order and flagged) or
-//! all cells within a declared radius.
-//!
-//! Border rule: an unobserved cell beyond the window boundary could change a cell's neighbor
-//! set, so a cell is included only when its boundary distance is at least its farthest
-//! neighbor distance (nearest-count rule) or the radius (radius rule). Excluded cells are
-//! reported, not averaged.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};

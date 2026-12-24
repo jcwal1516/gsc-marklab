@@ -41,8 +41,7 @@ pub(super) struct DerivedSlideEvidence {
 }
 
 #[derive(Clone, Eq, PartialEq)]
-// Keeping every fixed role inline avoids a hidden heap allocation before the caller's retained
-// budget is checked. The largest closed variant is still below one KiB.
+// Inline roles avoid allocating before the retained-budget check.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ProvenanceEvidence {
     DirectPatch(DirectPatchEvidence),

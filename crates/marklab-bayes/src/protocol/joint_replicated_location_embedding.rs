@@ -11,7 +11,7 @@
 //! first `factor_count` rows with a log-normal positive diagonal, fixing rotation and sign. The
 //! baseline is non-spatial. The score is each held-out vector's log mean predictive density
 //! over draws, summed per patient and averaged over patients; `fit_state` uses the worst case
-//! over both fits (R-hat at most 1.01, ESS at least 100, E-BFMI at least 0.3).
+//! over both fits (R-hat ≤1.01, bulk/tail ESS ≥100, E-BFMI ≥0.3, no divergences or tree-depth hits).
 
 use crate::backend_versions::JAX_VERSION;
 use crate::BackendContract;

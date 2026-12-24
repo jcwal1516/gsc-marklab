@@ -28,7 +28,7 @@ pub(crate) enum RegistrationCommand {
     ProbabilisticSvf(SpecFiles),
     /// Propagate declared landmark uncertainty through registration.
     LandmarkUncertainty(SpecFiles),
-    /// Build a registration atlas from multiple specimens.
+    /// Build a multi-specimen atlas by biological similarity without physical registration.
     Atlas(SpecFiles),
 }
 

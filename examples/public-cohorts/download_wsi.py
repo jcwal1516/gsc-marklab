@@ -30,7 +30,6 @@ def main() -> None:
     if output.exists():
         raise ValueError("raw dataset directory must be new")
     manifest = json.loads((root / "tests/fixtures/wsi/manifest.json").read_text())
-    # Reuse the reviewed fixture's exact identity; do not create a new hash contract.
     entries = manifest["fixtures"]
     fixture = next(entry for entry in entries if entry["name"] == "public_aperio_jp2k_svs")
     with urllib.request.urlopen(BASE + "index.json", timeout=60) as response:

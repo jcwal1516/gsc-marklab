@@ -538,7 +538,6 @@ fn canonical_row_link_writer_preserves_mixed_validity_across_batch_boundary() {
                     expected_bitmap[local_row / 8] |= 1 << (local_row % 8);
                 }
             }
-            // Arrow 60 writes no bitmap for a batch without nulls.
             if row_link.entries()[start..end]
                 .iter()
                 .all(|entry| entry.source_embedding_row().is_some())
@@ -808,7 +807,6 @@ fn row_link_arrow_preflight_enforces_exact_nullable_bitmap_and_private_fillers()
         let mut bytes = Vec::new();
         write_cell_embedding_row_link_arrow(&mut bytes, &row_link, budgets())
             .expect("write all-present link");
-        // Arrow 60 writes no bitmap for a batch without nulls.
         let bitmap = body_buffer_range(&bytes, 0, 5);
         assert!(bitmap.is_empty(), "{rows} rows");
         let (_, message) = record_message(&bytes, 0);

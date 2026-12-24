@@ -23,7 +23,7 @@ pub(crate) struct Options {
     /// Prior scale for slope.
     #[arg(long)]
     slope_prior_sd: f64,
-    /// Prior scale for component.
+    /// Half-normal prior scale for every component SD, including residual SD.
     #[arg(long)]
     component_prior_sd: f64,
     /// Number of independent posterior sampling chains.

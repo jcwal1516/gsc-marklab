@@ -92,9 +92,7 @@ pub(super) fn summarize_permutation_whitening_from_shells(
 
     let mut median_permutation_power = Vec::with_capacity(n_curve_points);
     let mut power_floors = Vec::with_capacity(n_curve_points);
-    // Each permutation uses its corresponding leave-one-out baseline: the
-    // observed curve plus the other B - 1 permutation curves. Reusing the
-    // observed baseline would privilege that run and break rank-test symmetry.
+    // Include the observation in every permuted baseline to preserve rank-test symmetry.
     let mut permutation_baselines =
         F64Matrix::zeros(permutation_powers.row_count(), n_curve_points)
             .ok_or_else(|| MarklabError::Compute("invalid spectrum baseline dimensions".into()))?;
@@ -111,9 +109,7 @@ pub(super) fn summarize_permutation_whitening_from_shells(
                 "spectrum powers contain a non-finite or empty leave-one-out shell".into(),
             ));
         };
-        // A dimensional constant would change the whitened spectrum when the
-        // mark amplitude changes. Use a shell-relative floor shared by all
-        // B + 1 runs so numerical regularization also preserves exchangeability.
+        // One shell-relative floor across all runs preserves exchangeability and amplitude invariance.
         let scale = values.iter().copied().fold(0.0_f64, f64::max);
         power_floors.push((scale * f64::EPSILON).max(f64::from_bits(1)));
         median_permutation_power.push(baselines[0]);
@@ -267,8 +263,6 @@ pub(super) fn spectrum_scalar_readouts(
     let dominant_k = dominant.map(|(index, _)| k_values[index]);
     let xi_of = |k: f64| 2.0 * std::f64::consts::PI / k;
     let xi_um = dominant_k.map(xi_of);
-    // The shells next to the peak bracket its scale; a missing side means the peak is at
-    // the edge of the eligible range, so the correlation length is not bounded that way.
     let xi_lower_um = dominant.and_then(|(index, _)| k_values.get(index + 1).copied().map(xi_of));
     let xi_upper_um = dominant
         .and_then(|(index, _)| index.checked_sub(1))

@@ -49,7 +49,6 @@ fn graph_dirichlet_energy_matches_weighted_vector_hand_oracle() {
     assert!((result["energy"].as_f64().unwrap() - 123.0 / 46.0).abs() < 1e-12);
     assert_eq!(result["graph_digest"].as_str().unwrap().len(), 64);
 
-    // The weighted degrees of a, b and c are 1, 3 and 2.
     let normalized = run("symmetric_normalized");
     let expected = 26.0 - 2.0 * 6.0_f64.sqrt();
     assert!((normalized["numerator"].as_f64().unwrap() - expected).abs() < 1e-12);

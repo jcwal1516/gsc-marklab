@@ -16,7 +16,6 @@ use crate::bayes_advanced::{self, PreparedAdvancedBayes};
 const INPUT_KIND: &str = "application/vnd.marklab.source.adaptive-window-spde+json;version=1";
 pub(super) const LOCK_KIND: &str = "application/vnd.marklab.python-lock+text;version=1";
 pub(super) const WORKER_KIND: &str = "application/vnd.marklab.python-worker+source;version=1";
-/// v3: results are stored with the exact-float codec instead of nudged plain-JSON floats.
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-adaptive-window-spde-node-v3";
 
 pub(super) fn run(args: AdaptiveWindowSpdeProjectArgs) -> Result<(), CliError> {
@@ -75,7 +74,6 @@ pub(super) fn run(args: AdaptiveWindowSpdeProjectArgs) -> Result<(), CliError> {
     )
 }
 
-/// The request's input file plus the worker script and lock it is bound to.
 pub(super) fn advanced_bayes_sources(
     input_path: PathBuf,
     input_kind: &'static str,

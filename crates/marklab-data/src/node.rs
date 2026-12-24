@@ -82,7 +82,7 @@ impl HierarchyNode {
         &self.id
     }
 
-    /// Explicit containment or lineage parent, if this kind may be a root.
+    /// Declared containment or lineage parent, if supplied.
     pub fn containment_parent(&self) -> Option<&HierarchyId> {
         self.containment_parent.as_ref()
     }

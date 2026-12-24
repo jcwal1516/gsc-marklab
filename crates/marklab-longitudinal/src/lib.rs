@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Linear-Gaussian longitudinal inference for Marklab.
+//! Linear, nonlinear and particle-based longitudinal inference and phylogenetic association.
 
 mod matrix;
 mod nonlinear;

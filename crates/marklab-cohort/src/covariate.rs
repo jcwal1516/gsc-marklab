@@ -26,7 +26,7 @@ pub struct CovariatePatientRecord {
     pub covariate: f64,
 }
 
-/// Frozen one-covariate patient Freedman-Lane design.
+/// Freedman–Lane design for patient and cluster covariate tests.
 #[derive(Clone, Debug)]
 pub struct CovariatePermutationSpec {
     /// First group label; the target coefficient is group A minus group B.
@@ -175,7 +175,6 @@ pub(crate) fn validate_spec(spec: &CovariatePermutationSpec) -> Result<(), Cohor
     validate_permutation_count(spec.permutations)
 }
 
-/// Borrow the original patient data while imposing the canonical patient order.
 pub(super) struct Row<'a> {
     pub(super) patient_id: &'a str,
     pub(super) group: &'a str,
@@ -222,8 +221,7 @@ pub(super) struct AdjustedFit {
     pub(super) reduced_columns: usize,
 }
 
-/// A named one-column matrix retains its matrix permutation namespace and
-/// diagnostics even though its design has the same dimensions as a scalar fit.
+/// One-column matrices still use the matrix permutation namespace and diagnostics.
 pub(super) fn fit_covariates(
     rows: &[Row<'_>],
     names: Option<&[String]>,
@@ -343,12 +341,8 @@ pub(super) fn fit_covariates(
     })
 }
 
-/// Block fixed effects for a blocked residual permutation.
-///
-/// Residuals permuted within blocks keep each block's mean, so the permutation p-value tests the within-block
-/// group contrast. Removing block means from the outcome, the nuisance columns and the group indicator makes
-/// the reported coefficient, standard error and statistic describe that same contrast; by Frisch-Waugh-Lovell
-/// this equals adding one indicator per block.
+/// By Frisch–Waugh–Lovell, demeaning outcome, nuisance and group within blocks absorbs
+/// one indicator per block and targets the within-block permutation contrast.
 struct BlockMeans {
     block_of: Vec<usize>,
     block_count: usize,
@@ -399,8 +393,6 @@ impl BlockMeans {
             .collect()
     }
 
-    /// Demean a max-abs-scaled nuisance column; a column constant within every block is collinear with the
-    /// block effects.
     fn demean_nuisance(
         &self,
         values: &[f64],

@@ -1,8 +1,3 @@
-//! Composition and diversity of specimens and of their parts (R `alpha_diversity` and
-//! `beta_diversity`, for cell tables). R counts each object's pixels, or sums each scalar image,
-//! over an image or within each parent object; here cells are counted, or scalars summed, over
-//! the specimen or within each parent class or pattern region.
-
 use serde::{Deserialize, Serialize};
 
 use super::ensembles::selected_specimens;
@@ -152,11 +147,8 @@ pub fn space_diversity(
     })
 }
 
-/// How each cell adds to the constituents.
 enum Layer {
-    /// An object channel with this many classes.
     Objects { map: usize, classes: usize },
-    /// Scalar channels, by position in the specimen's scalars.
     Scalars(Vec<usize>),
 }
 
@@ -168,7 +160,6 @@ impl Layer {
         }
     }
 
-    /// Add `row`'s contribution to `totals`.
     fn add(&self, specimen: &Specimen, row: usize, totals: &mut [f64]) {
         match self {
             Layer::Objects { map, .. } => {
@@ -240,7 +231,6 @@ fn object_channel(input: &SpaceInput, channel: &str) -> Result<usize, SpaceError
         .ok_or_else(|| invalid(format!("{channel} is not an object channel of the request")))
 }
 
-/// The parents' names and each cell's parent.
 type Assignment = (Vec<String>, Vec<Option<usize>>);
 
 enum Parents<'a> {
@@ -250,7 +240,6 @@ enum Parents<'a> {
 }
 
 impl Parents<'_> {
-    /// The parents' names and each cell's parent, or `None` without parents.
     fn of(&self, specimen: &Specimen) -> Result<Option<Assignment>, SpaceError> {
         match self {
             Parents::None => Ok(None),
@@ -292,7 +281,6 @@ impl Parents<'_> {
     }
 }
 
-/// Shares of each constituent and their Shannon entropy in bits (R `alpha_diversity`).
 fn alpha(specimen: &Specimen, layer: &Layer) -> Result<(Vec<f64>, f64), SpaceError> {
     let mut totals = vec![0.0; layer.width()];
     for row in 0..specimen.cell_ids.len() {
@@ -309,8 +297,6 @@ fn alpha(specimen: &Specimen, layer: &Layer) -> Result<(Vec<f64>, f64), SpaceErr
     Ok((percentages(&shares), entropy(&shares)))
 }
 
-/// Each parent's composition and its divergence from the weighted mean composition (R
-/// `beta_diversity`).
 fn beta(
     specimen: &Specimen,
     layer: &Layer,
@@ -394,7 +380,6 @@ fn normalized(values: &[f64]) -> Vec<f64> {
     values.iter().map(|value| value / sum).collect()
 }
 
-/// R: zero shares become `tiny`, and the shares are renormalized, when any is zero.
 fn regularized(shares: &[f64], tiny: f64) -> Vec<f64> {
     if shares.iter().all(|share| *share != 0.0) {
         return shares.to_vec();

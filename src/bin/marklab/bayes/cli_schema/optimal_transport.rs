@@ -20,13 +20,13 @@ pub(crate) enum TransportCommands {
 
 #[derive(Debug, Args)]
 pub(crate) struct SinkhornOtArgs {
-    /// Source locations or masses for the transport problem.
+    /// Source mass CSV with source_id,mass.
     #[arg(long)]
     pub(in crate::bayes) source: PathBuf,
-    /// Target locations or masses for the transport problem.
+    /// Target mass CSV with target_id,mass.
     #[arg(long)]
     pub(in crate::bayes) target: PathBuf,
-    /// Source-to-target transport cost matrix.
+    /// Pair cost CSV with source_id,target_id,cost.
     #[arg(long)]
     pub(in crate::bayes) cost: PathBuf,
     /// Entropy regularization strength of the transport objective.
@@ -45,13 +45,13 @@ pub(crate) struct SinkhornOtArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct EntropicSoftAssignmentArgs {
-    /// Source locations or masses for the transport problem.
+    /// Source mass CSV with source_id,mass.
     #[arg(long)]
     pub(in crate::bayes) source: PathBuf,
-    /// Target locations or masses for the transport problem.
+    /// Target mass CSV with target_id,mass.
     #[arg(long)]
     pub(in crate::bayes) target: PathBuf,
-    /// Source-to-target transport cost matrix.
+    /// Pair cost CSV with source_id,target_id,cost.
     #[arg(long)]
     pub(in crate::bayes) cost: PathBuf,
     /// Entropy regularization strength of the transport objective.
@@ -76,7 +76,7 @@ pub(crate) struct FgwArgs {
     /// JSON with source and target supports and row-major source and target structure matrices.
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
-    /// Weight of structural cost relative to feature cost in the fused transport objective.
+    /// Weight of feature cost. Structural cost receives 1 − alpha.
     #[arg(long)]
     pub(in crate::bayes) alpha: f64,
     /// Entropy regularization strength of the transport objective.
@@ -110,7 +110,7 @@ pub(crate) struct PartialFgwArgs {
     /// Total mass to match in the partial transport problem.
     #[arg(long)]
     pub(in crate::bayes) transported_mass: f64,
-    /// Weight of structural cost relative to feature cost in the fused transport objective.
+    /// Weight of feature cost. Structural cost receives 1 − alpha.
     #[arg(long)]
     pub(in crate::bayes) alpha: f64,
     /// Entropy regularization strength of the transport objective.
@@ -178,13 +178,13 @@ pub(crate) struct UnbalancedFgwArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct UnbalancedSinkhornArgs {
-    /// Source locations or masses for the transport problem.
+    /// Source mass CSV with source_id,mass.
     #[arg(long)]
     pub(in crate::bayes) source: PathBuf,
-    /// Target locations or masses for the transport problem.
+    /// Target mass CSV with target_id,mass.
     #[arg(long)]
     pub(in crate::bayes) target: PathBuf,
-    /// Source-to-target transport cost matrix.
+    /// Pair cost CSV with source_id,target_id,cost.
     #[arg(long)]
     pub(in crate::bayes) cost: PathBuf,
     /// Entropy regularization strength of the transport objective.
@@ -209,13 +209,13 @@ pub(crate) struct UnbalancedSinkhornArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct PartialOtArgs {
-    /// Source locations or masses for the transport problem.
+    /// Source mass CSV with source_id,mass.
     #[arg(long)]
     pub(in crate::bayes) source: PathBuf,
-    /// Target locations or masses for the transport problem.
+    /// Target mass CSV with target_id,mass.
     #[arg(long)]
     pub(in crate::bayes) target: PathBuf,
-    /// Source-to-target transport cost matrix.
+    /// Pair cost CSV with source_id,target_id,cost.
     #[arg(long)]
     pub(in crate::bayes) cost: PathBuf,
     /// Total mass to match in the partial transport problem.

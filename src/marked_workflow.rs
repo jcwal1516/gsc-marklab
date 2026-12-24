@@ -32,9 +32,7 @@ struct MarkedAnalysis<'a> {
 impl<'a> MarkedAnalysisNode<'a> {
     /// Catalog immutable input references and construct the compatibility node.
     ///
-    /// The cache policy records the requested thread setting. In this first
-    /// in-memory slice, `auto` is intentionally the literal declared policy,
-    /// not a snapshot of ambient host capacity.
+    /// Cache keys use the declared thread setting. `auto` stays literal across hosts.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,

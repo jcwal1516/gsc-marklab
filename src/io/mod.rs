@@ -28,17 +28,13 @@ use crate::{
     geom::mask::TumorMask,
 };
 
-/// Cell tables read without a caller memory budget are capped at this size.
 #[cfg(any(feature = "csv", feature = "parquet"))]
 pub(crate) const MAXIMUM_CELL_TABLE_BYTES: u64 = 1024 * 1024 * 1024;
-/// Configuration files, manifests and result documents are capped like other specifications.
 pub(crate) const MAXIMUM_SPECIFICATION_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Called with the number of retained cells, including the one about to be retained; an error
-/// stops the load at that row instead of after the whole table has been read.
+/// Admission includes the pending row so the loader can refuse it before allocation.
 pub(crate) type RetainedCellAdmission<'a> = &'a dyn Fn(usize) -> Result<()>;
 
-/// Read a regular file of at most `maximum_bytes` as UTF-8 text.
 pub(crate) fn read_bounded_text(path: &Path, maximum_bytes: u64, label: &str) -> Result<String> {
     let bytes = bounded_file::read(path, maximum_bytes)
         .map_err(|error| bounded_input_error(path, label, error))?;
@@ -53,7 +49,6 @@ pub(crate) fn read_bounded_text(path: &Path, maximum_bytes: u64, label: &str) ->
     })
 }
 
-/// Map a bounded open or read failure of the `label` input at `path`.
 pub(crate) fn bounded_input_error(
     path: &Path,
     label: &str,
@@ -109,7 +104,6 @@ impl<'mask> PatternLoader<'mask> {
         load_cells(path.as_ref(), self.mask, false, None)
     }
 
-    /// Decode a cell table, stopping as soon as `admit` refuses a retained cell.
     #[cfg(feature = "cli")]
     pub(crate) fn load_within(
         &self,
@@ -119,8 +113,6 @@ impl<'mask> PatternLoader<'mask> {
         load_cells(path, self.mask, false, Some(admit))
     }
 
-    /// Load cells for the classical point-pattern commands, which accept sparse patterns,
-    /// stopping as soon as `admit` refuses a retained cell.
     #[cfg(feature = "cli")]
     pub(crate) fn load_classical(
         &self,
@@ -150,8 +142,6 @@ fn load_cells(
     }
 }
 
-/// How `analyze` names the cell table at `path` in its messages, `"CSV"` or `"Parquet"`, by
-/// extension. Fails as `analyze` does for any other extension or a reader this build leaves out.
 pub(crate) fn cell_table_source_name(path: &Path) -> Result<&'static str> {
     let extension = path
         .extension()
@@ -172,8 +162,7 @@ pub(crate) fn cell_table_source_name(path: &Path) -> Result<&'static str> {
     }
 }
 
-/// Decode every row of the cell table `file`, opened from `path`, as `analyze` decodes it. A CSV
-/// table fails once more than `maximum_bytes` arrive; the caller bounds a Parquet file at open.
+/// CSV enforces the byte limit during decoding. The caller bounds Parquet at open.
 #[cfg(any(feature = "csv", feature = "parquet"))]
 pub(crate) fn visit_cell_table(
     path: &Path,

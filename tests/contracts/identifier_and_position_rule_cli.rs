@@ -1,7 +1,4 @@
 #![cfg(feature = "cli")]
-//! The one identifier rule, signed-zero position identity and row-width validation at the CLI
-//! commands that used to trim, accept unbounded identifiers, compare raw coordinate bits or
-//! panic on a short matrix row.
 
 use std::{fs, path::Path};
 
@@ -12,7 +9,6 @@ use serde_json::{json, Value};
 const RULE: &str = "must be a nonempty identifier of at most 255 bytes without surrounding \
                     whitespace or control characters";
 
-/// A padded and a 256-byte identifier; both break the rule.
 fn invalid_ids() -> [String; 2] {
     [" padded".to_owned(), "a".repeat(256)]
 }
@@ -24,8 +20,6 @@ fn marklab(args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-/// Run `marklab <command…> --input <fixture> --out <new file>` and require an ordinary
-/// validation failure (exit 1, no output) whose message contains `message`.
 fn rejects(command: &[&str], fixture: &Value, message: &str) {
     let directory = tempfile::tempdir().expect("tempdir");
     let input = directory.path().join("input.json");
@@ -258,7 +252,6 @@ fn gmrf_rejects_padded_and_oversized_region_ids() {
     }
 }
 
-/// Write `fixture` as the JSON input of `command` and return its arguments without `--out`.
 fn json_command(directory: &Path, command: &[&str], fixture: &Value) -> Vec<String> {
     let input = directory.join("input.json");
     fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
@@ -356,8 +349,6 @@ fn cohort_max_t_project_endpoint_name(directory: &Path, id: &str) -> Vec<String>
     .into()
 }
 
-/// Writes a request with `id` in one identifier field and returns the arguments without
-/// `--out`; the subject the rejection names.
 type IdentifierCase = (fn(&Path, &str) -> Vec<String>, &'static str);
 
 #[test]

@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for conditional multitype mark sensitivity.
+//! Scenarios and standardized affinity and score shifts under alternative mark priors.
 
 use super::conditional_multitype_mark::Output as FitOutput;
 use crate::FitState;

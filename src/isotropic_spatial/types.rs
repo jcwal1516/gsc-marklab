@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::classical::{ClassicalInferenceSummary, ClassicalNullDesign, ClassicalWindowSummary};
 use crate::geom::window::ObservationWindowError;
 
-/// Exact resource ceilings for one isotropic K/L execution.
+/// Resource ceilings for isotropic K/L or pair correlation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicSpatialLimits {

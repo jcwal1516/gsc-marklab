@@ -117,7 +117,6 @@ def require(condition, message):
 
 
 def verify(result, rows, columns):
-    """Check a Marklab study result against the exact counts implied by the grid recipe."""
     cells = rows * columns
     # Directed rook-neighbour edges of a rows x columns grid at radius 1.1.
     expected_edges = 4 * cells - 2 * rows - 2 * columns

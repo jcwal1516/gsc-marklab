@@ -418,7 +418,6 @@ def _read_geojson(path, maximum_file_bytes):
 
 
 def _scaled_coordinates(value, scale_x, scale_y):
-    """Scale nested GeoJSON positions, rejecting non-finite or non-XY positions."""
     if isinstance(value, list) and len(value) == 2 and all(
         isinstance(item, (int, float)) and not isinstance(item, bool) for item in value
     ):
@@ -610,7 +609,6 @@ def mcmicro_csv_slide(
 
 
 def _read_identity_rows(path, identity, maximum_file_bytes, maximum_cells, source):
-    """Read a bounded CSV whose rows carry a unique, nonempty ``identity`` column."""
     path = Path(path)
     try:
         size = path.stat().st_size

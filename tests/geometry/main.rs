@@ -1,8 +1,3 @@
-//! 3-D spatial statistics, registration and topology tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared.
-
 mod registration_atlas_cli;
 mod registration_landmark_uncertainty_cli;
 mod registration_lddmm_cli;

@@ -429,7 +429,6 @@ mod tests {
                 "{invalid:?}"
             );
         }
-        // A padded edge node is rejected rather than trimmed to match the clone's node.
         let mut padded = spec("n1");
         padded.tree_edges[0].left_node = "n1 ".into();
         let error = phylogenetic_spatial_association(padded).unwrap_err();

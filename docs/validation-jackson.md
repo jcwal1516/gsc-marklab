@@ -1,26 +1,15 @@
-# Jackson breast-cancer cohort validation
+# Jackson breast-cancer IMC
 
-Marklab's two-group patient-level Max-T test (`marklab cohort max-t`) was run on 100 real
-imaging mass cytometry patients and compared with an independent NumPy implementation.
-
-## Data
-
-| Item | Value |
-| --- | --- |
-| Source | the Basel `SingleCellExperiment` of Jackson, Fischer et al. (2020), [*The single-cell pathology landscape of breast cancer*](https://doi.org/10.1038/s41586-019-1876-x), published by `imcdatasets` as [`sce_basel.rds`](https://zenodo.org/records/20621983) (CC BY 4.0) |
-| Patients | 100, one tumor image each; 72 ER-positive and 28 ER-negative |
-| Cells | 285,851, all with a published metacluster |
+[Basel `sce_basel.rds`](https://zenodo.org/records/20621983) (`imcdatasets`,
+CC BY 4.0), [Jackson, Fischer et al. 2020](https://doi.org/10.1038/s41586-019-1876-x).
+One tumor image per patient (72 ER+, 28 ER−). All 285,851 cells have published metaclusters.
 
 ## Design
 
-Fixed before examining group differences, for ER-positive against ER-negative patients:
-
-- **Endpoints.** Each patient's fraction of annotated cells in each of metaclusters 1 to 13
-  (immune, endothelial, stromal). Tumor metaclusters 14 to 27 are left out because their
-  definitions include hormone-receptor expression.
-- **Test.** Two-sided single-step Max-T over the 13 endpoints, 19,999 whole-patient
-  permutations, seed 20261010, family-wise alpha 0.05.
-- **Reference.** NumPy Welch statistic and single-step Max-T, 19,999 permutations, seed 20261011.
+Prespecified ER+ vs ER− fractions of annotated cells in immune, endothelial and
+stromal metaclusters 1–13. Exclude tumor 14–27 (receptor-defined).
+Two-sided single-step `marklab cohort max-t` vs independent NumPy Welch Max-T,
+19,999 patient permutations, seeds 20261010/20261011, family α=0.05.
 
 ## Results
 
@@ -28,11 +17,11 @@ Fixed before examining group differences, for ER-positive against ER-negative pa
 |---|---:|---:|
 | Group mean effect | 8.33e-17 | 1e-12 |
 | Welch statistic | 3.55e-15 | 1e-10 |
-| Max-T adjusted p-value | 0.0026 | [Monte Carlo limit](validation-schurch.md#results); largest ratio 0.30 |
+| Max-T adjusted p-value | 0.0026 | [Monte Carlo limit](validation-schurch.md#agreement-with-scipy); largest ratio 0.30 |
 
-No endpoint rejects at 0.05 in either implementation. The smallest adjusted p-value is 0.88170
-(metacluster 7), and the critical values are 3.036 (Marklab) and 3.038 (reference). The source
-paper reports similar densities of these non-tumor populations across clinical subtypes.
+Neither implementation rejects. Minimum adjusted p=0.88170 (cluster 7).
+Critical values 3.036 vs 3.038. The paper found similar non-tumor densities
+across subtypes but did not test this contrast.
 
 ## Reproduce
 
@@ -40,11 +29,6 @@ paper reports similar densities of these non-tumor populations across clinical s
 python3 examples/public-cohorts/jackson.py --output <output-dir> --marklab target/debug/marklab
 ```
 
-Pass `--source <previous-output-dir>` to reuse a downloaded RDS. The run used R 4.5.2, Python
-3.14 and NumPy 2.4.4; a rerun with Python 3.12.9 and NumPy 2.5.2 gave identical values.
-
-## Limits
-
-- Cell-type fractions from one image per patient: nothing spatial or within-patient is tested.
-- A 100-patient curated subset of the 281-patient Basel cohort, with no covariate adjustment.
-- The paper did not test this contrast, so this is not a replication of a published table.
+`--source <previous-output-dir>` reuses RDS. R 4.5.2, Python/NumPy
+3.14/2.4.4 and 3.12.9/2.5.2 gave identical values.
+Curated 100 of 281 patients. No covariates, spatial or within-patient tests.

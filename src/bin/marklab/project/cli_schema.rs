@@ -1,5 +1,3 @@
-//! Project command arguments; execution remains in the existing workflow adapters.
-
 use std::path::PathBuf;
 
 use clap::Subcommand;
@@ -239,19 +237,19 @@ pub(crate) enum ProjectCommand {
     GaussianEig(GaussianEigProjectArgs),
     /// Test covariate-adjusted group effects with cluster-level permutations; cache results in a durable project.
     CohortClusterCovariatePermutation(CohortClusterCovariatePermutationProjectArgs),
-    /// Test nested patient endpoints with hierarchical max-T correction; cache results in a durable project.
+    /// Cache hierarchical Max-T tests of ordered endpoint families in a durable project.
     CohortHierarchicalMaxT(CohortHierarchicalMaxTProjectArgs),
     /// Bootstrap patients and their nested specimens; cache results in a durable project.
     CohortHierarchicalBootstrap(CohortHierarchicalBootstrapProjectArgs),
-    /// Test whether a group contrast lies within prespecified equivalence margins; cache results in a durable project.
+    /// Cache an equivalence test of the mean patient effect in a durable project.
     CohortEquivalence(CohortEquivalenceProjectArgs),
-    /// Test a group contrast against a prespecified noninferiority margin; cache results in a durable project.
+    /// Cache a noninferiority test of the mean patient effect in a durable project.
     CohortNoninferiority(CohortNoninferiorityProjectArgs),
     /// Test multiple patient-level endpoints with max-T correction; cache results in a durable project.
     CohortMaxT(CohortMaxTProjectArgs),
     /// Reduce nested spatial fields to patient-level endpoint inference; cache results in a durable project.
     PatientNestedFields(PatientNestedFieldsProjectArgs),
-    /// Evaluate max-T calibration on declared synthetic endpoint families; cache results in a durable project.
+    /// Cache exact Max-T calibration over assignments of fixed patient vectors in a durable project.
     MaxTCalibration(MaxTCalibrationProjectArgs),
     /// Compare multivariate patient distributions with a kernel MMD test; cache results in a durable project.
     CohortMmd(CohortMmdProjectArgs),
@@ -317,7 +315,7 @@ pub(crate) enum ProjectCommand {
     NegativeBinomialHierarchy(NegativeBinomialHierarchyProjectArgs),
     /// Compute witness-complex persistence from selected landmarks; cache results in a durable project.
     WitnessPersistence(WitnessPersistenceProjectArgs),
-    /// Assess witness persistence across landmark perturbations; cache results in a durable project.
+    /// Cache witness persistence under perturbations of all point coordinates in a durable project.
     WitnessPersistenceStability(WitnessPersistenceStabilityProjectArgs),
     /// Measure bottleneck stability of witness persistence diagrams; cache results in a durable project.
     WitnessPersistenceBottleneckStability(WitnessPersistenceBottleneckStabilityProjectArgs),
@@ -635,7 +633,7 @@ pub(crate) struct CohortHierarchicalMaxTLimits {
     /// Upper bound on endpoints.
     #[arg(long)]
     pub(super) maximum_endpoints: usize,
-    /// Upper bound on cells.
+    /// Upper bound on patient-by-endpoint table cells.
     #[arg(long)]
     pub(super) maximum_cells: u64,
     /// Upper bound on permutation endpoint evaluations.
@@ -837,7 +835,7 @@ pub(crate) struct CohortMultisiteCovariateContrastProjectArgs {
     /// Label of the second group in the contrast.
     #[arg(long)]
     pub(super) group_b: String,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// Multisite model.
     #[arg(long, value_enum)]
     pub(super) model: crate::cohort::CliMultisiteModel,
     /// Significance level or excluded tail probability for the reported inference.
@@ -927,7 +925,7 @@ pub(crate) struct LocalMultivariateMoranProjectArgs {
     /// Spatial radius in micrometers.
     #[arg(long)]
     pub(super) radius_um: f64,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum permutations of complete mark vectors.
     #[arg(long)]
     pub(super) permutations: usize,
     /// Random seed for reproducible simulation or inference.
@@ -1231,7 +1229,7 @@ pub(crate) struct RegionRetrievalProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Training observations used to fit or define the reference model.
+    /// Reference regions to search for nearest neighbors.
     #[arg(long)]
     pub(super) training: PathBuf,
     /// Query regions to compare with the reference embedding collection.
@@ -1240,7 +1238,7 @@ pub(crate) struct RegionRetrievalProjectArgs {
     /// Number of neighboring regions to retrieve.
     #[arg(long)]
     pub(super) k: u32,
-    /// Rules excluding related observations from region retrieval.
+    /// Exclusion rule: exclude_same_patient or exclude_same_patient_and_site.
     #[arg(long)]
     pub(super) leakage_policy: String,
     /// Upper bound on component candidate visits.
@@ -1315,7 +1313,8 @@ pub(crate) struct SpatialVaryingCoefficientProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// CSV: coordinate_id, x_um, y, then the --global- and --spatial-predictor-name columns.
+    /// CSV with coordinate_id, x_um, response y, then the columns named by
+    /// --global-predictor-name and --spatial-predictor-name.
     #[arg(long)]
     pub(super) input: PathBuf,
     /// Predictor assigned a spatially constant regression coefficient.

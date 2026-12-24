@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate Marklab's Steinbock CSV and AnnData paths on upstream CC-BY test data.
 
-This downloads only the official bounded Steinbock test-data archive. It never
+This downloads the upstream licence and bounded test-data archive. It never
 downloads or executes source code. Raw input and the derived H5AD are written to
 fresh directories outside the checkout.
 """
@@ -98,7 +98,6 @@ def download_sources(directory: Path) -> tuple[Path, int]:
     archive = directory / ARCHIVE_NAME
     archive_bytes = bounded_download(ARCHIVE_URL, archive, MAXIMUM_ARCHIVE_BYTES)
     # The v1.0.7 asset is named .tar.gz but is currently served as a plain POSIX tar.
-    # Auto-detection also remains valid if the upstream asset is corrected to gzip.
     with tarfile.open(archive, "r:*") as source:
         for output_name, member_name in SOURCE_FILES.items():
             member = source.getmember(member_name)
@@ -128,7 +127,6 @@ def download_sources(directory: Path) -> tuple[Path, int]:
 
 
 def reuse_sources(directory: Path) -> tuple[Path, int]:
-    """Validate and reuse a source directory previously created by this script."""
     directory = directory.resolve()
     if directory == REPOSITORY or REPOSITORY in directory.parents:
         raise ValueError("raw-data directory must remain outside the checkout")

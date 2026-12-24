@@ -1,8 +1,9 @@
-# Measuring H&E nuclei from QuPath contours
+# QuPath nuclei
 
-`qupath_nuclei_slide`, in the Python client, imports a QuPath GeoJSON `FeatureCollection` of
-classified nuclear annotations as a Marklab slide. Each polygon becomes one cell at its area
-centroid, keeps its feature `id`, and takes its class from `properties.classification.name`.
+Requires `upstream-formats` (Shapely 2.1.2). Each GeoJSON FeatureCollection annotation
+needs one closed simple polygon, `id` and `properties.classification.name`.
+Position = area centroid. No detections, holes, multipart nuclei or exported measurements.
+Observations follow `cell_ids`.
 
 ```python
 from upstream_formats import qupath_nuclei_slide
@@ -20,14 +21,10 @@ slide = qupath_nuclei_slide(
 )
 ```
 
-Each nucleus needs a class name and one closed, simple ring. Geometry needs the `upstream-formats`
-extra (Shapely 2.1.2). Output arrays in `slide["observations"]` follow `slide["cell_ids"]`.
-
 ## Extracting nuclear measurements
 
-Pass continuous channels with these IDs and units in `measurement_channels`. The stain channels
-also need `he_rgb` (the RGB image in the polygons' pixel frame), `stain_vectors=(h, e)` and
-`white_rgb`. A pixel belongs to a nucleus when its center is inside or on the contour.
+Pass continuous `measurement_channels`. For stain channels provide aligned `he_rgb`,
+`stain_vectors=(h,e)` and `white_rgb`. Include pixels centered inside or on contours.
 
 | Observation ID | Unit | Measurement |
 | --- | --- | --- |
@@ -41,19 +38,18 @@ also need `he_rgb` (the RGB image in the polygons' pixel frame), `stain_vectors=
 | `hematoxylin_semivariance_x_od2`, `hematoxylin_semivariance_y_od2` | `OD2` | Half the mean squared H difference between adjacent pixel centers on each axis |
 | `he_residual_rms_od` | `OD` | Root mean square optical density outside the H/E stain plane |
 
-Optical density per RGB component is `log10((white + 1) / (intensity + 1))`, projected by least
-squares onto the unit H and E vectors. The norm of `(qxx, qxy)` measures elongation, and the major
-axis is at `atan2(qxy, qxx) / 2` modulo π in the image frame (y down). Pass that angle, weighted
-by the norm, to [nematic orientation](nematic-orientation.md), or use the channels in a
-[multiplex study](multiplex-study.md).
+Project channel `log10((white+1)/(intensity+1))` onto unit H/E vectors by least squares.
+Elongation = norm(qxx,qxy), axis = atan2(qxy,qxx)/2 modulo π (image y down).
+Weight [nematic orientation](nematic-orientation.md) by elongation. Exclude near-round
+nuclei with unresolved axes. Cropping and missed cells inflate distances.
+Singleton fragments have no neighbor. [Multiplex inputs](multiplex-study.md).
 
 ## Evidence
 
-On one ROI of the CC0 [PUMA v5](https://doi.org/10.5281/zenodo.15050523) melanoma dataset
-(168 nuclei, 0.23 µm/pixel), IDs and classes are exact and centroids are within 1e-9 µm of an
-independent shoelace calculation. Area, nearest distance and mean stain coefficients agree with
-independent calculations within 5.9 × 10⁻¹⁴ µm², 7.2 × 10⁻¹⁴ µm and 4.5 × 10⁻¹⁶ OD. Both
-directories must be new and outside the checkout; `--reuse-source` reuses an earlier download.
+[CC0 PUMA v5](https://doi.org/10.5281/zenodo.15050523), one melanoma ROI, 168 nuclei,
+0.23 µm/pixel. Exact IDs/classes. Shoelace centroid error ≤2.85e-14 µm
+(limit 1e-9), area ≤5.9e-14 µm², distance ≤7.2e-14 µm and mean stain ≤4.5e-16 OD.
+Recalibrate stains per pipeline. Use new external directories or `--reuse-source` to reuse a download.
 
 ```bash
 VIRTUAL_ENV="$PWD/target/client-venv" \
@@ -61,10 +57,3 @@ VIRTUAL_ENV="$PWD/target/client-venv" \
 target/client-venv/bin/python examples/public-cohorts/validate_qupath_puma.py \
   ../marklab-data/puma-raw ../marklab-data/puma-validation
 ```
-
-## Limits
-
-- The evidence is one ROI and one stain calibration; calibrate stain vectors for your own slides.
-- Only annotation polygons are read: no detections, holes, multipart nuclei or QuPath measurements.
-- Cropped edges and missed nuclei inflate neighbor distances. A fragment with one nucleus has none.
-- Nearly round nuclei have poorly resolved axes; set a minimum elongation before comparing groups.

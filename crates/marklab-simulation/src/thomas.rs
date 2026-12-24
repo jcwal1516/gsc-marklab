@@ -189,8 +189,7 @@ pub(super) struct NeymanScottSample {
 }
 
 impl NeymanScottSpec<'_> {
-    /// Construct the model's displacement sampler after the two Poisson distributions.
-    /// Draw every parent first, then each parent's count followed by its offspring.
+    /// Seeded draw order fixes all parents before any offspring, then count and displacements per parent.
     pub(super) fn simulate<D>(
         &self,
         namespace: &[u8],

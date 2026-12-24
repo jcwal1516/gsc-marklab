@@ -7,8 +7,6 @@ use super::{
     NormalMeanProjectArgs, Source, SourceNode, StaticBackendWorkflow, MAXIMUM_RESULT_BYTES,
 };
 
-// The PyMC workers have distinct request and result types, but validate a replay against
-// the same request and digest as a fresh fit. Identify the inputs before preparing either.
 macro_rules! run_pymc_fit {
     ($args:ident, $workflow:ident, $name:literal, $prepare:path, $execute:path $(,)?) => {
         run_pymc_fit!(

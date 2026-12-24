@@ -12,7 +12,6 @@ use marklab::{
 
 use super::{publish_json, CliError};
 
-// Event, quadrature and window inputs of the arbitrary-window commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ArbitraryWindowInputArgs {
     /// Observed point events with coordinates and model covariates.
@@ -26,8 +25,6 @@ pub(crate) struct ArbitraryWindowInputArgs {
     pub(crate) window: PathBuf,
 }
 
-// Event, membership, quadrature and window inputs of the arbitrary-window commands
-// that bind events to quadrature cells.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ArbitraryWindowMembershipInputArgs {
     /// Observed point events with coordinates and model covariates.
@@ -44,7 +41,6 @@ pub(crate) struct ArbitraryWindowMembershipInputArgs {
     pub(crate) window: PathBuf,
 }
 
-// Intercept and coefficient priors of the arbitrary-window models.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ArbitraryWindowPriorArgs {
     /// Prior mean for intercept.
@@ -61,7 +57,6 @@ pub(crate) struct ArbitraryWindowPriorArgs {
     pub(crate) coefficient_prior_sd: f64,
 }
 
-// Input-size limits of the arbitrary-window commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ArbitraryWindowLimitArgs {
     /// Upper bound on events.

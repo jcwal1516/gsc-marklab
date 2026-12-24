@@ -13,9 +13,6 @@ pub(crate) fn mean_standard_error(
     require_spread(unchecked_mean_standard_error(values)?)
 }
 
-/// Studentized mean of one sign-flip replicate: the mean of [`mean_standard_error`] over its
-/// standard error. Flipped values with zero spread have no such ratio, so they score
-/// [`zero_spread_statistic`] of their mean instead of failing the whole test.
 pub(crate) fn sign_flip_replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
     let summary = unchecked_mean_standard_error(values)?;
     if summary.standard_error == 0.0 {
@@ -25,9 +22,8 @@ pub(crate) fn sign_flip_replicate_statistic(values: &[f64]) -> Result<f64, Cohor
     Ok(summary.mean / summary.standard_error)
 }
 
-/// Statistic of a replicate whose studentized contrast is undefined because its values have
-/// zero spread: infinite in the direction of a nonzero `contrast`, so the replicate counts as at
-/// least as extreme as any finite statistic on that side, and zero when `contrast` is zero.
+/// Exact-fit replicates stay in the tail. A nonzero contrast outranks every finite
+/// statistic on its side, while zero scores zero.
 pub(crate) fn zero_spread_statistic(contrast: f64) -> f64 {
     if contrast == 0.0 {
         0.0
@@ -184,7 +180,6 @@ fn sample_group_variance(
     ) / (count - 1) as f64
 }
 
-/// Solve a model's normal equations, rejecting rank-deficient designs and non-finite fits.
 pub(crate) fn solve_design(
     matrix: &[Vec<f64>],
     rhs: &[f64],

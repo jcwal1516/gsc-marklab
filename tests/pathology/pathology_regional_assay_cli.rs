@@ -36,7 +36,6 @@ fn regional_fingerprint_example_runs_through_the_pathology_command() {
     assert_eq!(result["within"]["baseline_concordance"]["estimate"], 0.5);
     assert_eq!(result["predictions"][0]["observed"]["denominator"], 10);
 
-    // The strict worker accepted this backend block only after recomputing both digests.
     let backend = &result["backend"];
     assert_eq!(backend["name"], "scipy");
     assert_eq!(backend["version"], result["runtime"]["scipy"]);

@@ -46,7 +46,6 @@ pub(super) struct PreparedSlide {
     pub cells: SlideCells,
 }
 
-/// What a prepared slide was read from.
 pub(super) enum SlideSource {
     Inline(Slide),
     Cells {
@@ -56,7 +55,6 @@ pub(super) enum SlideSource {
     },
 }
 
-/// The content digest and byte length of one file a slide was read from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FileIdentity {
     pub digest: ContentDigest,
@@ -71,8 +69,6 @@ impl SlideSource {
         }
     }
 
-    /// The slide's source identity. An inline slide is its JSON (kind version 1, as always); a
-    /// file-backed slide frames its JSON with its table's and mask's digests (kind version 2).
     pub fn artifact(&self) -> Result<ArtifactRef> {
         match self {
             Self::Inline(slide) => inline_artifact(slide),
@@ -158,7 +154,6 @@ impl PreparedStudy {
     }
 }
 
-/// Check the recipe and return what its file-backed slides may still retain.
 fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<CellBudget> {
     if recipe.format != "marklab.multiplex_study_recipe"
         || !matches!(recipe.version, 1 | 2)
@@ -287,9 +282,7 @@ fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<CellBudget> {
     ))
 }
 
-/// What file-backed slides may still retain. Each row is charged before it is kept: one row of
-/// the slide's and the run's row limits, and the bytes the study's memory estimate charges a
-/// row plus the row's cell-ID text.
+/// Before retention, charge both row limits and include the variable-length cell ID in memory.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
     not(any(feature = "csv", feature = "parquet")),
@@ -317,7 +310,6 @@ impl CellBudget {
         }
     }
 
-    /// Charge the `rows`th retained row of one slide, whose cell ID has `id_bytes` bytes.
     #[cfg_attr(
         not(any(feature = "csv", feature = "parquet")),
         expect(dead_code, reason = "only the cell-table readers charge rows")
@@ -346,11 +338,7 @@ impl CellBudget {
     }
 }
 
-/// Reject a recipe whose slides `study` would reject: the channel and slide counts, channel
-/// declarations, slide and patient identities, one group per patient, study-wide unique cell
-/// IDs and each slide's exact channel set. The design checks (including that each slide's
-/// group is one of the design's two) and the recipe's resource limits stay `study`'s own.
-/// Run it before [`recipe_slide_cells`].
+/// Only study runs enforce design membership and study budgets.
 pub(crate) fn validate_recipe_slides(recipe: &Recipe) -> Result<()> {
     let channels = channel_panel(recipe)?;
     channel_declarations(recipe)?;
@@ -358,7 +346,6 @@ pub(crate) fn validate_recipe_slides(recipe: &Recipe) -> Result<()> {
     Ok(())
 }
 
-/// The declared channels by ID, within the profile's channel and slide counts.
 fn channel_panel(recipe: &Recipe) -> Result<BTreeMap<&String, &Channel>> {
     if recipe.channels.is_empty()
         || recipe.channels.len() > 64
@@ -390,9 +377,6 @@ fn channel_declarations(recipe: &Recipe) -> Result<()> {
     Ok(())
 }
 
-/// Check each slide's identities, group (against `declared_groups` when given), cell IDs, row
-/// count and channel set, or for a file-backed slide its column mapping. Returns the inline row
-/// count and each patient's group.
 fn slide_records<'a>(
     recipe: &'a Recipe,
     channels: &BTreeMap<&String, &Channel>,
@@ -454,8 +438,6 @@ fn slide_records<'a>(
     Ok((total_rows, patient_groups))
 }
 
-/// A file-backed slide maps every declared channel, and only those, to a native column of the
-/// channel's kind.
 fn cell_table_columns(
     slide: &CellTableSlide,
     channels: &BTreeMap<&String, &Channel>,
@@ -487,8 +469,7 @@ fn cell_table_columns(
     Ok(())
 }
 
-/// Reject a file-backed slide's cell ID that an inline slide also holds. File-backed IDs cannot
-/// repeat each other: each carries its own slide's prefix.
+/// Slide prefixes prevent collisions between file-backed slides, but not with inline IDs.
 pub(crate) fn check_cell_ids_across_slides<'a>(
     inline: impl IntoIterator<Item = &'a str>,
     file_backed: impl IntoIterator<Item = &'a str>,
@@ -539,8 +520,6 @@ fn prepare_slide(
     })
 }
 
-/// One inline slide of a recipe that passed [`validate_recipe_slides`], as typed cells whose
-/// mark table holds every declared channel. `maximum_rows` bounds that table.
 pub(crate) fn recipe_slide_cells(
     source: &Slide,
     channels: &[Channel],
@@ -564,7 +543,6 @@ pub(crate) fn recipe_slide_cells(
     )
 }
 
-/// A file-backed slide's cells, with the mask text and the identities of both files.
 pub(crate) struct FileSlideCells {
     pub cells: SlideCells,
     pub mask_geojson: String,
@@ -572,11 +550,6 @@ pub(crate) struct FileSlideCells {
     pub mask: FileIdentity,
 }
 
-/// One file-backed slide of a recipe that passed [`validate_recipe_slides`]. Its mask, bound to
-/// the slide's frame under the study's window limits, is the window; its table's rows are kept
-/// as `analyze` keeps them inside that mask and charged to `budget`. Paths resolve against
-/// `base`, the recipe's directory; without one only absolute paths are read. Each file is read
-/// once for its digest and once to decode it, through one open handle.
 pub(crate) fn file_slide_cells(
     slide: &CellTableSlide,
     channels: &[Channel],
@@ -629,14 +602,12 @@ pub(crate) fn file_slide_cells(
     })
 }
 
-/// A file-backed slide's retained rows, sorted by qualified cell ID.
 pub(crate) struct CellRows {
     pub cell_ids: Vec<String>,
     pub coordinates_um: Vec<[f64; 2]>,
     pub observations: BTreeMap<String, Vec<Option<f64>>>,
 }
 
-/// One slide's rows: cell IDs, coordinates and each channel's observations.
 struct SlideRows<'a> {
     cell_ids: &'a [String],
     coordinates_um: &'a [[f64; 2]],
@@ -656,13 +627,10 @@ fn resolve(base: Option<&Path>, slide: &CellTableSlide, what: &str, path: &str) 
     }
 }
 
-/// The directory a recipe file's relative cell-table and mask paths resolve against: the
-/// directory holding the recipe.
 pub(crate) fn recipe_directory(recipe: &Path) -> &Path {
     recipe.parent().unwrap_or_else(|| Path::new("."))
 }
 
-/// A failure reading one of `slide`'s files, worded with the slide and the file's role.
 fn slide_error(slide: &CellTableSlide, file: &str, error: MarklabError) -> MarklabError {
     let reason = match error {
         MarklabError::Schema(reason)
@@ -673,7 +641,6 @@ fn slide_error(slide: &CellTableSlide, file: &str, error: MarklabError) -> Markl
     invalid(format!("slide {} {file}: {reason}", slide.slide_id))
 }
 
-/// The slide's frame and its window, bound to that frame under the study's window limits.
 fn framed_window(
     slide_id: &str,
     frame_id: &str,
@@ -692,8 +659,6 @@ fn framed_window(
     Ok((frame, window))
 }
 
-/// Typed cells from one slide's rows; `(maximum rows, maximum cell-ID text bytes)` bound the
-/// mark table.
 fn slide_cells(
     (slide_id, patient_id): (&str, &str),
     (frame, window): (CoordinateFrameId, ObservationWindow2D),

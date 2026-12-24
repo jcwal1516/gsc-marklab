@@ -1,5 +1,3 @@
-//! Numerical OLS fitting shared by cohort designs. Design construction and randomization stay with callers.
-
 use crate::{numeric::zero_spread_statistic, CohortInferenceError};
 
 pub(crate) struct OlsFit {
@@ -10,7 +8,6 @@ pub(crate) struct OlsFit {
     pub(crate) residual_degrees_of_freedom: usize,
 }
 
-/// Preserve each workflow's diagnostic vocabulary without duplicating the fitter.
 #[derive(Clone, Copy)]
 pub(crate) enum OlsContext {
     Covariate,
@@ -18,7 +15,6 @@ pub(crate) enum OlsContext {
 }
 
 impl OlsContext {
-    /// Fit a design, accounting for fixed effects already absorbed by the caller.
     pub(crate) fn fit(
         self,
         design: &[Vec<f64>],
@@ -29,9 +25,6 @@ impl OlsContext {
         self.fit_scoring_zero_spread(design, outcome, target_index, absorbed, false)
     }
 
-    /// Target statistic of one sign-flip replicate's fit. A replicate the design fits exactly
-    /// has zero residual spread and no studentized target, so it scores
-    /// [`zero_spread_statistic`] of the target coefficient instead of failing.
     pub(crate) fn sign_flip_replicate_statistic(
         self,
         design: &[Vec<f64>],

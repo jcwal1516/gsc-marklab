@@ -1,18 +1,7 @@
-//! Mutual information between two continuous cell marks, with a spatially aware null.
-//!
-//! * **Estimate:** Kraskov, Stögbauer and Grassberger (2004) algorithm 1. Each mark is divided
-//!   by its population standard deviation; `ε_i` is the Chebyshev distance from cell `i` to its
-//!   `k`-th nearest cell in the joint space, and `n_x(i)`, `n_y(i)` count other cells strictly
-//!   closer than `ε_i` in each mark. `I = ψ(N) + ψ(k) − ⟨ψ(n_x + 1)⟩ − ⟨ψ(n_y + 1)⟩` in nats,
-//!   reported unclipped: a negative value is estimator bias near independence.
-//! * **Null, one of:** `block_permutation` permutes the second mark only among cells of the same
-//!   declared square block, holding arrangement at scales larger than a block fixed (a block
-//!   wider than the tissue gives the ordinary permutation test; autocorrelation within blocks
-//!   still inflates it). `variogram_matching` replaces the second mark by surrogates that keep
-//!   its semivariogram and marginal distribution (see `surrogates`).
-//!
-//! The estimator assumes continuous marks: a cell with at least `k` other cells at identical
-//! values of both marks has `ε_i = 0`, and the request is rejected.
+//! Kraskov, Stögbauer and Grassberger (2004), algorithm 1. For each cell the `k`-th
+//! joint neighbor sets a Chebyshev radius `ε`. Count other cells strictly closer
+//! than `ε` in each standardized mark separately, so the estimate in nats is
+//! `ψ(N) + ψ(k) − ⟨ψ(n_x + 1)⟩ − ⟨ψ(n_y + 1)⟩`.
 
 use std::collections::BTreeMap;
 
@@ -76,7 +65,7 @@ struct Limits {
     maximum_variogram_pairs: usize,
 }
 
-/// Mutual information of two marks and its blocked permutation null.
+/// Mutual information under block permutation or variogram matching.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MutualInformationResult {
@@ -318,7 +307,6 @@ fn null_estimate(estimator: &Estimator<'_>, second: &[f64]) -> Result<f64> {
     })
 }
 
-/// Divide by the population standard deviation; a constant mark carries no information.
 fn standardized(values: impl Iterator<Item = f64>, name: &str) -> Result<Vec<f64>> {
     let values = values.collect::<Vec<_>>();
     let count = values.len() as f64;
@@ -350,11 +338,9 @@ fn tied_cells(values: &[f64]) -> usize {
         .count()
 }
 
-/// KSG algorithm 1 with the first mark fixed; the second mark may be permuted between calls.
 struct Estimator<'a> {
     first: &'a [f64],
     k: usize,
-    /// Cell indices ordered by the first mark, and that mark in the same order.
     order: Vec<usize>,
     first_sorted: Vec<f64>,
     /// The second mark's values in order; permutation does not change the multiset.
@@ -380,7 +366,6 @@ impl<'a> Estimator<'a> {
         }
     }
 
-    /// `None` when some cell's `k`-th joint neighbor is at distance zero.
     fn estimate(&self, second: &[f64]) -> Option<f64> {
         let n = self.first.len();
         let mut nearest = Vec::with_capacity(self.k);
@@ -431,8 +416,8 @@ impl<'a> Estimator<'a> {
     }
 }
 
-/// `1 + #{j ≠ i : |v_j − v_i| < ε}`: the count of sorted values within `ε` of `value`,
-/// which includes the cell itself. Differences are compared exactly as computed.
+/// Include the cell itself. Compare distances directly to ε so rounding the interval
+/// endpoints cannot change which ties are excluded.
 fn strictly_within(sorted: &[f64], value: f64, epsilon: f64) -> usize {
     let lower = sorted.partition_point(|&other| value - other >= epsilon);
     let upper = sorted.partition_point(|&other| other - value < epsilon);

@@ -1,6 +1,3 @@
-//! `marklab spectrum`: read and preprocess one-dimensional spectra, such as MALDI-TOF mass
-//! spectra, and collect binned spectra into feature tables.
-
 use std::{
     fs,
     io::{BufReader, Read},
@@ -148,14 +145,11 @@ struct BinnedIntensities {
     min_mz: f64,
     max_mz: f64,
     bins: usize,
-    /// Absent from summed results.
     #[serde(default)]
     aggregate: BinAggregate,
     intensity: Vec<f64>,
 }
 
-/// Collect binned spectra into a feature table with columns `bin_0`, `bin_1`, …. All spectra
-/// must share the preprocessing steps and binning, which become the provenance.
 pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
     check_name("--modality", &args.modality)?;
     check_name("--unit", &args.unit)?;
@@ -199,7 +193,6 @@ pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
                 binned.bins
             );
         }
-        // Serialized as configured: summed bins record no `aggregate`.
         let binning = BinSpec {
             min_mz: binned.min_mz,
             max_mz: binned.max_mz,
@@ -257,8 +250,7 @@ fn read_binned_result(path: &Path) -> Result<BinnedResult> {
     parse_binned_result(path, reader)
 }
 
-/// Parse a preprocess result, reporting a source that grew past its limit as unusable rather
-/// than as the JSON error its truncation would cause.
+/// Report excess size before any parse failure caused by truncation.
 fn parse_binned_result(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<BinnedResult> {
     let parsed = serde_json::from_reader(BufReader::new(&mut reader));
     if reader.exceeded() {
@@ -290,8 +282,6 @@ mod tests {
 
     #[test]
     fn a_preprocess_result_that_grows_past_the_limit_is_rejected_as_too_large() {
-        // The size check passed; the source then yields more than the limit, and truncating it
-        // at the limit would leave invalid JSON.
         let source = br#"{"format":"marklab.spectrum.preprocess","version":1}"#.to_vec();
         let reader = BoundedReader::new(Cursor::new(source), 12);
 

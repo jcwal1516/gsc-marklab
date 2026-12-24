@@ -24,8 +24,7 @@ import squidpy as sq
 import validate_squidpy_cooccurrence as fixture
 
 
-# Fixed before the first native comparison. Earlier Monte Carlo explorations are
-# not used as acceptance evidence for this new workflow.
+# Fixed before the first native comparison. Exploratory runs provide no acceptance evidence.
 RADIUS_UM = 25.0
 PERMUTATIONS = 9_999
 SEED = 42
@@ -126,8 +125,6 @@ def main() -> None:
         data, "cell_type", n_perms=PERMUTATIONS, seed=SEED, copy=True,
         n_jobs=1, show_progress_bar=False,
     )
-    # Retain the package's default permutation count, while fixing its random seed
-    # and execution concurrency for a repeatable descriptive comparison.
     defaults = sq.gr.nhood_enrichment(
         data, "cell_type", seed=SEED, copy=True, n_jobs=1, show_progress_bar=False,
     )

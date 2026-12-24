@@ -1,6 +1,3 @@
-//! Ensemble and variable rankings read from a cisMI or transMI result (R `plot_MI_rank` and
-//! `plot_MI_radius`, without the plots).
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -124,8 +121,8 @@ pub struct SpaceRankedEnsemble {
 #[serde(deny_unknown_fields)]
 pub struct SpaceRankedVariable {
     pub name: String,
-    /// Sum of |Z| over the kept ensembles that contain the variable, divided by the number
-    /// of kept ensembles (R's aggregate Z score).
+    /// Sum of finite |Z| over kept ensembles containing this variable divided by the
+    /// number of all kept ensembles, including those without finite Z.
     pub score: f64,
     /// Kept ensembles containing the variable without a Z score. R's score is then
     /// infinite, so these variables rank first.
@@ -177,13 +174,11 @@ pub struct SpaceRankResult {
     pub view: SpaceRankView,
 }
 
-/// One ensemble's statistics, from either kind of result.
 struct Row<'a> {
     variables: &'a [String],
     statistic: SpaceRadiusStatistic,
 }
 
-/// What ranking needs from a cisMI specimen or a transMI factor.
 struct Selection<'a> {
     cis: bool,
     depth: usize,
@@ -358,7 +353,6 @@ fn select<'a>(
     }
 }
 
-/// Results are read back from files, so their values are checked before they are ordered.
 fn check_row(row: &Row) -> Result<(), SpaceError> {
     let statistic = &row.statistic;
     let probability = |value: f64| (0.0..=1.0).contains(&value);

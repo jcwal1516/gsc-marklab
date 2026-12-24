@@ -2,6 +2,7 @@ use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
+use marklab_numerics::summation::NeumaierSum;
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
@@ -264,8 +265,7 @@ struct SummaryCheck<'a> {
     count: usize,
     minimum: f64,
     maximum: f64,
-    absolute_sum: f64,
-    correction: f64,
+    absolute_sum: NeumaierSum,
 }
 
 impl<'a> SummaryCheck<'a> {
@@ -275,8 +275,7 @@ impl<'a> SummaryCheck<'a> {
             count: 0,
             minimum: f64::INFINITY,
             maximum: f64::NEG_INFINITY,
-            absolute_sum: 0.0,
-            correction: 0.0,
+            absolute_sum: NeumaierSum::new(),
         }
     }
 
@@ -287,10 +286,7 @@ impl<'a> SummaryCheck<'a> {
             .ok_or_else(|| invalid("summary count overflow"))?;
         self.minimum = self.minimum.min(value);
         self.maximum = self.maximum.max(value);
-        let corrected = value.abs() - self.correction;
-        let next = self.absolute_sum + corrected;
-        self.correction = (next - self.absolute_sum) - corrected;
-        self.absolute_sum = next;
+        self.absolute_sum.add(value.abs());
         Ok(())
     }
 
@@ -301,6 +297,6 @@ impl<'a> SummaryCheck<'a> {
             && value.minimum_signed_distance_um.to_bits() == self.minimum.to_bits()
             && value.maximum_signed_distance_um.to_bits() == self.maximum.to_bits()
             && value.mean_absolute_distance_um.to_bits()
-                == ((self.absolute_sum + self.correction) / self.count as f64).to_bits()
+                == (self.absolute_sum.total() / self.count as f64).to_bits()
     }
 }

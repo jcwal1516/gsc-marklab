@@ -22,13 +22,13 @@ pub(crate) struct Arguments {
     /// Observation-window geometry used for spatial integration or edge correction.
     #[arg(long)]
     window: PathBuf,
-    /// Coarse version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Coarse quadrature nodes, weights and covariates.
     #[arg(long)]
     coarse_quadrature: PathBuf,
-    /// Baseline version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Baseline quadrature nodes, weights and covariates.
     #[arg(long)]
     baseline_quadrature: PathBuf,
-    /// Fine version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Fine quadrature nodes, weights and covariates.
     #[arg(long)]
     fine_quadrature: PathBuf,
     #[command(flatten)]

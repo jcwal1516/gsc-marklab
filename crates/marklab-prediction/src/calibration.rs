@@ -1,5 +1,3 @@
-//! Platt scaling and probability-quality summaries.
-
 use marklab_numerics::sigmoid;
 use serde::{Deserialize, Serialize};
 
@@ -83,8 +81,6 @@ impl PlattScaling {
             let decrement = -(g0 * step0 + g1 * step1);
             let reference = value.max(1.0);
             if decrement <= 1e-12 * reference {
-                // Close to the minimum, full steps converge quadratically. Stop when the
-                // predicted decrease is negligible or rounding stops it from shrinking.
                 let next = loss(slope + step0, intercept + step1);
                 if next > value + 1e-12 * reference {
                     return Ok(Self { slope, intercept });

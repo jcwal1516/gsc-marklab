@@ -1,6 +1,3 @@
-//! transMI: how differently each ensemble is patterned across groups of specimens
-//! (R `measure_transMI`, `build_dist` and `smooth_dist`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -324,8 +321,6 @@ fn grouping_factors(
         .collect()
 }
 
-/// One specimen's census at one radius, rounded onto its own grid (R `round_column` with
-/// each census's own minimum and maximum).
 struct RoundedCensus {
     disc_count: usize,
     /// Variable-major grid indices: `bins[variable * disc_count + disc]`.
@@ -336,7 +331,6 @@ struct RoundedCensus {
     constant: Vec<bool>,
 }
 
-/// What every radius of one transMI run shares.
 struct Study<'a> {
     input: &'a SpaceInput,
     bootstraps: usize,
@@ -370,8 +364,6 @@ impl Study<'_> {
             .iter()
             .fold(0_u64, |sum, count| sum.saturating_add(*count as u64));
 
-        // Visits: each ensemble's discs and grid cells in every specimen, its divergence
-        // pairs, and the modularity of every factor on the observed and shuffled networks.
         let work = (1..=depth).fold(0_u64, |sum, size| {
             let cells = (self.bins as u64).saturating_pow(size as u32);
             let per_ensemble = discs
@@ -424,7 +416,6 @@ impl Study<'_> {
             censuses.push(census);
         }
 
-        // Per ensemble and factor: modularity, null mean, null sd and Monte Carlo count.
         let mut rows = Vec::with_capacity(total);
         for size in 1..=depth {
             rows.extend((0..self.ensembles.count(size)).map(|index| (size, index)));
@@ -494,7 +485,6 @@ impl Study<'_> {
         })
     }
 
-    /// Draw, summarize and round one specimen's census within the bytes left after `held`.
     fn rounded_census(
         &self,
         position: usize,
@@ -560,7 +550,6 @@ impl Study<'_> {
         output: &mut [f64],
     ) {
         let cells = self.bins.pow(ensemble.len() as u32);
-        // Positions within the ensemble of objects that share a categorical channel.
         let mut channels = BTreeMap::<usize, Vec<usize>>::new();
         for (position, &variable) in ensemble.iter().enumerate() {
             if let VariableSpec::Object { map, .. } = self.specs[variable as usize] {
@@ -591,8 +580,7 @@ impl Study<'_> {
             *divergence = symmetric_kl(distribution(first), distribution(second));
         }
 
-        // R: similarity 1 - divergence / max(divergence), self-similarity 1. With every
-        // divergence zero R divides by zero; identical distributions are fully similar here.
+        // Identical distributions have similarity 1 even when R's normalization gives 0/0.
         let maximum = scratch.weights.iter().copied().fold(0.0, f64::max);
         for weight in &mut scratch.weights {
             *weight = if maximum > 0.0 {
@@ -648,7 +636,6 @@ impl Study<'_> {
     }
 }
 
-/// Per-worker buffers for one ensemble at a time.
 struct Scratch {
     cells: usize,
     histogram: Vec<u32>,
@@ -678,9 +665,7 @@ impl Scratch {
     }
 }
 
-/// R `build_dist` then `smooth_dist`: the ensemble's joint frequencies over every grid cell
-/// (first variable varying fastest, as `expand.grid`), with impossible compositions removed
-/// and unseen cells given Chao–Jost missing mass. `NaN` marks removed cells, R's `NA`.
+/// Match R `expand.grid` order, first variable fastest. NaN marks excluded compositions.
 fn smoothed_distribution(
     census: &RoundedCensus,
     ensemble: &[u16],
@@ -734,8 +719,7 @@ fn smoothed_distribution(
     chao_jost(output, histogram, discs);
 }
 
-/// Mean of the two Kullback–Leibler divergences in bits over cells both distributions keep
-/// (R `rowSums(d1 * log2(d1 / d2), na.rm = TRUE)`, both directions, averaged).
+/// R drops terms missing in either direction before averaging KL divergences in bits.
 fn symmetric_kl(first: &[f64], second: &[f64]) -> f64 {
     let (mut forward, mut backward) = (0.0, 0.0);
     for (&p, &q) in first.iter().zip(second) {
@@ -748,9 +732,8 @@ fn symmetric_kl(first: &[f64], second: &[f64]) -> f64 {
     (forward + backward) / 2.0
 }
 
-/// igraph's directed weighted modularity (resolution 1) of `membership` on the complete
-/// similarity graph: every pair in both directions with its weight, and a self-loop of
-/// weight 1 at each specimen. `total` is the sum of all those weights.
+/// Match igraph's directed weighted modularity at resolution 1, including unit self-loops.
+/// `total` counts both directions and the loops.
 fn modularity(
     weights: &[f64],
     pairs: &[(usize, usize)],
@@ -843,8 +826,6 @@ mod tests {
         assert_eq!(output, expected);
         assert!((output.iter().sum::<f64>() - 1.0).abs() < 1e-15);
 
-        // Two object percentages of one channel: cells summing above 100 are removed, and a
-        // constant variable's counts fill its whole axis.
         let rounded = census(
             vec![0, 1, 1, 0, 0, 0],
             vec![vec![0.0, 100.0], vec![40.0, 40.0]],
@@ -858,7 +839,6 @@ mod tests {
             &mut histogram,
             &mut output,
         );
-        // Cells (0,0), (1,0), (0,1), (1,1) with sums 40, 140, 40, 140; counts 1, 2, 1, 2.
         assert!(output[1].is_nan() && output[3].is_nan());
         assert_eq!(output[0], 0.5);
         assert_eq!(output[2], 0.5);

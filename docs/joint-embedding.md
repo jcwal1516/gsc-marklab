@@ -1,15 +1,6 @@
-# Paired feature representations
+# Paired features
 
-`marklab multimodal joint-embedding` learns a shared linear representation of two paired
-numeric views of the same observations. In nested group folds it then compares that
-representation with the original features for predicting a continuous outcome. Research
-tier; needs the [Python environment](python-backends.md).
-
-| Command | Result |
-|---|---|
-| `fit` | Reusable projections and training normalization |
-| `transform` | First-view, second-view and shared vectors per observation, and group means |
-| `evaluate` | Held-out prediction error of seven predictors |
+[Python setup](python-backends.md) · [Evaluation schema](../examples/joint-embedding.json)
 
 ```sh
 marklab multimodal joint-embedding evaluate \
@@ -21,50 +12,30 @@ marklab multimodal joint-embedding transform \
 
 ## Input
 
-| Field | Meaning |
-|---|---|
-| `views.first`, `views.second` | `name`, ordered `feature_names`, `provenance` |
-| `rows` | `id`, `group_id` (the independent unit, such as a specimen), and complete numeric arrays `first` and `second` in feature order |
-| `settings` | `dimensions` (default 8, range 1–32), `seed` (0), `maximum_iterations` (1000) |
-| `evaluation` | `evaluate` only: `target_name`, `target_unit`, `outer_folds`, `inner_folds`, `ridge_penalties`, and per group `group_id`, `target`, `outer_fold`, `inner_fold` |
-| `limits` | Optional memory and work ceilings |
+Supply paired, registered numeric views with ordered features and provenance,
+complete rows and independent `group_id`. Build neighborhoods upstream. Optional
+memory/work limits.
 
-`fit` takes `views`, `rows`, `settings` and `limits`. `transform` takes `views`, `rows` and
-`limits`, plus the `fit` result as `--model`. A fit needs at least `max(4, dimensions + 1)`
-groups. Features that are constant in training are left out and listed in
-`inactive_features`.
+- `fit` saves training normalization and linear projections. Defaults are 8 dimensions
+  (1–32), seed 0, 1,000 iterations. Require ≥max(4, dimensions+1) groups.
+  Exclude training constants (`inactive_features`). Collapse or rank deficiency fails.
+- `transform` replaces settings with `--model`. Returns both view vectors, their
+  average and group means. Separate fits have unrelated axes.
+- `evaluate` adds continuous targets, named units, nested group folds and ridge penalties.
 
 ## Method
 
-Each row has weight `1/(G n_g)` for `G` groups and `n_g` rows in its group, so a group's
-influence does not grow with its row count. Each view is standardized on training data and
-mapped linearly to `z_first` and `z_second`. The objective, after
-[VICReg](https://arxiv.org/abs/2105.04906), is `25 agreement + 25 variance + covariance`:
+Standardize within training groups. Each of n_g rows in group g gets weight
+`1/(G n_g)` for G groups. Minimize the [VICReg](https://arxiv.org/abs/2105.04906) objective of
+25×weighted view MSE + 25×penalty for coordinate `√(variance+1e-4)<1` +
+squared off-diagonal covariances per dimension.
 
-- agreement: weighted mean squared difference between `z_first` and `z_second`;
-- variance: penalty on coordinate SDs below one, with SD `sqrt(variance + 1e-4)`;
-- covariance: squared off-diagonal covariances, divided by the dimension.
-
-The shared vector is `(z_first + z_second)/2`. A collapsed or rank-deficient fit is an
-error.
-
-`evaluate` refits normalization and the representation inside every training split, pools
-to one vector per group, and fits ridge models with penalties chosen in the inner folds.
-The seven predictors are the first view, the second view, their concatenation, the shared
-representation, original plus shared features, linear
-[kernel fusion](multimodal-kernel-fusion.md) and the training mean. RMSE and MAE count each
-group once.
+Refit all preprocessing and projections within each split, including upstream learning.
+Pool by group. Inner folds select ridge penalties. Compare both views separately,
+concatenation, shared, original plus shared, [linear fusion](multimodal-kernel-fusion.md)
+and training mean. RMSE/MAE weight each group once, without intervals or tests.
 
 ## Evidence
 
-On [real ORION measurements](validation-joint-embedding-orion.md) from 39 participants, the
-shared representation did not beat concatenation; adding it changed RMSE by about 0.36%.
-
-## Limits
-
-- No benefit over the original features has been shown on real data.
-- Errors are point estimates for the supplied folds, without intervals or tests.
-- Fitting a representation on the whole study and then cross-validating it leaks. Learned
-  upstream features must respect the same splits.
-- Vectors from independent fits do not share axes.
-- The command does not infer pairing, register coordinates or build neighborhoods.
+On [ORION](validation-joint-embedding-orion.md#results), adding shared features to concatenation
+reduced RMSE by 0.36%. Benefit remains unproven.

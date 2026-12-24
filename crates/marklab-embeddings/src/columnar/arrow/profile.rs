@@ -94,7 +94,6 @@ pub(super) fn embedding_schema(
     Ok(Schema::new_with_metadata(fields, metadata))
 }
 
-/// Application metadata of the table in key order.
 fn metadata_entries(bindings: CellEmbeddingTablePhysicalBindings) -> Vec<(String, String)> {
     METADATA_KEYS
         .iter()

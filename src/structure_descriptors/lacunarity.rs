@@ -1,19 +1,3 @@
-//! Box-counting dimension and gliding-box lacunarity of a declared binary mask.
-//!
-//! The mask is a raster of declared pixel size; rows are strings of `0` and `1`, the first row
-//! at the top. Box sizes are declared in pixels and used in increasing order.
-//!
-//! * **Box counting:** boxes of side `s` tile the raster from its top-left corner; a box that
-//!   extends past the right or bottom edge covers only the pixels inside. `N(s)` counts boxes
-//!   holding at least one foreground pixel. The dimension estimate is the negative ordinary
-//!   least-squares slope of `ln N(s)` on `ln s`, reported with its intercept and `R²`.
-//! * **Lacunarity** (Allain and Cloitre 1991): an `s × s` box glides over every position lying
-//!   wholly inside the raster; with box masses `M`, `Λ(s) = E[M²] / E[M]²`. It is unavailable when
-//!   every box is empty.
-//!
-//! Both depend on pixel size, the foreground definition, the grid origin and the box sizes, so
-//! those are part of the declared design.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};
@@ -206,7 +190,6 @@ fn regression(points: &[(f64, f64)]) -> (Option<f64>, Option<f64>, Option<f64>) 
         .sum::<f64>();
     let syy = points.iter().map(|p| (p.1 - mean_y).powi(2)).sum::<f64>();
     let slope = sxy / sxx;
-    // R^2 = 1 - RSS / TSS is undefined when the counts are constant (TSS = 0).
     let r_squared = (syy > 0.0).then(|| sxy * sxy / (sxx * syy));
     (Some(-slope), Some(mean_y - slope * mean_x), r_squared)
 }

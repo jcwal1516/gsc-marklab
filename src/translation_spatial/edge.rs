@@ -3,7 +3,6 @@ use crate::{
     ObservationWindow2D,
 };
 
-/// Shared exact polygon-translation work accounting for the immediate K/L and g callers.
 pub(crate) struct TranslationOverlapBudget {
     limits: TranslationSpatialLimits,
     candidate_work_per_overlap: usize,

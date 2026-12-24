@@ -10,17 +10,13 @@ use super::{
     CliError,
 };
 
-/// The environment-lock and worker-source digests every request binds, so a result can be
-/// traced to the exact backend that produced it.
 pub(crate) use worker_process::{worker_assets as worker_identity, WorkerAssets as WorkerIdentity};
 
-/// The Bayesian workers' runner: PyMC/PyTensor share the compilation cache.
 const EXTERNAL_BACKEND: WorkerBackend = WorkerBackend {
     label: "external backend worker",
     environment: WorkerEnvironment::PyTensorCache,
 };
 
-/// A validated worker request with the exact bytes, and their digest, sent to the worker.
 pub(crate) struct Prepared<Request, InputIdentity> {
     pub(crate) request: Request,
     pub(crate) request_bytes: Vec<u8>,
@@ -47,8 +43,6 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
         })
     }
 
-    /// Run the static worker on the prepared bytes and return its result once `validate`
-    /// accepts it for this request and digest.
     pub(crate) fn execute_worker<Response: DeserializeOwned>(
         &self,
         worker_file_name: &str,
@@ -58,7 +52,6 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
         self.execute_at(repository, worker_file_name, validate)
     }
 
-    /// A direct fit keeps the same repository used to identify the worker for its request.
     pub(super) fn publish_fit<Response: DeserializeOwned, Fit: Serialize>(
         self,
         repository: &Path,
@@ -90,7 +83,6 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
 }
 
 impl WorkerIdentity {
-    /// The backend contract a request binds for the `name` backend at `version`.
     pub(crate) fn contract(&self, name: &'static str, version: &'static str) -> BackendContract {
         BackendContract::new(
             name,

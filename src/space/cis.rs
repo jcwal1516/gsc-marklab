@@ -1,5 +1,3 @@
-//! cisMI: non-random co-patterning of every ensemble within one specimen (R `measure_cisMI`).
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -75,9 +73,9 @@ impl Default for SpaceCisParameters {
 #[serde(rename_all = "snake_case")]
 pub enum SpaceNullStatus {
     Available,
-    /// Every randomized census gave the same co-information. R reports Z = 0 and P = 1 when
-    /// the observed value matches it and Z = ±Inf and P = 0 otherwise; Marklab keeps those
-    /// P values and reports no Z for the second case.
+    /// The null has zero spread. For cisMI, an exact match gives Z=0 and normal P=1.
+    /// A mismatch gives normal P=0 and no finite Z (R reports ±∞). For transMI, Z=0
+    /// and normal P=0.5. Monte Carlo probabilities still count extreme draws.
     DegenerateNull,
 }
 
@@ -150,7 +148,6 @@ pub fn space_cis(
     parameters.options().validate(input)?;
     let radius_positions = selected_radii(input, &parameters.radii_um)?;
     let mut specimens = Vec::new();
-    // Estimated bytes of the ensembles reported so far, which the result keeps.
     let mut retained = 0_usize;
     for position in selected_specimens(input, &parameters.specimens)? {
         specimens.push(analyze_specimen(
@@ -219,7 +216,6 @@ fn analyze_specimen(
     let result_bytes = ensembles.result_bytes(&active_names, size_of::<SpaceCisEnsemble>());
     let mut radii = Vec::with_capacity(radius_positions.len());
     for &radius_position in radius_positions {
-        // Discs are drawn one radius at a time so only one radius's members are held.
         let seeds = draw_seeds(input, position, radius_position)?;
         let disc_count = seeds.len();
         let stream = derive_seed(input.census.seed, SeedEndpoint::SpaceCisNull, position);
@@ -288,9 +284,7 @@ fn analyze_radius(
         )));
     }
     let threads = worker_threads();
-    // Results so far and this radius's, then the peak working set: ensemble tables, binned
-    // censuses, entropy and co-information tables, values per worker and ranges. The discs and census plan with
-    // a scratch per worker get what remains.
+    // The discs and census plan share the remaining budget with per-worker scratch.
     let fixed = [
         ensembles.table_bytes(),
         censuses
@@ -326,9 +320,8 @@ fn analyze_radius(
         |bootstrap: usize| derive_seed(radius_seed, SeedEndpoint::SpaceCisNull, bootstrap);
     let observed = plan.observed(specimen, &mut plan.scratch());
 
-    // Pass 1: each variable's range over the observed and every randomized census (R pools
-    // them before rounding). Randomized censuses are regenerated in pass 2 from the same
-    // seeds instead of being stored.
+    // R pools observed and randomized ranges before rounding. Replay the same seeds for
+    // binning to avoid storing censuses.
     let mut ranges = vec![(0.0_f64, 0.0_f64); bootstraps * variables];
     for_each_chunk(
         &mut ranges,
@@ -358,7 +351,7 @@ fn analyze_radius(
         .map(|&[low, high]| NearestGrid::new(low, high, bins))
         .collect::<Vec<_>>();
 
-    // Pass 2: binned censuses, census-major then variable-major.
+    // Layout is census-major, then variable-major.
     let stride = variables * disc_count;
     let mut binned = vec![0_u8; censuses * stride];
     let round = |values: &[f64], output: &mut [u8]| {
@@ -387,7 +380,6 @@ fn analyze_radius(
         },
     );
 
-    // Joint entropy of every ensemble in every census.
     let mut entropies = (1..=ensembles.depth)
         .map(|size| vec![0.0; ensembles.count(size) * censuses])
         .collect::<Vec<_>>();
@@ -412,7 +404,6 @@ fn analyze_radius(
     }
     drop(binned);
 
-    // Co-information by inclusion–exclusion, then the null summaries.
     let mut rows = Vec::with_capacity(total_ensembles);
     for size in 1..=ensembles.depth {
         for index in 0..ensembles.count(size) {

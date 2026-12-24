@@ -52,7 +52,6 @@ pub(crate) fn publish_exclusive_file<E>(
         source,
     })?;
     drop(file);
-    // Claim the destination only after the complete file has been synced.
     fs::hard_link(&staging.0, path).map_err(|source| {
         if source.kind() == io::ErrorKind::AlreadyExists {
             ExclusiveFileError::OutputExists

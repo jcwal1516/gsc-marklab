@@ -100,7 +100,6 @@ impl AgentCompetitionEventCounts {
     }
 }
 
-/// The events each agent can undergo, in the order `rates` lists their rates.
 #[derive(Clone, Copy, Debug)]
 enum AgentEvent {
     Birth,
@@ -110,6 +109,7 @@ enum AgentEvent {
 }
 
 impl AgentEvent {
+    // The order must match the entries returned by `rates`.
     const ALL: [Self; 4] = [Self::Birth, Self::Death, Self::Move, Self::Switch];
 
     fn name(self) -> &'static str {
@@ -324,8 +324,7 @@ fn select_event(rates: &[[f64; 4]], mut selection: f64) -> Option<(usize, AgentE
     last_positive
 }
 
-/// Apply `event` to the agent at `index`. Returns the newborn's ID for a birth and the
-/// agent's species afterwards, which is `None` after a death.
+/// Returns newborn ID and surviving species, if any.
 fn apply_event(
     agents: &mut Vec<Agent>,
     index: usize,

@@ -1,4 +1,3 @@
-//! Prespecified scientific experiments, deliberately excluded from ordinary test runs.
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Write};
 
@@ -202,9 +201,7 @@ fn scan(family: usize, seed: u64) -> Value {
 }
 
 const Z_95: f64 = 1.959963984540054;
-/// Minimum share of attempts that must produce inference for size or power to be assessed.
 const MINIMUM_AVAILABILITY: f64 = 0.95;
-/// Minimum Wilson 95% lower bound on the rejection rate of a supported alternative.
 const MINIMUM_POWER_LOWER_BOUND: f64 = 0.8;
 /// Scenarios whose recipes declare the expected-pair support rule: at least one expected pair
 /// per radius bin and at most 50 draws per null simulation. Without it every attempt lacked a
@@ -423,7 +420,6 @@ fn pathology_studies_prespecified_calibration() {
             }
         }
     }
-    // Report every scenario before failing so one regression does not hide another.
     assert!(
         failures.is_empty(),
         "pathology calibration criteria failed; preserve output and investigate:\n{}",

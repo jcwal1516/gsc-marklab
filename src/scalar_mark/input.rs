@@ -96,7 +96,7 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         })
     }
 
-    /// Bind one row-aligned typed mark table to the unchanged compatibility Pattern.
+    /// Bind a row-aligned mark table to a `Pattern`.
     pub fn from_mark_table(
         project: &MarklabProject,
         pattern: &'a Pattern,
@@ -162,19 +162,16 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         self.mark_table
     }
 
-    /// Verified vector artifact declared by the typed table, when present.
     pub(crate) fn vector_artifact_ref(&self) -> Option<CellEmbeddingArtifact> {
         self.mark_table
             .and_then(MarkTable::single_vector_artifact_ref)
             .map(|(_, artifact)| artifact)
     }
 
-    /// Compact row, slide, frame, declaration, status, and provenance identity.
     pub(crate) fn scalar_identity(&self) -> &DeclaredScalarIdentity {
         &self.scalar_identity
     }
 
-    /// Recompute and return the exact declared-input digest without retaining another reference.
     pub(crate) fn declared_artifact_digest(
         &self,
     ) -> Result<ContentDigest, DeclaredScalarInputError> {
@@ -182,12 +179,10 @@ impl<'a> DeclaredScalarPatternInput<'a> {
             .map(|artifact| artifact.digest())
     }
 
-    /// Exact semantic artifact roles in binary, probability, threshold order.
     pub(crate) fn semantic_artifact_ids(&self) -> &[ArtifactId] {
         &self.semantic_artifact_ids
     }
 
-    /// Verify the borrowed input against its stored identity and return the recomputed reference.
     pub(crate) fn declared_artifact_ref(&self) -> Result<ArtifactRef, DeclaredScalarInputError> {
         let (digest, byte_len) = declared_identity(
             self.cell_ids,
@@ -214,7 +209,6 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         Ok(expected)
     }
 
-    /// Revalidate project-owned frame, hierarchy, and provenance before node input cataloging.
     pub(crate) fn revalidate_project(
         &self,
         project: &MarklabProject,
@@ -238,7 +232,6 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         self.declared_artifact_ref()
     }
 
-    /// Validate config 0.2 label/value routing and return the runtime-only summary.
     pub(crate) fn mark_use_for_config(
         &self,
         configured_mark_label: &str,

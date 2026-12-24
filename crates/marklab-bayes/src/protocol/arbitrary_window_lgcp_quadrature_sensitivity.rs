@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window lgcp quadrature sensitivity.
+//! Quadrature sensitivity results for the arbitrary-window log-Gaussian Cox process.
 
 use super::arbitrary_window_lgcp_fit::InputIdentity;
 use super::arbitrary_window_lgcp_fit::SpatialPpc;

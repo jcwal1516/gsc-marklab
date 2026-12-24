@@ -20,7 +20,6 @@ use super::{
     DurableProject, DurableProjectError,
 };
 
-/// Test-only crash point inside a durable commit.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CommitFault {

@@ -1,4 +1,4 @@
-//! Strict wire contracts for the existing causal and active-design worker.
+//! Wire contracts for the causal and active-design worker.
 
 use marklab_core::backend::is_worker_timeout;
 use marklab_core::backend::ClaimStatus;

@@ -267,7 +267,6 @@ fn max_t_cli_reads_tables_up_to_512_mib() {
             .assert()
     };
 
-    // Two endpoints for each of 300,000 patients: over 17 MiB, past the former 16 MiB limit.
     let patients = 300_000;
     let mut table = String::from("patient_id,group,endpoint,value\n");
     for index in 0..patients {

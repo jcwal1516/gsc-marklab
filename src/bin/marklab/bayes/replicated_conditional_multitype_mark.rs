@@ -25,7 +25,6 @@ const WORKER: &str = "marklab_pymc_replicated_conditional_multitype_mark_worker.
 
 const MAXIMUM_INPUT_BYTES: u64 = 64 * 1_048_576;
 
-// Group-effect and variance priors of the replicated conditional multitype mark commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct MarkHierarchyPriorArgs {
     /// Prior scale for group effect.

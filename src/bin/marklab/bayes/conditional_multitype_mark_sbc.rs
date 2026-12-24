@@ -23,12 +23,12 @@ const WORKER: &str = "marklab_numpyro_conditional_multitype_mark_sbc_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
+    /// Exact CSV header point_id,x_um,y_um,type_id or all 12 CellViT columns (type from histologic_compartment).
     #[arg(long)]
     input: PathBuf,
     #[command(flatten)]
     model: ConditionalMarkModelArgs,
-    /// Number of simulated datasets used for posterior calibration.
+    /// Simulated datasets for posterior calibration (20–100).
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]

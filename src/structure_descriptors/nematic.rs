@@ -1,21 +1,3 @@
-//! Weighted two-dimensional nematic order and topological-defect screening.
-//!
-//! Every input orientation is axial: `theta` and `theta + pi` represent the same direction.
-//! MarkLab therefore averages the doubled-angle vectors and reports
-//! `Q = <2 n n^T - I>_w`, whose independent entries are
-//! `Q_xx = <cos(2 theta)>_w`, `Q_xy = <sin(2 theta)>_w`, and `Q_yy = -Q_xx`.
-//! The scalar order is `S = hypot(Q_xx, Q_xy)` and the director is
-//! `0.5 atan2(Q_xy, Q_xx)` modulo `pi`. A caller-declared order floor suppresses unstable
-//! directors without discarding the measured tensor or scalar order.
-//!
-//! Local and regular-grid estimates use complete circular support: centers closer to the
-//! observation-window exterior or a hole than their support radius are reported as boundary
-//! truncated. Defects are screened on regular-grid plaquettes by winding the doubled director
-//! phase counterclockwise. A winding of `+1` or `-1` is a nematic charge of `+1/2` or `-1/2`.
-//! Plaquettes are classified only when the complete plaquette plus field-support radius lies
-//! inside the window, all four corners have enough support and order, every wrapped phase step
-//! is below the declared ambiguity limit, and the winding is close to an integer.
-
 use marklab_numerics::summation::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +88,7 @@ pub enum NematicEstimateStatus {
     InsufficientSupport,
 }
 
-/// Independent entries of `Q = <2 n n^T - I>_w`, scalar order and axial director.
+/// Traceless `Q = <2 n nᵀ − I>_w` (`q_yy = −q_xx`), scalar order and axial director.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicTensor {

@@ -396,7 +396,6 @@ fn validate_values(
     let source_embeddings = body
         .get(ranges[6].0..ranges[6].1)
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-    // Both buffers have their exact lengths, so only a wrong value fails here.
     validate_u64(
         source_cells,
         entries.iter().map(|entry| entry.source_cell_row()),

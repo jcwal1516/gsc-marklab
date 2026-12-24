@@ -132,8 +132,6 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     )
 }
 
-/// Patch, region, relation and reduced fraction of one decoded row; the relation must name a
-/// canonical fraction.
 fn parse_row<'a>(
     row: &StockRow<'a, PatchRegionDeclaration>,
 ) -> Result<(&'a str, &'a str, PatchRegionRelation, u64, u64), ColumnarError> {

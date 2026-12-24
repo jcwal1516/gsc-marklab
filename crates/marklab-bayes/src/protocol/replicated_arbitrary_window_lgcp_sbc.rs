@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window lgcp sbc.
+//! Rank and coverage checks for replicated LGCP effects, scales and a selected latent node.
 
 use super::replicated_arbitrary_window_lgcp_fit::WorkerRequest as FitRequest;
 use crate::backend_versions::JAX_VERSION;

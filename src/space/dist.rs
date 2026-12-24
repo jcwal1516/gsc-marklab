@@ -1,6 +1,3 @@
-//! The values or smoothed joint distribution of one or two census variables in one specimen
-//! (R `plot_dist`, without the plot).
-
 use serde::{Deserialize, Serialize};
 
 use super::binning::{min_max, NearestGrid};
@@ -142,7 +139,6 @@ pub fn space_dist(
     let seeds = draw_seeds(input, position, radius_position)?;
     let discs_drawn = seeds.len();
     let cells = parameters.bins.map_or(0, |bins| bins.pow(count as u32));
-    // The census values and the reported values or cells.
     let fixed = (2 * count * discs_drawn * 8).saturating_add(cells.saturating_mul(48));
     let cost = CensusCost::new(specimen, &specs, 1);
     check_retained(input, fixed.saturating_add(cost.bytes(discs_drawn, 0)))?;
@@ -213,8 +209,7 @@ pub fn space_dist(
     })
 }
 
-/// R rounds a variable onto `bins` points only when it has more distinct values than that,
-/// on this census's own minimum and maximum, then counts and smooths every combination.
+/// R rounds only when distinct values outnumber bins, using this census's own range.
 fn distribution<'a>(
     names: &[String],
     specs: &[VariableSpec],
@@ -280,7 +275,6 @@ fn distribution<'a>(
     for cell in disc_cells {
         counts[cell] += 1;
     }
-    // Two classes of one categorical channel cannot share more than 100% of a disc.
     let compositional = matches!(
         specs,
         [VariableSpec::Object { map: first, .. }, VariableSpec::Object { map: second, .. }]

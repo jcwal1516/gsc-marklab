@@ -1,5 +1,3 @@
-//! Common semantic checks for the four exact edge-corrected spatial documents.
-
 use crate::result_vocabulary::{
     WindowCoordinateFrame, WindowCoordinateUnit, WindowMembershipPolicy,
 };
@@ -32,7 +30,6 @@ pub(crate) fn pretty_json(document: &impl Serialize, name: &str) -> Result<Strin
         .map_err(|error| MarklabError::Compute(format!("{name} encoding failed: {error}")))
 }
 
-/// Only the two isotropic formats normalize the JSON to a numeric fixed point.
 pub(crate) fn stable_pretty_json<D: Serialize + DeserializeOwned>(
     document: &D,
     name: &str,
@@ -80,7 +77,6 @@ pub(crate) fn validate_header(
     Ok(())
 }
 
-/// The correction selects both the telemetry units and the corresponding resource limits.
 #[derive(Clone, Copy)]
 pub(crate) enum Limits {
     Isotropic(IsotropicSpatialLimits),

@@ -56,7 +56,6 @@ pub fn categorical_cross_pair_correlation(
     })
 }
 
-/// A directed level comparison and the geometry held fixed across all random labelings.
 pub(super) struct CrossPairs<'a> {
     input: &'a DeclaredScalarPatternInput<'a>,
     window: &'a ObservationWindow2D,
@@ -202,7 +201,6 @@ impl<'a> CrossPairs<'a> {
         })
     }
 
-    /// Cache the correction once per geometry. Only the labels move in each replicate.
     pub(super) fn corrected<C: EdgeWeighting, P>(
         &self,
         budget: &mut C,

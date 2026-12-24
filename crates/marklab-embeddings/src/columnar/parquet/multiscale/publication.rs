@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical parquet artifact.
+/// Durably publish a new canonical Parquet patch footprint set in two passes (size/digest, replay).
 pub fn publish_patch_footprint_set_parquet(
     store: &LocalArtifactStore,
     expected: &ExpectedPatchSet,
@@ -21,7 +21,7 @@ pub fn publish_patch_footprint_set_parquet(
     )
 }
 
-/// Count/hash, replay, and durably publish a fresh canonical parquet artifact.
+/// Durably publish a new canonical Parquet patch overlap graph in two passes (size/digest, replay).
 pub fn publish_patch_overlap_graph_parquet(
     store: &LocalArtifactStore,
     expected: &ExpectedPatchSet,

@@ -23,8 +23,7 @@ struct CategoricalStratumEncoder {
 type EncodedCategoricalStratum = (Box<[u32]>, Box<[String]>);
 
 impl CategoricalStratumEncoder {
-    /// Encode one row's level. Every caller passes a value already checked by
-    /// `normalize_row_metadata` or trimmed by `InternalControlState`, so it is never trimmed here.
+    /// Callers have already validated metadata or normalized the internal control state.
     fn push_optional(&mut self, value: Option<&str>) {
         let normalized = value
             .filter(|value| !value.is_empty())
@@ -160,16 +159,14 @@ impl PatternBuildCounters {
     }
 }
 
-/// `analyze`'s retention rule for decoded cell rows, with the QC counts of rows inside the mask.
 #[derive(Debug, Default)]
 pub(crate) struct CellRetention {
     counters: PatternBuildCounters,
 }
 
 impl CellRetention {
-    /// Whether `row` is retained: it lies inside the mask (`contains`), has valid tumour and IHC
-    /// calls, a valid internal control where one is recorded, and no artifact or nonviable
-    /// exclusion. Every row inside the mask is counted for the QC fractions.
+    /// Every row inside the mask counts toward QC fractions, including rows excluded from
+    /// analysis.
     pub(crate) fn retains(
         &mut self,
         row: &DecodedCellRow,
@@ -194,8 +191,6 @@ impl CellRetention {
     }
 }
 
-/// Reject a decoded row `analyze` rejects: non-finite coordinates, a mark other than 0 or 1, or
-/// metadata that breaks the identifier rule. An empty optional metadata value becomes missing.
 pub(crate) fn validate_decoded_row(
     row: &mut DecodedCellRow,
     source_name: &str,
@@ -214,9 +209,6 @@ pub(crate) fn validate_decoded_row(
     normalize_row_metadata(row, source_name, row_number)
 }
 
-/// Record a row's `slide_id` in `first` when no slide is recorded yet, and return
-/// `(first, slide_id)` when the row names another slide. A table holds one slide; rows without a
-/// slide ID are skipped.
 pub(crate) fn conflicting_slide_id<'a>(
     first: &'a mut Option<String>,
     slide_id: Option<&'a str>,
@@ -292,7 +284,6 @@ impl<'a> PatternBuilder<'a> {
         }
     }
 
-    /// Stop the load with the caller's budget error as soon as a retained cell is refused.
     pub(crate) fn with_retained_admission(
         mut self,
         admit: Option<RetainedCellAdmission<'a>>,
@@ -301,8 +292,6 @@ impl<'a> PatternBuilder<'a> {
         self
     }
 
-    /// The largest source file to read: a memory budget bounds what the load retains, so only
-    /// an unbudgeted load caps the file itself.
     pub(crate) fn maximum_input_bytes(&self) -> u64 {
         if self.admit.is_some() {
             u64::MAX
@@ -534,9 +523,7 @@ impl<'a> PatternBuilder<'a> {
     }
 }
 
-/// Reject a required case column that is not an identifier, treat an empty optional metadata
-/// cell as missing and reject any other optional value that is not an identifier; values are
-/// never trimmed.
+/// Only optional metadata may be empty. Never trim identifiers.
 fn normalize_row_metadata(
     row: &mut DecodedCellRow,
     source_name: &str,

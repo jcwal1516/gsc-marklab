@@ -64,9 +64,9 @@ pub enum FitState {
 pub struct WorkerBackend {
     /// Backend package or combined implementation name.
     pub name: String,
-    /// Pinned backend package release.
+    /// Worker-reported backend package release.
     pub version: String,
-    /// Pinned Python language release.
+    /// Worker-reported Python language release.
     pub python_version: String,
     /// SHA-256 of the worker environment lock bytes.
     pub environment_lock_sha256: String,

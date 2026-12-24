@@ -88,7 +88,6 @@ fn publish_checked<R: DeserializeOwned + Serialize>(
     out: &Path,
     validate: impl FnOnce(&R, &str) -> Result<(), &'static str>,
 ) -> Result<(), CliError> {
-    // The worker verifies the digest of these exact sorted-key request bytes.
     let bytes = serde_json::to_vec(&serde_json::to_value(request)?)?;
     let response = run_python_worker(
         &assets.repository,

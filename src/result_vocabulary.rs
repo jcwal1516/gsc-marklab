@@ -1,5 +1,3 @@
-//! Typed finite vocabularies used by the existing spatial and marked result formats.
-
 use serde::{Deserialize, Serialize};
 
 macro_rules! result_enum {
@@ -12,7 +10,7 @@ macro_rules! result_enum {
             $variant),+
         }
         impl $name {
-            /// Exact spelling in existing JSON and tabular result formats.
+            /// Exact spelling in JSON and tabular results.
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $wire),+ }
             }
@@ -208,7 +206,7 @@ result_enum!(IppClaimStatus {
     ExperimentalFixedLikelihoodNoPopulationInference => "experimental_fixed_likelihood_no_population_inference",
 });
 
-/// Intensity training policy, preserving its existing string representation.
+/// Intensity training policy with fixed wire spellings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntensityCrossFit {
     /// Leave one event out and correct the training intensity by n/(n−1).

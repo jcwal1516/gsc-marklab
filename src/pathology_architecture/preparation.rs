@@ -440,10 +440,8 @@ fn prepare_slide(
     })
 }
 
-/// Summed pairwise intersection area of regions whose bounding boxes meet. Overlap is
-/// measured directly: the area of a union of many regions differs from their summed area
-/// by overlay rounding that grows with the total boundary, which exceeded the tolerance
-/// for disjoint regions.
+/// Measure overlap directly. Union-area rounding grows with total boundary length and can
+/// exceed the overlap tolerance even for disjoint regions.
 fn region_overlap_area(polygons: &[Polygon<f64>], remaining: &mut usize) -> Result<f64> {
     let boxes = polygons
         .iter()

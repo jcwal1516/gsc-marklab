@@ -84,7 +84,7 @@ impl TranslationPairCorrelationConfig {
 pub struct TranslationPairCorrelationPoint {
     /// Physical radius at the kernel center.
     pub radius_um: f64,
-    /// Typed availability; empty compact support is unavailable rather than zero.
+    /// Empty kernel support gives an eligible zero when at least two events are present.
     pub status: PairCorrelationPointStatus,
     /// Ordered distinct pairs within strict compact support.
     pub ordered_pairs_in_support: usize,

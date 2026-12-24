@@ -1,27 +1,18 @@
-//! Bayesian model requests, worker results and posterior checks for Marklab.
+//! Bayesian model requests, results and posterior checks.
 //!
-//! Most models are fitted by pinned Python workers (PyMC, NumPyro or NumPy/SciPy). For each
-//! model this crate builds a typed worker request, validates the worker's result, and turns
-//! it into a result document:
+//! Pinned PyMC, NumPyro and NumPy/SciPy workers receive typed requests. `*WorkerRequest::new`
+//! checks inputs and budgets. `*ModelIr` records likelihood, priors and parameterization.
+//! [`BackendContract`] binds backend and Python versions, the lockfile and worker sources.
 //!
-//! - **Requests** (`*WorkerRequest::new`) check the specification and resource limits, and
-//!   record the model as an intermediate representation (`*ModelIr`) that names its
-//!   likelihood, priors and parameterization. Every request also carries a
-//!   [`BackendContract`]: the backend and Python versions and the SHA-256 of the environment
-//!   lock and worker script, so a result can be traced to the exact code that produced it.
-//! - **Results** (`*WorkerResult::validate`) reject a worker output whose identity, request
-//!   hash, dimensions or summaries do not match the request. A fit counts as complete only
-//!   when its sampler diagnostics satisfy the request's [`DiagnosticPolicy`] (R-hat, bulk
-//!   and tail ESS, E-BFMI, divergences and tree-depth hits); otherwise its summaries are
-//!   still reported, but marked nonconverged and diagnostic-only.
-//! - **Calibration checks** come in three kinds per model: simulation-based calibration
-//!   (`*_sbc`), whose rank histograms and interval coverage are recomputed here from the
-//!   replicate rows; two-backend agreement (`*_agreement`), which compares PyMC and NumPyro
-//!   posteriors within their combined Monte Carlo standard error; and prior sensitivity
-//!   (`*_sensitivity`) over a declared grid of priors.
+//! `*WorkerResult::validate` checks identity, request digest, dimensions and summaries.
+//! Read both fit state and claim status. Models can have fixed thresholds or a
+//! [`DiagnosticPolicy`] for R-hat, bulk/tail ESS, E-BFMI, divergences and tree depth.
+//! Nonconverged fits may retain summaries.
 //!
-//! A few estimators run entirely in Rust, for example the CAR, SAR and GMRF densities, the
-//! Berman-Turner quadrature.
+//! Depending on the model, `*_sbc` checks ranks and coverage, `*_agreement` compares
+//! backends with model-specific tolerances, and `*_sensitivity` varies priors, kernel
+//! settings or quadrature. Rust handles CAR, SAR and GMRF densities and Berman–Turner
+//! quadrature directly.
 #![forbid(unsafe_code)]
 
 pub mod advanced;

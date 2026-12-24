@@ -4,7 +4,6 @@ use std::fs;
 
 use assert_cmd::Command;
 
-/// A dropout request of `row_count` patients; the last six are held out.
 fn dropout_request(row_count: usize) -> serde_json::Value {
     let rows = (0..row_count)
         .map(|index| {
@@ -44,7 +43,6 @@ fn dropout_request(row_count: usize) -> serde_json::Value {
     })
 }
 
-/// Run `dropout-robust` on `fixture`, writing the result to `output`.
 fn train(
     directory: &std::path::Path,
     fixture: &serde_json::Value,

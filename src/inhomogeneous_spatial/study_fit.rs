@@ -5,7 +5,6 @@ use super::{
 };
 use crate::{ObservationWindow2D, Pattern};
 
-/// Only pathology studies enable refitting; the other analyses use the default.
 #[derive(Default)]
 pub(crate) struct StudyFitPolicy {
     pub refit: bool,
@@ -14,19 +13,14 @@ pub(crate) struct StudyFitPolicy {
     pub support: Option<SupportPolicy>,
 }
 
-/// Pathology support rule applied inside the native analyses.
-///
-/// A radius with eligible centers but no pairs in kernel support yields `g = 0` rather than an
-/// unavailable bin. A simulated curve without eligible centers at a radius where the observed
-/// curve has them is redrawn from a seed derived from the simulation's own seed, so observed and
-/// accepted simulated patterns satisfy the same support event; after
-/// `maximum_draws_per_simulation` draws the analysis is unavailable.
+/// With eligible centers, an empty kernel support gives `g = 0`. Condition simulations
+/// on covering all radii with observed support. Exhausting the redraw limit makes the
+/// analysis unavailable.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SupportPolicy {
     pub maximum_draws_per_simulation: usize,
 }
 
-/// Whether a simulated curve is eligible at every radius where the observed curve is.
 pub(super) fn covers_observed_support(observed: &[bool], simulated: &[bool]) -> bool {
     observed
         .iter()
@@ -68,10 +62,8 @@ fn select_on_grid(
     Ok(selected)
 }
 
-/// Refit event intensities for one simulated pattern on the observed grid.
-///
-/// The grid depends only on the window and integration lattice, which every
-/// candidate bandwidth shares, so it is built once by the observed fit.
+/// All bandwidths share the same window and integration lattice, so simulated fits can reuse
+/// the observed grid.
 pub(super) fn refit_intensities(
     x: &[f64],
     y: &[f64],

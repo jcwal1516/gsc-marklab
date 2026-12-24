@@ -6,7 +6,6 @@ use marklab_project::{
 #[cfg(feature = "parquet")]
 use super::EmbeddingEntityKind;
 
-/// Closed physical profiles for the three typed multiscale embedding matrices.
 #[cfg(feature = "parquet")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MatrixPhysicalProfile {

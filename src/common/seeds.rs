@@ -1,4 +1,3 @@
-/// Domain namespaces for deterministic permutation streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(crate) enum SeedEndpoint {
@@ -26,8 +25,7 @@ pub(crate) enum SeedEndpoint {
     InhomogeneousCrossSourceNull = 0x696e_685f_7873_7263,
     InhomogeneousCrossTargetNull = 0x696e_685f_7874_6774,
     PiecewiseCompartmentSpatialNull = 0x7063_5f63_6d70_5f6e,
-    /// Redraws of one inhomogeneous null simulation under a declared support rule, derived
-    /// from that simulation's own seed so first draws keep their existing seeds.
+    /// Derive redraws from the simulation seed so the first draw keeps its original stream.
     InhomogeneousSupportRedraw = 0x696e_685f_7265_6472,
     PathologyBernoulliScan = 0x7061_7468_7363_616e,
     MutualInformationBlockPermutation = 0x6d75_7475_5f62_6c6b,
@@ -39,16 +37,12 @@ pub(crate) enum SeedEndpoint {
     SpacePattern = 0x7370_6163_5f70_7474,
 }
 
-/// Derive a stable seed from a base seed, endpoint namespace, and run index.
-///
-/// The mapping is independent of execution order and thread count. Endpoint
-/// tags are part of the reproducibility contract and must not be reused.
+/// Endpoint tags are part of the reproducibility contract. Never reuse them.
 pub(crate) fn derive_seed(base_seed: u64, endpoint: SeedEndpoint, index: usize) -> u64 {
     let endpoint_seed = splitmix64(base_seed ^ endpoint as u64);
     splitmix64(endpoint_seed ^ index as u64)
 }
 
-/// SplitMix64 mixer used by deterministic shuffles and seed derivation.
 pub(crate) fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = value;

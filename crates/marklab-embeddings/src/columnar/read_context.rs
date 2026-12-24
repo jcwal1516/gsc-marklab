@@ -1,5 +1,3 @@
-//! Caller-supplied logical bindings for reconstructing physical columnar artifacts.
-
 use marklab_data::{CohortHierarchy, PatchId};
 use marklab_project::{ArtifactId, ContentDigest};
 
@@ -145,7 +143,7 @@ pub struct CellPatchReadContext<'a> {
     pub bindings: &'a CellPatchLinkBindings,
     /// Assignment mode declared by the caller.
     pub mode: CellPatchAssignmentMode,
-    /// Maximum geometry candidate checks during contained assignment derivation.
+    /// Maximum geometry candidate checks per pass of contained assignment derivation.
     pub maximum_candidate_checks: usize,
     /// Maximum bytes during domain reconstruction.
     pub maximum_working_bytes: usize,
@@ -628,7 +626,6 @@ pub(crate) fn overlap_retained_bytes(
         })
 }
 
-/// Charge a live collector or reconstructed output to an existing bounded reader.
 pub(crate) fn with_retained_bytes<T>(
     held: usize,
     budgets: EmbeddingColumnarBudgets,

@@ -26,13 +26,13 @@ pub(crate) struct Arguments {
     /// CSV: point_id, permutation_stratum, x_um, y_um, marks; or cell_id, x_um, y_um, cellvit_pc_*.
     #[arg(long)]
     input: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
+    /// Observation-window GeoJSON.
     #[arg(long)]
     window: PathBuf,
     /// Spatial radius in micrometers.
     #[arg(long)]
     radius_um: f64,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum permutations of complete mark vectors.
     #[arg(long)]
     permutations: usize,
     /// Random seed for reproducible simulation or inference.

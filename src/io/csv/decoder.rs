@@ -11,7 +11,6 @@ use crate::{
 
 use super::schema::CellRow;
 
-/// Decode the cell table at `path`, a regular file of at most `maximum_bytes`.
 pub(super) fn visit_decoded_rows(
     path: &Path,
     maximum_bytes: u64,
@@ -22,8 +21,6 @@ pub(super) fn visit_decoded_rows(
     visit_decoded_file(path, file, maximum_bytes, visit)
 }
 
-/// Decode the cell table `file`, opened from `path`, failing once more than `maximum_bytes`
-/// arrive.
 pub(crate) fn visit_decoded_file(
     path: &Path,
     file: File,
@@ -169,7 +166,6 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
             )),
             "{error}"
         );
-        // The required case metadata follows the same rule.
         let error = load("case ", "r1").expect_err("a padded case_id is rejected");
         assert!(
             error.to_string().contains(&format!(

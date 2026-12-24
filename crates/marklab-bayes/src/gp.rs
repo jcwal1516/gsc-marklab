@@ -42,7 +42,6 @@ pub struct GpPredictionCoordinate {
 /// HalfNormal(amplitude_prior_sd)`, `ell ~ HalfNormal(length_scale_prior_sd_um)`, and `sigma
 /// ~ HalfNormal(noise_prior_sd)`. Normal and half-normal arguments here are scale parameters.
 /// NUTS samples the hyperparameters; predictions use the conditional Gaussian latent field.
-///
 #[derive(Clone, Debug)]
 pub struct ExactGpSpec {
     pub mean_prior_mean: f64,
@@ -450,7 +449,6 @@ mod tests {
 
     #[test]
     fn exact_gp_rejects_duplicate_observation_coordinate() {
-        // Either signed zero is the same coordinate.
         for duplicate in [3.0, -0.0] {
             let result = ExactGpWorkerRequest::new(
                 ExactGpSpec {

@@ -85,8 +85,8 @@ p-8,45,100\n",
                     .unwrap()
                     .is_finite()
         }));
-    // The largest observed shift is about 0.72, so "stable" holds with a margin against the
-    // 1.0 threshold; a scenario drifting toward it is named here rather than by the verdict.
+    // The largest expected shift is about 0.72. Check a margin below the 1.0 stability
+    // threshold.
     for scenario in result["scenarios"].as_array().unwrap() {
         let maximum = scenario["maximum_absolute_standardized_shift"]
             .as_f64()

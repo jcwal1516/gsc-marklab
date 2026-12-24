@@ -1,5 +1,3 @@
-//! CSV tables written beside SPACE JSON results.
-
 use marklab::space::{
     SpaceCensusResult, SpaceCisResult, SpaceDistResult, SpaceDistValues, SpaceDiversityResult,
     SpaceMapResult, SpaceNullStatus, SpacePatternResult, SpaceRankResult, SpaceRankView,
@@ -7,8 +5,7 @@ use marklab::space::{
 };
 use marklab::MarklabError;
 
-/// One row per disc; variables absent from a specimen are zero (R `standardize_censuses`).
-/// Three-dimensional requests add `z_um`, empty for planar specimens.
+/// R fills missing variables with zero. Planar rows leave `z_um` empty in mixed tables.
 pub(super) fn census_table(result: &SpaceCensusResult) -> marklab::Result<Vec<u8>> {
     let names = result
         .variables
@@ -177,12 +174,10 @@ fn status(status: SpaceNullStatus) -> String {
     }
 }
 
-/// Shortest round-trip decimal, as in the JSON result.
 fn number(value: f64) -> String {
     format!("{value:?}")
 }
 
-/// One row per disc, or per grid cell with its smoothed frequency (empty where removed).
 pub(super) fn dist_table(result: &SpaceDistResult) -> marklab::Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     let mut header = result
@@ -210,7 +205,6 @@ pub(super) fn dist_table(result: &SpaceDistResult) -> marklab::Result<Vec<u8>> {
     finish(writer)
 }
 
-/// The ranked ensembles of one radius, or one ensemble at every radius.
 pub(super) fn rank_table(result: &SpaceRankResult) -> marklab::Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     let statistics = [
@@ -269,7 +263,6 @@ pub(super) fn rank_table(result: &SpaceRankResult) -> marklab::Result<Vec<u8>> {
     finish(writer)
 }
 
-/// The ranked variables of one radius.
 pub(super) fn rank_variable_table(result: &SpaceRankResult) -> marklab::Result<Vec<u8>> {
     let SpaceRankView::Ensembles { variables, .. } = &result.view else {
         return Err(MarklabError::Config(
@@ -302,7 +295,6 @@ fn finish(writer: csv::Writer<Vec<u8>>) -> marklab::Result<Vec<u8>> {
         .map_err(|error| MarklabError::Compute(format!("CSV buffer: {error}")))
 }
 
-/// One row per variable and path position, as R `learn_pattern` returns them.
 pub(super) fn pattern_table(result: &SpacePatternResult) -> marklab::Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
@@ -334,7 +326,6 @@ pub(super) fn pattern_table(result: &SpacePatternResult) -> marklab::Result<Vec<
     finish(writer)
 }
 
-/// One row per cell with its region, empty where no disc outvoted the background.
 pub(super) fn map_table(result: &SpaceMapResult) -> marklab::Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record(["specimen_id", "cell_id", "region"])?;
@@ -350,8 +341,7 @@ pub(super) fn map_table(result: &SpaceMapResult) -> marklab::Result<Vec<u8>> {
     finish(writer)
 }
 
-/// One row per specimen, with an empty parent, then one per parent; constituent shares in
-/// percent. A specimen row's divergence is its beta diversity.
+/// An empty parent denotes the specimen row, whose divergence is beta diversity.
 pub(super) fn diversity_table(result: &SpaceDiversityResult) -> marklab::Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     let mut header = vec![

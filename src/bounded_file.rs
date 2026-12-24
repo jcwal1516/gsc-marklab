@@ -7,6 +7,8 @@
 //! the limit (opening a FIFO would block), open it, check the open handle again (the path may
 //! have been swapped), and read at most one byte past the limit, failing if that byte arrives,
 //! so a file that grows after the checks is rejected rather than silently truncated.
+//!
+//! This read-time guarantee applies to `read` and `open_stream` only.
 
 use std::{
     fs::{self, File, Metadata},
@@ -14,14 +16,10 @@ use std::{
     path::Path,
 };
 
-/// Why a bounded open or read failed.
 #[derive(Debug)]
 pub(crate) enum BoundedFileError {
-    /// The path, or the handle opened from it, is not a regular file.
     NotRegular,
-    /// More than `limit` bytes are present, or arrived while reading.
     TooLarge { limit: u64 },
-    /// The file could not be inspected, opened or read.
     Io(io::Error),
 }
 
@@ -32,7 +30,6 @@ pub(crate) fn open(path: &Path, max_bytes: u64) -> Result<File, BoundedFileError
     Ok(open_checked(path, max_bytes)?.0)
 }
 
-/// Open `path` for a sequential read that fails once more than `max_bytes` arrive.
 pub(crate) fn open_stream(
     path: &Path,
     max_bytes: u64,
@@ -40,11 +37,9 @@ pub(crate) fn open_stream(
     Ok(BoundedReader::new(open(path, max_bytes)?, max_bytes))
 }
 
-/// Read a regular file of at most `max_bytes`.
 pub(crate) fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, BoundedFileError> {
     let (file, length) = open_checked(path, max_bytes)?;
     let mut reader = BoundedReader::new(file, max_bytes);
-    // `length` is within `max_bytes`, so the reservation is bounded by the caller's limit.
     let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     match reader.read_to_end(&mut bytes) {
         Ok(_) => Ok(bytes),
@@ -91,7 +86,6 @@ impl<R> BoundedReader<R> {
         }
     }
 
-    /// Whether more than the limit arrived.
     pub(crate) fn exceeded(&self) -> bool {
         self.consumed > self.limit
     }
@@ -109,7 +103,6 @@ impl<R: Read> Read for BoundedReader<R> {
         if self.exceeded() {
             return Err(self.limit_error());
         }
-        // One byte past the limit is enough to detect growth.
         let allowed = (self.limit - self.consumed).saturating_add(1);
         let length = buffer
             .len()
@@ -202,7 +195,6 @@ mod tests {
 
     #[test]
     fn reports_growth_past_the_limit_instead_of_truncating() {
-        // A source that holds more than the limit models a file that grew after the size check.
         let mut grown = BoundedReader::new(Cursor::new(b"abcd".to_vec()), 3);
         let mut bytes = Vec::new();
         let error = grown

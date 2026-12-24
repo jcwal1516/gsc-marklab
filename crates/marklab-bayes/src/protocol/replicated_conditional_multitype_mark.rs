@@ -378,7 +378,6 @@ mod tests {
 
     #[test]
     fn point_group_and_type_ids_follow_the_identifier_rule_up_to_255_bytes() {
-        // Groups and types once stopped at 128 bytes; the shared rule allows 255.
         let point = |group: &str, type_id: &str| CsvPoint {
             pattern_id: "pattern-1".into(),
             patient_id: "patient-1".into(),

@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC patch embedding table in two passes (size/digest, replay).
 pub fn publish_patch_embedding_table_arrow(
     store: &LocalArtifactStore,
     table: &PatchEmbeddingTable,
@@ -11,7 +11,7 @@ pub fn publish_patch_embedding_table_arrow(
     publish::<ArrowIpc, PatchEmbeddingTableEntity>(store, &table, budgets)
 }
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC region embedding table in two passes (size/digest, replay).
 pub fn publish_region_embedding_table_arrow(
     store: &LocalArtifactStore,
     table: &RegionEmbeddingTable,
@@ -20,7 +20,7 @@ pub fn publish_region_embedding_table_arrow(
     publish::<ArrowIpc, RegionEmbeddingTableEntity>(store, &table, budgets)
 }
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC slide embedding table in two passes (size/digest, replay).
 pub fn publish_slide_embedding_table_arrow(
     store: &LocalArtifactStore,
     table: &SlideEmbeddingTable,

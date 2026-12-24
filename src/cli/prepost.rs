@@ -27,8 +27,6 @@ pub(super) fn run(
     OutputWriter::write_comparison_transaction(&document, out, |_| Ok(()))
 }
 
-/// `--patient-id`, the caller's declaration that both analyses sample the same lesion of one
-/// patient, before and after treatment.
 pub(in crate::cli) fn declared_patient(value: Option<String>) -> Result<Option<PatientId>> {
     value
         .map(|value| {

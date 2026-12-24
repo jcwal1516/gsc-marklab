@@ -14,8 +14,6 @@ use super::{
     result::{BandResult, CellRow, ClassBand, ComponentRow},
 };
 
-/// Exact band areas from cumulative tissue-clipped front offsets on each side, with
-/// whole components assigned by their interior point's signed distance.
 pub(super) struct Measured<'a> {
     pub components: &'a [ComponentRow],
     pub cells: &'a [CellRow],
@@ -43,7 +41,6 @@ pub(super) fn analyze(
     )?;
     let outside = bounded(slide.window.difference(&front.bulk), maximum, "host tissue")?;
     let mut cumulative = Vec::with_capacity(edges.len());
-    // Per cumulative area, the bound on what the overlays' coordinate rounding can change it by.
     let mut rounding = Vec::with_capacity(edges.len());
     for edge in edges {
         if *edge == 0.0 {
@@ -203,8 +200,6 @@ fn summarize(
     }
 }
 
-/// Summed component quantity per square millimetre of component area, when every
-/// member reports it.
 fn per_mm2(
     members: &[&ComponentRow],
     area_um2: f64,

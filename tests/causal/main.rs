@@ -1,8 +1,3 @@
-//! Causal-design tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared.
-
 mod causal_active_design_cli;
 mod causal_active_validation_cli;
 mod causal_bias_sensitivity_cli;

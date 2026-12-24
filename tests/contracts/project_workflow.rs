@@ -139,7 +139,6 @@ fn test_runtime() -> NativeRuntimeProvenance {
     runtime_with_executable(b"test-executable")
 }
 
-/// The test runtime of an executable with these bytes, as after a rebuild of the same version.
 fn runtime_with_executable(bytes: &[u8]) -> NativeRuntimeProvenance {
     NativeRuntimeProvenance::new(
         "0.0.0-test",

@@ -12,7 +12,6 @@ fn clone_phylogeography_and_niche_models_integrate_imported_uncertainty_and_pati
     for patient in 0..4 {
         let patient_offset = (patient as f64 - 1.5) * 0.1;
         for index in 0..20 {
-            // Vary clone abundance across patients while keeping their true contrast at 2.
             let clone_a = index < 10 + 3 * patient;
             cells.push(serde_json::json!({
                 "cell_id":format!("p{patient}_c{index:02}"),"patient_id":format!("p{patient}"),

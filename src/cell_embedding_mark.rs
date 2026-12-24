@@ -224,7 +224,6 @@ pub enum DeclaredBinaryCellEmbeddingCentroidDiscrepancyError {
     },
 }
 
-/// Narrow immutable centroid input binding reused only by its concrete scheduler node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeclaredBinaryCellEmbeddingCentroidBinding {
     marked_counts: DeclaredBinaryCellEmbeddingGroupCounts,
@@ -307,7 +306,6 @@ impl DeclaredBinaryCellEmbeddingCentroidBinding {
     }
 }
 
-/// Bind every non-numeric centroid input and resource limit without component arithmetic.
 pub(crate) fn bind_declared_binary_cell_embedding_centroid(
     input: &DeclaredScalarPatternInput<'_>,
     table: &CellEmbeddingTable,

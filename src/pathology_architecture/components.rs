@@ -14,10 +14,8 @@ use super::{
     UNCLASSIFIED,
 };
 
-/// Fewest uniform contour samples for which turning is reported.
 const MINIMUM_CONTOUR_SAMPLES: usize = 16;
 
-/// Measure every epithelial component and place its interior point against the front.
 pub(super) fn measure(
     slide: &SlideGeometry,
     front: &Front,
@@ -106,7 +104,6 @@ pub(super) fn measure(
     Ok(rows)
 }
 
-/// Half-open band containing a signed distance; the final band includes its upper edge.
 pub(super) fn band_index(distance: f64, edges: &[f64]) -> Option<usize> {
     let bands = edges.len() - 1;
     if distance < edges[0] || distance > edges[bands] {
@@ -120,7 +117,6 @@ pub(super) fn band_index(distance: f64, edges: &[f64]) -> Option<usize> {
     )
 }
 
-/// Assign each declared lumen to the smallest epithelial hole containing its interior point.
 fn count_lumens(components: &[Polygon<f64>], lumens: &[Polygon<f64>]) -> Result<Vec<usize>> {
     let holes = components
         .iter()
@@ -166,11 +162,7 @@ fn kernel_half_width(smoothing_um: f64, spacing_um: f64) -> usize {
     }
 }
 
-/// Absolute turning and length of one closed ring after uniform resampling and
-/// circular Gaussian smoothing. A simple convex contour turns by exactly 2*pi.
-///
-/// Returns `None` when the ring has fewer than sixteen samples or cannot hold the
-/// complete smoothing kernel without wrapping.
+/// A convex ring turns by 2π.
 pub(super) fn ring_turning(
     ring: &LineString<f64>,
     spacing_um: f64,

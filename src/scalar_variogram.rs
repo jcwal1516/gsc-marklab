@@ -240,7 +240,7 @@ pub struct ScalarVariogramEnvelopeRow {
     pub upper_global_envelope: Option<f64>,
 }
 
-/// Complete blocked-permutation scalar-semivariogram global inference result.
+/// Random-labeling inference for a scalar semivariogram, optionally stratified by compartment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalarVariogramInferenceResult {
     /// Unchanged observed result.

@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window ipp sensitivity.
+//! Prior sensitivity results and standardized shifts for the arbitrary-window Poisson process.
 
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitInputIdentity;
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitPosterior;

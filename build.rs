@@ -19,8 +19,7 @@ fn main() {
     // A copy vendored inside another repository must not record that repository's state.
     let in_checkout = repository_root(&package).is_some_and(|root| same_directory(&root, &package));
     if in_checkout {
-        // Editing any tracked file can flip the dirty flag; commits, checkouts and staging move
-        // the SHA. Outside a checkout, emitting nothing keeps Cargo's default package scan.
+        // Any tracked file can change the dirty flag.
         if let Some(files) = git_output(&package, ["ls-files", "-z"]) {
             for file in files.split('\0').filter(|file| !file.is_empty()) {
                 println!("cargo:rerun-if-changed={file}");

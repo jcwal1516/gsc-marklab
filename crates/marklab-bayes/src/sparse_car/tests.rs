@@ -49,7 +49,6 @@ fn chain() -> SparseCarSpec {
     }
 }
 
-// Independent dense Cholesky oracle; production must remain sparse and matrix-free.
 fn dense_posterior(spec: &SparseCarSpec) -> (Vec<f64>, Vec<f64>) {
     let (mean, covariance) = dense_parameters(spec, true);
     let n = mean.len();
@@ -204,7 +203,6 @@ fn prior_generative_field_calibration_and_coverage() {
     let mut spec = chain();
     spec.draws = 512;
     let (_, covariance) = dense_parameters(&spec, false);
-    // This data generator factors a dense covariance; it does not use production perturbations.
     let lower = marklab_numerics::dense::cholesky(&covariance, 3).unwrap();
     let mut rng = ChaCha8Rng::seed_from_u64(0x7362_635f_6361_725f);
     let mut bins = [0_usize; 10];
@@ -239,7 +237,6 @@ fn prior_generative_field_calibration_and_coverage() {
         }
         spec.seed = 20260912 + replicate as u64 * 7919;
         let result = fit_sparse_car(&spec).unwrap();
-        // Middle region is unobserved: exercises genuine spatial posterior prediction.
         let region = &result.regions[1];
         let truth = spec.observations[1].prior_mean + field[1];
         let standardized = (truth - region.posterior_mean) / region.posterior_sd;

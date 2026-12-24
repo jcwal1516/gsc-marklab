@@ -78,16 +78,9 @@ impl SpatialGraph {
 #[derive(Debug)]
 pub(crate) struct SpatialGraphBuild {
     pub(crate) graph: SpatialGraph,
-    /// Conservative peak for graph-owned map, output, and kNN query scratch.
     pub(crate) estimated_peak_storage_bytes: usize,
 }
 
-/// Build a deterministic spatial graph over registered fused-cell coordinates.
-///
-/// Radius edges use an inclusive `distance <= radius_um` threshold. kNN edges
-/// are the union of per-node nearest-neighbor choices, stored once as sorted
-/// undirected index pairs. The registration-resolution flag uses strict
-/// `distance < 2 * max(endpoint registration_error_um)` semantics.
 #[cfg(test)]
 pub fn build_spatial_graph(cells: &[FusedCell], config: GraphConfig) -> Result<SpatialGraph> {
     validate_config(config)?;
@@ -285,9 +278,7 @@ fn insert_pair_with_budget(
 }
 
 fn graph_peak_storage_bytes(edge_count: usize, scratch_bytes: usize) -> usize {
-    // A BTreeMap node owns key/value storage plus child links and allocator
-    // bookkeeping. Four machine words per entry is a conservative portable
-    // allowance without depending on standard-library node internals.
+    // Allow four words per BTreeMap entry for child links and allocator overhead.
     let map_entry_bytes = size_of::<(usize, usize)>()
         .saturating_add(size_of::<f64>())
         .saturating_add(4usize.saturating_mul(size_of::<usize>()));

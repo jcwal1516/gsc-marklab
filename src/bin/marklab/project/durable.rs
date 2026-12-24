@@ -1,10 +1,3 @@
-//! Durable execution shared by the `marklab project` commands.
-//!
-//! A command prepares its request from content-identified [`Source`] files, wraps the
-//! analysis in a [`SourceNode`], runs it with [`execute_node`] (which opens the project,
-//! catalogs the inputs and replays or executes the node) and writes the output with
-//! [`publish`].
-
 use std::{
     borrow::Cow,
     ffi::OsStr,
@@ -31,10 +24,8 @@ const MAXIMUM_PYTHON_SUPPORT_FILES: usize = 256;
 const PYTHON_SUPPORT_KIND: &str = "application/vnd.marklab.python-worker-support+source;version=1";
 const SOURCE_NODE_JSON_POLICY: &str = "marklab-source-node-json-f64-roundtrip-v1";
 
-/// Canonical byte encoding of a node output.
 #[derive(Clone, Copy)]
 pub(super) enum Codec {
-    /// [`marklab::exact_float_json`], which preserves every `f64` bit pattern.
     ExactFloatJson,
     /// Compact `serde_json`, the format Python workers emit.
     Json,
@@ -42,7 +33,6 @@ pub(super) enum Codec {
     PrettyJson,
 }
 
-/// Graph identity, cache key material and output contract of a node.
 pub(super) struct NodeContract {
     pub(super) id: &'static str,
     pub(super) kind: &'static str,
@@ -62,7 +52,6 @@ impl NodeContract {
     }
 }
 
-/// A source file and the content identity recorded when its request was prepared.
 pub(super) struct Source {
     path: PathBuf,
     kind: &'static str,
@@ -70,7 +59,6 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// Identify `path` by hashing its current content.
     pub(super) fn identify(path: PathBuf, kind: &'static str) -> Result<Self, CliError> {
         let artifact = source_artifact(&path, kind)?;
         Ok(Self {
@@ -80,7 +68,6 @@ impl Source {
         })
     }
 
-    /// Identify `path` by bytes that were already read from it.
     pub(super) fn from_bytes(
         path: PathBuf,
         kind: &'static str,
@@ -95,7 +82,6 @@ impl Source {
         })
     }
 
-    /// Identify each path with the kind at the same position.
     pub(super) fn identify_all<const N: usize>(
         paths: [PathBuf; N],
         kinds: &[&'static str],
@@ -108,7 +94,6 @@ impl Source {
             .collect()
     }
 
-    /// [`Source::ensure_unchanged`] for every source.
     pub(super) fn ensure_all_unchanged(sources: &[Self], label: &str) -> Result<(), CliError> {
         sources
             .iter()
@@ -123,8 +108,6 @@ impl Source {
         &self.artifact
     }
 
-    /// Fail if the file no longer has the identity recorded for it, e.g. because it was
-    /// replaced while the request was being prepared.
     pub(super) fn ensure_unchanged(&self, label: &str) -> Result<(), CliError> {
         if source_artifact(&self.path, self.kind)? != self.artifact {
             return Err(CliError::Input(format!(
@@ -135,11 +118,9 @@ impl Source {
     }
 }
 
-/// Node-specific re-derivation of inputs that are not plain source files.
 type InputCheck<P> = fn(&P) -> Result<(), NodeError>;
 
-/// A workflow node that re-verifies its source files before every cache lookup and
-/// otherwise delegates to plain functions over a prepared payload.
+/// Recheck sources before every cache lookup, including replay.
 pub(super) struct SourceNode<P, O> {
     spec: NodeSpec,
     contract: NodeContract,
@@ -154,8 +135,7 @@ pub(super) struct SourceNode<P, O> {
 }
 
 impl<P, O> SourceNode<P, O> {
-    /// `label` names the inputs in error messages; `validate` checks a decoded output
-    /// (fresh or cached) against the payload it must have been computed from.
+    /// `validate` must check both fresh and cached outputs against the prepared payload.
     pub(super) fn new(
         contract: NodeContract,
         label: &'static str,
@@ -186,8 +166,7 @@ impl<P, O> SourceNode<P, O> {
         })
     }
 
-    /// A node whose inputs are not plain source files (for example a worker script and
-    /// lock file resolved at run time); `check` re-derives them and fails on any change.
+    /// Re-derive runtime inputs such as worker scripts and locks on every replay.
     pub(super) fn with_input_check(
         contract: NodeContract,
         input_artifacts: Vec<ArtifactRef>,
@@ -289,7 +268,6 @@ impl<P, O: Serialize + DeserializeOwned> WorkflowNode for SourceNode<P, O> {
     }
 }
 
-/// An open durable project with one command's inputs cataloged.
 pub(super) struct Session {
     durable: DurableProject,
     project: MarklabProject,
@@ -298,8 +276,6 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// Open (or create) the durable project at `project_path`, recovering it if needed,
-    /// and catalog `inputs` so nodes may read them.
     pub(super) fn open(
         project_path: &Path,
         inputs: &[ArtifactRef],
@@ -330,7 +306,6 @@ impl Session {
         })
     }
 
-    /// Replay a verified cached output of `node` or execute it and commit the result.
     pub(super) fn run<N: WorkflowNode>(
         &mut self,
         graph: &WorkflowGraph,
@@ -351,7 +326,6 @@ impl Session {
     }
 }
 
-/// Run a single node in the durable project at `project_path`.
 pub(super) fn execute_node<N: WorkflowNode>(
     project_path: &Path,
     node: &N,
@@ -366,7 +340,6 @@ pub(super) fn execute_node<N: WorkflowNode>(
     )
 }
 
-/// Run a Python-backed node while binding its durable identity to the imported support package.
 pub(super) fn execute_python_node<N: WorkflowNode>(
     project_path: &Path,
     node: &N,
@@ -496,10 +469,7 @@ fn python_support_artifact_with_limit(
         .map_err(|error| CliError::Input(error.to_string()))
 }
 
-/// Add every `.py` file under `directory` to `paths` by its `/`-separated path below the
-/// package, the same files the worker source digest (`worker_process`) covers: an entry whose
-/// name starts with `.` or is `__pycache__` is skipped with everything below it, and other
-/// files that are not `.py` sources are ignored. A symbolic link is refused.
+/// Match `worker_process::worker_source_sha256` support paths, but reject symlinks.
 fn collect_python_support_sources(
     directory: &Path,
     relative: &OsStr,
@@ -568,11 +538,8 @@ pub(super) fn invalid(error: impl std::fmt::Display) -> CliError {
     CliError::Input(error.to_string())
 }
 
-/// Identity of a native command whose whole request is one JSON spec file.
 pub(super) struct NativeSpecCommand {
-    /// Subcommand name reported on stderr.
     pub(super) name: &'static str,
-    /// How error messages refer to the input file.
     pub(super) label: &'static str,
     pub(super) input_kind: &'static str,
     pub(super) node_id: &'static str,
@@ -586,7 +553,6 @@ pub(super) struct NativeSpecCommand {
     pub(super) codec: Codec,
 }
 
-/// Parse the JSON spec at `input_path`, run `execute` on it durably and publish the output.
 pub(super) fn run_native_spec<S: DeserializeOwned, O: Serialize + DeserializeOwned>(
     command: &NativeSpecCommand,
     project_path: &Path,
@@ -606,7 +572,6 @@ pub(super) fn run_native_spec<S: DeserializeOwned, O: Serialize + DeserializeOwn
     )
 }
 
-/// [`run_native_spec`] with a command-specific request parser.
 pub(super) fn run_native_request<S, O: Serialize + DeserializeOwned>(
     command: &NativeSpecCommand,
     project_path: &Path,
@@ -654,7 +619,6 @@ pub(super) fn run_native_request<S, O: Serialize + DeserializeOwned>(
     publish(command.name, output_path, &run.output, run.cache_status)
 }
 
-/// Write `value` to `output_path` and report on stderr whether it was replayed.
 pub(super) fn publish(
     command: &str,
     output_path: &Path,
@@ -695,7 +659,6 @@ pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, Cl
     ArtifactRef::new(kind, digest, byte_len).map_err(|error| CliError::Input(error.to_string()))
 }
 
-/// [`marklab::cli::native_runtime_provenance`] with its errors in the form this binary reports.
 pub(in super::super) fn native_runtime_provenance() -> Result<NativeRuntimeProvenance, CliError> {
     marklab::cli::native_runtime_provenance().map_err(|error| match error {
         MarklabError::CommandIo(source) => CliError::Io {

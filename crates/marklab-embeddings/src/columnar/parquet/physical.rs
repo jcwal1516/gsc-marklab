@@ -23,7 +23,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 
-/// Bounded physical footer admission shared by canonical multiscale profiles.
 pub(super) struct RawFooter {
     pub(super) footer: Vec<u8>,
     pub(super) raw: FileMetaData,
@@ -204,9 +203,6 @@ pub(in crate::columnar::parquet) fn validated_stock_group_range(
     ))
 }
 
-/// Validates the physical row-group tree shared by every canonical
-/// multiscale Parquet profile. Schema, metadata, column identity, and page
-/// contents remain with their format-specific callers.
 pub(in crate::columnar::parquet) fn validate_row_group_tree<const MAX_COLUMNS: usize, C, P>(
     footer_start: usize,
     metadata: &FileMetaData,
@@ -530,7 +526,6 @@ pub(in crate::columnar::parquet) fn validate_f32(
     Ok(())
 }
 
-/// The crate error for a rejected level stream.
 pub(in crate::columnar::parquet) fn level_error(error: LevelStreamError) -> ColumnarError {
     match error {
         LevelStreamError::Invalid => parquet_failure(ParquetFailure::InvalidPage),
@@ -538,7 +533,6 @@ pub(in crate::columnar::parquet) fn level_error(error: LevelStreamError) -> Colu
     }
 }
 
-/// Require a level stream of `expected_values` levels that follows `pattern`.
 pub(in crate::columnar::parquet) fn validate_level_stream(
     bytes: &[u8],
     expected_values: usize,

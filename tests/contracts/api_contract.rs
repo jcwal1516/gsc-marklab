@@ -261,7 +261,6 @@ fn public_pattern_loader_keeps_filesystem_io_out_of_pattern() {
     assert_eq!(pattern.meta.block_id.as_deref(), Some("block_a"));
     assert_eq!(pattern.meta.region_id.as_deref(), Some("region_a"));
 
-    // A table spanning two slides is rejected, not merged under the first row's slide_id.
     let table = fs::read_to_string(&cells).expect("read cells");
     let second_slide = table
         .lines()

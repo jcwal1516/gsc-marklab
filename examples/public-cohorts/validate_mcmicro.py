@@ -1,18 +1,11 @@
 """Validate the MCMICRO quantification adapter on the nf-core tonsil CyCIF test files.
 
-Downloads, into a new directory outside the checkout, an MCQuant single-cell table and its
-segmentation mask from nf-core/test-datasets at a pinned commit (MIT licence), then checks:
+Mask labels and areas must match exactly, centroids within 1e-6 px. Require
+positive isotropic OME-XML scale in µm. Independent CSV check requires exact
+IDs and marker values, coordinate error ≤1e-12 × max(1, |coordinate|).
 
-* provenance: the mask's label set equals the table's CellID set, every label's pixel count
-  equals its Area, and every label's centroid (mean row and column index) equals its
-  Y_centroid and X_centroid within 1e-6 pixels, so the table was measured on this mask;
-* calibration: the mask's OME-XML PhysicalSizeX and PhysicalSizeY are equal, in micrometres,
-  and supply the adapter's scale;
-* adapter: `mcmicro_csv_slide` returns the CellIDs, the centroids times that scale (within
-  1e-12 relative error) and every marker value exactly as an independent reading of the CSV.
-
-These criteria were fixed before the first run (2026-10-10). Run with a Python that has numpy
-and tifffile:
+Criteria fixed before the first run (2026-10-10). The pinned nf-core/test-datasets
+files (MIT licence) stay outside the checkout. Run with NumPy and tifffile.
 
     target/spatial-reference-venv/bin/python -I examples/public-cohorts/validate_mcmicro.py \
         /absolute/new/path/mcmicro-raw /absolute/new/path/results

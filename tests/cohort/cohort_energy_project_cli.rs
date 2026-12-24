@@ -108,7 +108,6 @@ fn blocked_cohort_energy_is_bounded_then_replays_exact_direct_bytes() {
     );
     assert!(!invalid_output.exists(), "admission precedes publication");
 
-    // An input fault reads the same in the project command as in the direct one.
     let text = fs::read_to_string(&input).expect("fixture");
     for (name, contents, message) in [
         (

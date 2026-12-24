@@ -157,7 +157,6 @@ fn declared_identity_from_cell_digest(
     Ok(writer.finish())
 }
 
-/// Append one length-prefixed part to a logical identity digest.
 pub(super) fn write_part(
     writer: &mut ContentDigestWriter,
     bytes: &[u8],

@@ -15,7 +15,6 @@ pub(crate) struct SpecFiles {
 }
 
 impl SpecFiles {
-    /// The analysis function determines the JSON input type and the result to publish.
     pub(crate) fn run<S: DeserializeOwned, R: Serialize, E: Display>(
         self,
         namespace: &str,
@@ -27,7 +26,6 @@ impl SpecFiles {
         })
     }
 
-    /// Some analyses must prepare the original specification bytes themselves.
     pub(crate) fn run_bytes<R: Serialize>(
         self,
         namespace: &str,

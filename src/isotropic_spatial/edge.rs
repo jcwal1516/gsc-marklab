@@ -4,7 +4,6 @@ use crate::{
     ObservationWindow2D,
 };
 
-/// Shared exact visible-arc work accounting for the immediate K/L and g callers.
 pub(crate) struct IsotropicArcBudget {
     limits: IsotropicSpatialLimits,
     segment_count: usize,

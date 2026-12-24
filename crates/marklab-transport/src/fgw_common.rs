@@ -26,8 +26,6 @@ pub(crate) struct PlanMarginals {
     pub(crate) target: Vec<f64>,
 }
 
-/// Reject the first source or target support ID that breaks the identifier rule; `model` names
-/// the caller in the message. Callers run it before [`valid_support`].
 pub(crate) fn require_support_ids(
     model: &str,
     source: &[FgwSupport],
@@ -43,8 +41,7 @@ pub(crate) fn require_support_ids(
     Ok(())
 }
 
-/// Unique IDs, valid masses and finite features of the stated dimension; the IDs themselves are
-/// checked by [`require_support_ids`].
+/// Callers must check both sides with [`require_support_ids`] first.
 pub(crate) fn valid_support(
     rows: &[FgwSupport],
     feature_dimension: usize,

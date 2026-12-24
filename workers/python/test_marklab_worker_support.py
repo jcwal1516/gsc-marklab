@@ -1,5 +1,3 @@
-"""Behavioural tests for the shared worker support package."""
-
 import contextlib
 import hashlib
 import io

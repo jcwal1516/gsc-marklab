@@ -1,8 +1,3 @@
-//! Graph-based spatial statistics tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared. Shared files from `tests/support/` are declared once, in `support`.
-
 #[cfg(feature = "cli")]
 #[path = "../support"]
 mod support {

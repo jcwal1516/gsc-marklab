@@ -28,8 +28,6 @@ pub(super) struct PrepareRequest<'a> {
     pub source_change_message: &'static str,
 }
 
-/// The analysis a command runs on the prepared pattern, which names the retained-byte limit
-/// error reported when the cells exceed the memory budget while they load.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SpatialAnalysis {
     Isotropic,
@@ -139,7 +137,6 @@ impl SpatialProject {
         })
     }
 
-    /// The node and its encoder borrow the same input, region and configuration.
     pub(super) fn run<'a, I, R, C, N: WorkflowNode>(
         &mut self,
         command: SpatialCommand<'_>,
@@ -164,7 +161,6 @@ impl SpatialProject {
         })
     }
 
-    /// Homogeneous nodes also register the source files and publish an owned result document.
     pub(super) fn run_with_sources<'a, C, N: WorkflowNode>(
         &mut self,
         command: SpatialCommand<'_>,
@@ -224,13 +220,9 @@ impl SpatialProject {
     }
 }
 
-/// Bytes every analysis retains for each kept cell at the least: its two coordinates.
 const RETAINED_POINT_BYTES: usize = std::mem::size_of::<[f64; 2]>();
 
-/// Load `cells`, stopping as soon as the coordinates of the cells kept so far exceed
-/// `memory_bytes`. Each analysis built on a project preparation refuses a pattern whose
-/// retained-byte estimate exceeds the budget, and that estimate includes those coordinates, so
-/// the table is refused while it loads with the error `over_budget` gives for the analysis.
+/// Coordinates alone lower-bound the retained bytes of every analysis.
 pub(super) fn load_cells_within_budget(
     mask: &TumorMask,
     cells: &Path,

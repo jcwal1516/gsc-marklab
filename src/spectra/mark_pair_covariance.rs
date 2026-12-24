@@ -33,7 +33,6 @@ struct PairBin {
     bin_index: usize,
 }
 
-/// Distance binning and storage limits shared by plan admission and construction.
 struct PairGeometry {
     n_bins: usize,
     edge_count: usize,
@@ -186,9 +185,7 @@ impl MarkPairCovariancePlan {
         Ok(Some(plan))
     }
 
-    /// Reject a plan that would exceed `storage_budget_bytes` without storing
-    /// its pairs, so callers can fail before running earlier expensive stages.
-    /// Admission uses the same byte accounting as `new_with_index`.
+    /// Admission must match `new_with_index` byte accounting without allocating pairs.
     pub(crate) fn admit_with_index(
         pattern: &Pattern,
         index: &SpatialIndex2D,
@@ -260,11 +257,7 @@ impl MarkPairCovariancePlan {
     }
 }
 
-/// Average centered binary-mark products in half-open distance bins.
-///
-/// For prevalence `p_hat`, each contributing pair adds
-/// `(mark_i - p_hat) * (mark_j - p_hat)`. This is a mark covariance summary;
-/// it is not a density-normalized point-process pair-correlation function.
+/// Binary-mark covariance in half-open bins, distinct from density-normalized pair correlation.
 #[cfg(test)]
 pub fn mark_pair_covariance(
     pattern: &Pattern,
@@ -274,7 +267,6 @@ pub fn mark_pair_covariance(
     mark_pair_covariance_for_marks(pattern, &pattern.mark, bin_width_um, max_r_um)
 }
 
-/// Evaluate mark-pair covariance for an alternate binary mark assignment.
 #[cfg(test)]
 pub fn mark_pair_covariance_for_marks(
     pattern: &Pattern,

@@ -29,8 +29,6 @@ pub fn write_filtered_pattern_export_parquet(
     write_record_batch(path.as_ref(), schema, &batch, MarklabError::Schema)
 }
 
-/// Encode the canonical filtered export of [`write_filtered_pattern_export_parquet`] into
-/// `output`.
 pub(crate) fn write_filtered_pattern_export_parquet_to(
     pattern: &Pattern,
     output: impl Write + Send,

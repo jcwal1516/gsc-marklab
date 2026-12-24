@@ -35,7 +35,6 @@ pub struct SpatialCoefficientObservation {
 /// `B` is the supplied orthonormal sum-zero basis and `K` includes diagonal jitter. Amplitude
 /// and length scale have half-normal priors with the supplied scales. Normal arguments are
 /// SDs; the projection separates the mean coefficient from its spatial deviation.
-///
 #[derive(Clone, Debug)]
 pub struct SpatialVaryingCoefficientSpec {
     pub global_predictor_name: String,

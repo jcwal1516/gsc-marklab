@@ -1,6 +1,3 @@
-//! Disc census of a cell table (R `census_table` and `summarize_patches`) and its randomized
-//! counterpart (R `random_census`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +13,6 @@ use crate::permutation::labels::deterministic_shuffle;
 
 pub const SPACE_CENSUS_FORMAT: &str = "marklab.space_census";
 
-/// Discs drawn on one specimen at one radius; members include the centre cell.
 pub(crate) struct Discs {
     pub seeds: Vec<usize>,
     pub offsets: Vec<usize>,
@@ -29,9 +25,7 @@ impl Discs {
     }
 }
 
-/// Bytes held per disc member and per disc while a census is computed, known before the discs
-/// are drawn: the discs, the census plan and `scratches` scratch buffers, and for a raster
-/// specimen its patches.
+/// Budget the plan, worker scratch and raster patches before collecting disc members.
 pub(crate) struct CensusCost {
     per_member: usize,
     per_disc: usize,
@@ -81,14 +75,11 @@ impl CensusCost {
             .saturating_add(self.per_member.saturating_mul(members))
     }
 
-    /// The most member rows `discs` discs may hold within `available` bytes and the
-    /// disc-member limit.
     pub(crate) fn member_cap(&self, discs: usize, available: usize, limit: usize) -> usize {
         (available.saturating_sub(self.bytes(discs, 0)) / self.per_member).min(limit)
     }
 }
 
-/// Fail when an estimate of the bytes held at once exceeds the retained-memory limit.
 pub(crate) fn check_retained(input: &SpaceInput, bytes: usize) -> Result<(), SpaceError> {
     if bytes > input.limits.maximum_retained_bytes {
         return Err(resource(format!(
@@ -99,7 +90,6 @@ pub(crate) fn check_retained(input: &SpaceInput, bytes: usize) -> Result<(), Spa
     Ok(())
 }
 
-/// The number of discs [`draw_seeds`] draws, known before drawing them.
 pub(crate) fn disc_count(
     input: &SpaceInput,
     specimen_position: usize,
@@ -111,7 +101,6 @@ pub(crate) fn disc_count(
     }
 }
 
-/// The declared sample size; a request may omit it when it is read only to suggest one.
 fn sample_size(
     input: &SpaceInput,
     specimen_position: usize,
@@ -126,7 +115,6 @@ fn sample_size(
     Ok(sizes[radius_position])
 }
 
-/// Disc centres at one radius: explicit cells, or a seeded sample without replacement.
 pub(crate) fn draw_seeds(
     input: &SpaceInput,
     specimen_position: usize,
@@ -155,13 +143,11 @@ pub(crate) fn draw_seeds(
         &mut eligible,
         derive_seed(stream, SeedEndpoint::SpaceCensus, radius_position),
     );
-    // The candidates are proportional to the specimen already loaded; only the sample is kept.
     eligible.truncate(size);
     eligible.shrink_to_fit();
     Ok(eligible)
 }
 
-/// Cells that may centre a disc (SPACE `seed_points`).
 pub(crate) fn eligible_seeds(input: &SpaceInput, specimen: &Specimen) -> Vec<usize> {
     let rows = specimen.cell_ids.len();
     // R seeds raster discs on any object or on points bright for any independent scalar.
@@ -219,8 +205,6 @@ pub(crate) fn eligible_seeds(input: &SpaceInput, specimen: &Specimen) -> Vec<usi
     }
 }
 
-/// Every cell within `radius_um` (inclusive) of each centre, the centre included, as R's
-/// `FNN::knnx` query of the table against itself.
 pub(crate) fn draw_discs(
     specimen: &Specimen,
     seeds: Vec<usize>,
@@ -232,7 +216,6 @@ pub(crate) fn draw_discs(
     offsets.push(0);
     for &seed in &seeds {
         let start = members.len();
-        // Members beyond the cap are never stored, so a crowded disc cannot outgrow it.
         let mut exceeded = false;
         let mut push = |row: u32| {
             if members.len() < maximum_members {
@@ -261,12 +244,6 @@ pub(crate) fn draw_discs(
     })
 }
 
-/// How the variables of one census are computed from disc member rows.
-///
-/// Each object channel and each independent scalar is a layer whose member rows a
-/// randomized census shuffles independently, as R shuffles each object map and each
-/// independent scalar set; linked scalars move with their cell. A raster specimen's layers
-/// shuffle contiguous patches instead, as R does for images.
 pub(crate) struct CensusPlan {
     variable_count: usize,
     disc_count: usize,
@@ -294,13 +271,11 @@ struct IndependentLayer {
     variable: usize,
 }
 
-/// Reusable buffers for computing one census.
 pub(crate) struct CensusScratch {
     map_rows: Vec<Vec<u32>>,
     independent_rows: Vec<Vec<u32>>,
     counts: Vec<u32>,
     sums: Vec<f64>,
-    /// Patch nulls: the shuffled patch order and per-disc areas.
     order: Vec<u32>,
     areas: Vec<f64>,
 }
@@ -407,8 +382,6 @@ impl CensusPlan {
         values
     }
 
-    /// One randomized census: every layer's member rows shuffled across discs and re-split at
-    /// the original disc sizes, or for a raster specimen every layer's patches.
     pub(crate) fn randomized(
         &self,
         specimen: &Specimen,
@@ -438,8 +411,6 @@ impl CensusPlan {
         self.summarize(specimen, scratch, values);
     }
 
-    /// R `random_census` on images: each layer's patches refill the discs, and the census is
-    /// taken from the areas and scalar totals placed in each (R `summarize_patches`).
     fn randomized_patches(&self, seed: u64, scratch: &mut CensusScratch, values: &mut [f64]) {
         let discs = self.disc_count;
         let CensusScratch {
@@ -588,7 +559,6 @@ fn layer<'a>(
     maps.last_mut().expect("just pushed")
 }
 
-/// Variables a specimen contains, as (position in the declared list, spec).
 pub(crate) fn present_variables(
     input: &SpaceInput,
     specimen: &Specimen,
@@ -650,7 +620,6 @@ pub struct SpaceCensusNeighborhood {
 /// Draw and summarize the discs of every specimen at every radius.
 pub fn space_census(input: &SpaceInput) -> Result<SpaceCensusResult, SpaceError> {
     let mut specimens = Vec::with_capacity(input.specimens.len());
-    // Bytes of the disc rows produced so far, which the result keeps.
     let mut retained = 0_usize;
     for (position, specimen) in input.specimens.iter().enumerate() {
         let present = present_variables(input, specimen);
@@ -668,7 +637,6 @@ pub fn space_census(input: &SpaceInput) -> Result<SpaceCensusResult, SpaceError>
                 .saturating_add(count.saturating_mul(size_of::<SpaceCensusNeighborhood>()))
                 .saturating_add(values_bytes);
             retained = retained.saturating_add(rows_bytes);
-            // The rows so far and this radius's values; the discs and plan get what remains.
             let fixed = retained.saturating_add(values_bytes);
             check_retained(input, fixed.saturating_add(cost.bytes(count, 0)))?;
             let discs = draw_discs(

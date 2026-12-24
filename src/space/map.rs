@@ -1,8 +1,3 @@
-//! Cell regions from a learned pattern (R `map_pattern`, for cell tables). Every disc takes the
-//! region of the nearest point on the pattern's mean curves and votes for it in each of its
-//! cells, weighted by how close the disc lies to the curves; each cell joins the region with
-//! the most votes. R votes for the pixels of image discs; here the votes go to disc members.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +16,7 @@ use super::{
 pub const SPACE_MAP_FORMAT: &str = "marklab.space_map_result";
 
 const MAXIMUM_RESULT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// R's vote for the background, which a cell keeps when no region outvotes it.
+/// A region wins an exact tie with the background.
 const BACKGROUND_VOTE: f64 = 0.000_001;
 
 /// Read a map result file.
@@ -33,8 +28,6 @@ pub fn load_space_map_result(path: &Path) -> Result<SpaceMapResult, SpaceError> 
     Ok(result)
 }
 
-/// Check a map result read back from a file: regions numbered 1, 2, ... and one region or
-/// none per cell.
 pub(super) fn check_map(result: &SpaceMapResult) -> Result<(), SpaceError> {
     if result.format != SPACE_MAP_FORMAT || result.version != SPACE_FORMAT_VERSION {
         return Err(invalid(format!(
@@ -97,7 +90,7 @@ pub struct SpaceMapSpecimen {
     pub specimen_id: String,
     pub disc_count: usize,
     pub cell_ids: Vec<String>,
-    /// Each cell's region; absent where no disc outvoted R's background vote.
+    /// Region per cell, absent when all summed region votes fall below the background vote.
     pub regions: Vec<Option<u32>>,
 }
 
@@ -135,7 +128,6 @@ pub fn space_map(
     let mapped = selected_specimens(input, &parameters.specimens)?;
     let points = curve.len() / dims;
 
-    // Nearest curve point and its distance for every disc of every mapped specimen.
     let mut censuses = Vec::with_capacity(mapped.len());
     let mut held = curve.len() * 8;
     let mut visits = 0_u64;
@@ -182,8 +174,7 @@ pub fn space_map(
         )?;
         let mut votes = vec![0.0; cells * slots];
         for (disc, &(point, distance)) in nearest.iter().enumerate() {
-            // R: 1 - (d / max(d) + 1e-4). With every disc on the curves R divides zero by zero;
-            // here they all vote fully.
+            // If every disc fits exactly, R's normalized distance is 0/0. Use zero.
             let weight = if farthest > 0.0 {
                 1.0 - (distance / farthest + 0.0001)
             } else {
@@ -266,8 +257,7 @@ fn check_pattern(pattern: &SpacePatternResult) -> Result<Vec<f64>, SpaceError> {
     Ok(curve)
 }
 
-/// The nearest point of `curve` to `values` and their Euclidean distance (R `FNN::knnx`; the
-/// first point on ties).
+/// Equal distances keep the earliest path position.
 fn nearest_point(curve: &[f64], values: &[f64]) -> (usize, f64) {
     let mut best = (0, f64::INFINITY);
     for (point, coordinates) in curve.chunks_exact(values.len()).enumerate() {
@@ -283,11 +273,8 @@ fn nearest_point(curve: &[f64], values: &[f64]) -> (usize, f64) {
     (best.0, best.1.sqrt())
 }
 
-/// Each part of the path's lower bound and region, in path order, and the regions.
 type Partition = (Vec<(f64, u32)>, Vec<SpaceMapRegion>);
 
-/// R's partition of the path: the declared regions, with every gap between them, before the
-/// first or after the last given to one catch-all region.
 fn partition(declared: &[[f64; 2]]) -> Result<Partition, SpaceError> {
     if declared.is_empty() {
         return Err(invalid("declare at least one region"));
@@ -331,7 +318,6 @@ fn partition(declared: &[[f64; 2]]) -> Result<Partition, SpaceError> {
             catch_all: false,
         })
         .collect::<Vec<_>>();
-    // Votes need a slot for the catch-all even when no gap uses it.
     regions.push(SpaceMapRegion {
         region: catch_all,
         ranges: gaps,
@@ -355,7 +341,6 @@ mod tests {
             regions[2].ranges,
             [[0.0, 10.0], [30.0, 50.0], [70.0, 100.0]]
         );
-        // Touching regions that span the path leave the catch-all empty.
         let (lowers, regions) = partition(&[[0.0, 50.0], [50.0, 100.0]]).unwrap();
         assert_eq!(lowers, [(0.0, 1), (50.0, 2)]);
         assert!(regions[2].ranges.is_empty());

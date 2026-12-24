@@ -1,9 +1,3 @@
-//! Tissue simulation, simulation-based inference, neural point process and longitudinal
-//! model tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared.
-
 mod longitudinal_kalman_smooth_cli;
 mod longitudinal_nonlinear_filter_cli;
 mod longitudinal_particle_smooth_cli;

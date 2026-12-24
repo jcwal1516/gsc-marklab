@@ -16,7 +16,6 @@ pub(crate) fn buffer_chord_error_bound_um(distance_um: f64) -> f64 {
 }
 
 impl ObservationWindow2D {
-    /// Area of an annotation offset clipped to this tissue window. Round arcs are polygonal.
     pub(crate) fn clipped_annotation_offset_area(
         &self,
         annotation: &Self,

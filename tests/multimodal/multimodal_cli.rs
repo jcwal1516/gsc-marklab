@@ -732,7 +732,6 @@ pair,,,,,,,,{},{},patient_001\n",
         "patient_001"
     );
 
-    // A patient declaration on an analyze row is an error, never ignored.
     let rejected_out = batch_dir.path().join("rejected");
     std::fs::write(
         &manifest,

@@ -114,7 +114,7 @@ pub struct HierarchicalMaxTEndpointResult {
     pub effect_group_a_minus_group_b: f64,
     /// Welch-style observed statistic.
     pub studentized_statistic: f64,
-    /// Max-T adjusted p-value within this endpoint's opened local family.
+    /// Local Max-T adjusted p-value, also reported for closed families.
     pub local_adjusted_p_value: f64,
     /// Whether the family was open and this endpoint passed the family-wise alpha.
     pub rejected: bool,
@@ -129,7 +129,7 @@ pub struct HierarchicalMaxTFamilyResult {
     pub family: String,
     /// Whether every preceding family rejected every one of its endpoints.
     pub opened: bool,
-    /// Whether this opened family rejected every endpoint and therefore opened its successor.
+    /// Whether this family was open and rejected every endpoint, opening any successor.
     pub all_endpoints_rejected: bool,
     /// Local complete-family Max-T critical value.
     pub critical_value: f64,
@@ -469,7 +469,7 @@ pub(super) fn adjust_max_t(
     for replicate in 0..permutations {
         fill_null(replicate, &mut null)?;
         let maximum = null.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
-        // A zero-spread sign flip counts as an exceedance. Its critical value is checked below.
+        // Zero-spread sign flips count as exceedances.
         if !maximum.is_finite() && design.null_family() != InferenceNullFamily::PairedSignFlip {
             return Err(CohortInferenceError::NumericalFailure(
                 "Max-T null maximum is non-finite".into(),

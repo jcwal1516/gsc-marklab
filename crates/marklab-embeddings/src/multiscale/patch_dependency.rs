@@ -93,7 +93,7 @@ pub enum PatchDependencyWeightingError {
 
 /// Aggregate patch weights by exact overlap component and compute a descriptive effective count.
 ///
-/// The returned weights are for within-specimen aggregation only. Patients remain the required
+/// Patch weights are for within-specimen aggregation only. Patients remain the required
 /// inferential units; this function never converts patches into independent replicates.
 pub fn patch_dependency_weighting(
     overlap: &PatchOverlapGraph,

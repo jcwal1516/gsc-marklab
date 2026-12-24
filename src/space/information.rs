@@ -1,6 +1,3 @@
-//! Ensembles, plug-in joint entropy and co-information (R `entropy` and `measure_cisMI`).
-
-/// Binomial coefficient, saturating at `u64::MAX`.
 pub(crate) fn binomial(n: usize, k: usize) -> u64 {
     if k > n {
         return 0;
@@ -39,7 +36,6 @@ pub(crate) fn combinations(count: usize, size: usize) -> Vec<u16> {
     }
 }
 
-/// Position of a sorted subset of `0..count` in [`combinations`] order.
 pub(crate) fn lexicographic_rank(subset: &[u16], count: usize) -> usize {
     let size = subset.len();
     let mut rank = 0_u64;
@@ -52,10 +48,7 @@ pub(crate) fn lexicographic_rank(subset: &[u16], count: usize) -> usize {
     rank as usize
 }
 
-/// Plug-in joint entropy in bits of binned columns over the same discs (R `entropy`).
-///
-/// Bins combine into the code `sum(bin_i * bins^i)`; counts are accumulated in a dense
-/// histogram and summed in increasing code order, the order of R's `table`.
+/// R's `table` sums in increasing mixed-radix code order, first variable least significant.
 pub(crate) fn joint_entropy(columns: &[&[u8]], bins: usize, histogram: &mut Vec<u32>) -> f64 {
     let size = bins.pow(columns.len() as u32);
     histogram.clear();
@@ -91,9 +84,7 @@ pub(crate) fn joint_entropy(columns: &[&[u8]], bins: usize, histogram: &mut Vec<
         .sum::<f64>()
 }
 
-/// Co-information of an ensemble from the entropies of all its nonempty subsets:
-/// `sum over subsets T of (-1)^(|T| - 1) H(T)`, accumulated by subset size as R does.
-/// `entropies(subset)` returns one entropy per census.
+/// Sum `(−1)^(|T|−1) H(T)` over nonempty subsets in increasing size order, matching R.
 pub(crate) fn co_information<'a>(
     ensemble: &[u16],
     censuses: usize,
@@ -142,12 +133,10 @@ mod tests {
     #[test]
     fn entropy_and_co_information_match_hand_calculation() {
         let mut histogram = Vec::new();
-        // Two independent fair bits: H(A) = H(B) = 1, H(A, B) = 2, I(A; B) = 0.
         let a = [0_u8, 0, 1, 1];
         let b = [0_u8, 1, 0, 1];
         assert_eq!(joint_entropy(&[&a], 2, &mut histogram), 1.0);
         assert_eq!(joint_entropy(&[&a, &b], 2, &mut histogram), 2.0);
-        // A copy: H(A, A) = 1, I(A; A) = 1.
         assert_eq!(joint_entropy(&[&a, &a], 2, &mut histogram), 1.0);
         // XOR: pairwise independent, three-way co-information -1.
         let c = [0_u8, 1, 1, 0];

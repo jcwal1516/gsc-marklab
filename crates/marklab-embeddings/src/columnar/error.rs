@@ -54,7 +54,7 @@ pub enum ArrowIpcFailure {
 pub enum ParquetFailure {
     /// Leading or trailing `PAR1` magic is absent.
     InvalidMagic,
-    /// Footer length is negative, overflowing, or outside the file.
+    /// Parquet footer length is zero, exceeds the limit or extends outside the file.
     InvalidFooterLength,
     /// Compact-Thrift footer syntax or bounds are invalid.
     InvalidFooter,
@@ -149,13 +149,13 @@ pub enum ColumnarError {
     /// Canonical Parquet writer construction or output failed without exposing library text.
     #[error("canonical Parquet writer failed")]
     ParquetWriter,
-    /// Bounded Arrow IPC preflight rejected the physical declaration.
+    /// Arrow IPC preflight, decoding or canonical validation failed.
     #[error("Arrow IPC file violates the canonical profile: {reason:?}")]
     Arrow {
         /// Closed rejection reason.
         reason: ArrowIpcFailure,
     },
-    /// Bounded Parquet preflight rejected the physical declaration.
+    /// Parquet preflight, decoding or canonical validation failed.
     #[error("Parquet file violates the canonical profile: {reason:?}")]
     Parquet {
         /// Closed rejection reason.

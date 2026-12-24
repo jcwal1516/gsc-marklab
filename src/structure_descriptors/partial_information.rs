@@ -1,11 +1,3 @@
-//! Discrete two-source partial information decomposition using Williams and Beer's I_min.
-//!
-//! For each target state t, specific information is the KL divergence
-//! D_KL[p(source | t) || p(source)]. I_min averages the smaller of the two specific
-//! informations over target states. Unique and synergistic terms follow by subtraction
-//! from the two marginal mutual informations and their joint mutual information.
-//! All quantities are plug-in estimates in bits, without pseudocounts or significance tests.
-
 use std::collections::HashSet;
 
 use marklab_core::vocabulary::StatisticalUnit;
@@ -110,7 +102,6 @@ fn nonnegative(value: f64) -> Result<f64> {
     Ok(value.max(0.0))
 }
 
-/// The declaration apart from its name, which is an identifier checked separately.
 fn valid_variable(variable: &DiscreteInformationVariable) -> bool {
     let mut levels = HashSet::new();
     !variable.definition.trim().is_empty()
@@ -182,7 +173,6 @@ pub fn partial_information_decomposition_from_json(
             .checked_add(entry.count)
             .filter(|total| *total <= request.limits.maximum_observations)
             .ok_or_else(|| invalid("observation count exceeds its limit"))?;
-        // Each cell count is at most the already checked total count.
         joint[(entry.target * na + entry.source_a) * nb + entry.source_b] += entry.count;
     }
     let mut target = vec![0_u64; nt];

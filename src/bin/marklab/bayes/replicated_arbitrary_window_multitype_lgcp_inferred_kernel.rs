@@ -42,10 +42,10 @@ pub(crate) struct Args {
     pub(crate) nuts: PosteriorSamplingArgs,
     #[command(flatten)]
     pub(crate) limits: MultitypeLgcpLimitArgs,
-    /// Upper bound on kernel cube work.
+    /// Ceiling on the sum of cubed node counts across patterns (1–1,000,000).
     #[arg(long)]
     pub(crate) maximum_kernel_cube_work: u64,
-    /// Upper bound on tree depth.
+    /// Maximum NUTS tree depth (10–14).
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
     /// Maximum worker execution time in seconds.

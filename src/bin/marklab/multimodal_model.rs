@@ -49,7 +49,7 @@ pub(crate) enum MultimodalModelCommand {
     Mofa(SpecFiles),
     /// Fit a low-rank factor model to a measurement matrix.
     MatrixFactor(SpecFiles),
-    /// Fit latent factors while accounting for hierarchical sampling.
+    /// Compile the patient-specimen-region-cell factor graph without fitting it.
     HierarchicalFactor(SpecFiles),
     /// Fit matrix factors with spatial structure.
     SpatialMatrixFactor(SpecFiles),
@@ -59,7 +59,7 @@ pub(crate) enum MultimodalModelCommand {
     SpatialLatentFactor(SpecFiles),
     /// Fit factors shared across declared measurement resolutions.
     MultiresolutionFactor(SpecFiles),
-    /// Fit multimodal factors while accounting for missing measurements.
+    /// Fit factors on complete views under declared modality dropout.
     DropoutRobust(SpecFiles),
     /// Fit a joint model of declared pathology measurements.
     JointPathology(SpecFiles),
@@ -151,10 +151,8 @@ pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
     run_cli(command).map_err(into_marklab_error)
 }
 
-/// Most patient rows a patient-level factor model accepts.
 const MAXIMUM_PATIENT_ROWS: usize = 10_000;
 
-/// One row of a feature matrix: its entity, one value per feature and which values are observed.
 trait MatrixRow {
     fn entity_id(&self) -> &str;
     fn values(&self) -> &[f64];
@@ -185,13 +183,7 @@ impl MatrixRow for schema::SpatialLatentRow {
     }
 }
 
-/// Check the feature names and rows of a matrix command, in this order: the identifier rule for
-/// the command's `leading` fields, the feature names, the row entity IDs and its `trailing`
-/// fields; then one `values` and one `observed` entry per feature name in every row, before
-/// anything indexes a row by feature. Returns whether the matrix can also be fitted and scored:
-/// unique feature names, rows with unique entities, finite values and an observed entry, every
-/// feature observed in at least eight rows, and at least one masked entry. The command reports
-/// `false` with its own message.
+/// Validate IDs and widths before indexing. Let each command name its fit or scoring error.
 fn check_feature_matrix<'a>(
     command: &str,
     leading: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -237,7 +229,6 @@ fn check_feature_matrix<'a>(
         && rows.iter().any(|row| row.observed().contains(&false)))
 }
 
-/// Exact identity of one planar position; either signed zero is the same coordinate.
 fn position_key([x, y]: [f64; 2]) -> (u64, u64) {
     let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
     (canonical(x).to_bits(), canonical(y).to_bits())

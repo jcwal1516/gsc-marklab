@@ -121,7 +121,6 @@ def prepare(root: Path, identity: Path, dimensions: int = 3):
                     "second": second[i].tolist(),
                 }
             )
-        # Use all raw measurements in the existing 10000-cell source sample, without gating.
         targets[participant].append(float(np.log1p(outcome).mean()))
         counts.append(
             {

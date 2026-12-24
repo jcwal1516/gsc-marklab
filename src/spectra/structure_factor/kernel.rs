@@ -35,8 +35,7 @@ impl PhaseCache {
         for mode in modes {
             for (x, y) in pattern.x_um.iter().zip(&pattern.y_um) {
                 let phase = -(mode.kx * x + mode.ky * y);
-                // Keep the existing separate operations and accumulation order.
-                // sin_cos or a reassociated reduction can change permutation ties.
+                // sin_cos or reassociation can change permutation ties.
                 self.phases.push(PhaseSum {
                     re: phase.cos(),
                     im: phase.sin(),

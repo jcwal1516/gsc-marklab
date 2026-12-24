@@ -47,8 +47,7 @@ impl Parsed {
     }
 }
 
-// Keeping the fixed roles inline avoids a hidden allocation beyond the decoded strings before the
-// exact decoded/retained accounting has completed.
+// Keep roles inline to charge all decoded storage before further allocation.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ParsedEvidence {
     DirectPatch(ParsedDirectPatch),

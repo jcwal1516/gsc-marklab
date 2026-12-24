@@ -7,7 +7,6 @@ use crate::{
     MarklabError, Result,
 };
 
-/// Publish `bytes` as a new file at `path`, creating missing parent directories.
 pub(super) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     publish_new_file(path, |file| {
         file.write_all(bytes)
@@ -15,9 +14,7 @@ pub(super) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// Publish what `write` produces as a new file at `path`, creating missing parent directories.
-/// The file appears complete or not at all; if `path` exists the command fails and the existing
-/// file is left untouched.
+/// Publication must be atomic and must never replace an existing file.
 pub(super) fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<()>,

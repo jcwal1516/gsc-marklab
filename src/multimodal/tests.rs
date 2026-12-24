@@ -655,7 +655,6 @@ fn fusion_rejects_blank_metadata_fields() {
                 registration_error_um: Some(8.0),
             },
         ),
-        // Padded values are rejected, never trimmed.
         (
             "protein",
             FusionMeta {

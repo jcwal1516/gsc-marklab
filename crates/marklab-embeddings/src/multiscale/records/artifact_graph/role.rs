@@ -1,4 +1,3 @@
-//! Translate the shared record and reader checks into each graph's public errors.
 #[cfg(feature = "parquet")]
 use super::{
     cell_patch, patch_region, CellPatchInputArtifactGraphError, CellPatchInputArtifactRole,
@@ -31,7 +30,6 @@ pub(super) trait GraphRole: Copy {
     fn error(self, failure: Failure) -> Self::Error;
 }
 
-// Only the general graph distinguishes multiple table roles in its manifest error.
 macro_rules! graph_role {
     ($role:ident, $error:ident, $profile:path, $value:ident => $manifest:expr) => {
         impl GraphRole for $role {

@@ -207,8 +207,7 @@ fn bruker(message: impl Into<String>) -> SpectrumError {
     SpectrumError::Bruker(message.into())
 }
 
-/// `##$KEY= value` parameters of an `acqu` file. Values keep their text; enclosing `<` `>`
-/// and surrounding spaces are removed. LF, CRLF and CR line endings are accepted.
+/// Bruker `##$KEY= value` accepts CR, LF and CRLF. Strip outer angle brackets and spaces.
 struct AcquFields {
     fields: Vec<(String, String)>,
 }
@@ -243,7 +242,7 @@ impl AcquFields {
             .ok_or_else(|| bruker(format!("{key} is missing from acqu")))
     }
 
-    /// A finite number; a decimal comma is read as a point, as readBrukerFlexData does.
+    /// Match readBrukerFlexData's decimal comma.
     fn finite(&self, key: &str) -> Result<f64, SpectrumError> {
         let text = self.required(key)?;
         text.replace(',', ".")
@@ -267,7 +266,6 @@ impl AcquFields {
 mod tests {
     use super::*;
 
-    /// Case name, `acqu` fields, `fid` bytes and expected error text.
     type RejectionCase<'a> = (&'a str, Vec<(&'a str, &'a str)>, Vec<u8>, &'a str);
 
     fn base_fields() -> Vec<(&'static str, &'static str)> {
@@ -341,7 +339,6 @@ mod tests {
         assert_eq!(acquisition.laser_shots, 200);
         assert_eq!(acquisition.tof_mode, Some(BrukerTofMode::Linear));
 
-        // A negligible ML3 must not lose the distinct masses to cancellation.
         let nearly_linear = parse_bruker_flex(
             &acqu(&with(base_fields(), "ML3", "1e-12")),
             &fid(&[5, -7, 9], BrukerByteOrder::Little),

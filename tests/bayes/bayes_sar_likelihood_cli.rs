@@ -89,7 +89,6 @@ fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
     let data = directory.path().join("data.csv");
     let output = directory.path().join("lag.json");
     for (predictors, message) in [
-        // A control character is no whitespace, so trimming never caught it.
         (
             "x\u{1}",
             "SAR predictor name must be a nonempty identifier of at most 255 bytes without \

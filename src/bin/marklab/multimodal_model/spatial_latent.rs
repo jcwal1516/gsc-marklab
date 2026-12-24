@@ -1,18 +1,4 @@
-//! One-factor spatial latent model with masked-entry prediction (PyMC).
-//!
-//! Features are standardized with the mean and population SD of their observed entries.
-//! Observed entries follow `y_rk ~ Normal(f_r w_k, noise_standard_deviation)` on that scale, with
-//! `f = L z`, `z ~ Normal(0, 1)`, and `L = chol(Matern32(d; length_scale_um) + 1e-6 I)` of unit
-//! marginal variance; `length_scale_um ~ HalfNormal(length_scale_prior_um)` and
-//! `w_k ~ Normal(0, 1)`. With `latent_field.kind = "spde_alpha_two"` (and `matern_nu = 1`) the
-//! factor is instead `f = A w` with `w ~ Normal(0, Q^-1)`, the Lindgren-Rue-Lindstrom SPDE
-//! precision of a unit-variance Matern field with smoothness 1 on a regular mesh over the
-//! regions' bounding box widened by `mesh_extension_um`, `A` the barycentric projection and
-//! `range_um ~ HalfNormal(length_scale_prior_um)` the practical range `sqrt(8) / kappa`.
-//! The sign of `(f, w)` is aligned after sampling (largest loading
-//! positive). Masked entries are excluded from fitting and predicted on the original scale.
-//! `fit_state` is complete when there are no divergences and maximum rank R-hat is at most 1.1;
-//! R-hat is computed before sign alignment, so chains on opposite signs read as nonconverged.
+//! Align signs only after R-hat. Opposite-sign chains must register as nonconverged.
 
 use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};

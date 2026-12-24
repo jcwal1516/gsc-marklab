@@ -444,7 +444,6 @@ impl CellEmbeddingTable {
     }
 }
 
-// Check the full retained table and return the size of the component buffer.
 fn check_table_budget(
     cells: &[CellId],
     component_count: usize,

@@ -326,7 +326,6 @@ fn preflight_accepts_the_float_column_order_of_either_parquet_writer() {
     };
     assert!(preflight(&canonical).is_ok());
 
-    // Parquet 56 wrote the type-defined order for the FLOAT embedding column.
     let (_, mut parquet_56) = raw_footer(&canonical);
     let orders = parquet_56.column_orders.as_mut().expect("column orders");
     assert!(matches!(orders[1], ColumnOrder::IEEE754TOTALORDER(_)));

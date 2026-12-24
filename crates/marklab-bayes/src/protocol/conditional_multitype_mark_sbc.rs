@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for conditional multitype mark sbc.
+//! Finite-state simulation-based calibration of the multitype mark pseudoposterior.
 
 use super::conditional_mark_sbc_checks as checks;
 use crate::backend_versions::JAX_VERSION;

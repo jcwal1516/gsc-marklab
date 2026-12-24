@@ -28,7 +28,6 @@ pub trait ArtifactReadSeek: Read + Seek + Send {}
 
 impl<T: Read + Seek + Send> ArtifactReadSeek for T {}
 
-/// Test-only crash point inside publication.
 #[cfg(test)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PublishFault {
@@ -38,7 +37,6 @@ enum PublishFault {
     StagingCreateCollision,
 }
 
-/// Test-only crash point inside staging recovery.
 #[cfg(test)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum RecoveryFault {

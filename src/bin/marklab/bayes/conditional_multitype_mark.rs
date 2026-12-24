@@ -24,7 +24,6 @@ const WORKER: &str = "marklab_pymc_conditional_multitype_mark_worker.py";
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
-// Reference type, neighbourhood radius and priors of the conditional multitype mark models.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ConditionalMarkModelArgs {
     /// Point-type label used as the model reference.
@@ -41,7 +40,6 @@ pub(crate) struct ConditionalMarkModelArgs {
     pub(crate) interaction_prior_sd: f64,
 }
 
-// Input-size and work limits of the conditional multitype mark commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct ConditionalMarkLimitArgs {
     /// Upper bound on points.
@@ -63,7 +61,7 @@ pub(crate) struct ConditionalMarkLimitArgs {
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
-    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
+    /// Exact CSV header point_id,x_um,y_um,type_id or all 12 CellViT columns (type from histologic_compartment).
     #[arg(long)]
     pub(crate) input: PathBuf,
     #[command(flatten)]

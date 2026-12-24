@@ -54,7 +54,6 @@ fn coherent_probability_fields_reach_spatial_interactions_and_preserve_outputs()
     invoke().assert().failure();
     assert_eq!(fs::read(&output).unwrap(), bytes);
 
-    // An incomplete classifier field must not silently fall back to hard labels.
     spec["probability_draws"][0]["rows"]
         .as_array_mut()
         .unwrap()

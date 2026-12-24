@@ -1,5 +1,3 @@
-//! Native project provenance and bounded source-file helpers shared by spatial commands.
-
 use std::{
     fs::File,
     io::{Read, Write},
@@ -18,13 +16,7 @@ use crate::{
 
 const MAXIMUM_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Run `node` as the single durable step of a project command, then pass the run to `publish`.
-///
-/// The durable project replays the completed run recorded under the node's identity, or
-/// executes the node and records its result; only then does `publish` write the command's own
-/// output. The scheduler keeps at most `memory_bytes` of inline output, the result is recorded
-/// under `schema` (identifier and version) and `runtime`, and with a `store` every semantic
-/// input is verified in it before a replay or an execution is accepted.
+/// Verify all semantic inputs, including on replay, and record the run before publication.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_cached<N: WorkflowNode>(
     durable: &mut DurableProject,

@@ -38,7 +38,6 @@ jobs:
   backend-integration:
     name: backend-integration (${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
-    # About 190 test-minutes split six ways; the calibration profile runs weekly.
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -50,8 +49,7 @@ jobs:
       MARKLAB_PYTHON: ${{ github.workspace }}/target/pymc-venv/bin/python
       MARKLAB_BACKEND_CACHE: ${{ github.workspace }}/target/pymc-cache
       PYTHONDONTWRITEBYTECODE: "1"
-      # Every shard links all of the workspace's test binaries; full debug info in each of them
-      # filled the runner's disk. Line tables keep file and line numbers in backtraces.
+      # Each shard links every test binary. Full debug info exceeds runner disk space.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -112,8 +112,6 @@ fn complementarity_is_nested_patient_held_out_and_detects_patch_increment() {
     assert_eq!(increment["permutations"], 99);
 }
 
-/// Patients of the existing fixture. `technical_1`, when requested, is 0.5 outside outer fold 0
-/// and varies inside it; `constant_baseline` makes every baseline feature 1.0 outside fold 0.
 fn complementarity_csv(technical_1: bool, constant_baseline: bool) -> String {
     let mut csv = String::from("patient_id,outer_fold,inner_fold,target,technical_0,");
     if technical_1 {
@@ -151,7 +149,6 @@ fn complementarity_csv(technical_1: bool, constant_baseline: bool) -> String {
     csv
 }
 
-/// Run the command on `csv` in `directory`; returns the command assertion and output path.
 fn run_complementarity(
     directory: &std::path::Path,
     csv: &str,
@@ -192,8 +189,7 @@ fn complementarity_result(csv: &str) -> serde_json::Value {
     serde_json::from_slice(&fs::read(output).unwrap()).unwrap()
 }
 
-/// Within 1e-9 relative, with a 1e-12 absolute floor: models that include `patch_0` fit the
-/// target exactly, so their inner RMSE is rounding error.
+/// `patch_0` fits the target exactly, so its inner RMSE needs an absolute rounding tolerance.
 fn close(left: &serde_json::Value, right: &serde_json::Value) -> bool {
     let (left, right) = (left.as_f64().unwrap(), right.as_f64().unwrap());
     (left - right).abs() <= 1e-9 * right.abs() + 1e-12
@@ -234,9 +230,6 @@ fn a_feature_constant_on_fold_training_patients_is_left_out_of_that_fold() {
 
 #[test]
 fn a_comparison_of_two_exact_fits_is_an_exact_tie_whatever_the_rounding() {
-    // Every model with `patch_0` predicts the target exactly, so their per-patient losses
-    // differ by rounding error alone: each such difference is a tie, the statistic is 0 and the
-    // p-value is 1, also after one feature value moves by 1e-15 relative.
     let csv = complementarity_csv(false, false);
     let cell = (5.0_f64 * 0.37).sin();
     let original = format!(",{cell},");
@@ -255,7 +248,6 @@ fn a_comparison_of_two_exact_fits_is_an_exact_tie_whatever_the_rounding() {
             );
             assert_eq!(comparison["pair_count"], 24);
         }
-        // Adding the exact feature to a model without it is no tie.
         for comparison in &comparisons[1..3] {
             assert!(comparison["p_value_two_sided"].as_f64().unwrap() < 0.05);
         }
@@ -264,9 +256,6 @@ fn a_comparison_of_two_exact_fits_is_an_exact_tie_whatever_the_rounding() {
 
 #[test]
 fn a_fold_without_an_active_feature_fits_the_intercept_only_model() {
-    // Outside outer fold 0 every baseline feature is 1.0, so fold 0's baseline model has no
-    // active feature: it lists all four and predicts the training mean of the target, as it
-    // did before the inactive-feature rule.
     let result = complementarity_result(&complementarity_csv(false, true));
     let models = result["models"].as_array().unwrap();
     let baseline = models

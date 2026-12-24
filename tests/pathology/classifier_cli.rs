@@ -21,7 +21,6 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-/// The `provenance` in a feature table's `marklab.feature_table` metadata.
 fn provenance(table: &Path) -> Value {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     let builder = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(table).unwrap()).unwrap();
@@ -29,8 +28,6 @@ fn provenance(table: &Path) -> Value {
     serde_json::from_str::<Value>(meta).unwrap()["provenance"].clone()
 }
 
-/// Preprocess a text spectrum of 2,000–2,009 Da into `bins` bins of `spectra`, with a peak at
-/// 2,006 Da when `peak` is set and row-specific noise in the first two points.
 fn write_spectrum(dir: &Path, spectra: &str, id: &str, index: usize, peak: bool, bins: usize) {
     let binning = json!({"min_mz": 2000, "max_mz": 2010, "bins": bins});
     write_binned_spectrum(dir, spectra, id, index, peak, binning);
@@ -54,7 +51,6 @@ fn write_binned_spectrum(
     });
 }
 
-/// Preprocess a text spectrum of 2,000–2,009 Da with `intensity(offset)` at 2,000 + offset Da.
 fn write_spectrum_with(
     dir: &Path,
     spectra: &str,
@@ -112,10 +108,7 @@ fn feature_table_as(
     ])
 }
 
-/// Twenty-four labelled E. coli isolates (twelve resistant, one of them `I`) and two unlabelled ones,
-/// in `bins` bins, collected into `table.parquet`; returns the label table. Resistance to
-/// ceftriaxone is the positive class. With 5 bins, `bin_1`, `bin_2` and `bin_4` are the same for
-/// every isolate; with 2 bins, both vary.
+/// With five bins only columns 0 and 3 vary. Both columns vary with two bins.
 fn write_isolates(dir: &Path, bins: usize) -> String {
     let mut labels = String::from("species,code,Ceftriaxone\n");
     for index in 0..24 {
@@ -192,7 +185,6 @@ fn predict(dir: &Path, table: &str) -> assert_cmd::assert::Assert {
 fn fits_a_calibrated_classifier_and_predicts_new_rows_from_preprocessed_spectra() {
     let dir = tempfile::tempdir().unwrap();
     let mut labels = write_isolates(dir.path(), 5);
-    // Rows outside the subset and rows without a label are counted and skipped.
     labels.push_str("Klebsiella pneumoniae,kp-01,R\nEscherichia coli,ec-untested,\n");
     fit(dir.path(), &labels).success();
 
@@ -213,7 +205,6 @@ fn fits_a_calibrated_classifier_and_predicts_new_rows_from_preprocessed_spectra(
     assert_eq!(report["features"]["modality"], json!("maldi_tof"));
     assert_eq!(report["features"]["unit"], json!("isolate"));
     assert_eq!(report["features"]["columns"].as_array().unwrap().len(), 5);
-    // Summed bins record no `aggregate`, as before it existed.
     let provenance =
         json!({"steps": [], "binning": {"min_mz": 2000.0, "max_mz": 2010.0, "bins": 5}});
     assert_eq!(report["features"]["provenance"], provenance);
@@ -253,7 +244,6 @@ fn names_constant_feature_columns_as_inactive_and_ignores_their_values() {
     let report = read_json(&dir.path().join("report.json"));
     assert_eq!(report["final_ensemble"]["inactive_features"], inactive);
 
-    // Two new rows that differ only in `bin_1` get the same prediction from the saved model.
     let binning = json!({"min_mz": 2000, "max_mz": 2010, "bins": 5});
     for (id, bin_1) in [("probe-a", 0.0), ("probe-b", 500.0)] {
         write_spectrum_with(dir.path(), "probes", id, binning.clone(), |offset| {
@@ -272,7 +262,6 @@ fn names_constant_feature_columns_as_inactive_and_ignores_their_values() {
     }
     assert_eq!(predictions[0], predictions[1]);
 
-    // With 2 bins every column varies, and neither file has the key.
     let dir = tempfile::tempdir().unwrap();
     let labels = write_isolates(dir.path(), 2);
     fit(dir.path(), &labels).success();
@@ -295,7 +284,6 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
             "Escherichia coli,ec-99,R\n",
             "1 labelled IDs are not in the feature table, such as `ec-99`",
         ),
-        // A padded ID is rejected, never trimmed into a match.
         (
             "Escherichia coli, ec-30,R\n",
             "label table line 26: `code` value must be a nonempty identifier",
@@ -309,7 +297,6 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
     }
 
     fit(dir.path(), &labels).success();
-    // Spectra binned differently from the training table are refused.
     write_spectrum(dir.path(), "other-bins", "ec-00", 0, false, 10);
     feature_table(dir.path(), "other-bins", "other-bins.parquet").success();
     predict(dir.path(), "other-bins.parquet")
@@ -317,8 +304,6 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
         .stderr(predicate::str::contains("provenance"));
     assert!(!dir.path().join("predictions.json").exists());
 
-    // Area bins are recorded in the provenance, so a model fitted on summed bins refuses them
-    // and one table cannot mix the two.
     let area = json!({"min_mz": 2000, "max_mz": 2010, "bins": 5, "aggregate": "area"});
     write_binned_spectrum(dir.path(), "area-bins", "ec-00", 0, false, area);
     feature_table(dir.path(), "area-bins", "area-bins.parquet").success();
@@ -343,7 +328,6 @@ fn rejects_unusable_labels_tables_and_spectra_without_writing() {
         ));
     assert!(!dir.path().join("mixed.parquet").exists());
 
-    // Any modality and unit names are accepted, but a model refuses tables of others.
     feature_table_as(
         dir.path(),
         "spectra",

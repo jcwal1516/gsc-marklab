@@ -23,7 +23,6 @@ fn nested_grid_strauss_pseudolikelihood_is_bounded_and_finite() {
             index += 1;
         }
     }
-    // Remove the accidental trailing field separator while preserving exact three-column rows.
     let csv = csv.replace(",\n", "\n");
     fs::write(&input, csv).expect("points");
 

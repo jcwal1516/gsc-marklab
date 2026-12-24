@@ -30,7 +30,6 @@ pub fn analyze_piecewise_compartment_pair_correlation(
     analyze_piecewise_compartment_pair_correlation_capturing(pattern, partition, config, None)
 }
 
-/// [`analyze_piecewise_compartment_pair_correlation`], optionally retaining the null curves.
 pub(crate) fn analyze_piecewise_compartment_pair_correlation_capturing(
     pattern: &Pattern,
     partition: &BinaryCompartmentPartition2D,

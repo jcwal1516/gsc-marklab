@@ -99,13 +99,10 @@ fn explicit_binary_weights_keep_isolated_cells_in_the_patient_study() {
     for observations in slide["observations"].as_object_mut().unwrap().values_mut() {
         observations.as_array_mut().unwrap().truncate(5);
     }
-    // A four-cell path plus an isolate. Its end cells have one neighbor and its inner
-    // cells two, so row standardization would change both statistics.
     slide["coordinates_um"] = serde_json::json!([[0, 0], [1, 0], [2, 0], [3, 0], [10, 0]]);
     slide["window"] = serde_json::json!({"type":"MultiPolygon", "coordinates":[[[[-1,-1],[11,-1],[11,1],[-1,1],[-1,-1]]]]});
     slide["observations"]["CD3"] = serde_json::json!([1, 2, 4, 8, 16]);
 
-    // Existing policies remain strict; the opt-in must never drop the isolated fifth cell.
     let strict = analyze_multiplex_study(&serde_json::to_vec(&recipe).unwrap()).unwrap();
     let strict = serde_json::to_value(strict).unwrap();
     assert_eq!(strict["inference"]["status"], "unavailable");
@@ -139,7 +136,6 @@ fn explicit_binary_weights_keep_isolated_cells_in_the_patient_study() {
     );
     assert!(empty["slides"][0]["channels"][0]["moran_i"].is_null());
 
-    // Scientific unavailability must survive durable execution and restoration.
     use marklab::pathology::{execute_multiplex_study, MultiplexStudyTarget};
     let root = tempfile::tempdir().unwrap();
     let bytes = serde_json::to_vec(&recipe).unwrap();
@@ -414,7 +410,6 @@ fn without_source_identities(recipe: &serde_json::Value) -> serde_json::Value {
 
 #[test]
 fn file_backed_slides_match_the_same_cells_given_inline() {
-    // Slides 0 (CSV) and 1 (Parquet when compiled in) are file-backed; the rest stay inline.
     let directory = tempfile::tempdir().unwrap();
     let (inline, file_backed) = support::native_pair(directory.path(), |name| {
         directory.path().join(name).display().to_string()

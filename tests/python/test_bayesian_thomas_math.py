@@ -1,5 +1,3 @@
-"""Known-answer tests for the Bayesian Thomas cluster-process sampler."""
-
 import math
 import sys
 import unittest

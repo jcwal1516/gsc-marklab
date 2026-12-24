@@ -144,9 +144,7 @@ fn validate_pcca(spec: &ProbabilisticCcaSpec) -> Result<(), CliError> {
     )
 }
 
-/// Check a paired design, its rows and the latent dimension. `valid_controls` carries the
-/// command's own numerical controls, which are reported with the design; feature names are
-/// reported after it, with their own message.
+/// Report numerical controls with the design, before the separate feature-name error.
 fn validate_paired(
     design: &PairedMultimodalDesign,
     rows: &[PairedMultimodalRow],

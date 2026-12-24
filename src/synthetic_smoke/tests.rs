@@ -16,10 +16,7 @@ use crate::{
 
 const CALIBRATION_ALPHA: f64 = 0.05;
 
-/// Calibration fails only on evidence that the false-positive rate is above alpha.
-///
-/// Requiring the upper bound to sit below alpha would reject an exactly sized test most of
-/// the time, so the rule tests anti-conservatism instead.
+/// An upper-bound criterion would reject an exactly sized test most of the time.
 fn significantly_exceeds_alpha(interval: &BinomialConfidenceInterval) -> bool {
     interval.lower > CALIBRATION_ALPHA
 }
@@ -33,9 +30,7 @@ fn calibration_rule_accepts_an_exact_test_and_rejects_an_inflated_one() {
     assert!(significantly_exceeds_alpha(&inflated));
 }
 
-/// Minimum share of attempts that must yield a p-value in a calibration scenario.
 const MINIMUM_AVAILABILITY: f64 = 0.95;
-/// Minimum Wilson 95% lower bound on the rejection rate of a declared alternative.
 const MINIMUM_POWER_LOWER_BOUND: f64 = 0.8;
 const Z_95: f64 = 1.959_963_984_540_054;
 
@@ -61,8 +56,7 @@ impl CalibrationTally {
     }
 }
 
-/// One-sided quantile that keeps the family-wise false-alarm rate at 2.5% across `nulls`
-/// anti-conservatism checks (Bonferroni), as in the pathology calibration.
+/// Bonferroni bounds the family-wise false alarm rate at 2.5% across all nulls.
 fn bonferroni_z(nulls: usize) -> f64 {
     statrs::distribution::ContinuousCDF::inverse_cdf(
         &statrs::distribution::Normal::standard(),
@@ -70,7 +64,6 @@ fn bonferroni_z(nulls: usize) -> f64 {
     )
 }
 
-/// A new JSON-lines file in the directory named by `MARKLAB_SHUFFLE_CALIBRATION_OUTPUT`.
 fn calibration_output(file_name: &str) -> fs::File {
     let directory = std::env::var("MARKLAB_SHUFFLE_CALIBRATION_OUTPUT")
         .expect("set MARKLAB_SHUFFLE_CALIBRATION_OUTPUT to a results directory");
@@ -82,20 +75,13 @@ fn calibration_output(file_name: &str) -> fs::File {
         .expect("new calibration output file")
 }
 
-/// What a calibration scenario is evidence for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScenarioRole {
-    /// Fails only on evidence that the rejection rate exceeds alpha.
     Null,
-    /// Fails when power is not shown to reach 0.8.
     Power,
-    /// Reported without a rejection-rate criterion, to document behaviour outside the
-    /// statistic's declared scope.
     Descriptive,
 }
 
-/// Writes one scenario row and returns its failure, if any. Every role requires p-values
-/// for at least 95% of attempts.
 fn judge_scenario(
     output: &mut fs::File,
     scenario: serde_json::Value,
@@ -337,7 +323,6 @@ fn marked_smoke_reports_failed_replicates_without_hiding_denominators() {
 #[ignore = "scheduled calibration: 32,000 null and 5,000 alternative analyses; use release mode"]
 fn marked_shuffle_calibration() {
     let mut output = calibration_output("marked.jsonl");
-    // (layout, marked percent, labels, permutations, role)
     let mut scenarios = Vec::new();
     for layout in CalibrationLayout::ALL {
         for marked_percent in [10, 25, 50] {
@@ -366,9 +351,7 @@ fn marked_shuffle_calibration() {
             ScenarioRole::Power,
         ));
     }
-    // One focus holding a quarter of the cells is comparable to or larger than the low-k
-    // endpoint's largest interpretable scale (0.33 of the window diagonal). It is reported
-    // without a power criterion to document that limit.
+    // A single large focus can exceed the wavelength cutoff, so omit the power criterion.
     for layout in CalibrationLayout::ALL {
         scenarios.push((
             layout,
@@ -384,8 +367,7 @@ fn marked_shuffle_calibration() {
             .filter(|scenario| scenario.4 == ScenarioRole::Null)
             .count(),
     );
-    // Scenarios are independent and individually seeded, so they run concurrently; rows are
-    // written afterwards in scenario order.
+    // Separate scenario seeds preserve results across thread schedules.
     let tallies = std::thread::scope(|scope| {
         let handles = scenarios
             .iter()
@@ -400,12 +382,9 @@ fn marked_shuffle_calibration() {
                             500
                         };
                         for replicate in 0..attempts {
-                            // Draw a fresh Monte Carlo reference set for each replicate. The
-                            // permutation test is exact only on average over that draw; one seed
-                            // shared by every replicate would measure the size of a single fixed
-                            // reference set instead.
-                            // The shipped configuration, including its 64-shell spectrum and
-                            // validation minimums, with fewer permutations and one thread.
+                            // The permutation test is exact only on average over reference
+                            // draws. Reusing one seed would measure the size of a single
+                            // reference set.
                             let mut config = AnalysisConfig::default();
                             config.permutation.b = permutations;
                             config.permutation.stratified = false;
@@ -452,7 +431,6 @@ fn marked_shuffle_calibration() {
         });
         failures.extend(judge_scenario(&mut output, scenario, role, tally, null_z));
     }
-    // Report every scenario before failing so one regression does not hide another.
     assert!(
         failures.is_empty(),
         "shuffle calibration criteria failed; preserve output and investigate:\n{}",
@@ -573,7 +551,6 @@ mod multimodal {
                 .map_err(|error| error.to_string())
         }
 
-        // The lymphocyte/mmr_abnormal p-value under one null model, as the smoke suite reads it.
         fn p_value(
             run: &Result<MultimodalAnalysisRun, String>,
             null_model: crate::config::NeighborhoodNullModel,
@@ -593,7 +570,6 @@ mod multimodal {
         }
 
         let mut output = super::calibration_output("multimodal.jsonl");
-        // (layout, lymphocyte percent of H&E cells, abnormal percent of IHC cells)
         let variants = [
             (MultimodalCalibrationLayout::SparseGrid, 48, 50),
             (MultimodalCalibrationLayout::SparseGrid, 20, 25),
@@ -637,7 +613,6 @@ mod multimodal {
                 ));
             }
         }
-        // The existing immune-association positive control, read under every null model.
         let mut tallies = vec![super::CalibrationTally::default(); CALIBRATION_NULL_MODELS.len()];
         for replicate in 0..500 {
             let outcome = run(multimodal_replicate_scenario(

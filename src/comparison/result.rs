@@ -2,11 +2,6 @@ use crate::output::{CurveComparisonAvailability, CurveComparisonMethod, CurveCom
 
 const STANDARDIZED_DIFFERENCE_METRIC: &str = "max_abs_standardized_difference";
 
-/// Typed producer state for a curve comparison before output projection.
-///
-/// The variants prevent producers from combining a pooled-bin p-value with a
-/// descriptive margin or from attaching a numeric statistic to unavailable
-/// data. `into_output` is the single result-DTO construction path.
 pub(crate) enum CurveComparisonAnalysis {
     PooledBin {
         comparison_name: String,

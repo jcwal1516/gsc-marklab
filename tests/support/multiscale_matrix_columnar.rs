@@ -155,7 +155,6 @@ pub fn patch_table_with_rows(row_count: usize, dimension: u32) -> PatchEmbedding
     patch_fixture_with_rows(row_count, dimension).1
 }
 
-/// The expected patch set together with a table of `row_count` rows cycling through statuses.
 pub fn patch_fixture_with_rows(
     row_count: usize,
     dimension: u32,

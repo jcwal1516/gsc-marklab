@@ -6,7 +6,6 @@ use super::{
     spatial3d_model, study, topology,
 };
 
-/// Every command: the library's own commands plus the families implemented here.
 #[derive(Parser)]
 #[command(
     name = "marklab",
@@ -62,7 +61,7 @@ enum BinaryCommand {
         #[command(subcommand)]
         command: neural::NeuralCommand,
     },
-    /// Numerically stable primitives and local multivariate Moran.
+    /// Numerical primitives, spatial statistics and structure descriptors.
     Numerics {
         #[command(subcommand)]
         command: numerics::NumericsCommand,

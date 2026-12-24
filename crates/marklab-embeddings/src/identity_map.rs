@@ -16,7 +16,7 @@ pub struct CellIdentityMapEntry {
 }
 
 impl CellIdentityMapEntry {
-    /// Validate one bounded, control-free source-local identifier.
+    /// Check the source-local ID against [`marklab_core::IDENTIFIER_RULE`].
     pub fn new(source_cell_id: impl Into<String>, cell_id: CellId) -> Result<Self, EmbeddingError> {
         let source_cell_id = source_cell_id.into();
         if !marklab_core::is_valid_identifier(&source_cell_id) {

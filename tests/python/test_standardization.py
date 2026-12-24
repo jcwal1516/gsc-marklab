@@ -1,5 +1,3 @@
-"""The shared inactive-feature rule, with the same cases and answers as the Rust copy."""
-
 import sys
 import unittest
 from pathlib import Path

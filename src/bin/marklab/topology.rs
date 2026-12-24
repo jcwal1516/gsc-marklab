@@ -36,7 +36,7 @@ pub(crate) enum TopologyCommand {
     AlphaPersistence(SpecFiles),
     /// Compute witness-complex persistence from selected landmarks.
     WitnessPersistence(SpecFiles),
-    /// Assess witness persistence across landmark perturbations.
+    /// Assess witness persistence under perturbations of all point coordinates.
     WitnessPersistenceStability(SpecFiles),
     /// Measure bottleneck stability of witness persistence diagrams.
     WitnessPersistenceBottleneckStability(SpecFiles),

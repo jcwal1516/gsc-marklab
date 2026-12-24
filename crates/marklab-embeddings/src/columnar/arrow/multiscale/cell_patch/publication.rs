@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC cell-patch assignment table in two passes (size/digest, replay).
 pub fn publish_cell_patch_assignment_table_arrow(
     store: &LocalArtifactStore,
     link: &CellPatchLink,
@@ -11,7 +11,7 @@ pub fn publish_cell_patch_assignment_table_arrow(
     publish::<ArrowIpc, CellPatchAssignmentEntity>(store, &link, budgets)
 }
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC cell-patch edge table in two passes (size/digest, replay).
 pub fn publish_cell_patch_edge_table_arrow(
     store: &LocalArtifactStore,
     link: &CellPatchLink,

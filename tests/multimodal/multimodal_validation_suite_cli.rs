@@ -46,7 +46,6 @@ fn multimodal_validation_suite_runs_synthetic_controls_and_preserves_external_ga
         .iter()
         .find(|entry| entry["validation_id"] == "spde_factor_recovery")
         .unwrap();
-    // Factor recovery by an SPDE prior on a projected mesh against the dense Matern-3/2 GP.
     assert_eq!(spde["status"], "passed", "{spde}");
     assert_eq!(spde["metric"], "minimum_factor_correlation");
     let correlations = &spde["value"];

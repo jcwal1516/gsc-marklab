@@ -25,7 +25,7 @@ use tables::{
     rank_variable_table, suggest_table, trans_table,
 };
 
-/// How pattern curves are rescaled for display.
+/// Rescaling of exported pattern curves.
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum Normalization {
     /// Not rescaled.
@@ -651,7 +651,6 @@ pub(crate) fn run(command: SpaceCommand) -> marklab::Result<()> {
     }
 }
 
-/// A `lower:upper` path range.
 fn parse_range(range: &str) -> marklab::Result<[f64; 2]> {
     let invalid = || MarklabError::Config(format!("region {range} must be lower:upper"));
     let (lower, upper) = range.split_once(':').ok_or_else(invalid)?;
@@ -754,8 +753,6 @@ fn publish(path: &Path, result: &impl serde::Serialize) -> marklab::Result<()> {
     })
 }
 
-/// Publish the whole table at `path` exclusively: it is staged and synced beside `path`, then
-/// linked into place, so an existing file is never replaced and no partial table is left.
 fn write_new(path: &Path, bytes: &[u8]) -> marklab::Result<()> {
     publish_exclusive_file(path, "space", false, |file| file.write_all(bytes)).map_err(|error| {
         match error {

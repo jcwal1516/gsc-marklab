@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window ipp agreement.
+//! PyMC–NumPyro posterior agreement for arbitrary-window Poisson intensities.
 use crate::InhomogeneousPoissonFitWorkerRequest;
 
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitPosterior;

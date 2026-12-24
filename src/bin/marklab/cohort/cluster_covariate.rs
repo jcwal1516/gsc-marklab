@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{input::read_input_file, publication::publish_json, CliAlternative, CohortError};
 
-/// The exchangeability assumption every cluster-covariate result declares.
 pub(crate) const EXCHANGEABILITY_ASSUMPTION: &str =
     "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
 

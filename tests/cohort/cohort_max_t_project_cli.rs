@@ -190,7 +190,6 @@ fn blocked_step_down_max_t_is_bounded_then_replays_exact_direct_bytes() {
     assert!(!confounded_project.exists());
     assert!(!confounded_output.exists());
 
-    // An input fault reads the same in the project command as in the direct one.
     let text = fs::read_to_string(&input).expect("fixture");
     for (name, contents, message) in [
         (

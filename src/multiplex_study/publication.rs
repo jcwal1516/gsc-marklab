@@ -53,7 +53,6 @@ fn report(result: &MultiplexStudyResult) -> String {
     if result.inference.status == Availability::Available {
         text.push_str("## Patient comparison\n\nEffects are the declared group A minus group B. P-values use whole-patient, single-step Max-T adjustment over the complete endpoint family.\n\n| Endpoint | Mean difference | Adjusted p-value |\n|---|---:|---:|\n");
         for endpoint in &result.inference.endpoints {
-            // Channel identifiers obey ScalarMarkId's bounded token grammar.
             writeln!(
                 text,
                 "| `{}` | {:.8} | {:.8} |",

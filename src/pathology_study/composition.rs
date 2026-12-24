@@ -488,8 +488,6 @@ fn tile(
                     y: upper[1],
                 },
             );
-            // One boundary-envelope query per tile; only tiles that a boundary
-            // segment can cross pay for the exact polygon clip.
             budget.work(1)?;
             let (area, geometry) = match window.classify_study_tile(&tile) {
                 StudyTile::Outside => continue,

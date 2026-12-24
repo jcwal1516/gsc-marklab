@@ -22,7 +22,7 @@ from schurch import DATASET, DESIGN, FILENAME
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-# Prespecified before execution; the full source field is kept without sampling.
+# Prespecified before execution on all non-dirt cells in the field.
 EDGES_UM = np.array([0.0, 10.0, 25.0, 50.0, 100.0])
 SCALED_ERROR_LIMIT = 1e-12
 EXPECTED_CELLS = 1107
@@ -64,7 +64,6 @@ def main() -> None:
         raise ValueError("output must be a new directory outside the checkout")
     rows, coordinates, values = selected_cells(args.source)
     # Marklab closes its last bin; SciKit-GStat uses upper-open bins throughout.
-    # This field must exercise the same membership without changing either rule.
     if np.any(pdist(coordinates) == EDGES_UM[-1]):
         raise ValueError("last-edge ties require a separate convention comparison")
     out.mkdir(parents=True)

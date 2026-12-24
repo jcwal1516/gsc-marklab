@@ -23,8 +23,6 @@ pub(super) struct RegionalCsv {
 }
 
 impl RegionalCsv {
-    /// Decode a model's response and predictors together, then reorder them exactly once.
-    /// SAR collects one response vector. BYM collects the count and expected-value vectors.
     pub(super) fn read<Row, Response: FromIterator<Row>>(
         &self,
         path: &Path,

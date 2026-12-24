@@ -185,7 +185,6 @@ pub(super) trait PairMember {
     const DUPLICATE: &'static str;
     const MISSING: &'static str;
 
-    /// Return the patient and condition once this record agrees with the endpoint family.
     fn checked_key(&self, first: &Self) -> Result<(&str, &str), CohortInferenceError>;
 }
 
@@ -261,14 +260,11 @@ struct StudentizedMean {
     statistic: f64,
 }
 
-/// Studentized mean of the observed differences; zero spread is an error.
 fn studentized_mean(values: &[f64]) -> Result<StudentizedMean, CohortInferenceError> {
     let (mean, standard_error) = mean_and_standard_error(values);
     studentize(mean, standard_error)
 }
 
-/// Studentized mean of one sign-flip replicate. Flipped differences with zero spread have no
-/// studentized mean, so they score [`zero_spread_statistic`] of their mean instead of failing.
 fn replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
     let (mean, standard_error) = mean_and_standard_error(values);
     if standard_error == 0.0 && mean.is_finite() {

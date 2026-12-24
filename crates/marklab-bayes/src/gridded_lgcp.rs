@@ -17,7 +17,6 @@ use marklab_core::backend::ModelMaturity;
 /// Normal(0, I)` and fixed `L = chol(K)` from the cell-midpoint Matérn-3/2 kernel, amplitude
 /// squared, and diagonal jitter. This specification builds cells and covariance; it does not
 /// itself sample a posterior or infer the kernel parameters.
-///
 #[derive(Clone, Debug)]
 pub struct GriddedLgcpSpec {
     pub window: RectangularWindow,

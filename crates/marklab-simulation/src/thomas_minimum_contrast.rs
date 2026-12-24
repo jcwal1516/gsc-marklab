@@ -10,7 +10,6 @@ use marklab_core::backend::ClaimStatus;
 use marklab_core::backend::ModelMaturity;
 use marklab_core::backend::{BackendContract, FitState, WorkerBackend, WorkerError};
 
-// Retain the existing Thomas minimum-contrast worker envelope.
 const WORKER_REQUEST_FORMAT: &str = "marklab.pymc_worker_request";
 const WORKER_REQUEST_VERSION: u32 = 1;
 
@@ -32,7 +31,6 @@ pub struct ThomasKCurveRow {
 /// intensity `kappa`. Bounds and weights are optimization controls: there is no Bayesian
 /// prior or fitted likelihood. Full-range unit-weight and interior-range fits assess contrast
 /// sensitivity.
-///
 #[derive(Clone, Debug)]
 pub struct ThomasMinimumContrastSpec {
     pub curve: Vec<ThomasKCurveRow>,

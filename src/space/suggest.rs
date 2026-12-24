@@ -1,7 +1,4 @@
-//! How many discs give a desired coverage (R `suggest_number`, for cell tables). R divides
-//! the coverage times the non-background pixels by the disc volume in pixels; here the cells
-//! that carry a variable are divided by the mean number of them in a disc, over every cell that
-//! may centre one.
+//! Replace R's pixel volume by the mean number of contributing cells over all eligible centers.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +15,6 @@ pub const SPACE_SUGGEST_FORMAT: &str = "marklab.space_suggest_result";
 /// R warns that coverage above this pseudo-replicates.
 pub const SPACE_MAXIMUM_ADVISED_COVERAGE: f64 = 5.0;
 
-/// Disc centres queried between checks of the work limit.
 const CENTRES_PER_BATCH: usize = 1 << 16;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -128,8 +124,7 @@ pub fn space_suggest(
     })
 }
 
-/// Whether each cell carries a variable: a class in an object channel or a nonzero
-/// independent scalar (R sums every image but the linked scalars').
+/// R excludes linked scalar images from the coverage count.
 fn counted_cells(input: &SpaceInput, specimen: &Specimen) -> Vec<bool> {
     let scalars = input
         .variables
@@ -149,7 +144,6 @@ fn counted_cells(input: &SpaceInput, specimen: &Specimen) -> Vec<bool> {
         .collect()
 }
 
-/// Counted cells within `radius_um` of each centre, the centre included, summed over centres.
 fn disc_cells(
     input: &SpaceInput,
     specimen: &Specimen,

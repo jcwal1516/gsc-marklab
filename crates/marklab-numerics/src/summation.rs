@@ -3,10 +3,8 @@
 mod finite;
 pub use finite::{FiniteNeumaierError, FiniteNeumaierSum};
 
-/// Running Neumaier sum.
-///
-/// Unlike Kahan summation it stays exact when an addend is larger than the running total,
-/// so `[1e16, 1, -1e16]` sums to `1`.
+/// Neumaier sum with a separate correction for rounding error, including when the
+/// new term is larger in magnitude. For example, `[1e16, 1, -1e16]` sums to `1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NeumaierSum {
     sum: f64,
@@ -28,7 +26,7 @@ impl NeumaierSum {
         self.sum = next;
     }
 
-    /// Merge another running sum, keeping both parts of its residual.
+    /// Merge both the running total and correction.
     pub fn add_sum(&mut self, other: &NeumaierSum) {
         self.add(other.sum);
         self.add(other.correction);

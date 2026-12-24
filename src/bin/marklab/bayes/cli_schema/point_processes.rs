@@ -38,7 +38,7 @@ pub(crate) enum PointProcessesCommands {
     GeyerSaturationStatistic(GeyerSaturationStatisticArgs),
     /// Evaluate conditional intensities for a multitype interaction model.
     MultitypePapangelou(MultitypePapangelouArgs),
-    /// Prepare a joint spatial-location and binary-mark model.
+    /// Prepare a joint location and categorical-mark model.
     BuildJointLocationMarkModel(LocationMarkArgs),
     /// Prepare a joint spatial-location and continuous-mark model.
     BuildJointContinuousMarkModel(ContinuousMarkArgs),
@@ -55,7 +55,7 @@ pub(crate) struct IppLikelihoodArgs {
     /// Observed point events with coordinates and model covariates.
     #[arg(long)]
     pub(in crate::bayes) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
+    /// Quadrature CSV with ix,iy,covariate,offset.
     #[arg(long)]
     pub(in crate::bayes) quadrature: PathBuf,
     /// Lower observation-window bound along x, in micrometers.
@@ -92,7 +92,7 @@ pub(crate) struct FitInhomogeneousPoissonArgs {
     /// Observed point events with coordinates and model covariates.
     #[arg(long)]
     pub(in crate::bayes) events: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
+    /// Quadrature CSV with ix,iy,covariate,offset.
     #[arg(long)]
     pub(in crate::bayes) quadrature: PathBuf,
     /// Lower observation-window bound along x, in micrometers.
@@ -140,10 +140,10 @@ pub(crate) struct BermanTurnerRefinementArgs {
     /// Observed point events with coordinates and model covariates.
     #[arg(long)]
     pub(in crate::bayes) events: PathBuf,
-    /// Coarse version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Coarse quadrature CSV with ix,iy,covariate,offset.
     #[arg(long)]
     pub(in crate::bayes) coarse_quadrature: PathBuf,
-    /// Fine version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Fine quadrature CSV with ix,iy,covariate,offset.
     #[arg(long)]
     pub(in crate::bayes) fine_quadrature: PathBuf,
     /// Lower observation-window bound along x, in micrometers.
@@ -158,16 +158,16 @@ pub(crate) struct BermanTurnerRefinementArgs {
     /// Upper observation-window bound along y, in micrometers.
     #[arg(long, allow_hyphen_values = true)]
     pub(in crate::bayes) ymax_um: f64,
-    /// Coarse version of: number of quadrature or simulation grid cells along x.
+    /// Coarse quadrature grid cells along x.
     #[arg(long)]
     pub(in crate::bayes) coarse_grid_x: u32,
-    /// Coarse version of: number of quadrature or simulation grid cells along y.
+    /// Coarse quadrature grid cells along y.
     #[arg(long)]
     pub(in crate::bayes) coarse_grid_y: u32,
-    /// Fine version of: number of quadrature or simulation grid cells along x.
+    /// Fine quadrature grid cells along x.
     #[arg(long)]
     pub(in crate::bayes) fine_grid_x: u32,
-    /// Fine version of: number of quadrature or simulation grid cells along y.
+    /// Fine quadrature grid cells along y.
     #[arg(long)]
     pub(in crate::bayes) fine_grid_y: u32,
     /// Intercept on the model's linear predictor scale.
@@ -468,16 +468,16 @@ pub(crate) struct FitStraussPseudolikelihoodArgs {
     /// Point-interaction radius in micrometers.
     #[arg(long)]
     pub(in crate::bayes) interaction_radius_um: f64,
-    /// Coarse version of: number of quadrature or simulation grid cells along x.
+    /// Coarse quadrature grid cells along x.
     #[arg(long)]
     pub(in crate::bayes) coarse_grid_x: u32,
-    /// Coarse version of: number of quadrature or simulation grid cells along y.
+    /// Coarse quadrature grid cells along y.
     #[arg(long)]
     pub(in crate::bayes) coarse_grid_y: u32,
-    /// Fine version of: number of quadrature or simulation grid cells along x.
+    /// Fine quadrature grid cells along x.
     #[arg(long)]
     pub(in crate::bayes) fine_grid_x: u32,
-    /// Fine version of: number of quadrature or simulation grid cells along y.
+    /// Fine quadrature grid cells along y.
     #[arg(long)]
     pub(in crate::bayes) fine_grid_y: u32,
     /// Lower search bound for Strauss baseline intensity, per square micrometer.
@@ -727,10 +727,10 @@ pub(crate) struct ReplicatedLgcpArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct PointProcessPpcArgs {
-    /// Observed summaries to compare with model simulations.
+    /// Observed point CSV with pattern_id,point_id,x_um,y_um.
     #[arg(long)]
     pub(in crate::bayes) observed: PathBuf,
-    /// Treat the supplied patterns as declared replicated observations.
+    /// Replicated point CSV with replicate,pattern_id,point_id,x_um,y_um.
     #[arg(long)]
     pub(in crate::bayes) replicated: PathBuf,
     /// CSV file with a single `radius_um` column listing the prespecified radii.

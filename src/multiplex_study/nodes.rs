@@ -15,7 +15,7 @@ use crate::{
 use marklab_project::{ArtifactRef, ContentDigest};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 
-/// One slide's statistics; set `analysis.remaining_edge_work` before each execution.
+/// Set `analysis.remaining_edge_work` before each execution.
 pub(super) type SlideNode<'a> = TypedNode<SlideAnalysis<'a>>;
 
 pub(super) struct SlideAnalysis<'a> {

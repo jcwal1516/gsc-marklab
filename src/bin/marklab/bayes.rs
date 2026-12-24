@@ -264,8 +264,7 @@ impl NutsArgs {
     }
 }
 
-// Posterior sampling flags shared by the arbitrary-window, replicated-window and
-// conditional mark commands. Their help text differs from `NutsArgs`.
+// These posterior sampling flags need different help text from NutsArgs.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct PosteriorSamplingArgs {
     /// Number of independent posterior sampling chains.
@@ -308,7 +307,6 @@ mod worker_process;
 use crate::bounded_file::{BoundedFileError, BoundedReader};
 pub(crate) use crate::cli_error::{into_marklab_error, CliError};
 
-/// Keep migrated scientific validators in their original CLI error categories.
 pub(crate) fn protocol_error(error: marklab_bayes::BayesError) -> CliError {
     match error {
         marklab_bayes::BayesError::InvalidSpec(message) => CliError::Input(message),
@@ -341,8 +339,6 @@ use normal_mean::{observations_digest, read_observations};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Read a user-supplied input of at most [`MAXIMUM_INPUT_BYTES`]; `invalid_message` is
-/// reported when `path` is not a regular file or is larger.
 pub(crate) fn read_input(
     path: &std::path::Path,
     invalid_message: &str,
@@ -350,13 +346,6 @@ pub(crate) fn read_input(
     read_regular_file(path, MAXIMUM_INPUT_BYTES, invalid_message)
 }
 
-/// Parse the CSV input at `path` with `parse`, reading a regular file of at most
-/// [`MAXIMUM_INPUT_BYTES`] through a reader that fails once more bytes arrive, so a file that
-/// is swapped or grows after the check is rejected rather than read past the limit.
-///
-/// `invalid_message`, when given, is reported when `path` is not a regular file or holds more
-/// than the limit, including excess that arrives while `parse` runs; otherwise the message
-/// names the path or the limit.
 pub(crate) fn read_csv_input<T>(
     path: &std::path::Path,
     invalid_message: Option<&str>,
@@ -367,7 +356,6 @@ pub(crate) fn read_csv_input<T>(
     parse_bounded_csv(stream, MAXIMUM_INPUT_BYTES, path, invalid_message, parse)
 }
 
-/// [`exact_csv_rows`] of the CSV input at `path`, read as [`read_csv_input`] reads it.
 pub(crate) fn read_exact_csv<Row: serde::de::DeserializeOwned, T>(
     path: &std::path::Path,
     invalid_message: Option<&str>,
@@ -381,9 +369,6 @@ pub(crate) fn read_exact_csv<Row: serde::de::DeserializeOwned, T>(
     })
 }
 
-/// The rows of `reader` in file order, each deserialized as `Row` and converted by `convert`,
-/// once its header is exactly `columns` (else `header_message`). With
-/// `limit = Some((maximum, message))`, the row after the first `maximum` fails with `message`.
 pub(crate) fn exact_csv_rows<R: std::io::Read, Row: serde::de::DeserializeOwned, T>(
     reader: &mut csv::Reader<R>,
     columns: &[&str],
@@ -406,8 +391,6 @@ pub(crate) fn exact_csv_rows<R: std::io::Read, Row: serde::de::DeserializeOwned,
     Ok(rows)
 }
 
-/// The rows of the CSV `bytes` in file order, each deserialized as `Row` and converted by
-/// `convert`; a malformed row fails as `{invalid}: {error}`.
 pub(crate) fn labelled_csv_rows<Row: serde::de::DeserializeOwned, T>(
     bytes: &[u8],
     invalid: &str,
@@ -420,8 +403,7 @@ pub(crate) fn labelled_csv_rows<Row: serde::de::DeserializeOwned, T>(
         .map_err(|error| CliError::Input(format!("{invalid}: {error}")))
 }
 
-/// Run `parse` over `stream`; once more than `limit` bytes have arrived, any outcome is the
-/// too-large input error rather than the CSV error the parser saw.
+/// A size violation takes precedence over a parser error on truncated input.
 fn parse_bounded_csv<R: std::io::Read, T>(
     stream: BoundedReader<R>,
     limit: u64,

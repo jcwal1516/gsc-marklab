@@ -1,6 +1,3 @@
-//! Disc queries over a specimen's cells in the plane or, for tables with `z_um`, in space, as
-//! R's `census_table` queries X, Y and Z (Z is 0 for planar tables).
-
 use rstar::{primitives::GeomWithData, RTree};
 
 use super::{invalid, SpaceError};
@@ -17,7 +14,6 @@ pub(crate) enum CellIndex {
 }
 
 impl CellIndex {
-    /// Index finite coordinates; `z_um` makes the index three-dimensional.
     pub(crate) fn new(
         x_um: &[f64],
         y_um: &[f64],
@@ -44,7 +40,6 @@ impl CellIndex {
         Ok(Self::Volume { points, tree })
     }
 
-    /// Visit every other cell within `radius_um` of cell `index`, inclusive.
     pub(crate) fn visit_within_radius(
         &self,
         index: usize,
@@ -59,7 +54,6 @@ impl CellIndex {
                 let query = points[index];
                 for point in tree.locate_within_distance(query, radius_um * radius_um) {
                     let other = points[point.data];
-                    // FNN's distance: the root of the summed squared differences.
                     let distance = ((other[0] - query[0]).powi(2)
                         + (other[1] - query[1]).powi(2)
                         + (other[2] - query[2]).powi(2))

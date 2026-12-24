@@ -12,7 +12,6 @@ use super::CohortError;
 use crate::bounded_file::{self, BoundedFileError, BoundedReader};
 use crate::cli_error::CliError;
 
-/// Size limit of one cohort table, in MiB; [`MAXIMUM_INPUT_BYTES`] and the messages derive from it.
 const MAXIMUM_INPUT_MIB: u64 = 512;
 const MAXIMUM_INPUT_BYTES: u64 = MAXIMUM_INPUT_MIB * 1024 * 1024;
 
@@ -252,9 +251,6 @@ pub(super) fn read_max_t_patients(path: &Path) -> Result<MaxTInput, CohortError>
     decode_max_t_patients(open_input_file(path, None)?).map_err(cohort_input_error)
 }
 
-/// Decode a Max-T patient endpoint-vector table, header `patient_id,group,endpoint,value` with
-/// an optional trailing `block`, for both the direct and the project command. A header that
-/// cannot be read is [`CliError::Csv`]; every other rejection is [`CliError::Input`].
 pub(crate) fn decode_max_t_patients(source: impl Read) -> Result<MaxTInput, CliError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
@@ -327,8 +323,6 @@ pub(super) fn read_fingerprints(path: &Path) -> Result<FingerprintInput, CohortE
     crate::codecs::fingerprints::read_fingerprints(file).map_err(cohort_input_error)
 }
 
-/// Report a shared decoder's [`CliError`] as the cohort family's input error, keeping the
-/// decoder's message without the `CliError` prefix.
 pub(super) fn cohort_input_error(error: CliError) -> CohortError {
     match error {
         CliError::Input(message) => CohortError::Input(message),
@@ -337,8 +331,6 @@ pub(super) fn cohort_input_error(error: CliError) -> CohortError {
     }
 }
 
-/// Report a shared decoder's rejection in a project command as the direct command reports it:
-/// an unreadable CSV becomes an input error carrying the CSV reader's message.
 pub(crate) fn readable_decoder_error(error: CliError) -> CliError {
     match error {
         CliError::Csv(error) => CliError::Input(error.to_string()),
@@ -346,10 +338,6 @@ pub(crate) fn readable_decoder_error(error: CliError) -> CliError {
     }
 }
 
-/// Open a cohort table for streaming: a regular file of at most [`MAXIMUM_INPUT_BYTES`], read
-/// through a reader that fails once more arrive. `subject`, when given, names the input in one
-/// regular-file and size message, `"{subject} must be a regular file within N MiB"` with N
-/// [`MAXIMUM_INPUT_MIB`], in place of the default messages.
 pub(super) fn open_input_file(
     path: &Path,
     subject: Option<&'static str>,
@@ -358,7 +346,6 @@ pub(super) fn open_input_file(
         .map_err(|error| input_error(path, subject, error))
 }
 
-/// Read a whole cohort table of at most [`MAXIMUM_INPUT_BYTES`]; see [`open_input_file`].
 pub(super) fn read_input_file(
     path: &Path,
     subject: Option<&'static str>,
@@ -366,8 +353,6 @@ pub(super) fn read_input_file(
     bounded_file::read(path, MAXIMUM_INPUT_BYTES).map_err(|error| input_error(path, subject, error))
 }
 
-/// Report a failed bounded open or read as the cohort family's input error; a `subject` is
-/// only given for a cohort table read within [`MAXIMUM_INPUT_BYTES`].
 pub(super) fn input_error(
     path: &Path,
     subject: Option<&'static str>,

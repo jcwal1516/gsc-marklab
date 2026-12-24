@@ -44,7 +44,6 @@ struct PairBin {
     bin: usize,
 }
 
-/// Fixed geometry for every cross-interaction label pair in one run.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CrossInteractionPlan {
     bin_width_um: f64,
@@ -189,7 +188,6 @@ pub(crate) struct CrossInteractionAnalysis {
     pub(crate) estimated_peak_storage_bytes: usize,
 }
 
-/// Build every configured cross-interaction curve over one indexed pair plan.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cross_interaction_curves_with_index(
     cells: &[FusedCell],
@@ -283,7 +281,6 @@ pub(crate) fn cross_interaction_curves_with_index(
     })
 }
 
-/// Build one curve for focused callers and differential tests.
 #[cfg(test)]
 pub fn cross_interaction_curve(
     cells: &[FusedCell],
@@ -401,8 +398,8 @@ fn cross_interaction_scratch_bytes(
     let count_bytes = bin_count
         .saturating_mul(size_of::<usize>())
         .saturating_mul(2);
-    // ERL temporarily owns the original permutation matrix, an observed-plus-
-    // permutation eligible matrix, and its rank matrix at the same time.
+    // ERL simultaneously retains the original permutations, eligible curves including the
+    // observation, and ranks.
     let erl_curve_count = permutations.saturating_add(1);
     let matrix_bytes = permutations
         .saturating_add(erl_curve_count.saturating_mul(2))

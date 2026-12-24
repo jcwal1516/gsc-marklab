@@ -66,7 +66,6 @@ fn covariate_matrix_unblocked_and_blocked_results_match_a_qr_fwl_oracle() {
 
 #[test]
 fn blocked_effect_and_p_value_describe_the_within_block_contrast() {
-    // Group A is concentrated in the high-outcome block, but within each block the groups do not differ.
     let fixture = [
         ("north", "A", 1.0, 11.5),
         ("north", "A", 2.0, 10.0),
@@ -206,7 +205,6 @@ fn slow_reference(
     spec: &CovariatePermutationSpec,
     blocks: &[Vec<usize>],
 ) -> (f64, f64, f64, f64) {
-    // Blocked designs absorb block means: one indicator per block after the first.
     let nuisance = records
         .iter()
         .enumerate()

@@ -39,8 +39,6 @@ pub(crate) fn prepare(input: &Path) -> Result<Prepared, CliError> {
     let spec: NegativeBinomialHierarchySpec = serde_json::from_slice(&source)?;
     let repository = marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(&repository, WORKER)?;
-    // The project command binds the lock and entry script as content-identified artifacts;
-    // the request binds the shared lock and worker-source digests.
     let directory = repository.join("workers/python");
     let lock = read_input(&directory.join("uv.lock"), INPUT_FILE_MESSAGE)?;
     let worker = read_input(&directory.join(WORKER), INPUT_FILE_MESSAGE)?;

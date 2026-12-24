@@ -646,7 +646,6 @@ fn canonical_coordinate_bits(coordinates: &[f64]) -> Vec<u64> {
         .collect()
 }
 
-/// Reject `points` unless every ID satisfies `marklab_core::is_valid_identifier`.
 fn require_point_ids(points: &[TopologyPointInput], subject: &str) -> Result<(), TopologyError> {
     if points
         .iter()

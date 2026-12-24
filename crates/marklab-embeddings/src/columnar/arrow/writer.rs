@@ -104,7 +104,6 @@ pub fn write_cell_embedding_table_arrow(
     ))
 }
 
-/// Validate hostile Arrow bytes through the bounded canonical-profile preflight only.
 pub(crate) fn build_record_batch(
     table: &CellEmbeddingTable,
     schema: &Schema,

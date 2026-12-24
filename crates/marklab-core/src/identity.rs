@@ -223,15 +223,14 @@ pub enum IdentityError {
 pub const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes without \
      surrounding whitespace or control characters";
 
-/// Whether `value` is a valid Marklab identifier: nonempty, at most [`MAX_ID_BYTES`] UTF-8
-/// bytes, without leading or trailing whitespace, and without control characters.
+/// Whether `value` satisfies [`IDENTIFIER_RULE`]. A valid identifier has 1–255 UTF-8 bytes,
+/// no leading or trailing whitespace and no control characters.
 ///
 /// Every typed ID applies this rule; invalid values are rejected, never trimmed or truncated.
 pub fn is_valid_identifier(value: &str) -> bool {
     identifier_violation(value).is_none()
 }
 
-/// First way `value` breaks the identifier rule, in the order typed IDs report them.
 pub(crate) enum IdentifierViolation {
     Blank,
     TooLong(usize),

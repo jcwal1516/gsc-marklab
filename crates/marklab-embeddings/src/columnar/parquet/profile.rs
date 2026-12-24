@@ -32,9 +32,7 @@ const SCHEMA_VERSION: &str = "1";
 pub(super) const ENCODING_VERSION: &str = "marklab.parquet.embedding-table.v1";
 pub(super) const CONTENT_KIND: &str = "application/vnd.marklab.cell-embedding-table.v1+parquet";
 pub(super) const ROOT_NAME: &str = "marklab_cell_embedding_table";
-/// Writer identity that every table records and preflight requires. It names the Parquet release
-/// the profile was defined with; parquet 60 writes the same bytes apart from the float column
-/// order, which preflight accepts in either form, so tables from both releases stay readable.
+/// Profile v1 pins the writer identity even when encoded by Parquet 60.
 pub(super) const CREATED_BY: &str = "marklab-embeddings/0.1.0 parquet-56.2.1 profile-v1";
 
 pub(super) const METADATA_KEYS: [&str; 7] = [
@@ -75,7 +73,6 @@ pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [
     ]
 }
 
-/// Application metadata of the table in key order.
 pub(super) fn metadata_entries(
     bindings: CellEmbeddingTablePhysicalBindings,
 ) -> Vec<(String, String)> {

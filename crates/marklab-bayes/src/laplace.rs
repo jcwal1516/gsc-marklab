@@ -31,7 +31,6 @@ pub struct PoissonExposureObservation {
 /// variance equal to the inverse negative log-posterior curvature at that mode. Transforming
 /// back to the rate gives a lognormal approximation. The optimizer controls govern this
 /// approximation rather than a different prior.
-///
 #[derive(Clone, Debug)]
 pub struct PoissonLaplaceSpec {
     pub prior_mean: f64,

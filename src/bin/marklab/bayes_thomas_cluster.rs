@@ -1,6 +1,3 @@
-//! `bayes advanced-cluster` and `bayes advanced-cluster-sbc`: the Bayesian Thomas cluster
-//! process worker behind a validated, budgeted request.
-
 use std::path::Path;
 
 use marklab_bayes::advanced::thomas_cluster::{

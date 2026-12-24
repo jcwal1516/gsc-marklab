@@ -1,6 +1,6 @@
 use super::*;
 
-/// Blocks are traversed in label order, with patients in their original order within each block.
+/// Block label order and within-block patient order fix the seeded permutation stream.
 fn patient_blocks(blocks: &[&str]) -> Result<Vec<Vec<usize>>, InferenceDesignError> {
     let mut by_block = BTreeMap::<&str, Vec<usize>>::new();
     for (index, &block) in blocks.iter().enumerate() {
@@ -130,7 +130,6 @@ impl InferenceDesign {
         )
     }
 
-    /// Declare one method-owned unblocked whole-patient population-independence schedule.
     pub(crate) fn population_independence(
         unit_count: usize,
         permutations: usize,
@@ -186,7 +185,6 @@ impl InferenceDesign {
         )
     }
 
-    /// Declare independent sign symmetry for complete subject residual vectors.
     pub(crate) fn subject_residual_sign_symmetry(
         subject_count: usize,
         permutations: usize,
@@ -482,7 +480,6 @@ impl InferenceDesign {
         Ok(indices.into_boxed_slice())
     }
 
-    /// Deterministic ±1 sign for every complete subject residual vector.
     pub(crate) fn subject_residual_signs(
         &self,
         replicate: usize,

@@ -5,8 +5,6 @@ use parquet::arrow::arrow_writer::ArrowWriter;
 
 use crate::errors::{MarklabError, Result};
 
-/// Write one record batch as a Parquet file at `path`. `encode_error` builds the caller's error
-/// variant from an Arrow or Parquet failure message.
 pub(crate) fn write_record_batch(
     path: &Path,
     schema: Arc<Schema>,
@@ -17,7 +15,6 @@ pub(crate) fn write_record_batch(
     encode_record_batch(file, schema, batch, encode_error)
 }
 
-/// Encode one record batch as a Parquet file into `output`.
 pub(crate) fn encode_record_batch(
     output: impl Write + Send,
     schema: Arc<Schema>,

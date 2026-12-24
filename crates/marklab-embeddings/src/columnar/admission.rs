@@ -6,7 +6,6 @@ use crate::{CellEmbeddingRowLink, ExpectedCellSet, VerifiedCellEmbeddingArtifact
 
 use super::ColumnarError;
 
-/// Require the encoded bytes a reader admitted to be exactly the bytes the record names.
 pub(in crate::columnar) fn validate_identity(
     content_digest: ContentDigest,
     encoded_byte_len: u64,
@@ -27,9 +26,6 @@ pub(in crate::columnar) struct CellEmbeddingRecordProfile<'a> {
     pub table_format: TableFormat,
 }
 
-/// Admit the encoding-independent artifact graph and table contract.
-///
-/// Format readers retain their physical shape limits and error mapping.
 pub(in crate::columnar) fn admit_cell_embedding_record(
     record: &ArtifactRecord,
     observed_byte_len: u64,

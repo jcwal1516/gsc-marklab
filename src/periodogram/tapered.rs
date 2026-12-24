@@ -80,8 +80,6 @@ fn radial_shell_means(
         return None;
     }
 
-    // Annuli have the smallest Fourier spacing of the longer raster dimension.
-    // Nonempty shell means receive equal weight in the low-frequency summary.
     let shell_width = 1.0 / (width.max(height) as f64 * cell_size_um);
     let mut shells = BTreeMap::<usize, (f64, usize)>::new();
     for y in 0..height {

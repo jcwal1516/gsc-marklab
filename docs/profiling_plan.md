@@ -1,9 +1,7 @@
 # Profiling
 
-Commands for measuring where `marklab analyze` spends time and memory. This is the plan that
-`marklab profile-plan --workload representative --out profiling_plan.md` writes. No sample data is
-included: put your own representative, non-patient cell table and mask at
-`fixtures/representative.parquet` and `fixtures/representative.geojson`.
+`marklab profile-plan --workload representative --out profiling_plan.md` generates
+the commands below. Supply non-patient data at the indicated paths.
 
 ## Samply
 
@@ -57,3 +55,13 @@ cargo bench --bench cohort_hierarchy
 cargo bench --bench cell_embeddings
 cargo bench --bench patch_embeddings
 ```
+
+`pattern_load` nearest-neighbor timing includes indexing and queries only.
+`spatial_stages` covariance and cross-interaction include pair planning, observed labels,
+19 seeded permutations and envelope. Output timing isolates the writer transaction.
+
+## Historical CI measurements
+
+Backend integration used ~190 test-minutes over six shards,
+weekly calibration ~150 over two threads (~45% of total). Concurrent shuffle calibration
+run 04 took 24 minutes on 12 cores.

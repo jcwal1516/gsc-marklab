@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window multitype lgcp inferred kernel prior calibration.
+//! Inferred-kernel prior checks of multitype LGCP moments, whitened fields and Poisson residuals.
 
 use crate::backend_versions::NUMPY_VERSION;
 use crate::BackendContract;

@@ -19,7 +19,6 @@ pub(super) fn run(args: NegativeBinomialHierarchyProjectArgs) -> Result<(), CliE
         input,
         out: output,
     } = args;
-    // Validate the full design and budgets before creating durable state.
     let prepared = negative_binomial_hierarchy::prepare(&input)?;
     let contract = NodeContract {
         id: "negative-binomial-hierarchy",

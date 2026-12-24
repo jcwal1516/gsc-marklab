@@ -34,7 +34,7 @@ pub(crate) struct RunArgs {
     /// CSV of fixed patient endpoint vectors: patient_id, then one numeric column per endpoint.
     #[arg(long)]
     pub(crate) input: PathBuf,
-    /// Number of simulated patients assigned to the first group.
+    /// Number of patients assigned to the first group.
     #[arg(long)]
     pub(super) group_a_count: usize,
     /// Endpoint counts for the declared calibration families.
@@ -62,8 +62,6 @@ pub(crate) fn run(args: RunArgs) -> Result<(), CohortError> {
     publish_json(&args.out, &output)
 }
 
-/// Read the patient endpoint vectors and build the request of `cohort max-t-calibration` and
-/// `project max-t-calibration`.
 pub(crate) fn prepare(args: &RunArgs) -> Result<PreparedMaxTCalibration, CohortError> {
     let input = args.input.clone();
     let input_bytes = bounded_file::read(&input, MAXIMUM_INPUT_BYTES)

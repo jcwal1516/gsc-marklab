@@ -10,7 +10,6 @@ pub(crate) struct GraphInput<N> {
     pub(crate) edges: Vec<GraphSignalEdge>,
 }
 
-/// Columns preceding the signal vector and their meaning for each node type.
 pub(crate) trait SignalNode: Sized {
     const PREFIX: &'static [&'static str];
     const HEADER_ERROR: &'static str;

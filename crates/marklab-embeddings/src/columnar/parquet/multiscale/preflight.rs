@@ -200,7 +200,6 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
     })
 }
 
-/// Charge the decoded rows, then preflight the footer, row groups and pages against them.
 fn prepare_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
     reader: &mut S,
     encoded_byte_len: u64,

@@ -185,8 +185,7 @@ fn infer(
             permutations_attempted: Some(result.permutations_requested),
             permutations_completed: Some(result.permutations_requested),
         }),
-        // The canonical engine returns no partial replicate ledger on failure. Keep counts unknown
-        // rather than inventing zero attempted fits or dropping a failed permutation.
+        // The engine returns no partial counts on failure. Zero would imply no attempts.
         Err(error) => Ok(unavailable(format!("patient Max-T failed: {error}"), None)),
     }
 }

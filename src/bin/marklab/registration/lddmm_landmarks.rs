@@ -71,8 +71,6 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
     publish_json(&out, &result)
 }
 
-/// Whether every landmark is finite and no two share a position; either signed zero is the
-/// same coordinate.
 pub(super) fn unique_points(points: &[[f64; 2]]) -> bool {
     let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
     let mut unique = HashSet::new();

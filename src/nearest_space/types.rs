@@ -127,7 +127,7 @@ impl NearestSpaceConfig {
         self.alpha
     }
 
-    /// Positive floor below which `1-F` makes J unavailable.
+    /// J is unavailable when `1−F` is at or below this positive floor.
     pub fn j_denominator_epsilon(&self) -> f64 {
         self.j_denominator_epsilon
     }
@@ -158,7 +158,7 @@ pub enum DistributionPointStatus {
     Available,
     /// No probe or event center is at least this far from the window boundary.
     NoEligibleCenters,
-    /// G requires at least two distinct events.
+    /// F requires at least one event and G at least two distinct events.
     InsufficientEvents,
 }
 
@@ -248,7 +248,7 @@ pub struct NearestSpaceGeometrySummary {
     pub maximum_radius_um: f64,
     /// Exact observed-plus-null nearest queries.
     pub nearest_query_count: usize,
-    /// Conservative peak retained-byte estimate.
+    /// Estimated storage for geometry, probes and curves, excluding temporary envelope workspace.
     pub estimated_storage_bytes: usize,
     /// Exact point/window geometry identity.
     pub logical_digest: String,
@@ -266,7 +266,7 @@ pub struct NearestSpaceConfigurationSummary {
     pub radius_count: usize,
     /// Positive J denominator floor.
     pub j_denominator_epsilon: f64,
-    /// Digest over radii, probe, null, seed, and resource controls.
+    /// Digest over radii, probes, null design, seed, alpha, J denominator floor and limits.
     pub logical_digest: String,
     /// Exact execution limits.
     pub limits: NearestSpaceLimits,

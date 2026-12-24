@@ -19,16 +19,15 @@ pub struct EmbeddingFactorPoint {
     /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
-/// Validated construction descriptor for a joint location/embedding latent-factor model.
+/// Input for constructing a joint location/embedding latent-factor model.
 ///
-/// This constructor validates and records points, feature dimensions, grid geometry, fixed
+/// The model builder validates and records points, feature dimensions, grid geometry, fixed
 /// spatial-kernel parameters, loading-prior scale, and noise-prior scale. It emits an
 /// `experimental_model_construction` document; no current Python worker consumes this type or
 /// evaluates its declared Gaussian embedding likelihood or priors. The factor count and
 /// positive scales therefore specify a proposed model, not an estimated or calibrated
 /// posterior. Separate spatial-factor and replicated-location/embedding fitting workers have
 /// different contracts.
-///
 #[derive(Clone, Debug)]
 pub struct EmbeddingFactorSpec {
     /// Input spatial points and their embedding vectors.
@@ -74,7 +73,7 @@ pub struct EmbeddingFactorModelIr {
     pub embedding_likelihood: &'static str,
     /// Declared spatial construction of the latent factors.
     pub factor_fields: &'static str,
-    /// Declared spatial kernel or fitted embedding-kernel artifact.
+    /// Declared kernel for the latent spatial fields.
     pub kernel: &'static str,
     /// Fixed spatial-field amplitude.
     pub field_amplitude: f64,

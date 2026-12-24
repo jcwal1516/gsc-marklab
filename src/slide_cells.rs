@@ -1,14 +1,7 @@
-//! One slide's cells: patient and slide identity, a window bound to the slide's coordinate
-//! frame, physical coordinates and the cells' marks, all in the mark table's row order.
-
 use crate::{marks::MarkTable, CellId, CoordinateFrameId, ObservationWindow2D, PatientId, SlideId};
 
-/// One slide's cells in micrometres, keyed by strictly increasing [`CellId`]s.
-///
-/// Construction checks that the window is bound to `frame_id` and that there is one finite
-/// `x` and `y` per mark-table row. The mark table brings its own rules: strictly increasing
-/// cell IDs within the caller's row and ID-text limits, and 1 to 256 uniquely named columns.
-/// Cells are not required to lie inside the window; readers that need that check it.
+/// Coordinates follow the mark table's strictly increasing cell IDs. Callers requiring
+/// containment must check it separately.
 pub(crate) struct SlideCells {
     patient_id: PatientId,
     slide_id: SlideId,
@@ -19,7 +12,6 @@ pub(crate) struct SlideCells {
     marks: MarkTable,
 }
 
-/// Why one slide's parts do not form a [`SlideCells`].
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SlideCellsError {
     #[error("slide {slide} window is not bound to the slide's coordinate frame")]
@@ -85,7 +77,6 @@ impl SlideCells {
         &self.window
     }
 
-    /// Row identities, the mark table's own.
     pub(crate) fn cell_ids(&self) -> &[CellId] {
         self.marks.cell_ids()
     }

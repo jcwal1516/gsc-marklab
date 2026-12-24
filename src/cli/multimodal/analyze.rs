@@ -62,7 +62,6 @@ pub(super) fn write_pretty_json<T: Serialize + ?Sized>(path: &Path, value: &T) -
     Ok(())
 }
 
-/// Read the landmark CSV, a data table like the cell tables beside it, within their limit.
 fn read_landmark_pairs(path: &Path) -> Result<Vec<LandmarkPair>> {
     const LABEL: &str = "landmark CSV";
     let mut stream = bounded_file::open_stream(path, MAXIMUM_CELL_TABLE_BYTES)

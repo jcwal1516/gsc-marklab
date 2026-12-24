@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window multitype lgcp sensitivity.
+//! Baseline-relative shifts in replicated multitype LGCP effects by scenario.
 
 use super::posterior_validation::diagnostics_pass;
 use super::posterior_validation::summary_valid;

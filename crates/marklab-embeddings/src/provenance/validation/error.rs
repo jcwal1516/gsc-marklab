@@ -162,7 +162,7 @@ pub enum EmbeddingArtifactGraphError {
     },
 }
 
-/// Evidence that the complete provenance graph and every managed replica were verified.
+/// Evidence that the provenance graph and each required replica in the supplied store passed verification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VerifiedCellEmbeddingArtifactGraph {
     pub(crate) provenance_artifact_id: ArtifactId,

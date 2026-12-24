@@ -27,7 +27,6 @@ const RELATIVE_TOLERANCE: f64 = 1e-12;
 /// Normal(coefficient_prior_mean, coefficient_prior_sd)`, parameterized by mean and SD. The
 /// worker evaluates event covariates separately from the complete integration grid; event
 /// counts are not substituted for the point-process likelihood.
-///
 #[derive(Clone, Debug)]
 pub struct InhomogeneousPoissonFitSpec {
     pub window: RectangularWindow,

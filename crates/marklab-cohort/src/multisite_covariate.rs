@@ -57,11 +57,11 @@ pub struct MultisiteCovariateContrastResult {
     pub covariate_names: Vec<String>,
     /// Canonical site order and adjusted site effects.
     pub sites: Vec<AdjustedSitePatientContrast>,
-    /// Existing fixed-effect or REML pooled result.
+    /// Fixed-effect or REML pooled result.
     pub pooled: MultisiteInferenceResult,
 }
 
-/// Fit the same fixed nuisance matrix within every site, then pool adjusted group effects.
+/// Fit common nuisance columns separately by site, then pool adjusted group effects.
 pub fn multisite_covariate_patient_contrast(
     records: &[MultisiteCovariatePatientRecord],
     group_a: &str,

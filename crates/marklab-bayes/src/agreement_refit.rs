@@ -1,8 +1,3 @@
-//! NumPyro refits of typed PyMC requests for cross-backend comparisons.
-//!
-//! The worker replies stay explicit in each model so their field visibility,
-//! strict decoding and model-specific data remain part of the local contract.
-
 /// Preserve the concrete request type and field order used to identify the worker input.
 macro_rules! refit_request {
     (
@@ -48,9 +43,7 @@ macro_rules! refit_request {
 
 pub(crate) use refit_request;
 
-/// Reuse the model's full fit validator before comparing the two backends.
-/// Fields in `worker_only` belong to the validated fit but are omitted from both
-/// published summaries, such as slide-level posteriors and predictive patterns.
+/// `worker_only` fields are validated but omitted from both backend summaries.
 macro_rules! refit_payload {
     (
         reply: $reply:ident,

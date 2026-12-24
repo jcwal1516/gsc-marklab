@@ -5,8 +5,6 @@ use marklab_prediction::{
 
 const PROVENANCE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// Eight training regions with two varying embedding features and, optionally, a third that
-/// is constant on the training regions; the query has a different value for it.
 fn inputs(extra: bool) -> (Vec<TrainingRegion>, Vec<String>, QueryRegion) {
     let mut names = vec!["embedding_a".to_owned(), "embedding_b".to_owned()];
     if extra {

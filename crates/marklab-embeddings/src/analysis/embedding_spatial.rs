@@ -38,7 +38,7 @@ pub struct EmbeddingSpatialPoint {
     pub embedding: Vec<f64>,
 }
 
-/// Distance interval in micrometres with an explicit upper-endpoint policy.
+/// Distance bin in micrometres. Bins must be contiguous with bit-identical shared bounds.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EmbeddingDistanceBin {
     /// Stable identity of the distance bin.
@@ -47,18 +47,18 @@ pub struct EmbeddingDistanceBin {
     pub lower_um: f64,
     /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
+    /// Validation overrides this flag, closing only the last bin on the right.
     pub upper_inclusive: bool,
 }
 
-/// Explicit nonnegative contribution weight for an identified object pair.
+/// A strictly positive weight for an identified object pair.
 #[derive(Clone, Debug)]
 pub struct EmbeddingPairWeight {
     /// Identity of the left object in the weighted pair.
     pub left_object_id: String,
     /// Identity of the right object in the weighted pair.
     pub right_object_id: String,
-    /// Nonnegative contribution weight for this pair.
+    /// Finite, strictly positive pair weight.
     pub weight: f64,
 }
 
@@ -69,7 +69,7 @@ pub struct VectorSemivariogramSpec {
     pub points: Vec<EmbeddingSpatialPoint>,
     /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Ordered, nonoverlapping distance bins.
+    /// 1–256 contiguous bins with distinct IDs and nonnegative finite bounds.
     pub bins: Vec<EmbeddingDistanceBin>,
     /// Optional explicitly supplied object-pair weights.
     pub weights: Option<Vec<EmbeddingPairWeight>>,
@@ -92,9 +92,9 @@ pub struct VectorSemivariogramRow {
     pub pair_count: u64,
     /// Sum of contributing pair weights.
     pub weight_sum: f64,
-    /// Half the mean squared vector difference, absent when no pairs contribute.
+    /// Half the weighted mean squared vector difference, absent for an empty bin.
     pub semivariance: Option<f64>,
-    /// Whether this bin contains enough valid information for the declared inference.
+    /// Whether at least two pairs contribute to the bin.
     pub inference_eligible: bool,
 }
 
@@ -126,11 +126,11 @@ pub struct EmbeddingCrossCovarianceSpec {
     pub points: Vec<EmbeddingSpatialPoint>,
     /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Ordered, nonoverlapping distance bins.
+    /// 1–256 contiguous bins with distinct IDs and nonnegative finite bounds.
     pub bins: Vec<EmbeddingDistanceBin>,
     /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
-    /// Maximum number of retained covariance-matrix elements.
+    /// Work limit on pair visits times the number of elements per covariance matrix.
     pub maximum_matrix_elements: u64,
 }
 
@@ -264,8 +264,7 @@ fn validate_points_and_features(
     Ok(feature_names.len())
 }
 
-/// Check every identifier before testing uniqueness and the embedding prefix,
-/// preserving the error precedence used by all embedding analyses.
+/// Identifier errors take precedence over duplicates and embedding-prefix errors.
 pub(super) fn validate_feature_names(
     feature_names: &[String],
     subject: impl std::fmt::Display,
@@ -296,7 +295,6 @@ fn validate_bins(bins: &mut [EmbeddingDistanceBin]) -> Result<(), EmbeddingSpati
         .map_err(EmbeddingSpatialError::Invalid)
 }
 
-/// Each analysis retains its own diagnostic wording for the same distance intervals.
 #[derive(Clone, Copy)]
 pub(super) enum BinAnalysis {
     Spatial,

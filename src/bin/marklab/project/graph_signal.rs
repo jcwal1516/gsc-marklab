@@ -1,4 +1,3 @@
-//! Shared input admission and durable execution for graph-signal projects.
 use std::{io, path::PathBuf};
 
 use marklab_graph::{GraphLaplacian, GraphSignalInputSummary};

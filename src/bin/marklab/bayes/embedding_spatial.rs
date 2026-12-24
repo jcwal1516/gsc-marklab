@@ -19,8 +19,8 @@ use super::{read_input, run_worker};
 
 const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
-// A whole-slide float32 matrix can exceed the small CSV-input ceiling. Keep its
-// encoded bytes and the combined encoded/f64 spatial representation bounded.
+// Whole-slide float32 matrices can exceed the CSV cap. Both encoded bytes and expanded f64
+// spatial rows count toward admission.
 const MAXIMUM_VECTOR_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 const MAXIMUM_VECTOR_RETAINED_BYTES: usize = 256 * 1024 * 1024;
 
@@ -121,8 +121,6 @@ pub(crate) struct PreparedProjectedVariograms {
     pub timeout_seconds: u64,
 }
 
-/// Read the inputs and build the worker request of `bayes projected-embedding-variograms` and
-/// `project projected-embedding-variograms`.
 pub(crate) fn prepare_projected_variograms(
     args: &ProjectedEmbeddingVariogramsArgs,
 ) -> Result<PreparedProjectedVariograms, CliError> {

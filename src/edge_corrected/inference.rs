@@ -1,5 +1,3 @@
-//! Conditional-CSR simulation and envelope construction shared by exact pair-correlation estimators.
-
 use crate::{
     classical::{
         sample_conditional_csr, ClassicalInferenceSummary, ClassicalNullDesign,
@@ -51,8 +49,6 @@ pub(crate) fn conditional_csr_envelope<P, E>(
     )
 }
 
-/// [`conditional_csr_envelope`] for estimators that evaluate each simulated pattern's
-/// standard-border geometry plan; the plan is handed over so it is built only once.
 pub(crate) fn conditional_csr_envelope_on_plans<P, E>(
     window: &ObservationWindow2D,
     null: &ClassicalNullDesign,

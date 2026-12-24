@@ -211,8 +211,6 @@ mod tests {
             };
             let result = evaluate_curve(&plan, &intensities, &radii, 12, &mut counters).unwrap();
             let point = result.points.last().unwrap();
-            // At the final radius only the two interior centers and their
-            // two ordered pairs remain; large boundary weights must cancel.
             assert_eq!(point.eligible_centers, 2);
             assert_eq!(point.directed_pairs, 2);
             assert_eq!(

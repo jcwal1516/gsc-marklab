@@ -1,5 +1,3 @@
-//! Ordered spectrum preprocessing steps and fixed-edge m/z binning.
-
 use serde::{Deserialize, Serialize};
 
 use crate::{MassSpectrum, SpectrumError};
@@ -59,8 +57,8 @@ pub enum BinAggregate {
     /// per bin, so with how densely the instrument samples m/z.
     #[default]
     Sum,
-    /// The integral over the bin of the spectrum's piecewise-linear interpolant, the curve whose
-    /// area `total_ion_current` divides by. It does not depend on how densely m/z is sampled.
+    /// Integral of the piecewise-linear interpolant used for total ion current.
+    /// Denser sampling does not multiply the value as it would for a sum.
     Area,
 }
 
@@ -82,7 +80,7 @@ pub struct BinnedSpectrum {
     /// How each bin's value was formed. Not serialized when `sum`.
     #[serde(skip_serializing_if = "BinAggregate::is_sum")]
     pub aggregate: BinAggregate,
-    /// Spectrum points below `min_mz` or above `max_mz`, which no bin received.
+    /// Points outside the bin range. They can still affect interpolated edge areas.
     pub points_outside: usize,
     /// Summed intensity or area of each bin, in m/z order.
     pub intensity: Vec<f64>,
@@ -176,9 +174,7 @@ fn apply(spectrum: &MassSpectrum, step: &PreprocessStep) -> Result<MassSpectrum,
     MassSpectrum::new(mz.clone(), intensity).map_err(|error| error.to_string())
 }
 
-/// Smooth with local least-squares polynomials. Interior points use the centred window; the
-/// first and last `half_window` points use the first or last full window evaluated at their own
-/// position, as MALDIquant does. Negative smoothed values are set to zero.
+/// MALDIquant evaluates boundary points in the nearest full window and clips negatives.
 fn savitzky_golay(values: &[f64], half_window: usize, order: usize) -> Result<Vec<f64>, String> {
     if !(1..=MAXIMUM_SAVITZKY_GOLAY_HALF_WINDOW).contains(&half_window) {
         return Err(format!(
@@ -226,9 +222,8 @@ fn savitzky_golay(values: &[f64], half_window: usize, order: usize) -> Result<Ve
         .collect())
 }
 
-/// Row `i` gives the value at window position `i` of the least-squares polynomial fitted to the
-/// window: row `i` of the hat matrix `Q Qᵀ`, where `Q` is an orthonormal basis of polynomials of
-/// degree at most `order` on the window, built by modified Gram-Schmidt with reorthogonalization.
+/// Row i of the hat matrix `QQᵀ` evaluates the local fit at i. Q spans polynomials
+/// through the requested order (modified Gram–Schmidt with reorthogonalization).
 fn local_fit_weights(window: usize, order: usize) -> Result<Vec<Vec<f64>>, String> {
     let half = (window / 2) as f64;
     let x: Vec<f64> = (0..window)
@@ -264,10 +259,8 @@ fn local_fit_weights(window: usize, order: usize) -> Result<Vec<Vec<f64>>, Strin
         .collect())
 }
 
-/// SNIP baseline (Ryan et al. 1988): for each clipping half-window `p`, every point at least `p`
-/// from both ends becomes the smaller of itself and the mean of the points `p` away, all
-/// computed from the previous pass. With `decreasing`, `p` runs from `iterations` down to 1
-/// (Morháč 2009); otherwise from 1 up.
+/// SNIP (Ryan et al. 1988) reads the preceding pass throughout each window.
+/// Decreasing half-widths follow Morháč (2009).
 fn snip_baseline(values: &[f64], iterations: usize, decreasing: bool) -> Vec<f64> {
     let n = values.len();
     let mut baseline = values.to_vec();
@@ -360,7 +353,6 @@ pub fn bin_spectrum(
     })
 }
 
-/// Add each point between the first and last edge to its bin, in m/z order.
 fn sum_bins(spectrum: &MassSpectrum, edges: &[f64]) -> Vec<f64> {
     let bins = edges.len() - 1;
     let mut intensity = vec![0.0; bins];
@@ -373,10 +365,6 @@ fn sum_bins(spectrum: &MassSpectrum, edges: &[f64]) -> Vec<f64> {
     intensity
 }
 
-/// Integrate the line through each pair of consecutive points over the part of each bin it
-/// spans. The line is exact at its ends, so a segment inside one bin adds the same trapezoid
-/// `total_ion_current` does. Segments and bins are both in m/z order, so one pass visits each
-/// overlapping segment and bin once.
 fn area_bins(spectrum: &MassSpectrum, edges: &[f64]) -> Vec<f64> {
     let bins = edges.len() - 1;
     let mut area = vec![0.0; bins];
@@ -457,7 +445,7 @@ mod tests {
 
     #[test]
     fn snip_updates_each_window_from_the_previous_pass() {
-        // Updating in place would give 2.5 at the third point instead of 5.
+        // An in-place update would subtract 2.5 at the third point, leaving 7.5.
         let corrected = run(
             &[0.0, 10.0, 10.0, 0.0, 0.0],
             PreprocessStep::SnipBaseline {
@@ -473,7 +461,6 @@ mod tests {
         let spectrum = MassSpectrum::new(vec![1.0, 2.0, 4.0], vec![1.0, 3.0, 1.0]).unwrap();
         let calibrated =
             preprocess_spectrum(&spectrum, &[PreprocessStep::TotalIonCurrent]).unwrap();
-        // Area = (1 + 3) / 2 * 1 + (3 + 1) / 2 * 2 = 6.
         assert_eq!(calibrated.intensity(), &[1.0 / 6.0, 0.5, 1.0 / 6.0]);
 
         let error = preprocess_spectrum(
@@ -529,10 +516,8 @@ mod tests {
         )
         .unwrap();
         let binned = bin_spectrum(&spectrum, &bin_spec(1.0, 7.0, 3, BinAggregate::Sum)).unwrap();
-        // Bins [1, 3), [3, 5), [5, 7]; 0.5 and 7.5 fall outside.
         assert_eq!(binned.intensity, [3.0, 4.0, 24.0]);
         assert_eq!(binned.points_outside, 2);
-        // Summed bins serialize as they did before `aggregate` existed.
         assert_eq!(
             serde_json::to_string(&binned).unwrap(),
             r#"{"min_mz":1.0,"max_mz":7.0,"bins":3,"points_outside":2,"intensity":[3.0,4.0,24.0]}"#
@@ -555,12 +540,10 @@ mod tests {
         }
         assert_eq!(area.points_outside, 2);
         assert_eq!(serde_json::to_value(&area).unwrap()["aggregate"], "area");
-        // Bins beyond the spectrum's first and last points are zero.
         let short = MassSpectrum::new(vec![2.0, 3.0], vec![1.0, 1.0]).unwrap();
         let area = bin_spectrum(&short, &bin_spec(0.0, 6.0, 3, BinAggregate::Area)).unwrap();
         assert_eq!(area.intensity, [0.0, 1.0, 0.0]);
 
-        // Finite inputs whose bin width or bin value overflows are rejected.
         let huge = MassSpectrum::new(vec![1.0, 2.0], vec![1e308, 1e308]).unwrap();
         for aggregate in [BinAggregate::Sum, BinAggregate::Area] {
             assert!(bin_spectrum(&spectrum, &bin_spec(-1e308, 1e308, 1, aggregate)).is_err());
@@ -571,8 +554,7 @@ mod tests {
 
     #[test]
     fn area_bins_do_not_depend_on_point_spacing() {
-        // One piecewise-linear spectrum, a triangle from 20 up to 40 and back, sampled every
-        // 1 Da and every 0.25 Da. All values and bin edges are exact in binary.
+        // All samples and bin edges are exact in binary.
         let height = |mz: f64| 40.0 - (mz - 2020.0).abs();
         let sampled = |spacing: f64, points: usize| {
             let mz: Vec<f64> = (0..points)
@@ -599,7 +581,6 @@ mod tests {
         }
     }
 
-    /// 600 points every 30 Da from 2,000 Da: decaying background, three peaks and a ripple.
     fn synthetic_spectrum(scale: f64) -> MassSpectrum {
         let mz: Vec<f64> = (0..600).map(|index| 2000.0 + 30.0 * index as f64).collect();
         let intensity = mz
@@ -701,7 +682,6 @@ mod tests {
         assert_eq!(binned.points_outside, 600 - 391);
         assert!((binned_total - inside).abs() <= 1e-12 * inside);
 
-        // Area bins add up to the trapezoidal area between the edges.
         let area = bin_spec(2300.0, 14000.0, 3600, BinAggregate::Area);
         let binned = bin_spectrum(&spectrum, &area).unwrap();
         let (mz, intensity) = (&spectrum.mz()[10..=400], &spectrum.intensity()[10..=400]);
@@ -714,7 +694,6 @@ mod tests {
         assert_eq!(binned.points_outside, 600 - 391);
         assert!((binned_total - trapezoids).abs() <= 1e-12 * trapezoids);
 
-        // So after trimming to the edges and dividing by the total ion current, they add up to 1.
         let normalized = preprocess_spectrum(
             &spectrum,
             &[
@@ -752,7 +731,6 @@ mod tests {
             );
         }
 
-        // Without `aggregate`, bins are sums and serialize unchanged; `area` is written out.
         for (text, aggregate) in [
             (r#"{"min_mz":1.0,"max_mz":7.0,"bins":3}"#, BinAggregate::Sum),
             (

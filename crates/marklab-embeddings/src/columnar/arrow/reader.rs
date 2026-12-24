@@ -176,7 +176,6 @@ pub fn scan_cell_embedding_table_arrow_from_store(
     graph: VerifiedCellEmbeddingArtifactGraph,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<EmbeddingQcSummary, VerifiedReaderError<ColumnarError>> {
-    // Reject budget and record-binding failures before the store reads or hashes any bytes.
     let dimension = admit_cell_embedding_table_scan(record, expected, row_link, graph, budgets)
         .map_err(VerifiedReaderError::Callback)?;
     store.with_verified_reader(record, |reader| {

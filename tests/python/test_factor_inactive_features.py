@@ -1,11 +1,3 @@
-"""Factor-model workers leave out a feature that is constant on their fitting entries.
-
-Each case runs a worker through its stdin/stdout protocol twice: with an extra feature that is
-constant on the fitting entries (training rows or observed entries) but differs on held-out
-entries, and with that feature removed. The extra feature must be reported as inactive, carry
-zero loadings, and leave every other number exactly as in the run without it.
-"""
-
 import copy
 import json
 import subprocess
@@ -27,7 +19,6 @@ def run_worker(name, request):
 
 
 def drop(values, index):
-    """``values`` without entry ``index``, applied to the innermost per-feature list."""
     return [entry for position, entry in enumerate(values) if position != index]
 
 
@@ -68,7 +59,6 @@ def paired_design(extra):
 
 
 def with_paired_extra(request):
-    """Add x3: 0.5 on training rows, varying on held-out rows."""
     extended = copy.deepcopy(request)
     extended["design"] = paired_design(True)
     for index, row in enumerate(extended["rows"]):
@@ -77,7 +67,6 @@ def with_paired_extra(request):
 
 
 def matrix_rows(count, masked, extra):
-    """Rank-one rows; ``extra`` appends a feature equal to 2.0 on observed entries."""
     rows = []
     for index in range(count):
         u = (index - (count - 1) / 2) / 4.0
@@ -174,7 +163,6 @@ class FactorInactiveFeatureTests(unittest.TestCase):
             )
 
     def masked_case(self, worker, base, loading_paths, prediction_key="masked_predictions"):
-        """Run a single-matrix worker with feature f5 appended; check and strip f5."""
         extended_request = copy.deepcopy(base)
         extended_request["feature_names"] = [*base["feature_names"], "f5"]
         extended_request["rows"] = matrix_rows(16, self.masked, True)
@@ -544,7 +532,6 @@ class FactorInactiveFeatureTests(unittest.TestCase):
                 pattern["predictions"], expected["predictions"], strict=True
             ):
                 if prediction["modality_id"] == "morphology":
-                    # m3 is predicted at its training mean for every held-out patient.
                     self.assertEqual({row[2] for row in prediction["posterior_means"]}, {-1.5})
                     prediction["posterior_means"] = [
                         row[:2] for row in prediction["posterior_means"]

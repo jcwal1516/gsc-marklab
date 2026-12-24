@@ -62,9 +62,9 @@ pub(crate) enum CohortCommand {
     ClusterPermutation(ClusterPermutationArgs),
     /// Test covariate-adjusted group effects with cluster-level permutations.
     ClusterCovariatePermutation(cluster_covariate::RunArgs),
-    /// Test repeated-measure effects with restricted residual permutations.
+    /// Test repeated measures by flipping whole subject residual vectors.
     RepeatedFreedmanLane(RepeatedFreedmanLaneArgs),
-    /// Estimate group effects while accounting for study sites.
+    /// Pool site effects by fixed-effect or random-effects meta-analysis.
     MultisiteInference(MultisiteInferenceArgs),
     /// Estimate patient-level group contrasts across study sites.
     MultisitePatientContrast(MultisitePatientContrastArgs),
@@ -76,27 +76,27 @@ pub(crate) enum CohortCommand {
     FunctionalEquivalence(FunctionalEquivalenceArgs),
     /// Test multiple patient-level endpoints with max-T correction.
     MaxT(MaxTArgs),
-    /// Test nested patient endpoints with hierarchical max-T correction.
+    /// Test ordered endpoint families with hierarchical Max-T gatekeeping.
     HierarchicalMaxT(hierarchical_max_t::RunArgs),
     /// Compare multivariate patient distributions with a kernel MMD test.
     Mmd(MmdArgs),
     /// Compare multivariate patient distributions with an energy-distance test.
     Energy(EnergyArgs),
-    /// Measure distance between declared cohort fingerprints.
+    /// Measure distance between two sample fingerprints.
     FingerprintDistance(FingerprintDistanceArgs),
     /// Compare two regions using their declared summaries and support.
     RegionCompatibility(RegionCompatibilityArgs),
-    /// Test whether a group contrast lies within prespecified equivalence margins.
+    /// Test a mean patient effect against equivalence margins.
     Equivalence(EquivalenceArgs),
-    /// Test a group contrast against a prespecified noninferiority margin.
+    /// Test a mean patient effect against a noninferiority margin.
     Noninferiority(NoninferiorityArgs),
     /// Bootstrap patients and their nested specimens.
     HierarchicalBootstrap(HierarchicalBootstrapArgs),
-    /// Assess equivalence using a bootstrap interval for a group contrast.
+    /// Test equivalence using a hierarchical bootstrap interval for the specimen-row mean.
     BootstrapEquivalence(BootstrapEquivalenceArgs),
     /// Reduce nested spatial fields to patient-level endpoint inference.
     PatientNestedFields(patient_nested_fields::RunArgs),
-    /// Evaluate max-T calibration on declared synthetic endpoint families.
+    /// Calibrate Max-T by enumerating group assignments for fixed patient vectors.
     MaxTCalibration(max_t_calibration::RunArgs),
 }
 
@@ -484,7 +484,7 @@ pub(crate) struct MultisiteInferenceArgs {
     /// CSV with site_id, effect, standard_error and patient_count columns.
     #[arg(long)]
     pub(super) input: PathBuf,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// Multisite model.
     #[arg(long, value_enum)]
     pub(super) model: CliMultisiteModel,
     /// Significance level or excluded tail probability for the reported inference.
@@ -506,7 +506,7 @@ pub(crate) struct MultisitePatientContrastArgs {
     /// Label of the second group in the contrast.
     #[arg(long)]
     pub(super) group_b: String,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// Multisite model.
     #[arg(long, value_enum)]
     pub(super) model: CliMultisiteModel,
     /// Significance level or excluded tail probability for the reported inference.
@@ -528,7 +528,7 @@ pub(crate) struct MultisiteCovariateContrastArgs {
     /// Label of the second group in the contrast.
     #[arg(long)]
     pub(super) group_b: String,
-    /// Model variant used for the declared spatial or multisite analysis.
+    /// Multisite model.
     #[arg(long, value_enum)]
     pub(super) model: CliMultisiteModel,
     /// Significance level or excluded tail probability for the reported inference.
@@ -560,8 +560,6 @@ pub(crate) enum CliMmdKernel {
 }
 
 impl CliMmdKernel {
-    /// The MMD kernel with its `--bandwidth`, which RBF requires and linear forbids; the error
-    /// is the input message of the direct and the project MMD command.
     pub(crate) fn with_bandwidth(self, bandwidth: Option<f64>) -> Result<MmdKernel, &'static str> {
         match (self, bandwidth) {
             (Self::Linear, None) => Ok(MmdKernel::Linear),
@@ -778,8 +776,6 @@ fn run_max_t(args: MaxTArgs) -> Result<(), CohortError> {
     publish_json(&out, &MaxTOutput::from_result(input, result, blocked))
 }
 
-/// Run the Max-T test of the direct and the project command: within the input's
-/// exchangeability blocks when it declares them, with step-down or single-step adjustment.
 pub(crate) fn max_t_permutation(
     input: &MaxTInput,
     spec: &MaxTPermutationSpec,

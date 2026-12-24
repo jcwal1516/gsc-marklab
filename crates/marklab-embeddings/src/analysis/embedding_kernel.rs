@@ -18,7 +18,7 @@ pub struct KernelEmbeddingRow {
     pub object_id: String,
     /// Biological unit used to isolate spatial pairs and prevent training/held-out leakage.
     pub biological_unit: String,
-    /// Declared training, validation, or held-out data split.
+    /// Data split (`train`, `validation` or `test`).
     pub split: String,
     /// Object x coordinate, in micrometres.
     pub x_um: f64,
@@ -43,7 +43,7 @@ pub enum EmbeddingKernelKind {
 }
 
 impl EmbeddingKernelKind {
-    /// Parse one of the documented wire spellings for this policy.
+    /// Parse a kernel family from its wire spelling.
     pub fn parse(value: &str) -> Result<Self, EmbeddingKernelError> {
         match value {
             "linear" => Ok(Self::Linear),
@@ -60,7 +60,7 @@ impl EmbeddingKernelKind {
 /// Embedding rows and training-split kernel specification.
 #[derive(Clone, Debug)]
 pub struct EmbeddingKernelSpec {
-    /// Ordered input or result rows.
+    /// Input rows sorted by `object_id` for mark correlation.
     pub rows: Vec<KernelEmbeddingRow>,
     /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
@@ -100,9 +100,9 @@ pub struct KernelMarkCorrelationSpec {
     pub kernel_spec: EmbeddingKernelSpec,
     /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Minimum usable magnitude of the normalization reference.
+    /// Normalize only if the signed global reference exceeds this threshold.
     pub global_reference_tolerance: f64,
-    /// Maximum permitted spatial pair evaluations.
+    /// Pair budget including all training pairs for RBF or Laplacian scale fitting.
     pub maximum_pair_visits: u64,
 }
 
@@ -130,15 +130,15 @@ pub struct KernelMarkCorrelationRow {
 /// Raw and normalized kernel similarities for one data split.
 #[derive(Clone, Debug, Serialize)]
 pub struct KernelMarkCorrelationCurve {
-    /// Declared training, validation, or held-out data split.
+    /// Data split (`train`, `validation` or `test`).
     pub split: String,
     /// Number of input objects represented by this result.
     pub object_count: u32,
-    /// Number of spatial pairs examined.
+    /// Within-unit pairs for the split, excluding scale fitting.
     pub pair_visits: u64,
     /// Split-wide reference similarity used to normalize the distance curve.
     pub global_reference: f64,
-    /// Ordered input or result rows.
+    /// One result per distance bin, in bin order.
     pub rows: Vec<KernelMarkCorrelationRow>,
 }
 
@@ -151,7 +151,7 @@ pub struct KernelMarkCorrelationResult {
     pub version: u32,
     /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Declared spatial kernel or fitted embedding-kernel artifact.
+    /// Kernel artifact fitted on the training split.
     pub kernel: EmbeddingKernelArtifact,
     /// Distance curves grouped by data split.
     pub curves: Vec<KernelMarkCorrelationCurve>,

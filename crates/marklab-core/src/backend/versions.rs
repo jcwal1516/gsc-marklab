@@ -1,7 +1,5 @@
-//! Python backend releases pinned by `workers/python/uv.lock`.
-//!
-//! Workers refuse to run under any other release, and results record these versions.
-//! The unit test at the end of this file checks every constant against the lock file.
+//! Worker package versions follow `workers/python/uv.lock`. The Python series follows
+//! `workers/python/pyproject.toml`. Workers reject mismatches and record their versions.
 
 /// Pinned python version for the worker protocol.
 pub const PYTHON_VERSION: &str = "3.12";
@@ -28,8 +26,7 @@ pub const ARVIZ_STATS_VERSION: &str = "1.3.1";
 /// Pinned torch version for the worker protocol.
 pub const TORCH_VERSION: &str = "2.13.0";
 
-/// Backend identities recorded by workers that combine several packages.
-/// Pinned scipy backend for the worker protocol.
+/// Pinned SciPy backend identity.
 pub const SCIPY_BACKEND: &str = "scipy-1.18.1";
 /// Pinned numpy scipy backend for the worker protocol.
 pub const NUMPY_SCIPY_BACKEND: &str = "numpy-2.4.6+scipy-1.18.1";

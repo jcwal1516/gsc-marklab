@@ -240,7 +240,6 @@ pub(crate) struct CompositionRows {
     pub(crate) zero_neighbor_cell_count: usize,
 }
 
-/// Shared arithmetic for already validated, row-aligned simplex values.
 pub(crate) fn composition_rows(
     index: &crate::geom::spatial_index::SpatialIndex2D,
     cell_ids: &[crate::CellId],

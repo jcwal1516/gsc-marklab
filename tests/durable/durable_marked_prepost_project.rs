@@ -188,7 +188,6 @@ fn marked_prepost_caches_a_declared_patient_apart_from_the_undeclared_pair() {
     )
     .expect("mask fixture");
     write_config(&config);
-    // A biopsy and a resection of one patient filed under different case numbers.
     let mut results = Vec::new();
     for (case_id, timepoint, marks) in [
         ("biopsy_01", "pre", [1, 0, 0, 0]),

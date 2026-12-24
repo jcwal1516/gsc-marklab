@@ -47,8 +47,6 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location(path.stem, path)
             worker = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(worker)
-            # Both workers sample and rank through the shared SBC driver, so its sampler,
-            # convergence summaries, and ranks are what the fakes replace.
             nuts = importlib.import_module("marklab_worker_support.numpyro_nuts")
             sbc_driver = worker.numpyro_sbc
             samples = {

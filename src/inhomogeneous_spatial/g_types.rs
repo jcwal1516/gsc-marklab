@@ -34,7 +34,6 @@ impl InhomogeneousPairCorrelationConfig {
     }
 }
 
-/// Require a positive finite compact-support bandwidth below every radius.
 pub(super) fn validate_pair_bandwidth(
     radii_um: &[f64],
     pair_bandwidth_um: f64,

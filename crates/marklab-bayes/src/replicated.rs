@@ -44,7 +44,6 @@ impl ReplicatedFieldPolicy {
 /// these prior and field declarations are not sampled or calibrated by this constructor. The
 /// separately implemented arbitrary-window replicated LGCP workers use different request
 /// contracts.
-///
 #[derive(Clone, Debug)]
 pub struct ReplicatedLgcpSpec {
     pub patterns: Vec<ReplicatedLgcpPattern>,

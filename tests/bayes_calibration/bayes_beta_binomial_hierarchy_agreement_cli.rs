@@ -74,8 +74,6 @@ p-8,45,100\n",
             result["comparison"][parameter]["passes"], true,
             "{parameter}: {result}"
         );
-        // Each tolerance uses the compared quantity's own MCSE from both backends, not an
-        // aggregate over the model's parameters.
         let mcse = |backend: &str| {
             result[backend]["posterior"][parameter]["mcse_mean"]
                 .as_f64()

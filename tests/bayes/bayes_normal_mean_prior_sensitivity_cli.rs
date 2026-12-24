@@ -247,8 +247,6 @@ fn native_scientific_results_agree_with_independent_scipy_worker() {
                 actual.probability_above_threshold
             );
         }
-        // A common probability shift leaves all deltas unchanged; the validator must
-        // independently check the probability itself, not trust a self-consistent worker.
         if threshold == 1.0 {
             let mut boundary_request = request.clone();
             boundary_request.model.decision_probability_threshold = (native.priors[0]

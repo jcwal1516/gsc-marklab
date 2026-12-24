@@ -95,7 +95,6 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
     )
 }
 
-/// `worker_sha256` is the worker source digest, which covers more than the entry script.
 fn validate_prepared(
     prepared: &PreparedProjectedVariograms,
     artifacts: &[&ArtifactRef],

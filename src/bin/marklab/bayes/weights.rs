@@ -81,7 +81,6 @@ impl WeightSource {
             Self::Bym => "BYM ",
             Self::Sar => "SAR ",
         };
-        // Only validate-weights enforces row limits while reading each file.
         let capped = matches!(self, Self::Validation(_));
         let region_ids = read_regions(
             regions,

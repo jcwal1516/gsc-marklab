@@ -207,12 +207,11 @@ name = "patch_embeddings"
 harness = false
 required-features = ["parquet"]
 
-# Line tables keep file and line numbers in backtraces. Full debug information made each
-# integration-test binary several times larger. The test profile inherits this.
+# The test profile inherits these line tables so backtraces retain source locations.
 [profile.dev]
 debug = "line-tables-only"
 
-# Durable project commands hash the whole debug executable; unoptimised SHA-256 dominates them.
+# Durable project commands hash the entire debug executable.
 [profile.dev.package.sha2]
 opt-level = 3
 

@@ -1,6 +1,4 @@
 #![cfg(feature = "cli")]
-//! The binary's command families read user inputs within their family caps and publish outputs
-//! exclusively, like the library commands in `cli_file_contract.rs`.
 
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -97,8 +95,7 @@ fn cohort_rejects_a_directory_as_its_input_table() {
 #[test]
 fn piecewise_project_stops_loading_once_the_kept_cells_exceed_the_memory_budget() {
     let dir = tempfile::tempdir().expect("temporary directory");
-    // 16 bytes of coordinates per kept cell: 70,000 cells exceed a 1 MiB budget. A malformed row
-    // after them shows the load stopped there instead of reading the whole table first.
+    // At 16 bytes per cell, 70,000 cells exceed 1 MiB before the malformed row.
     let mut table = String::from(
         "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id\n",
     );

@@ -107,7 +107,7 @@ pub struct RegionCompatibilityResult {
     pub distance: FingerprintDistanceResult,
     /// Component-level first-order uncertainty propagation.
     pub components: Vec<RegionCompatibilityComponent>,
-    /// Root-sum-square propagated uncertainty of the weighted total distance.
+    /// Root-sum-square uncertainty of the weighted distance, absent if any component lacks uncertainty.
     pub total_distance_standard_uncertainty: Option<f64>,
     /// Exact uncertainty convention used by this version.
     pub uncertainty_method: &'static str,

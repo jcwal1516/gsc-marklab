@@ -298,10 +298,8 @@ fn polygon_hole_excludes_quadrature_probes_and_invalid_inputs_fail() {
 
 #[test]
 fn kernel_cutoff_and_separable_edge_mass_match_brute_force_intensities() {
-    // Seven three-event clusters lie at least 100 um (20 bandwidths) apart,
-    // beyond the kernel cutoff, around a hole that removes lattice probes.
-    // The isolated event at (250, 150) has no other event within the cutoff,
-    // so its leave-one-out sum must still include every distant event.
+    // Clusters are 20 bandwidths apart. The isolated event's empty local neighborhood
+    // must force a full leave-one-out sum.
     let window = ObservationWindow2D::from_geojson_str(
         r#"{"type":"MultiPolygon","coordinates":[[
             [[0,0],[300,0],[300,300],[0,300],[0,0]],
@@ -402,8 +400,6 @@ fn kernel_cutoff_and_separable_edge_mass_match_brute_force_intensities() {
             "fixed-grid intensity",
         );
     }
-    // Brute force evaluated every event and probe for every event, probe, and
-    // null location; the cutoff and separable edge mass must avoid most of it.
     let brute_force = count * (count - 1)
         + count * probes.len()
         + probes.len() * (count + probes.len())
@@ -414,8 +410,7 @@ fn kernel_cutoff_and_separable_edge_mass_match_brute_force_intensities() {
         result.intensity_evaluations
     );
 
-    // Three cross-fit folds hold rows 0, 3, ... (8 events), 1, 4, ... and
-    // 2, 5, ... (7 each), because Cell IDs sort in row order.
+    // Cell IDs sort in row order, so cross-fit fold assignments follow row index modulo three.
     let folds = 3;
     let fold_size = |fold: usize| (0..count).filter(|row| row % folds == fold).count();
     let cross = InhomogeneousSpatialConfig::new_cross_fitted(

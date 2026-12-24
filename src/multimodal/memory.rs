@@ -18,11 +18,7 @@ use crate::{
 
 use super::{engine::MultimodalInput, labels::PrimaryLabelEncoding};
 
-/// Conservative accounting for heap storage retained by one multimodal run.
-///
-/// Reservations are made before allocations. Sequential stage scratch is
-/// observed against the already retained total and may raise the peak without
-/// becoming part of the retained total.
+/// Reserve before allocating. Sequential scratch raises the peak without adding to retained bytes.
 #[derive(Clone, Debug)]
 pub(super) struct MultimodalMemoryBudget {
     limit_bytes: usize,
@@ -286,8 +282,7 @@ fn timing_storage_bytes(null_stage_count: usize) -> usize {
     15usize
         .saturating_add(null_stage_count)
         .saturating_mul(size_of::<TimingStage>())
-        // Every current static timing name is shorter than 64 bytes. Reserve
-        // the full bound so adding a longer stage cannot silently undercount.
+        // Charge 64 bytes per static stage name to allow for longer names.
         .saturating_add(15usize.saturating_add(null_stage_count).saturating_mul(64))
 }
 
@@ -353,10 +348,7 @@ pub(super) fn enrichment_retained_storage_bytes(
 }
 
 pub(super) fn enrichment_scratch_bytes(cell_count: usize, permutation_count: usize) -> usize {
-    // Covers explicit strata, grouping maps/indices, shuffled compact labels,
-    // degree/QC vectors, and one scalar null-count vector. The per-cell term
-    // deliberately exceeds the concrete representations to cover BTreeMap
-    // nodes without depending on standard-library internals.
+    // Allow for BTreeMap nodes beyond the strata, shuffle, QC and per-null arrays.
     cell_count
         .saturating_mul(96)
         .saturating_add(permutation_count.saturating_mul(size_of::<usize>()))

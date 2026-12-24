@@ -34,13 +34,10 @@ pub struct NormalPriorAlternative {
 
 /// Exact normal-mean sensitivity analysis across explicitly supplied normal priors.
 ///
-/// Every alternative uses the same independent likelihood `y_i ~ Normal(mu, known_sigma)` and
-/// its own `mu ~ Normal(prior_mean, prior_sd)`, parameterized by SDs. The worker computes
-/// each conjugate posterior analytically, reports the probability that `mu` exceeds
-/// `decision_threshold`, and scores exact leave-one-out normal predictions. The base prior
-/// and material-shift thresholds define comparisons between fitted alternatives; they are not
-/// additional probabilistic priors.
-///
+/// All alternatives share independent `y_i ~ Normal(mu, known_sigma)` observations.
+/// Each `mu ~ Normal(prior_mean, prior_sd)` uses standard deviations. The native analysis
+/// computes conjugate posteriors, exceedance probabilities and exact leave-one-out
+/// predictive scores. The base prior and materiality thresholds define comparisons only.
 #[derive(Clone, Debug, Serialize)]
 pub struct NormalMeanPriorSensitivitySpec {
     pub observations: Vec<f64>,
@@ -261,8 +258,8 @@ impl PriorSensitivityWorkerResult {
             .map(|prior| exact_summary(&request.observations, &request.model, prior))
             .collect::<Result<Vec<_>, _>>()?;
         for (expected, actual) in expected.iter_mut().zip(&self.priors) {
-            // The cutoff can separate valid Rust/SciPy rounding. Check the reported
-            // decision against the worker probability, independently validated below.
+            // Rust and SciPy can round to opposite sides of the cutoff. The worker
+            // probability is checked separately.
             expected.decision =
                 actual.probability_above_threshold >= request.model.decision_probability_threshold;
         }

@@ -7,10 +7,9 @@ use super::DeclaredScalarInputError;
 const MARK_ID_MAX_BYTES: usize = 128;
 const MARK_LABEL_MAX_BYTES: usize = 256;
 
-/// Stable identifier for one declared scalar mark.
-/// Mark ID of the histologic compartment column that the categorical workflows read.
 pub(crate) const COMPARTMENT_MARK_ID: &str = "histologic_compartment";
 
+/// Stable identifier for one declared scalar mark.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScalarMarkId(String);
 

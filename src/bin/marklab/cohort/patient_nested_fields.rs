@@ -65,7 +65,6 @@ pub(crate) fn run(args: RunArgs) -> Result<(), CohortError> {
     publish_json(&args.out, &output)
 }
 
-/// The analysis request of `cohort patient-nested-fields` and `project patient-nested-fields`.
 pub(crate) fn spec(args: &RunArgs) -> Result<NestedFieldSpec, CohortError> {
     let memory_budget_bytes = args
         .memory_budget_mib

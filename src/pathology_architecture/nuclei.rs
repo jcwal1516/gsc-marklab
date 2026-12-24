@@ -9,8 +9,6 @@ use super::{
     result::{CellRow, CellSummary, ComponentRow, NucleusRow, NucleusSummary},
 };
 
-/// Place every cell in its epithelial component and front band, count epithelial
-/// nuclei per component and derive nuclear shape and front alignment.
 pub(super) fn assign(
     cells: &[Cell],
     slide: &SlideGeometry,
@@ -60,9 +58,7 @@ pub(super) fn assign(
     (rows, summary)
 }
 
-/// Circularity, solidity and aspect ratio, and the nematic alignment `cos(2 * angle)`
-/// between the nuclear major axis and the nearest front segment: +1 parallel to the
-/// front, -1 perpendicular, 0 on average for isotropic orientation.
+/// Axial alignment is +1 parallel to the front, −1 perpendicular and zero on average under isotropy.
 fn shape(nucleus: Nucleus, front: &Front, point: [f64; 2]) -> NucleusRow {
     NucleusRow {
         area_um2: nucleus.area_um2,
@@ -76,7 +72,6 @@ fn shape(nucleus: Nucleus, front: &Front, point: [f64; 2]) -> NucleusRow {
     }
 }
 
-/// Mean epithelial nuclear shape for cells inside one class's components in one band.
 pub(super) fn summarize(cells: &[CellRow], band: usize, class: usize) -> Option<NucleusSummary> {
     let nuclei = cells
         .iter()

@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC cell embedding row link in two passes (size/digest, replay).
 pub fn publish_cell_embedding_row_link_arrow(
     store: &LocalArtifactStore,
     row_link: &CellEmbeddingRowLink,

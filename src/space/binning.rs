@@ -1,7 +1,3 @@
-//! SPACE's bin count and nearest-grid-point rounding (R `measure_cisMI` and `round_column`).
-
-/// R: `min(floor(((ss + 1) / 10)^(1 / depth)), max_bins)`, where `ss` is the smallest disc
-/// count at the radii analysed. `b^depth <= (ss + 1) / 10` therefore holds by construction.
 pub(crate) fn bin_count(minimum_discs: usize, depth: usize, max_bins: usize) -> usize {
     let raw = ((minimum_discs as f64 + 1.0) / 10.0)
         .powf(1.0 / depth as f64)
@@ -9,12 +5,10 @@ pub(crate) fn bin_count(minimum_discs: usize, depth: usize, max_bins: usize) -> 
     (raw as usize).min(max_bins)
 }
 
-/// The fewest discs for which [`bin_count`] reaches two bins at `depth`.
 pub(crate) fn minimum_discs_for_two_bins(depth: usize) -> usize {
     (10_usize.saturating_mul(1_usize << depth.min(60))).saturating_sub(1)
 }
 
-/// The smallest and largest value (R `min` and `max` of a census column).
 pub(crate) fn min_max(values: &[f64]) -> (f64, f64) {
     values
         .iter()
@@ -23,12 +17,8 @@ pub(crate) fn min_max(values: &[f64]) -> (f64, f64) {
         })
 }
 
-/// Nearest-point rounding onto R's `seq(minimum, maximum, length.out = bins)`.
-///
-/// R rounds with `FNN::knnx.index`, an ANN kd-tree (sliding-midpoint splits, one point per
-/// leaf, exact search, first point found kept on a tie). Equidistant values, common for
-/// percentages, therefore go up or down depending on the tree. This reproduces that tree in
-/// one dimension so ties resolve as in R.
+/// To match R `FNN::knnx.index` on equidistant percentages, reproduce ANN sliding-midpoint
+/// splits, one point per leaf and first-visited ties.
 pub(crate) struct NearestGrid {
     points: Vec<f64>,
     nodes: Vec<Node>,
@@ -70,8 +60,6 @@ impl NearestGrid {
         &self.points
     }
 
-    /// ANN `rkd_tree` with `sl_midpt_split` over the sorted points `start..end` in the cell
-    /// `[lower, upper]`; returns the node index.
     fn build(&mut self, start: usize, end: usize, lower: f64, upper: f64) -> usize {
         let count = end - start;
         if count == 1 {
@@ -109,7 +97,6 @@ impl NearestGrid {
         position
     }
 
-    /// Zero-based index of the grid point nearest to `value`, with ANN's exact search order.
     pub(crate) fn nearest(&self, value: f64) -> u8 {
         let (first, last) = (self.points[0], self.points[self.points.len() - 1]);
         let outside = if value < first {

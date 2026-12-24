@@ -8,7 +8,6 @@
 //! `alpha · exp(-d² / (2 r²))`, where `d` is its grid distance to the nearest node (wrapping
 //! around on a ring). Fixed presentation orders reproduce kohonen's codes to 1e-12.
 
-/// The nodes of a chain or a ring.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SomGrid {
     pub nodes: usize,
@@ -29,7 +28,6 @@ impl SomGrid {
     /// every ordered pair of nodes.
     pub(crate) fn default_radius(&self) -> f64 {
         let nodes = self.nodes as u64;
-        // How many ordered pairs lie at each grid distance.
         let mut counts = vec![0_u64; self.nodes];
         if self.toroidal {
             for offset in 0..self.nodes {
@@ -63,15 +61,13 @@ impl SomGrid {
     }
 }
 
-/// Learning rates and radii at the first step and at the end of training.
 pub(crate) struct Schedule {
     pub alpha: [f64; 2],
     pub radius: [f64; 2],
     pub steps: usize,
 }
 
-/// Train `codes` (node-major, `dims` values per node) on `data` (row-major), presenting the
-/// rows `next_row` returns.
+/// `codes` is node-major with `dims` values per node. `data` is row-major.
 pub(crate) fn train(
     grid: SomGrid,
     codes: &mut [f64],
@@ -134,9 +130,8 @@ pub(crate) fn nearest(codes: &[f64], dims: usize, point: &[f64]) -> usize {
     best.1
 }
 
-/// The node order R `learn_pattern` walks: a chain starts at the end nearer the origin; a ring
-/// starts on the shorter side of the run of nodes within 1% of the range of distances to the
-/// origin around the nearest node, and proceeds toward the longer side.
+/// R starts chains nearer the origin. For rings the nearest node anchors a run within
+/// 1% of the distance range. Start on the shorter side and walk toward the longer.
 pub(crate) fn path_order(codes: &[f64], dims: usize, toroidal: bool) -> Vec<usize> {
     let nodes = codes.len() / dims;
     let norms = codes
@@ -292,11 +287,8 @@ mod tests {
 
     #[test]
     fn paths_start_where_r_starts_them() {
-        // A chain starts at the end nearer the origin.
         assert_eq!(path_order(&[5.0, 3.0, 1.0], 1, false), [2, 1, 0]);
         assert_eq!(path_order(&[1.0, 3.0, 5.0], 1, false), [0, 1, 2]);
-        // Ring distances 9, 1, 1, 0, 1, 9: nodes 2 to 5 lie within 1% of the range (0.09) only
-        // at node 4, so R starts there and walks on.
         let ring = [9.0, 1.0, 1.0, 0.0, 1.0, 9.0];
         assert_eq!(path_order(&ring, 1, true), [3, 4, 5, 0, 1, 2]);
         // Nodes 2, 3 and 4 equally close: the run before node 2 (the first nearest) is

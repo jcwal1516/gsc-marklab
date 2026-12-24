@@ -1,12 +1,4 @@
-//! R `smooth_dist`'s regularization of a joint distribution, shared by transMI and the
-//! distribution view.
-
-/// Turn `frequencies`, observed counts per grid cell with `NaN` for cells removed as
-/// impossible compositions (R's `NA`), into probabilities. When every kept cell was observed
-/// they are plain proportions; otherwise the proportions are scaled by the Chao–Jost estimate
-/// of sample coverage and the missing mass is spread evenly over the unobserved cells.
-/// `counts` are the observed combination counts (R `plyr::count`), from which singletons and
-/// doubletons are taken, over `discs` discs.
+/// NaN means impossible (R NA), zero means possible but unseen. Only zeros share missing mass.
 pub(super) fn chao_jost(frequencies: &mut [f64], counts: &[u32], discs: usize) {
     // R counts singletons and doubletons over the observed combinations; `num_doub` sums the
     // doubletons' frequencies.

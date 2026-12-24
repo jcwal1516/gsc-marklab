@@ -31,11 +31,7 @@ ORACLE_SEED = 20_261_011
 ALPHA = 0.05
 MAX_EFFECT_ERROR = 1e-12
 MAX_STATISTIC_ERROR = 1e-10
-# Both adjusted p-values are independent Monte Carlo estimates of the same quantity.
-# Their difference is compared with ADJUSTED_P_Z_LIMIT standard errors of a difference of two
-# binomial proportions, plus one permutation step on each side for discreteness.
-# This replaced a fixed 0.03 absolute limit after review on 2026-10-10: near
-# alpha=0.05 that limit admitted errors large enough to change the decision.
+# The Monte Carlo limit accounts for two independent binomial estimates and their discreteness.
 ADJUSTED_P_Z_LIMIT = 4.0
 HEADERS = {"User-Agent": "Marklab-public-data-validation"}
 
@@ -108,7 +104,6 @@ def write_json(path: Path, value: dict) -> None:
 
 
 def source_metadata() -> dict:
-    """Return the reviewed Zenodo file metadata after checking the license."""
     record = request_json(RECORD_API)
     rights = record.get("metadata", {}).get("rights") or []
     right_ids = {str(right.get("id", "")).lower() for right in rights}
@@ -143,7 +138,6 @@ def require_external_directory(directory: Path) -> Path:
 
 
 def ensure_source(directory: Path, metadata: dict) -> Path:
-    """Download once into a fresh directory, or validate a prior complete source."""
     path = directory / SOURCE_KEY
     if path.exists():
         if path.stat().st_size != metadata["expected_bytes"]:
@@ -267,7 +261,6 @@ def welch_statistics(
 
 
 def monte_carlo_p_limit(first: float, second: float, first_draws: int, second_draws: int) -> float:
-    """Allowed difference between two independent Monte Carlo p-value estimates."""
     p = (first + second) / 2
     steps = 1 / (first_draws + 1) + 1 / (second_draws + 1)
     return ADJUSTED_P_Z_LIMIT * math.sqrt(p * (1 - p) * steps) + steps

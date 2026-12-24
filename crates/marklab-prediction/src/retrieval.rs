@@ -186,7 +186,7 @@ pub fn build_region_retrieval_index(
     }
     for (v, inactive) in sd.iter_mut().zip(&inactive) {
         *v = (*v / n as f64).sqrt();
-        // An active feature has a positive spread at any magnitude; no absolute floor applies.
+        // Squaring deviations can underflow or overflow even for active features.
         if !*inactive && !(*v > 0.0 && v.is_finite()) {
             return Err(RegionRetrievalError::Invalid(
                 "every retrieval feature must vary".into(),
@@ -320,7 +320,6 @@ pub fn retrieve_analogous_regions(
         claim_status: ClaimStatus::AnalogousUnderFrozenMetricNotBiologicallyIdentical,
     })
 }
-/// Training standardization of one embedding; inactive features are exactly zero.
 fn standardize(embedding: &[f64], mean: &[f64], sd: &[f64], inactive: &[bool]) -> Vec<f64> {
     embedding
         .iter()

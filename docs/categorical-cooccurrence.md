@@ -1,60 +1,41 @@
 # Categorical co-occurrence
 
-`marklab numerics categorical-co-occurrence` measures, at each radius, whether cells of one
-class have more or fewer neighbors of another class than the classes' shares of all neighbor
-pairs would give. It is the statistic of Squidpy `gr.co_occurrence`, at the Experimental tier
-for the observed score ([tiers](capabilities.md)).
-
 ```bash
 marklab numerics categorical-co-occurrence --input request.json --out result.json
 ```
 
-For radius `r`, let `N[s,t,r]` be the number of directed pairs of distinct cells, from class
-`s` to class `t`, at distance at most `r`. Let `D[s,r]` and `D[t,r]` be the classes' edge
-incidences and `T[r]` the total number of directed pairs.
+For directed distinct-cell pairs within r (inclusive), N[s,t,r] counts class s→t,
+T[r] all pairs and D each class’s edge incidence.
 
 ```text
 score = N[s,t,r] * T[r] / (D[s,r] * D[t,r])
 ```
 
-One means the target's share of the source's neighbors equals its share of all pair
-endpoints. Above one is enrichment, below one is depletion.
+One denotes equal target shares among source neighbors and all endpoints.
+Above/below one indicates enrichment/depletion. No null test. This differs from
+prevalence normalization, pair correlation and cross-G.
 
 ## Request and result
 
-The request is strict JSON with format `marklab.categorical_cooccurrence`, version `1`.
+[Strict schema](../src/categorical_cooccurrence.rs) `marklab.categorical_cooccurrence` v1.
 
-| Field | Meaning |
-| --- | --- |
-| `coordinate_frame_id`, `coordinate_unit` | Frame name; the unit must be `micrometer` |
-| `window` | GeoJSON `MultiPolygon` that contains every cell |
-| `channel` | `id`, `label`, `kind`, `unit`, `measurement_status`, `provenance` and the ordered `classes` |
-| `cells` | `id`, `x_um`, `y_um`, `class_id` |
-| `radii_um` | Increasing positive radii |
-| `limits` | `maximum_input_bytes`, `maximum_points`, `maximum_classes`, `maximum_radii`, `maximum_output_matrix_bytes`, `maximum_directed_pair_visits`, `maximum_retained_bytes` |
+- `coordinate_frame_id`, `coordinate_unit=micrometer`, containing MultiPolygon `window`.
+- `channel` with id, label, kind, unit, measurement status, provenance and ordered classes.
+- `cells` with `id,x_um,y_um,class_id`. Positive increasing `radii_um`.
+- Set every `RequestLimits` ceiling.
 
-The result (`marklab.categorical_cooccurrence_result`, version `1`) has one matrix per radius.
-Each entry gives an ordered class pair's `directed_pair_count`, `source_edge_incidence`,
-`target_edge_incidence`, and a `score` with status `available`, or `null` with status
-`unavailable_zero_edge_incidence`.
+`marklab.categorical_cooccurrence_result` v1 gives one matrix per radius with
+`directed_pair_count`, source/target edge incidence and `score`.
+Zero incidence gives null (`unavailable_zero_edge_incidence`), otherwise `available`.
 
 ## Evidence
 
-On 1,107 cells and 19 classes of Schürch CODEX ROI `reg001_A`, at 10, 25, 50 and 100 µm,
-Marklab equals an independent integer-count formula exactly (tolerance `1e-12`) and Squidpy
-1.8.3 matches the same formula within 3.56e-15.
+Schürch `reg001_A`, 1,107 cells, 19 classes, 10/25/50/100 µm.
+Exact integer oracle match (limit 1e-12), Squidpy 1.8.3 `gr.co_occurrence` within 3.56e-15.
+[Download](../examples/public-cohorts/schurch.py) and write results outside checkout.
 
 ```bash
 target/spatial-reference-venv/bin/python \
   examples/public-cohorts/validate_squidpy_cooccurrence.py \
   ../schurch-source ../cooccurrence-validation
 ```
-
-The environment needs Squidpy 1.8.3; [`schurch.py`](../examples/public-cohorts/schurch.py)
-downloads the source. Both directories must be outside the checkout.
-
-## Limits
-
-- The score is descriptive. It has no null distribution and no test.
-- It is normalized by edge incidence, not by global class prevalence, and it is not a
-  pair-correlation or cross-G function.

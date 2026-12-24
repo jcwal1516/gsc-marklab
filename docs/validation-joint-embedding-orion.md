@@ -1,20 +1,18 @@
-# Joint embeddings on real ORION measurements
+# ORION joint embeddings
 
-`multimodal joint-embedding` was run on 17 November 2026 on 40 sections from 39 participants
-of the [ORION colorectal dataset](https://www.tissue-atlas.org/atlas-datasets/lin-chen-campton-2023/)
-([paper](https://doi.org/10.1038/s43018-023-00576-1)). The workflow ran end to end, but the
-shared representation did not beat concatenating the original features.
+[Colorectal dataset](https://www.tissue-atlas.org/atlas-datasets/lin-chen-campton-2023/)
+([paper](https://doi.org/10.1038/s43018-023-00576-1)). 17 November 2026,
+40 sections, 39 participants.
 
 ## Design
 
-| Item | Value |
-|---|---|
-| Observations | 64 cells per section (seed 20261117), 2560 pairs; H&E and ORION nuclei matched one-to-one within 5 µm |
-| First view | 11 features: five log1p nuclear measurements, five PanNuke class indicators, classification probability |
-| Second view | 5 features: log1p count of each PanNuke class within 50 µm, no edge correction |
-| Outcome | Participant mean of log1p raw Ki67 fluorescence |
-| Folds | Five outer and three inner participant folds; ridge penalties `0.01, 0.1, 1, 10, 100` |
-| Dimension | 1. The planned 3 failed the rank guard, as did 2; it was changed before any held-out score was seen |
+- 64 cells/section, seed 20261117. 2,560 one-to-one H&E/ORION pairs within 5 µm.
+- Five log1p nuclear measures, five PanNuke indicators and class probability
+  vs five log1p PanNuke counts within 50 µm (no edge correction).
+- Mean log1p raw Ki67 over 10,000 source nuclei/section (seed 20261021,
+  no target stratification). Equal section weights per participant.
+- Five outer, three inner participant folds. Ridge penalties 0.01, 0.1, 1, 10, 100.
+  Planned dimension 3 and fallback 2 failed rank checks. Switched to 1 before scoring.
 
 ## Results
 
@@ -42,9 +40,5 @@ python examples/public-cohorts/prepare_joint_embedding_orion.py \
 marklab multimodal joint-embedding evaluate --input input.json --out evaluation.json
 ```
 
-## Limits
-
-- Exploratory: the dimension was amended after the planned design failed.
-- One cohort, one outcome (a sampled assay summary, not a clinical endpoint), no intervals.
-- The prepared ORION features are not in this repository. Their upstream segmentation,
-  classification and registration were used as prepared, not validated.
+Exploratory single-cohort assay summary, no clinical endpoint or intervals.
+Prepared features are external to this repository. Upstream segmentation, classification and registration unvalidated.

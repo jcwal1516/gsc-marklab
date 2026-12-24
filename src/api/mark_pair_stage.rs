@@ -124,8 +124,6 @@ pub(super) fn mark_pair_covariance_with_envelope(
     Ok((points, summary, geometry_storage_bytes))
 }
 
-/// Reject a mark-pair covariance plan that cannot fit `plan_budget_bytes`
-/// without building it.
 pub(super) fn admit_mark_pair_plan(
     config: &AnalysisConfig,
     pattern: &Pattern,

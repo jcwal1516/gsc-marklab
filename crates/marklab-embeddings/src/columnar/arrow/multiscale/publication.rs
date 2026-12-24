@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC patch footprint set in two passes (size/digest, replay).
 pub fn publish_patch_footprint_set_arrow(
     store: &LocalArtifactStore,
     expected: &ExpectedPatchSet,
@@ -21,7 +21,7 @@ pub fn publish_patch_footprint_set_arrow(
     )
 }
 
-/// Count/hash, replay, and durably publish a fresh canonical arrow artifact.
+/// Durably publish a new canonical Arrow IPC patch overlap graph in two passes (size/digest, replay).
 pub fn publish_patch_overlap_graph_arrow(
     store: &LocalArtifactStore,
     expected: &ExpectedPatchSet,

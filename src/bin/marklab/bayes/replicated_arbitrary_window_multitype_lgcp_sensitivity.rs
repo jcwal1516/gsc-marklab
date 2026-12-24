@@ -49,7 +49,7 @@ pub(crate) struct Args {
     /// Maximum NUTS tree depth for the NumPyro fit.
     #[arg(long)]
     numpyro_maximum_tree_depth: u32,
-    /// Upper bound on processes.
+    /// Maximum concurrent scenario refits (1–4).
     #[arg(long)]
     maximum_processes: usize,
     /// Upper bound on total draw node type work.

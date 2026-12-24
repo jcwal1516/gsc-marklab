@@ -1,6 +1,3 @@
-//! Parquet layout of a logical column profile: schema elements, column chunks, PLAIN pages,
-//! raw preflight, stock row-group decode, writer estimates and the row-group writer.
-
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     mem::size_of,
@@ -55,7 +52,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure, SpatialColumnarWriteSummary,
 };
 
-/// Column capacity of the shared row-group validator; the widest flat profile has six columns.
 pub(in crate::columnar::parquet) const MAXIMUM_PROFILE_COLUMNS: usize = 6;
 
 fn physical_type<R>(column: &LogicalColumn<R>) -> Type {
@@ -67,7 +63,6 @@ fn physical_type<R>(column: &LogicalColumn<R>) -> Type {
     }
 }
 
-/// Require the raw schema to be the profile's flat group of columns under `root`.
 pub(in crate::columnar::parquet) fn validate_schema<R: LogicalRow>(
     schema: &[SchemaElement],
     root: &str,
@@ -94,7 +89,6 @@ pub(in crate::columnar::parquet) fn validate_schema<R: LogicalRow>(
     Ok(())
 }
 
-/// Physical type and path of one column chunk.
 pub(in crate::columnar::parquet) fn column_profile<R: LogicalRow>(
     index: usize,
 ) -> Result<(Type, &'static str), ColumnarError> {
@@ -104,16 +98,12 @@ pub(in crate::columnar::parquet) fn column_profile<R: LogicalRow>(
         .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowGroup))
 }
 
-/// Compact-Thrift footer limits a kind applies; each kind keeps the limits it has always applied.
 #[derive(Clone, Copy)]
 pub(in crate::columnar::parquet) enum FooterLimits {
-    /// Elements derived from the column and metadata counts (`footer_compact_limits`).
     PerColumn,
-    /// Eighteen elements per row group plus sixteen, for at most six columns.
     PerRowGroup,
 }
 
-/// Compact-Thrift limits for the footer of a flat profile.
 pub(in crate::columnar::parquet) fn footer_compact_limits(
     expected_groups: usize,
     columns: usize,
@@ -150,7 +140,6 @@ pub(in crate::columnar::parquet) fn footer_compact_limits(
     })
 }
 
-/// Row counts, schema, application metadata and row-group tree of a raw footer.
 #[allow(clippy::too_many_arguments)]
 fn validate_metadata_tree<R: LogicalRow, F>(
     footer_start: usize,
@@ -181,7 +170,6 @@ where
     )
 }
 
-/// Require format version 2, `expected_rows` rows and one row group per `ROW_GROUP_ROWS` rows.
 pub(in crate::columnar::parquet) fn validate_row_counts(
     metadata: &FileMetaData,
     expected_rows: usize,
@@ -195,7 +183,6 @@ pub(in crate::columnar::parquet) fn validate_row_counts(
     Ok(())
 }
 
-/// Require the footer's application metadata to be exactly `expected`.
 pub(in crate::columnar::parquet) fn validate_application_metadata(
     metadata: &FileMetaData,
     expected: &[(String, String)],
@@ -212,7 +199,6 @@ pub(in crate::columnar::parquet) fn validate_application_metadata(
     )
 }
 
-/// Require one column chunk's physical type, path and value count.
 pub(in crate::columnar::parquet) fn validate_column_chunk(
     column: &ColumnMetaData,
     expected_type: Type,
@@ -232,15 +218,12 @@ pub(in crate::columnar::parquet) fn validate_column_chunk(
     Ok(())
 }
 
-/// A raw footer, row-group tree and pages that passed the bounded preflight.
 pub(in crate::columnar::parquet) struct PreparedProfile {
     pub(in crate::columnar::parquet) metadata: ParquetMetaData,
     pub(in crate::columnar::parquet) retained_preflight_bytes: usize,
     pub(in crate::columnar::parquet) row_group_count: usize,
 }
 
-/// Preflight the footer, row groups and every PLAIN page against the canonical rows, then decode
-/// the stock metadata within the preflight's retained bound.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + Seek + ?Sized>(
     reader: &mut S,
@@ -306,8 +289,7 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
     })
 }
 
-/// Read one column chunk while the raw footer is held, charging both to the retained budget and
-/// raising `retained` to the peak.
+/// The raw footer stays live while each chunk is read.
 pub(in crate::columnar::parquet) fn read_column_chunk<S: Read + Seek + ?Sized>(
     reader: &mut S,
     start: usize,
@@ -337,9 +319,7 @@ pub(in crate::columnar::parquet) fn read_column_chunk<S: Read + Seek + ?Sized>(
     Ok(chunk)
 }
 
-/// Validate the Data Page V2 sequence of one column chunk. With `canonical`, every PLAIN value
-/// must equal the canonical rows; without it, only the PLAIN encoding is checked, and `presence`
-/// says which rows of an optional column hold a value.
+/// Without canonical rows, validate only PLAIN encoding and the supplied presence pattern.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
     bytes: &[u8],
@@ -407,13 +387,12 @@ pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
     )
 }
 
-/// Presence for kinds without optional columns.
 pub(in crate::columnar::parquet) fn no_presence(_row: usize) -> Option<bool> {
     None
 }
 
-/// Require one statistics-free PLAIN Data Page V2 of exactly the next rows of an optional column,
-/// with definition levels; returns its row count, null count and definition-level bytes.
+/// Returns row count, null count and definition-level bytes for a statistics-free PLAIN Data
+/// Page V2.
 fn validate_optional_declarations(
     header: &PageHeader,
     page_start_row: usize,
@@ -440,8 +419,6 @@ fn validate_optional_declarations(
     Ok((rows, nulls, definitions))
 }
 
-/// Require the null count and definition levels of one page of an optional column to follow
-/// `present` for each page row.
 pub(in crate::columnar::parquet) fn validate_presence(
     levels: &[u8],
     rows: usize,
@@ -459,9 +436,6 @@ pub(in crate::columnar::parquet) fn validate_presence(
     check_level_stream(levels, rows, |row| present(row).map(u8::from)).map_err(level_error)
 }
 
-/// Walk the Data Page V2 sequence of one column chunk; `validate_page` checks one page starting at
-/// a row of the group and returns its row count. The pages must cover exactly `group_rows` rows.
-/// `header_failure` is the failure a kind reports for an unreadable page header.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_page_sequence(
     bytes: &[u8],
@@ -492,8 +466,6 @@ pub(in crate::columnar::parquet) fn validate_page_sequence(
     Ok(page_count)
 }
 
-/// Require one uncompressed, statistics-free PLAIN Data Page V2 of exactly the next rows of a
-/// required column; returns its row count.
 pub(in crate::columnar::parquet) fn validate_page_declarations(
     header: &PageHeader,
     body_bytes: usize,
@@ -557,7 +529,6 @@ fn validate_plain_values<R: LogicalRow>(
     match R::COLUMNS.get(column).map(|column| column.values) {
         Some(ColumnValues::Utf8(get)) => validate_plain_strings(bytes, selected.iter().map(get)),
         Some(ColumnValues::UInt64(get)) => validate_plain_u64(bytes, selected.iter().map(get)),
-        // Little-endian two's complement: equal bit patterns are equal values.
         Some(ColumnValues::Int64(get)) => {
             validate_plain_u64(bytes, selected.iter().map(|row| get(row) as u64))
         }
@@ -568,17 +539,12 @@ fn validate_plain_values<R: LogicalRow>(
     }
 }
 
-/// How a kind bounds the stock decoder's Arrow output for one row group; each kind keeps the bound
-/// it has always charged.
 #[derive(Clone, Copy)]
 pub(in crate::columnar::parquet) enum GroupPeak {
-    /// The decoded bytes of the group's canonical rows.
     CanonicalDecoded,
-    /// The encoded bytes plus 24 bytes per row and one eight-byte offset per row and one more.
     EncodedOutput,
 }
 
-/// Re-read each preflighted row group with the stock decoder and visit every decoded row.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn decode_stock_groups<R: LogicalRow, S: Read + Seek + ?Sized>(
     source: &mut S,
@@ -613,9 +579,6 @@ pub(in crate::columnar::parquet) fn decode_stock_groups<R: LogicalRow, S: Read +
     )
 }
 
-/// Re-read each preflighted row group with the stock decoder and visit every decoded batch with
-/// the running row index. `group_peak` bounds one group, given the row index it starts at; the
-/// groups must hold `expected_rows` rows in all.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
     source: &mut S,
@@ -701,8 +664,7 @@ pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// Encoded window and decoder buffers, the decoded Arrow output twice, and level workspace, given
-/// the group's decoded bytes from its row count and encoded length.
+/// Peak includes two copies of decoded Arrow output alongside encoded data, decoder and levels.
 pub(in crate::columnar::parquet) fn row_group_peak(
     group: &RowGroupMetaData,
     columns: usize,
@@ -719,7 +681,6 @@ pub(in crate::columnar::parquet) fn row_group_peak(
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-/// The canonical rows of the group of `rows` rows starting at `group_start`.
 pub(in crate::columnar::parquet) fn canonical_group<T>(
     canonical: &[T],
     group_start: usize,
@@ -733,7 +694,6 @@ pub(in crate::columnar::parquet) fn canonical_group<T>(
         .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))
 }
 
-/// Decoded, row-group and retained bytes the canonical writer may hold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::columnar::parquet) struct WriterEstimates {
     pub(in crate::columnar::parquet) decoded_bytes: u64,
@@ -742,7 +702,6 @@ pub(in crate::columnar::parquet) struct WriterEstimates {
 }
 
 impl WriterEstimates {
-    /// Charge the decoded, row-group and retained budgets, in that order.
     pub(in crate::columnar::parquet) fn enforce(
         self,
         budgets: EmbeddingColumnarBudgets,
@@ -753,7 +712,6 @@ impl WriterEstimates {
     }
 }
 
-/// Decoded Arrow input and PLAIN value bytes of one row group.
 #[derive(Clone, Copy)]
 pub(in crate::columnar::parquet) struct ChunkEstimate {
     pub(in crate::columnar::parquet) decoded_bytes: usize,
@@ -761,8 +719,6 @@ pub(in crate::columnar::parquet) struct ChunkEstimate {
     pub(in crate::columnar::parquet) uncompressed_value_bytes: usize,
 }
 
-/// Writer estimates of the canonical rows, charging pages and writer metadata for every column of
-/// the profile.
 pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
 ) -> Result<WriterEstimates, ColumnarError> {
@@ -818,9 +774,8 @@ fn chunk_estimate<R: LogicalRow>(chunk: &[R]) -> Result<ChunkEstimate, ColumnarE
     })
 }
 
-/// Writer estimates from per-row-group chunk estimates: the largest row group's input, encoder
-/// workspace, retained and transient pages, plus the writer metadata of every row group, for
-/// `columns` leaf columns.
+/// Writer metadata spans all groups. Only the largest group's input, encoder workspace
+/// and permanent and temporary pages contribute to the working peak.
 pub(in crate::columnar::parquet) fn estimate_writer(
     row_count: usize,
     columns: usize,
@@ -844,8 +799,7 @@ pub(in crate::columnar::parquet) fn estimate_writer(
         .checked_mul(columns)
         .and_then(|value| value.checked_mul(1024 + 4 * size_of::<Bytes>()))
         .ok_or(ColumnarError::SizeOverflow)?;
-    // All leaves are required, so Data Page V2 level byte lengths are exactly zero. The encoder
-    // workspace is still charged because the writer constructs level state.
+    // Even required leaves with no encoded levels need encoder workspace.
     let encoder_workspace = group_rows
         .checked_mul(16)
         .ok_or(ColumnarError::SizeOverflow)?;
@@ -880,7 +834,6 @@ pub(in crate::columnar::parquet) fn estimate_writer(
     })
 }
 
-/// Encode the canonical rows of a profile under `root`.
 pub(in crate::columnar::parquet) fn write_rows<R: LogicalRow>(
     output: &mut (dyn Write + Send),
     schema: Schema,
@@ -903,7 +856,6 @@ pub(in crate::columnar::parquet) fn write_rows<R: LogicalRow>(
     )
 }
 
-/// Encode `row_count` rows in public batches under `root`.
 pub(in crate::columnar::parquet) fn write_row_groups<F>(
     output: &mut (dyn Write + Send),
     schema: Arc<Schema>,

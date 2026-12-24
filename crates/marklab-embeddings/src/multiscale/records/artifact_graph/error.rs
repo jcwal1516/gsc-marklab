@@ -54,7 +54,7 @@ pub enum MultiscaleEmbeddingArtifactRole {
     ExpectedRegions,
     /// The region-from-patches support descriptor.
     RegionSupport,
-    /// The deterministic weighted-mean derivation contract.
+    /// The deterministic aggregation contract for a derived region or slide.
     Derivation,
     /// A fully verified source region-embedding table.
     SourceRegionTable,

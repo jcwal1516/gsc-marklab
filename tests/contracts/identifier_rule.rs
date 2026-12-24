@@ -1,6 +1,3 @@
-//! The one identifier rule: nonempty, at most 255 UTF-8 bytes, no surrounding whitespace and
-//! no control characters. Invalid identifiers are rejected, never trimmed or truncated.
-
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -36,8 +33,6 @@ fn shared_predicate_matches_the_identifier_rule_fixture() {
 
 #[test]
 fn policy_crate_applies_the_same_rule_to_backend_ids() {
-    // marklab-policy may not depend on marklab-core, so it restates the rule; this holds the
-    // restatement to the same fixture.
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/identifier_rule_cases.json"

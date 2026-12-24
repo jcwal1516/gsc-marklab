@@ -9,7 +9,6 @@ const NAMESPACE: u64 = 0x7061_6972_6d61_7874;
 #[test]
 fn paired_single_step_and_step_down_max_t_match_a_slow_vector_sign_oracle() {
     let records = records();
-    // Separate both conditions and change encounter order without changing the signed pairs.
     let mut shuffled = records.clone();
     shuffled.sort_by(|a, b| (&b.condition, &b.patient_id).cmp(&(&a.condition, &a.patient_id)));
     for correction in [MaxTCorrection::SingleStep, MaxTCorrection::StepDown] {
@@ -46,9 +45,7 @@ fn paired_single_step_and_step_down_max_t_match_a_slow_vector_sign_oracle() {
 
 #[test]
 fn zero_spread_sign_flip_replicates_exceed_every_observed_statistic() {
-    // The "flat" differences share one magnitude with mixed signs, so a replicate that flips them
-    // all to one sign has no spread: its statistic is infinite and that replicate's maximum
-    // exceeds every observed statistic, as the slow reference's plain division gives.
+    // Flipping equal magnitudes to one sign gives an infinite statistic.
     let flat = [2.0, -2.0, 2.0, 2.0, -2.0, 2.0, 2.0, -2.0];
     let shift = [1.0, 2.0, 4.0, 3.0, 1.0, 4.0, 2.0, 3.0];
     let records = difference_records(&[("flat", &flat), ("shift", &shift)]);
@@ -80,8 +77,6 @@ fn zero_spread_sign_flip_replicates_exceed_every_observed_statistic() {
     ));
 }
 
-/// One record per condition and pair; condition B exceeds condition A by each named endpoint's
-/// difference for that pair.
 fn difference_records(endpoints: &[(&str, &[f64])]) -> Vec<PairedPatientEndpointVector> {
     let names = endpoints
         .iter()

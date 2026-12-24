@@ -28,7 +28,9 @@ pub enum NumericsError {
 /// Whether `left` and `right` agree within `tolerance` relative to the larger magnitude,
 /// with an absolute floor of `tolerance` near zero. Non-finite values never agree.
 pub fn relative_eq(left: f64, right: f64, tolerance: f64) -> bool {
-    (left - right).abs() <= tolerance * left.abs().max(right.abs()).max(1.0)
+    left.is_finite()
+        && right.is_finite()
+        && (left - right).abs() <= tolerance * left.abs().max(right.abs()).max(1.0)
 }
 
 /// Whether every entry is finite; an empty slice is finite.
@@ -56,6 +58,9 @@ mod tests {
         assert!(relative_eq(1.0e6, 1.0e6 + 0.5, 1.0e-6));
         assert!(!relative_eq(1.0e6, 1.0e6 + 2.0, 1.0e-6));
         assert!(relative_eq(0.0, 1.0e-13, 1.0e-12));
+        assert!(!relative_eq(f64::INFINITY, 0.0, 1.0e-6));
+        assert!(!relative_eq(0.0, f64::NEG_INFINITY, 1.0e-6));
+        assert!(!relative_eq(f64::INFINITY, f64::NEG_INFINITY, 1.0e-6));
         assert!(!relative_eq(f64::INFINITY, f64::INFINITY, 1.0));
         assert!(!relative_eq(f64::NAN, 0.0, 1.0));
     }

@@ -236,7 +236,6 @@ where
     let expected_rows = table.row_count();
     validate_row_counts(metadata, expected_rows)?;
     validate_schema(&metadata.schema, table)?;
-    // The caller has validated the table's domain, so its metadata is always available.
     validate_application_metadata(
         metadata,
         &matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?,
@@ -565,8 +564,7 @@ pub(in crate::columnar::parquet) fn footer_compact_limits(
         .ok_or(ColumnarError::SizeOverflow)?;
     let per_group_elements = COLUMN_COUNT
         .checked_mul(5)
-        // The nested LIST leaf path contributes two elements beyond one path
-        // component per physical column.
+        // The flat footer allows one extra element per group. LIST adds two path components.
         .and_then(|value| value.checked_add(3))
         .ok_or(ColumnarError::SizeOverflow)?;
     let top_level_elements = schema_elements

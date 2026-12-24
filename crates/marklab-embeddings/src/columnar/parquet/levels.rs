@@ -1,12 +1,9 @@
-//! Validation of Parquet definition and repetition levels with bit width one.
-//!
-//! Levels are stored in the RLE/bit-packed hybrid encoding. These checks decode a stream
-//! without allocating and compare every level with the value the profile requires.
+//! Parquet definition and repetition levels use the RLE/bit-packed hybrid encoding at bit
+//! width one.
 
-/// The level each value must have.
 #[derive(Clone, Copy)]
 pub(in crate::columnar::parquet) enum LevelPattern {
-    /// Every level is one: a required value inside an optional column, or a present value.
+    /// A present optional value or a required item within a repeated group.
     AllOne,
     /// Repetition levels of fixed-length lists: zero at each list start, one elsewhere.
     FixedListRepetition { dimension: usize },
@@ -23,17 +20,12 @@ impl LevelPattern {
     }
 }
 
-/// Why a level stream was rejected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::columnar::parquet) enum LevelStreamError {
-    /// The stream is malformed or a level differs from the required value.
     Invalid,
-    /// A length or offset does not fit in `usize`.
     Overflow,
 }
 
-/// Check that `bytes` decodes to exactly `expected_values` levels and that level `index`
-/// equals `expected(index)`. `expected` returns `None` when no level is valid there.
 pub(in crate::columnar::parquet) fn check_level_stream(
     bytes: &[u8],
     expected_values: usize,
@@ -54,7 +46,7 @@ pub(in crate::columnar::parquet) fn check_level_stream(
         }
         let remaining = expected_values.checked_sub(produced).ok_or(Overflow)?;
         if header & 1 == 0 {
-            // Run-length encoded: one byte repeated `run` times.
+            // An RLE run stores one value byte regardless of its length.
             let run = header >> 1;
             if run == 0 || run > remaining {
                 return Err(Invalid);
@@ -96,7 +88,6 @@ pub(in crate::columnar::parquet) fn check_level_stream(
     Ok(())
 }
 
-/// Read one ULEB128 run header of at most 32 bits; returns the value and its length.
 pub(in crate::columnar::parquet) fn read_level_varint(
     bytes: &[u8],
 ) -> Result<(usize, usize), LevelStreamError> {

@@ -105,8 +105,6 @@ fn validate_required_meta_field(name: &str, value: &str) -> Result<()> {
     }
 }
 
-/// An H&E `cell_type` is optional and an empty one is missing; any other value must be an
-/// identifier, rejected rather than trimmed.
 fn validate_cell_type(index: usize, cell_type: Option<&str>) -> Result<()> {
     match cell_type {
         Some(value) if !value.is_empty() && !bounded_label(value) => Err(MarklabError::Schema(

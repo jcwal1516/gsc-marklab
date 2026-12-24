@@ -262,8 +262,6 @@ pub struct OrdinalGroupWorkerResult {
     pub posterior_predictive: OrdinalGroupPosteriorPredictive,
 }
 
-/// The three ordinal workers share the same category summaries. Their error messages
-/// identify which worker contract failed.
 pub(crate) struct OrdinalChecks {
     pub summary_error: &'static str,
     pub cutpoint_error: &'static str,
@@ -324,7 +322,6 @@ impl OrdinalChecks {
         posterior: &[OrdinalLevelPosterior],
         predictive: &[OrdinalLevelPredictive],
     ) -> Result<(), BayesError> {
-        // Both the plain and site models compare observed proportions over patients.
         let mut counts = vec![[0usize; 2]; levels.len()];
         let mut totals = [0usize; 2];
         for (group, code) in patients {

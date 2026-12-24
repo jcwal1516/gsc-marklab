@@ -112,7 +112,6 @@ pub(crate) fn chebyshev_recurrence(
     Ok(output)
 }
 
-/// Dense row-major product `matrix * vector`, summing each row left to right.
 pub(crate) fn matrix_vector(matrix: &[Vec<f64>], vector: &[f64]) -> Vec<f64> {
     matrix
         .iter()

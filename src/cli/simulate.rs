@@ -21,9 +21,6 @@ pub(super) mod spatial_competition;
 pub(super) mod summary_matching;
 pub(super) mod vascular_transport;
 
-/// Read a simulation input of at most 16 MiB. Special files are rejected before opening, the
-/// opened handle is checked again, and the read is capped, so a file that grows after the
-/// check cannot exceed the limit.
 pub(super) fn read_input(path: &Path, label: &str) -> Result<Vec<u8>> {
     const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
     bounded_file::read(path, MAXIMUM_INPUT_BYTES).map_err(|error| match error {

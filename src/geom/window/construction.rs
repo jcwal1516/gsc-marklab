@@ -157,7 +157,6 @@ impl ObservationWindow2D {
         Ok(self)
     }
 
-    /// Parse one GeoJSON window and bind it to `frame_id` of `registry`.
     pub(crate) fn framed_from_geojson_str(
         text: &str,
         limits: ObservationWindowLimits,
@@ -173,7 +172,6 @@ impl ObservationWindow2D {
     }
 }
 
-/// Registry declaring `frame_id` as its only frame: `[X, Y]` in physical micrometres.
 pub(crate) fn single_frame_registry(
     frame_id: &CoordinateFrameId,
 ) -> Result<CoordinateRegistry, CoordinateError> {

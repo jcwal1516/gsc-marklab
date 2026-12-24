@@ -1,5 +1,3 @@
-//! Common finite-state SBC consistency rules; model identities and counts stay in each protocol.
-
 use std::collections::BTreeSet;
 
 pub(super) fn enumeration_valid(

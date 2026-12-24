@@ -168,7 +168,6 @@ fn relocated_bundle_executes_once_and_replays_without_an_interpreter() {
     let second = directory.path().join("second.json");
     let changed_support = directory.path().join("changed-support.json");
     let interpreter = marklab::backend::python_backend_interpreter(repository).unwrap();
-    // The bundle's own sources, digested before the support module is changed below.
     let worker_digest =
         worker_sources::worker_source_sha256(&assets.join("marklab_pymc_worker.py"));
 

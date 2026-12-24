@@ -27,7 +27,6 @@ use marklab_core::backend::ModelMaturity;
 /// coordinate quantiles, with scale `max(coordinate_range / (inducing_points + 1), 1e-3)` and
 /// an ordered transform. The worker optimizes mean-field ADVI with Adam over multiple starts;
 /// its draws are an approximate posterior, not NUTS draws.
-///
 #[derive(Clone, Debug)]
 pub struct VariationalGpSpec {
     pub mean_prior_mean: f64,

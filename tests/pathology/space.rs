@@ -41,8 +41,6 @@ fn inline_request(specimens: Value, extra: Value) -> Vec<u8> {
     serde_json::to_vec(&request).unwrap()
 }
 
-/// A `side` x `side` unit grid. Class A fills vertical stripes `stripe` cells wide (or a
-/// pseudo-random half when `stripe` is zero); Ki67 is 10 on A cells and 1 on B cells.
 fn grid_specimen(id: &str, side: usize, stripe: usize) -> Value {
     let mut ids = Vec::new();
     let mut coordinates = Vec::new();
@@ -73,7 +71,6 @@ fn grid_specimen(id: &str, side: usize, stripe: usize) -> Value {
 
 #[test]
 fn census_reports_class_percentages_and_scalar_means_of_inclusive_discs() {
-    // c3 has no class (background); class C has no cells and is therefore not a variable.
     let specimen = json!({"specimen_id": "s1", "coordinate_frame_id": "s1-um",
         "window": square(6.0), "cell_ids": ["c0", "c1", "c2", "c3", "c4"],
         "coordinates_um": [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [0.0, 1.5], [5.0, 5.0]],
@@ -102,7 +99,6 @@ fn census_reports_class_percentages_and_scalar_means_of_inclusive_discs() {
             "ki67"
         ]
     );
-    // Radius 1 around c0 reaches c1 at exactly 1 um (inclusive) but not c3 at 1.5 um.
     let disc = &specimen.radii[0].discs[0];
     assert_eq!((disc.seed_cell_id.as_str(), disc.member_count), ("c0", 2));
     assert_eq!(disc.values, [50.0, 50.0, 1.0, 3.0, 2.0]);
@@ -132,7 +128,6 @@ fn scalar_magnitude_and_retained_memory_are_bounded() {
             }),
         )
     };
-    // The bound keeps disc sums, grid steps and squared distances finite.
     let largest =
         space_census(&space_input_from_json(&request(1e150, json!({}))).unwrap()).unwrap();
     assert_eq!(
@@ -213,7 +208,6 @@ fn cis_detects_striped_co_patterning_and_not_random_labels() {
         assert_eq!(ensemble.p_value_monte_carlo, 1.0 / 61.0);
         assert!(ensemble.p_adjust_bh < 1e-10);
     }
-    // Random positions: class composition alone shows no co-patterning.
     for names in [
         &["cell_type.A"][..],
         &["cell_type.B"],
@@ -223,11 +217,8 @@ fn cis_detects_striped_co_patterning_and_not_random_labels() {
         assert_eq!(ensemble.status, SpaceNullStatus::Available);
         assert!(ensemble.z_score.unwrap().abs() < 5.0, "{ensemble:?}");
     }
-    // An independent scalar is shuffled separately from classes, as SPACE shuffles separate
-    // image layers, so per-cell coupling of Ki67 to class A is detected even at random
-    // positions. A linked scalar would move with its cell instead.
+    // Independent shuffling breaks Ki67–class coupling even at random positions. Linked scalars preserve it.
     assert!(find(random, &["cell_type.A", "ki67"]).z_score.unwrap() > 10.0);
-    // Depth 1 and depth 2 ensembles of the three variables: 3 + 3.
     assert_eq!(stripes.radii[0].ensembles.len(), 6);
 }
 
@@ -261,13 +252,11 @@ fn ensemble_constraints_follow_r_measure_cis_mi() {
             "cell_type.B+ki67"
         ]
     );
-    // `not` removes a variable everywhere.
     let not = names(SpaceCisParameters {
         not: vec!["cell_type.B".into()],
         ..base.clone()
     });
     assert_eq!(not, ["cell_type.A", "ki67", "cell_type.A+ki67"]);
-    // When `all` and `alo` fill the depth, every other variable is dropped.
     let filled = names(SpaceCisParameters {
         all: vec!["ki67".into()],
         alo: vec!["cell_type.B".into()],
@@ -288,7 +277,6 @@ fn ensemble_constraints_follow_r_measure_cis_mi() {
         error(SpaceCisParameters { not: vec!["cell_type.Z".into()], ..base.clone() }),
         SpaceError::Invalid(message) if message.contains("not a census variable")
     ));
-    // Depth 3 needs 79 discs for two bins per variable; R would silently use one bin.
     let small = cis_input(json!([grid_specimen("stripes", 40, 8)]), 60);
     assert!(matches!(
         space_cis(&small, &SpaceCisParameters { depth: 3, bootstraps: 4, ..base }).unwrap_err(),
@@ -301,7 +289,6 @@ fn grouped(mut specimen: Value, groups: Value) -> Value {
     specimen
 }
 
-/// Three striped and three well-mixed specimens; `batch` cuts across the two patterns.
 fn trans_specimens() -> Value {
     json!([
         grouped(
@@ -346,15 +333,13 @@ fn trans_ranks_ensembles_that_separate_groups() {
         .map(|factor| (factor.factor.as_str(), factor.levels.len()))
         .collect::<Vec<_>>();
     assert_eq!(factors, [("batch", 2), ("pattern", 2)]);
-    // floor(((200 + 1) / 10)^(1/2)) = 4 bins; three variables give 3 + 3 ensembles.
     assert_eq!((result.bins, result.minimum_disc_count), (4, 200));
     let radius = &result.radii[0];
     assert_eq!(radius.disc_counts, [200; 6]);
     assert_eq!(radius.ensembles.len(), 6);
-    // Each specimen is rounded on its own range, so striped discs (0 to 100% A) spread over
-    // the extreme bins while mixed discs crowd the middle: composition separates the
-    // patterns but not the batches. Six specimens give 15 divergences to shuffle, so the
-    // null is wide and Z near 3 is close to the most a perfect split can reach.
+    // Specimen-specific binning splits striped discs between the extreme bins and
+    // concentrates mixed discs in the middle. With only 15 divergences, Z near 3 approaches a
+    // perfect split.
     let class_a = &radius.ensembles[0];
     assert_eq!(class_a.variables, ["cell_type.A"]);
     let [batch, pattern] = [&class_a.factors[0], &class_a.factors[1]];
@@ -389,7 +374,6 @@ fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
         bins,
         randomized,
     };
-    // Without bins, each disc's values are the census's.
     let census = space_census(&input).unwrap();
     let discs = &census.specimens[0].radii[0].discs;
     let observed = space_dist(&input, &parameters(&["cell_type.A", "ki67"], None, false)).unwrap();
@@ -410,8 +394,6 @@ fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
         );
     }
 
-    // Two classes of one channel on four bins: 16 cells, those summing above 100% removed,
-    // the rest a probability distribution that keeps unobserved cells positive.
     let joint = space_dist(
         &input,
         &parameters(&["cell_type.A", "cell_type.B"], Some(4), false),
@@ -431,7 +413,6 @@ fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
     }
     let total = cells.iter().filter_map(|cell| cell.frequency).sum::<f64>();
     assert!((total - 1.0).abs() < 1e-12);
-    // Pure stripe interiors dominate: 0% A with 100% B, and 100% A with 0% B.
     let frequency = |a: f64, b: f64| {
         cells
             .iter()
@@ -441,7 +422,6 @@ fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
     };
     assert!(frequency(0.0, 100.0) + frequency(100.0, 0.0) > 0.5);
 
-    // With more bins than distinct values, those values are used unrounded.
     let distinct = space_dist(&input, &parameters(&["cell_type.A"], Some(255), false)).unwrap();
     let SpaceDistValues::Distribution { axes, cells } = &distinct.values else {
         panic!("expected a distribution");
@@ -453,8 +433,6 @@ fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
     assert_eq!(axes[0].values, expected);
     assert_eq!(cells.len(), expected.len());
 
-    // One randomized census: the same discs, members shuffled, so stripes no longer give
-    // pure discs; the same seed gives the same census.
     let randomized = space_dist(&input, &parameters(&["cell_type.A"], None, true)).unwrap();
     assert_eq!(randomized.census, SpaceDistCensus::Randomized);
     assert_eq!(randomized.disc_count, 200);
@@ -497,7 +475,6 @@ fn rank_filters_and_orders_as_r_plot_mi_rank() {
         },
     )
     .unwrap();
-    // The result is read back from its JSON, as the CLI does.
     let source = space_mi_result_from_json(&serde_json::to_vec(&cis).unwrap()).unwrap();
     assert_eq!(source, SpaceMiResult::Cis(cis.clone()));
     let rank = |parameters: SpaceRankParameters| space_rank(&source, &parameters);
@@ -529,7 +506,6 @@ fn rank_filters_and_orders_as_r_plot_mi_rank() {
         .map(|ensemble| ensemble.z_score.unwrap().abs())
         .collect::<Vec<_>>();
     assert!(magnitudes.windows(2).all(|pair| pair[0] >= pair[1]));
-    // Each variable's score: its ensembles' summed |Z| over the number kept.
     for variable in variables {
         let sum = ensembles
             .iter()
@@ -573,7 +549,6 @@ fn rank_filters_and_orders_as_r_plot_mi_rank() {
         Err(SpaceError::Invalid(message)) if message.contains("smallest ensemble depth")
     ));
 
-    // One ensemble across radii (R plot_MI_radius).
     let followed = rank(SpaceRankParameters {
         radius_um: None,
         ensemble: vec!["ki67".into(), "cell_type.A".into()],
@@ -641,7 +616,6 @@ fn pattern_follows_the_covariation_path_and_its_enrichment() {
     let parameters = pattern_parameters(&["cell_type.A", "ki67"]);
     let result = space_pattern(&input, &parameters).unwrap();
     assert_eq!(result, space_pattern(&input, &parameters).unwrap());
-    // At most 1,000 nodes, one per disc here; positions run from 0 to 100.
     assert_eq!((result.focal_disc_count, result.nodes.len()), (200, 200));
     assert_eq!((result.positions[0], result.positions[199]), (0.0, 100.0));
     assert_eq!(result.reference, SpacePatternReference::None);
@@ -664,7 +638,6 @@ fn pattern_follows_the_covariation_path_and_its_enrichment() {
             assert!(curve.mean[place] <= curve.upper[place]);
         }
     }
-    // Objects are not rescaled by default; scalars are, so Ki67's largest bound becomes 100.
     assert_eq!(class_a.normalization_scale, None);
     assert_eq!(class_a.mean_normalized, class_a.mean);
     let largest = ki67.upper.iter().copied().fold(f64::MIN, f64::max);
@@ -704,7 +677,6 @@ fn pattern_groups_and_map_regions() {
         },
     )
     .unwrap();
-    // R infers the factor whose levels include both groups.
     assert_eq!(grouped.factor.as_deref(), Some("pattern"));
     assert_eq!(grouped.reference, SpacePatternReference::Group);
     assert_eq!(
@@ -771,9 +743,8 @@ fn pattern_groups_and_map_regions() {
         Err(SpaceError::Invalid(message)) if message.contains("0 to 100 scale")
     ));
 
-    // Map one striped specimen. The path starts on pure-B discs and ends on a plateau of
-    // pure-A discs (from about position 75); discs take the first point of a plateau, so
-    // stripe interiors of B fall in the first region and those of A in the second.
+    // Discs take the first point of a plateau. Pure A starts near position 75 in the second
+    // region, pure B at the start of the first.
     let input = cis_input(json!([grid_specimen("stripes", 40, 8)]), 200);
     let pattern = space_pattern(&input, &pattern_parameters(&["cell_type.A"])).unwrap();
     let parameters = SpaceMapParameters {
@@ -822,8 +793,7 @@ fn pattern_groups_and_map_regions() {
 
 #[test]
 fn three_dimensional_tables_census_spheres() {
-    // Cells A at (0,0,0), B at (0,0,1.5), A at (1,0,0) and B at (0,1,0.5). Within 1 um of the
-    // first in space lie only itself and the A at distance 1; in the plane, all four.
+    // At radius 1 all four cells qualify in 2-D. Depth excludes both B cells in 3-D.
     let specimen = |depths: Option<Value>| {
         let mut specimen = json!({"specimen_id": "stack", "coordinate_frame_id": "stack-um",
             "window": square(3.0), "cell_ids": ["c0", "c1", "c2", "c3"],
@@ -856,8 +826,6 @@ fn three_dimensional_tables_census_spheres() {
     ));
 }
 
-/// Six cells 10 um apart: classes A, A, B, B, B and none; scalars s1 and s2; zones x, y, z
-/// as given. The request has no sample_size, which diversity and suggest do not need.
 fn row_input(zones: Value) -> marklab::space::SpaceInput {
     let channel = |id: &str, kind: &str, levels: Value| {
         json!({"id": id, "label": id, "kind": kind,
@@ -956,7 +924,6 @@ fn diversity_matches_r_alpha_and_beta_diversity() {
     assert_eq!(specimen.parents[1].percentages, [37.5, 62.5]);
     assert_eq!(specimen.parents[1].alpha_bits, 0.954434002924965);
 
-    // Map parents need a map, and a map needs map parents.
     let error = |parameters: &SpaceDiversityParameters| {
         space_diversity(&input, parameters, None).unwrap_err()
     };
@@ -1009,7 +976,6 @@ fn suggest_divides_coverage_by_mean_disc_cells() {
         }
     )
     .is_err());
-    // Without sample_size, analyses that draw discs say what is missing.
     assert!(matches!(
         space_census(&input),
         Err(SpaceError::Invalid(message)) if message.contains("needs sample_size or seed_cell_ids")
@@ -1082,7 +1048,6 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
     });
     std::fs::write(path.join("cellvit.json"), cellvit.to_string()).unwrap();
     let from_csv = space_census(&load_space_input(&path.join("cellvit.json")).unwrap()).unwrap();
-    // The same cells declared inline, with CellViT's normalized class names in sorted order.
     let inline = json!({
         "format": "marklab.space_request", "version": 1,
         "source": {"kind": "inline", "channels": [
@@ -1111,7 +1076,6 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
         from_csv.specimens[0].radii[0].discs[0].values,
         [50.0, 50.0, (0.9 + 0.7) / 2.0]
     );
-    // Several tables share one class list, so a class means the same in every specimen.
     std::fs::write(
         path.join("second.csv"),
         "cell_id,x_centroid_um,y_centroid_um,predicted_class,class_probability\n\
@@ -1137,7 +1101,6 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
         ]
     );
 
-    // The repository's synthetic multiplex recipe: slides become specimens with their group.
     let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/multiplex-study/recipe.json");
     let request = |scalar: &str| {
         json!({
@@ -1155,13 +1118,11 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
         .specimens
         .iter()
         .all(|specimen| specimen.groups.contains_key("group")));
-    // A scalar with missing values is refused rather than read as zero.
     std::fs::write(path.join("missing.json"), request("phenotype").to_string()).unwrap();
     assert!(matches!(
         load_space_input(&path.join("missing.json")),
         Err(SpaceError::Invalid(message)) if message.contains("missing phenotype")
     ));
-    // A recipe `marklab study` rejects (unsorted cell IDs) fails with the study's message.
     let mut unsorted: Value = serde_json::from_slice(&std::fs::read(&recipe).unwrap()).unwrap();
     unsorted["slides"][0]["cell_ids"]
         .as_array_mut()
@@ -1199,7 +1160,6 @@ fn cellvit_tables_and_multiplex_recipes_are_direct_sources() {
 
 #[test]
 fn file_backed_recipe_slides_census_like_the_same_cells_inline() {
-    // Version 2 slides 0 (CSV) and 1 (Parquet when compiled in) resolve against the recipe.
     let directory = tempfile::tempdir().unwrap();
     let (inline, file_backed) = support::native_pair(directory.path(), str::to_owned);
     let census = |name: &str, recipe: &Value| {
@@ -1261,7 +1221,6 @@ fn cli_publishes_json_and_tables_once() {
     assert_eq!(result["specimens"][0]["radii"].as_array().unwrap().len(), 1);
     let csv = std::fs::read_to_string(&table).unwrap();
     assert!(csv.starts_with("specimen_id,radius_um,depth,v1,v2,observed_mi,"));
-    // Depth 1 and 2 ensembles of two classes: 2 + 1 rows.
     assert_eq!(csv.lines().count(), 1 + 3);
     let first_json = std::fs::read(&out).unwrap();
     let second = run();
@@ -1270,7 +1229,6 @@ fn cli_publishes_json_and_tables_once() {
     assert_eq!(std::fs::read(&out).unwrap(), first_json);
     assert_eq!(std::fs::read_to_string(&table).unwrap(), csv);
 
-    // The cisMI result ranked, and one distribution, each with its tables.
     let path = |name: &str| directory.path().join(name);
     let marklab = |arguments: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_marklab"))
@@ -1325,7 +1283,6 @@ fn cli_publishes_json_and_tables_once() {
     let csv = std::fs::read_to_string(path("dist.csv")).unwrap();
     assert!(csv.starts_with("cell_type.A,cell_type.B,frequency\n"));
     assert_eq!(csv.lines().count(), 1 + 16);
-    // A pattern, then its regions mapped back onto the cells.
     marklab(&[
         "space",
         "pattern",
@@ -1346,7 +1303,6 @@ fn cli_publishes_json_and_tables_once() {
     ]);
     let csv = std::fs::read_to_string(path("pattern.csv")).unwrap();
     assert!(csv.starts_with("position,variable,mean,lower,upper,enrichment,"));
-    // One row per disc along the path.
     assert_eq!(csv.lines().count(), 1 + 100);
     marklab(&[
         "space",
@@ -1365,7 +1321,6 @@ fn cli_publishes_json_and_tables_once() {
     let csv = std::fs::read_to_string(path("map.csv")).unwrap();
     assert!(csv.starts_with("specimen_id,cell_id,region\n"));
     assert_eq!(csv.lines().count(), 1 + 900);
-    // The map's regions as parents of beta diversity: the specimen, then regions 1 to 3.
     marklab(&[
         "space",
         "diversity",
@@ -1383,7 +1338,6 @@ fn cli_publishes_json_and_tables_once() {
     let csv = std::fs::read_to_string(path("diversity.csv")).unwrap();
     assert!(csv.starts_with("specimen_id,parent,cell_count,alpha_bits,divergence_bits,A,B,C\n"));
     assert_eq!(csv.lines().count(), 1 + 1 + 3);
-    // Suggested sample sizes for a request without one, with SPACE's coverage warning.
     let mut request: Value =
         serde_json::from_slice(&std::fs::read(path("request.json")).unwrap()).unwrap();
     request["census"]
@@ -1442,7 +1396,6 @@ fn cli_publishes_json_and_tables_once() {
     assert_eq!(result["format"], "marklab.space_trans_result");
     let csv = std::fs::read_to_string(&table).unwrap();
     assert!(csv.starts_with("radius_um,depth,v1,factor,trans_mi,"));
-    // Two classes at depth 1, one factor.
     assert_eq!(csv.lines().count(), 1 + 2);
 }
 
@@ -1466,7 +1419,6 @@ mod rasters {
     }
 
     fn load(directory: &Path, request: Value) -> Result<SpaceInput, SpaceError> {
-        // Each request gets its own file, as several share one directory.
         static REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let number = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = directory.join(format!("request-{number}.json"));
@@ -1476,9 +1428,6 @@ mod rasters {
 
     #[test]
     fn rasters_add_channels_sampled_at_each_cell() {
-        // A 4 x 4 um zone mask (label 1 in the left half, 2 in the right) and a 16-bit CD8
-        // image (100 x column + row + 100), one pixel per um. Cells c0 to c2 lie on it; c3,
-        // at (6, 6), lies beyond it.
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         labels_png(
@@ -1515,7 +1464,6 @@ mod rasters {
                 "seed_cell_ids": {"s": [["c0"]]}});
             request
         };
-        // The disc around c0 holds every cell: c3 lies off the mask and has no zone.
         let input = load(
             path,
             request(
@@ -1539,7 +1487,6 @@ mod rasters {
         let shares = zone_columns.map(|column| disc.values[column]);
         assert!((shares[0] - 100.0 / 3.0).abs() < 1e-12 && (shares[1] - 200.0 / 3.0).abs() < 1e-12);
 
-        // CD8 at the three cells on the image: 100, 403 and 403 (+ row 3 for c2).
         let input = load(
             path,
             request(
@@ -1553,7 +1500,6 @@ mod rasters {
         let disc = &census.specimens[0].radii[0].discs[0];
         assert_eq!(*disc.values.last().unwrap(), (100.0 + 400.0 + 403.0) / 3.0);
 
-        // An intensity off the image, an unnamed label, and a channel the source declares.
         let error = |request: Value| match load(path, request) {
             Err(SpaceError::Invalid(message)) => message,
             other => panic!("{:?}", other.map(|_| ())),
@@ -1587,8 +1533,6 @@ mod rasters {
 
     #[test]
     fn raster_sources_census_grid_points() {
-        // An 8 x 8 image of 2-pixel stripes, A (label 1) then B (label 2), and a marker of 200
-        // on A and 10 on B.
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         let striped = |x: u32| (x / 2).is_multiple_of(2);
@@ -1642,7 +1586,6 @@ mod rasters {
         .unwrap();
         assert_eq!(suggested.specimens[0].eligible_centres, 32);
 
-        // Layers must share one pixel grid, and each needs its image.
         labels_png(&path.join("small.png"), 4, 8, |_, _| 1);
         let error = |images: Value| match load(
             path,
@@ -1710,7 +1653,6 @@ mod rasters {
         ]);
         let csv = std::fs::read_to_string(path.join("census.csv")).unwrap();
         assert_eq!(csv.lines().count(), 1 + 10);
-        // Tissue composition within each zone: both halves of the image in each.
         run(&[
             "space",
             "diversity",
@@ -1733,8 +1675,6 @@ mod rasters {
 
     #[test]
     fn patch_nulls_detect_striped_rasters_and_not_random_ones() {
-        // 48 x 48 images: 8-pixel stripes of A and B with a marker bright on A, against labels
-        // and an independent marker drawn at random per pixel.
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -1803,11 +1743,8 @@ mod rasters {
 #[cfg(feature = "wsi")]
 #[test]
 fn patch_nulls_keep_patchy_but_unrelated_layers_unremarkable() {
-    // 48 x 48 pixels: tissue in 8-pixel vertical stripes, a marker in 8-pixel horizontal
-    // stripes, so the two are unrelated but each patchy. As a raster, discs keep whole patches
-    // in the null; as a cell table, each pixel is shuffled alone and the null loses the
-    // layers' patchiness. Over seeds 1 to 4 the patch null's Z stayed within 1.1 of 0 and the
-    // pixel shuffle's ranged from 3.2 to 5.8.
+    // Perpendicular stripes are unrelated but spatially clustered. Shuffling pixels destroys
+    // that clustering while the raster null preserves whole patches.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     let tissue = |x: u32| 1 + u8::from(!(x / 8).is_multiple_of(2));

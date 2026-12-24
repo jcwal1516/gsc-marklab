@@ -26,7 +26,6 @@ pub(super) fn write_available_json<T: Serialize>(
     Ok(())
 }
 
-/// Quote one text field for a hand-assembled CSV row, doubling embedded quotes.
 pub(crate) fn quoted_csv_field(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }

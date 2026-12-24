@@ -26,8 +26,6 @@ pub(crate) use patch_region::{
     PATCH_REGION_METADATA_KEYS,
 };
 
-/// Require a spatial artifact record to declare exactly this encoding, row count, encoded
-/// length and dependency set.
 pub(crate) fn validate_spatial_record(
     record: &ArtifactRecord,
     encoded_len: u64,
@@ -149,7 +147,6 @@ pub(crate) fn validate_overlap_domain(
     Ok(())
 }
 
-/// The canonical patch-footprint columns, shared by the Arrow IPC and Parquet profiles.
 impl LogicalRow for PatchFootprint {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::utf8("patch_id", ColumnRole::Key, |row| row.patch_id().as_str()),
@@ -158,7 +155,6 @@ impl LogicalRow for PatchFootprint {
     ];
 }
 
-/// The canonical patch-overlap edge columns, shared by the Arrow IPC and Parquet profiles.
 impl LogicalRow for PatchOverlapEdge {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::utf8("left_patch_id", ColumnRole::Key, |row| {
@@ -191,7 +187,6 @@ pub(crate) const OVERLAP_METADATA_KEYS: [&str; 8] = [
     "marklab.schema_version",
 ];
 
-/// Application metadata of a footprint table in `encoding`.
 pub(crate) fn footprint_metadata(
     encoding: SpatialPhysicalEncoding,
     expected: &crate::ExpectedPatchSet,
@@ -215,7 +210,6 @@ pub(crate) fn footprint_metadata(
     })
 }
 
-/// Application metadata of an overlap table in `encoding`.
 pub(crate) fn overlap_metadata(
     encoding: SpatialPhysicalEncoding,
     expected: &crate::ExpectedPatchSet,

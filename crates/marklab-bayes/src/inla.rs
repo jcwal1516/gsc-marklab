@@ -29,7 +29,6 @@ const RELATIVE_TOLERANCE: f64 = 1e-12;
 /// the change-of-variable Jacobian, and compares them with a NUTS fit using `x_i =
 /// latent_mean + z_i / sqrt(tau)`, `z_i ~ Normal(0, 1)`. Endpoint mass checks guard against a
 /// truncated integration range.
-///
 #[derive(Clone, Debug)]
 pub struct PoissonInlaSpec {
     pub latent_mean: f64,

@@ -1,8 +1,3 @@
-//! Embedding import, artifact-graph and columnar tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared. Shared files from `tests/support/` are declared once, in `support`.
-
 #[path = "../support"]
 mod support {
     #[cfg(feature = "parquet")]
@@ -24,7 +19,6 @@ mod support {
     pub(crate) use columnar_adversarial::parquet_format;
 }
 
-// cellvit_embedding_artifact_graph's submodules name this module from the crate root.
 #[cfg(feature = "parquet")]
 use support::declared_scalar as declared_scalar_support;
 

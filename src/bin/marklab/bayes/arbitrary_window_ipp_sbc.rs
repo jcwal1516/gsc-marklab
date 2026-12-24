@@ -27,15 +27,15 @@ pub(crate) struct SbcArguments {
     priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
     nuts: PosteriorSamplingArgs,
-    /// Number of simulated datasets used for posterior calibration.
+    /// Simulated datasets for posterior calibration (20–100).
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on generated count.
+    /// Generated count ceiling (1–10,000,000).
     #[arg(long)]
     maximum_generated_count: u64,
-    /// Upper bound on total work.
+    /// Total work ceiling (1–100,000,000).
     #[arg(long)]
     maximum_total_work: u64,
     /// Maximum worker execution time in seconds.

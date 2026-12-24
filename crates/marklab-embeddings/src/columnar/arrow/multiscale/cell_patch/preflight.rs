@@ -24,16 +24,12 @@ use crate::columnar::{
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
-/// Assignment bodies check every bitmap before any values and report a negative text offset as
-/// an invalid buffer.
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: true,
     negative_offset: ArrowIpcFailure::InvalidBuffers,
     padding: BitmapPadding::Clear,
 };
 
-/// Edge bodies check each required bitmap before its values, then both weight bitmaps, which
-/// fill whole bytes when no weight is null.
 const EDGE_BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: false,
     negative_offset: ArrowIpcFailure::InvalidBuffers,
@@ -214,7 +210,6 @@ mod tests {
 
     #[test]
     fn weight_bitmap_may_be_empty_only_without_null_weights() {
-        // Arrow 60 writes no bitmap for a column without nulls.
         validate_optional_bitmap(&[], 3, |_| true, BitmapPadding::SetWithoutNulls)
             .expect("all weights present");
         assert!(matches!(

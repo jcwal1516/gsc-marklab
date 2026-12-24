@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated conditional multitype mark sensitivity.
+//! Prior sensitivity of multitype mark affinities to patient and pattern scales.
 
 use super::posterior_validation::summary_valid;
 use crate::backend_versions::JAX_VERSION;

@@ -81,8 +81,6 @@ fn bench_pattern_csv_load_1m_cells(c: &mut Criterion) {
         use parquet::arrow::ArrowWriter;
         use std::sync::Arc;
 
-        // Canonical input columns mirror the CSV fixture; construction and
-        // writing are outside the timed PatternLoader ingestion path.
         let parquet_path = dir.path().join("cells.parquet");
         let columns: Vec<(&str, ArrayRef)> = vec![
             (
@@ -214,10 +212,7 @@ fn bench_spatial_index_scaling(c: &mut Criterion) {
                         .load_with_diagnostics(black_box(cells))
                         .expect("load lattice");
                     assert_eq!(result.pattern.len(), n);
-                    // Every point in this unit lattice has a neighbor exactly one unit away.
                     assert!((result.pattern.window.d_nn_mean_um - 1.0).abs() < 1e-12);
-                    // Existing production timing includes index construction and all NN queries,
-                    // while CSV decoding and the numeric assertions are outside that timing.
                     elapsed += result.diagnostics.nearest_neighbor;
                     black_box(result);
                 }

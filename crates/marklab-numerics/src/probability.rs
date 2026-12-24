@@ -8,7 +8,7 @@ pub fn sigmoid(value: f64) -> f64 {
     }
 }
 
-/// Log-odds after clipping the probability to the existing finite worker bounds.
+/// Log-odds after clipping the probability to `[1e-12, 1 − 1e-12]`.
 pub fn clipped_logit(probability: f64) -> f64 {
     let clipped = probability.clamp(1e-12, 1.0 - 1e-12);
     (clipped / (1.0 - clipped)).ln()

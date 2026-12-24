@@ -1,6 +1,3 @@
-//! `marklab classifier fit` and `predict`: a calibrated logistic regression ensemble with
-//! conformal calls, predicting a binary label from a feature table of any modality.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufReader, Read},
@@ -58,23 +55,17 @@ pub struct PredictArgs {
     out: PathBuf,
 }
 
-/// Which rows are modelled and how their labels become classes.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
-    /// Label-table column matching the feature table's `id`.
     id_column: String,
-    /// Column of the unit kept within one fold, such as the patient; each row is its own group
-    /// when absent.
+    /// Without a grouping column each row forms its own fold group.
     #[serde(default)]
     group_column: Option<String>,
-    /// Model only rows whose `column` equals `value`, such as one species.
     #[serde(default)]
     subset: Option<Subset>,
     label_column: String,
-    /// Label values of the positive class, such as `["R", "I"]`.
     positive: Vec<String>,
-    /// Label values of the negative class, such as `["S"]`.
     negative: Vec<String>,
 }
 
@@ -92,7 +83,6 @@ struct FitConfig {
     model: LogisticEnsembleSpec,
 }
 
-/// What a model accepts: tables of the same modality, unit, provenance and columns.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct FeatureSchema {
@@ -112,9 +102,7 @@ struct ClassifierModel {
     training: LabelSummary,
     settings: LogisticEnsembleSpec,
     ensemble: LogisticEnsemble,
-    /// Feature columns inactive on the training rows of every member, in column order. Every
-    /// member's coefficient of each is exactly zero. Absent when there is none, as in models
-    /// written before the key existed.
+    /// Only list columns inactive in every member, in training order. Older models omit the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inactive_features: Vec<String>,
 }
@@ -138,15 +126,12 @@ struct LabelSummary {
     unlabelled_feature_rows: usize,
 }
 
-/// A conformal prediction.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Call {
     Positive,
     Negative,
-    /// Both classes remain plausible: abstain and decide another way.
     Uncertain,
-    /// Neither class is plausible: the row is unlike the training rows.
     Neither,
 }
 
@@ -228,7 +213,6 @@ struct Evaluation<'a> {
     pooled_average_precision: f64,
     brier_score: f64,
     reliability: Vec<ReliabilityBin>,
-    /// Calls at calibrated probability 0.5, without abstention.
     threshold_0_5: ErrorRates,
     conformal: ConformalSummary,
     predictions: Vec<EvaluatedPrediction<'a>>,
@@ -239,7 +223,6 @@ struct FinalFit {
     selected_c: f64,
     heldout_mean_auroc: Vec<f64>,
     members: usize,
-    /// The model's `inactive_features`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inactive_features: Vec<String>,
 }
@@ -450,8 +433,6 @@ fn row_prediction<'a>(
     }
 }
 
-/// False negatives call a positive row negative; false positives call a negative row positive.
-/// Rates are per positive and per negative row.
 fn error_rates(
     agreeing: Option<usize>,
     false_negatives: usize,
@@ -522,8 +503,7 @@ fn read_model(path: &Path) -> Result<ClassifierModel> {
     Ok(model)
 }
 
-/// Parse a model, reporting a source that grew past its limit as too large rather than as the
-/// JSON error its truncation would cause.
+/// Growth past the limit takes precedence over a truncated JSON error.
 fn parse_model(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<ClassifierModel> {
     let parsed = serde_json::from_reader(BufReader::new(&mut reader));
     if reader.exceeded() {
@@ -660,8 +640,7 @@ fn read_labels(table: &[u8], target: &Target) -> Result<(Vec<Labelled>, LabelSum
     Ok((labelled, summary))
 }
 
-/// One label-table cell: empty when missing, otherwise an identifier compared exactly and never
-/// trimmed.
+/// Empty means missing. Compare nonempty identifiers without trimming.
 fn label_cell<'a>(
     record: &'a csv::StringRecord,
     index: usize,
@@ -686,8 +665,6 @@ mod tests {
 
     #[test]
     fn a_model_that_grows_past_the_limit_is_too_large_not_a_json_error() {
-        // The size check passed; the source then yields more than the limit, and truncating it
-        // at the limit would leave invalid JSON.
         let source = br#"{"format":"marklab.classifier","version":1}"#.to_vec();
         let reader = BoundedReader::new(Cursor::new(source), 12);
 
@@ -702,8 +679,6 @@ mod tests {
         );
     }
 
-    /// A model written by `classifier fit` before models could list inactive features: eight
-    /// isolates whose two feature columns both vary.
     const MODEL_WITHOUT_INACTIVE_FEATURES: &str = r#"{
   "format": "marklab.classifier",
   "version": 1,
@@ -830,7 +805,6 @@ mod tests {
         let path = dir.path().join("model.json");
         std::fs::write(&path, MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();
         let model = read_model(&path).unwrap();
-        // `classifier fit` writes a model as `write_new_json` does.
         let mut written = serde_json::to_vec_pretty(&model).unwrap();
         written.push(b'\n');
         assert_eq!(
@@ -838,8 +812,6 @@ mod tests {
             MODEL_WITHOUT_INACTIVE_FEATURES
         );
 
-        // A listed inactive feature must be a model column with a zero coefficient in every
-        // member; `bin_0`'s coefficients are not zero.
         for listed in ["bin_0", "bin_9"] {
             let mut model: serde_json::Value =
                 serde_json::from_str(MODEL_WITHOUT_INACTIVE_FEATURES).unwrap();

@@ -57,8 +57,8 @@ pub fn cholesky_solve(lower: &[f64], dimension: usize, right: &[f64]) -> Vec<f64
 /// Solve the square system `matrix x = rhs` by Gauss–Jordan elimination with partial
 /// pivoting.
 ///
-/// Returns `None` when a pivot is at most `1e-12` times the largest absolute entry (at
-/// least one), i.e. when the system is numerically rank deficient.
+/// Returns `None` for pivots at or below `1e-12 × max(1, max |matrix entry|)`.
+/// This absolute floor can reject small, well-conditioned systems.
 pub fn gauss_jordan_solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
     let size = rhs.len();
     let scale = matrix
@@ -117,7 +117,6 @@ mod tests {
 
     #[test]
     fn cholesky_matches_a_hand_factorization() {
-        // [[4, 2, -2], [2, 10, 1], [-2, 1, 6]] = L Lᵀ with L below.
         let lower = cholesky(&[4.0, 2.0, -2.0, 2.0, 10.0, 1.0, -2.0, 1.0, 6.0], 3).unwrap();
 
         let last = (6.0_f64 - 1.0 - 4.0 / 9.0).sqrt();

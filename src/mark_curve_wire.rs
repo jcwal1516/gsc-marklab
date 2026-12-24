@@ -1,12 +1,5 @@
-//! Stored JSON form of the random-labeling mark-curve results.
-//!
-//! The categorical pair, probability pair, continuous mark-correlation and mark-weighted K
-//! nodes store their results as content-addressed JSON, so the stored field names, field order
-//! and number formatting are fixed. Each public result type is mirrored by a wire struct that
-//! [`mirror!`] declares, together with both conversions, from one list of its fields. Decoding
-//! parses the whole artifact into the wire structs first and then rebuilds the public values in
-//! stored field order through their validating constructors, so a rejected artifact fails with
-//! the `InvalidData` error of its first invalid field.
+//! Content-addressed mark-curve JSON fixes field names, order and number formatting. Validate
+//! decoded fields in stored order so InvalidData identifies the first invalid field.
 
 use std::{io, str::FromStr};
 
@@ -31,19 +24,13 @@ use crate::{
     workflow_codec::{invalid, invalid_owned, parse_status, unit_interval},
 };
 
-/// A public result value and the form it takes in a stored artifact.
 pub(crate) trait Stored: Sized {
-    /// Serde form written to and parsed from the artifact.
     type Wire;
-    /// The stored form of this value.
     fn store(&self) -> Self::Wire;
-    /// Rebuild the value from its parsed stored form, rejecting invalid content.
     fn load(wire: Self::Wire) -> io::Result<Self>;
 }
 
-/// Declare the wire struct `$wire` with the listed stored fields and implement [`Stored`] for
-/// each listed public type through it. A result names its stored `format`, which is written
-/// first and checked before any field is rebuilt.
+/// The result format must be written first and checked before rebuilding any field.
 macro_rules! mirror {
     ($wire:ident $fields:tt for $public:ident, format $format:literal else $error:literal) => {
         $crate::mark_curve_wire::mirror!(@struct $wire [format] $fields);
@@ -89,7 +76,6 @@ macro_rules! mirror {
 }
 pub(crate) use mirror;
 
-/// Store a fieldless enum as one of the listed names; any other name fails with `$error`.
 macro_rules! stored_names {
     ($type:ident else $error:literal { $($variant:ident => $name:literal),+ $(,)? }) => {
         impl $crate::mark_curve_wire::Stored for $type {
@@ -113,7 +99,6 @@ macro_rules! stored_names {
 }
 pub(crate) use stored_names;
 
-/// Values stored exactly as they are held.
 macro_rules! stored_as_is {
     ($($type:ty),+ $(,)?) => {$(
         impl Stored for $type {
@@ -219,8 +204,6 @@ impl Stored for MeasurementStatus {
     }
 }
 
-/// Resource ceilings, stored alike by all four results and rebuilt through each type's
-/// validating constructor.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LimitsWire {
@@ -278,7 +261,6 @@ mirror! {
         ContinuousMarkCorrelationComponentInference, MarkWeightedKComponentInference
 }
 
-/// Every stored component has one global p-value for its eligible radii.
 pub(crate) fn validate_component<T: Stored<Wire = ComponentWire>>(
     value: Option<&T>,
     eligible: usize,

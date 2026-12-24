@@ -4,8 +4,6 @@ use std::fs;
 
 use assert_cmd::Command;
 
-/// A MOFA request of `row_count` patients; the last four are held out with their second view
-/// masked.
 fn mofa_request(row_count: usize) -> serde_json::Value {
     let train_count = row_count - 4;
     let rows = (0..row_count)
@@ -44,7 +42,6 @@ fn mofa_request(row_count: usize) -> serde_json::Value {
     })
 }
 
-/// Run `mofa` on `fixture`, writing the result to `output`.
 fn fit(
     directory: &std::path::Path,
     fixture: &serde_json::Value,

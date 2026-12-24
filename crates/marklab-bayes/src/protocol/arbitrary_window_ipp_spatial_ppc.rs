@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window ipp spatial ppc.
+//! Posterior predictive checks of node-density variance and mean absolute neighbor differences.
 use super::posterior_validation::diagnostics_pass;
 use crate::InhomogeneousPoissonFitWorkerRequest;
 

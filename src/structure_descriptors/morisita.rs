@@ -1,19 +1,7 @@
-//! Morisita quadrat dispersion of cell locations inside a declared tissue window.
-//!
-//! Square quadrats of a declared width tile the plane from a declared origin. Only quadrats
-//! lying wholly inside the window are used, so every counted quadrat has the same area; a
-//! quadrat that touches the boundary is clipped exactly and kept only when its clipped area
-//! equals its full area. Cells are assigned to the half-open quadrat `[a, a + w) × [b, b + w)`;
-//! cells in excluded quadrats are reported, not counted.
-//!
-//! With `q` quadrats holding counts `n_i` and `N = Σ n_i`, Morisita's index is
-//! `I = q Σ n_i (n_i − 1) / (N (N − 1))`: about 1 for random placement, above 1 for clumping
-//! and below 1 for regularity. The standardized index of Smith-Gill (1975) maps `I` onto
-//! `[−1, 1]` using the uniform and clumped indices `M_u = (χ²_{0.025} − q + N) / (N − 1)` and
-//! `M_c = (χ²_{0.975} − q + N) / (N − 1)` with `q − 1` degrees of freedom; it is unavailable
-//! when none of its four cases applies (vegan then reports `I` itself). The chi-square
-//! statistic `I (N − 1) + q − N` with `q − 1` degrees of freedom tests the Poisson-quadrat null
-//! (upper tail). These definitions follow `vegan::dispindmorisita`.
+//! Smith-Gill (1975) maps `I` to `[−1, 1]` using
+//! `M_u = (χ²_{0.025} − q + N) / (N − 1)` and `M_c = (χ²_{0.975} − q + N) / (N − 1)`
+//! with `q − 1` degrees of freedom. If no case applies, `vegan::dispindmorisita`
+//! returns `I` itself and Marklab leaves the standardized index unavailable.
 
 use geo::{Coord, LineString, Polygon, Rect};
 use serde::{Deserialize, Serialize};
@@ -205,7 +193,6 @@ pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionR
     ))
 }
 
-/// Whether the closed quadrat lies wholly inside the window.
 fn quadrat_inside(
     window: &ObservationWindow2D,
     origin: [f64; 2],
@@ -342,7 +329,6 @@ mod tests {
         let clumped = compute(&[0, 2, 0, 2]);
         assert_eq!(clumped.morisita_index, Some(4.0 * 4.0 / 12.0));
         assert_eq!(clumped.chi_square, Some(4.0 / 3.0 * 3.0 + 4.0 - 4.0));
-        // Perfectly even counts have no within-quadrat pairs.
         assert_eq!(compute(&[1, 1, 1, 1]).morisita_index, Some(0.0));
         let empty = compute(&[1, 0, 0]);
         assert!(empty.morisita_index.is_none() && empty.unavailable.is_some());

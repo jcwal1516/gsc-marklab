@@ -22,7 +22,6 @@ fn hierarchy() -> serde_json::Value {
     })
 }
 
-/// Run `hierarchical-factor` on `fixture`, writing the result to `output`.
 fn compile(
     directory: &std::path::Path,
     fixture: &serde_json::Value,

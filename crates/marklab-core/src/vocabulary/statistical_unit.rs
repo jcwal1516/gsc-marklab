@@ -1,5 +1,3 @@
-//! The [`StatisticalUnit`] vocabulary.
-
 crate::vocabulary_enum! {
     /// The unit a result's statistics describe, and so the population it can speak about.
     pub enum StatisticalUnit {

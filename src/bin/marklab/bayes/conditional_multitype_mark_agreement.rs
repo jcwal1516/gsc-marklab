@@ -26,7 +26,7 @@ const WORKER: &str = "marklab_numpyro_conditional_multitype_mark_worker.py";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// CSV of points: point_id or cell_id, x_um, y_um, and type_id or histologic_compartment.
+    /// Exact CSV header point_id,x_um,y_um,type_id or all 12 CellViT columns (type from histologic_compartment).
     #[arg(long)]
     input: PathBuf,
     #[command(flatten)]
@@ -38,16 +38,16 @@ pub(crate) struct Args {
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: usize,
-    /// Maximum NUTS tree depth for the PyMC fit.
+    /// PyMC NUTS tree depth limit (10–14).
     #[arg(long)]
     pymc_maximum_tree_depth: u32,
-    /// Maximum NUTS tree depth for the NumPyro fit.
+    /// NumPyro NUTS tree depth limit (10–14).
     #[arg(long)]
     numpyro_maximum_tree_depth: u32,
     /// Largest standardized difference accepted between backend estimates.
     #[arg(long)]
     maximum_standardized_difference: f64,
-    /// Minimum absolute comparison tolerance for absolute.
+    /// Minimum absolute tolerance for comparing backend estimates.
     #[arg(long)]
     minimum_absolute_tolerance: f64,
     /// Maximum worker execution time in seconds.

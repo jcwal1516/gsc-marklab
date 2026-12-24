@@ -1,6 +1,3 @@
-//! Arrow IPC layout of a logical column profile: field declarations, body buffers, the canonical
-//! values of one record batch, writer estimates and the stock-decoder comparison.
-
 use std::{
     io::{Read, Seek},
     mem::size_of,
@@ -36,13 +33,10 @@ fn column_buffers<R>(column: &LogicalColumn<R>) -> usize {
     }
 }
 
-/// Body buffers of one record batch of the profile.
 pub(crate) fn buffer_count<R: LogicalRow>() -> usize {
     R::COLUMNS.iter().map(column_buffers).sum()
 }
 
-/// Require a little-endian, feature-free schema whose fields are exactly the profile's columns
-/// and whose application metadata is exactly `metadata`.
 pub(crate) fn validate_schema<R: LogicalRow>(
     schema: arrow_ipc::Schema<'_>,
     metadata: &[(String, String)],
@@ -51,7 +45,6 @@ pub(crate) fn validate_schema<R: LogicalRow>(
     validate_schema_metadata(schema, metadata)
 }
 
-/// Require a little-endian, feature-free schema whose fields are exactly the profile's columns.
 pub(crate) fn validate_fields<R: LogicalRow>(
     schema: arrow_ipc::Schema<'_>,
 ) -> Result<(), ColumnarError> {
@@ -69,7 +62,6 @@ pub(crate) fn validate_fields<R: LogicalRow>(
     Ok(())
 }
 
-/// The fields of a little-endian, feature-free schema with exactly `columns` fields.
 pub(crate) fn schema_fields(
     schema: arrow_ipc::Schema<'_>,
     columns: usize,
@@ -87,7 +79,6 @@ pub(crate) fn schema_fields(
     Ok(fields)
 }
 
-/// Require a little-endian schema without optional features.
 pub(crate) fn validate_schema_features(schema: arrow_ipc::Schema<'_>) -> Result<(), ColumnarError> {
     if schema.endianness() != Endianness::Little
         || schema
@@ -99,7 +90,6 @@ pub(crate) fn validate_schema_features(schema: arrow_ipc::Schema<'_>) -> Result<
     Ok(())
 }
 
-/// Require the schema's application metadata to be exactly `metadata`.
 pub(crate) fn validate_schema_metadata(
     schema: arrow_ipc::Schema<'_>,
     metadata: &[(String, String)],
@@ -114,8 +104,7 @@ pub(crate) fn validate_schema_metadata(
     )
 }
 
-/// Decoded bytes of all record batches and the retained bytes of the largest one, padding every
-/// body buffer of the profile to the alignment.
+/// IPC alignment and message overhead count toward the batch bound but not decoded bytes.
 pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize), ColumnarError> {
     let padding = buffer_count::<R>()
         .checked_mul(ALIGNMENT - 1)
@@ -137,30 +126,20 @@ pub(crate) fn writer_estimates<R: LogicalRow>(rows: &[R]) -> Result<(u64, usize)
     Ok((decoded, maximum_batch))
 }
 
-/// Order and failure of the body checks that differ between kinds; each kind keeps the failure it
-/// has always reported for a hostile body.
 #[derive(Clone, Copy)]
 pub(crate) struct BodyChecks {
-    /// Check every validity bitmap before any values; otherwise each column's bitmap directly
-    /// precedes its values.
     pub(crate) bitmaps_first: bool,
-    /// Failure for a negative UTF-8 offset.
     pub(crate) negative_offset: ArrowIpcFailure,
-    /// Padding of an optional column's validity bitmap.
     pub(crate) padding: BitmapPadding,
 }
 
-/// How the validity bitmap of an optional column pads past its last row.
 #[derive(Clone, Copy)]
 pub(crate) enum BitmapPadding {
-    /// Padding bits are clear.
     Clear,
     /// A column without nulls fills whole bytes, padding included.
     SetWithoutNulls,
 }
 
-/// Validate one record-batch message of the profile against `canonical[start..start + rows]`
-/// and return the decoded bytes it charges.
 pub(crate) fn validate_record_message<R: LogicalRow>(
     message_bytes: &[u8],
     body: &[u8],
@@ -203,7 +182,6 @@ pub(crate) fn validate_record_message<R: LogicalRow>(
     charged_bytes(&lengths)
 }
 
-/// Decode one feature-free record-batch message of exactly `rows` rows, at most one batch.
 pub(crate) fn decode_record_rows<'a>(
     message_bytes: &'a [u8],
     body: &[u8],
@@ -221,7 +199,6 @@ pub(crate) fn decode_record_rows<'a>(
     Ok(batch)
 }
 
-/// Decoded bytes a record batch with these buffer lengths charges.
 pub(crate) fn charged_bytes(lengths: &[BufferLength]) -> Result<u64, ColumnarError> {
     lengths.iter().try_fold(0_u64, |total, length| {
         total
@@ -258,9 +235,6 @@ fn expected_lengths<R: LogicalRow>(selected: &[R]) -> Result<Vec<BufferLength>, 
     Ok(lengths)
 }
 
-/// Require the non-null `embedding` field: a fixed-size list of non-null single-precision `item`
-/// values whose length is `expected`, or from 1 to `MAXIMUM_DIMENSION` without one; returns the
-/// list length.
 pub(crate) fn validate_embedding_field(
     embedding: arrow_ipc::Field<'_>,
     expected: Option<u32>,
@@ -309,8 +283,6 @@ pub(crate) fn validate_embedding_field(
     Ok(dimension)
 }
 
-/// Require the body buffers at their aligned, zero-padded offsets with the expected lengths;
-/// returns the range of each buffer.
 pub(crate) fn validate_ranges(
     buffers: flatbuffers::Vector<'_, arrow_ipc::Buffer>,
     body: &[u8],
@@ -349,9 +321,7 @@ pub(crate) fn validate_ranges(
     Ok(ranges)
 }
 
-/// Check each required column's all-valid bitmap and values in column order, with the bitmaps
-/// first when `checks` says so; then every optional column's bitmap, then their values, with a
-/// null row holding zero.
+/// Bitmap order fixes error precedence. Optional columns validate all bitmaps before values.
 fn validate_rows<R: LogicalRow>(
     body: &[u8],
     ranges: &[Range<usize>],
@@ -360,7 +330,6 @@ fn validate_rows<R: LogicalRow>(
 ) -> Result<(), ColumnarError> {
     let buffer = |at: usize| &body[ranges[at].clone()];
     let wrong = ArrowIpcFailure::InvalidCanonicalRows;
-    // Each column with the index of its first body buffer.
     let columns = || {
         R::COLUMNS.iter().scan(0_usize, |next, column| {
             let first = *next;
@@ -387,7 +356,6 @@ fn validate_rows<R: LogicalRow>(
                 checks.negative_offset,
             )?,
             ColumnValues::UInt64(get) => validate_u64(values, selected.iter().map(get), wrong)?,
-            // Little-endian two's complement: equal bit patterns are equal values.
             ColumnValues::Int64(get) => {
                 validate_u64(values, selected.iter().map(|row| get(row) as u64), wrong)?
             }
@@ -418,8 +386,6 @@ fn validate_rows<R: LogicalRow>(
     Ok(())
 }
 
-/// Require the validity bitmap of an optional column: one bit per row, set for each `present`
-/// row, with `padding` past the last row. Arrow omits the bitmap of a batch without nulls.
 pub(crate) fn validate_optional_bitmap(
     bitmap: &[u8],
     rows: usize,
@@ -447,7 +413,6 @@ pub(crate) fn validate_optional_bitmap(
     Ok(())
 }
 
-/// Require an all-valid bitmap: every byte set.
 pub(crate) fn validate_all_valid(bitmap: &[u8]) -> Result<(), ColumnarError> {
     if bitmap.iter().any(|byte| *byte != u8::MAX) {
         return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
@@ -455,7 +420,6 @@ pub(crate) fn validate_all_valid(bitmap: &[u8]) -> Result<(), ColumnarError> {
     Ok(())
 }
 
-/// Require the offsets and text of one UTF-8 column to be exactly `expected`.
 pub(crate) fn validate_utf8<'a>(
     offsets: &[u8],
     values: &[u8],
@@ -495,7 +459,6 @@ pub(crate) fn validate_utf8<'a>(
     Ok(())
 }
 
-/// Require the little-endian values of one 64-bit column to be exactly `expected`.
 pub(crate) fn validate_u64(
     bytes: &[u8],
     expected: impl Iterator<Item = u64>,
@@ -544,11 +507,9 @@ fn read_i32(bytes: &[u8], at: usize) -> Result<i32, ColumnarError> {
     ))
 }
 
-/// Bytes a stock re-read reserves beyond the preflight and the largest batch, for the reader's own
-/// state.
+/// Reader state beyond preflight and the largest batch.
 pub(crate) const STOCK_RESERVE_BYTES: usize = 64 * 1024;
 
-/// Re-read a preflighted file with the stock Arrow decoder and require exactly the canonical rows.
 pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
     source: S,
     canonical: &[R],
@@ -580,9 +541,6 @@ pub(crate) fn decode_stock_rows<R: LogicalRow, S: Read + Seek>(
     )
 }
 
-/// Re-read a preflighted file with the stock Arrow decoder, visit every batch with the running
-/// row index, and require `expected_rows` rows in all. The retained budget covers the preflight,
-/// the largest batch and `reserve` bytes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_stock_batches<S: Read + Seek>(
     source: S,

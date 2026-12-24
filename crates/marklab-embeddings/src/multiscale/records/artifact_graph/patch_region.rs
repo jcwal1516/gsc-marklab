@@ -188,7 +188,7 @@ impl PatchRegionAssessment {
     ///
     /// # Errors
     ///
-    /// Returns a role-only error for record, dependency, payload, binding, physical footprint, or
+    /// Returns a typed error for record, dependency, payload, binding, physical footprint, or
     /// managed availability drift. This never establishes geometric truth for declared overlap.
     #[allow(clippy::too_many_arguments)]
     pub fn validate_patch_region_input_artifact_graph(

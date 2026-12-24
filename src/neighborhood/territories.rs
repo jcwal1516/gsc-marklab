@@ -297,8 +297,7 @@ fn territory_base_storage_bytes(index_len: usize, abnormal_count: usize) -> usiz
 }
 
 fn territory_neighbor_storage_bytes(base_storage_bytes: usize, stored_entries: usize) -> usize {
-    // Vec capacity can temporarily exceed length. Four words per retained
-    // entry conservatively covers capacity growth and cluster queue copies.
+    // Four words cover spare Vec capacity and cluster queue copies.
     base_storage_bytes.saturating_add(
         stored_entries
             .saturating_mul(size_of::<usize>())

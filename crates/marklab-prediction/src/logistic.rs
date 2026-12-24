@@ -1,18 +1,7 @@
-//! L2-penalised logistic regression on standardised features.
-//!
-//! A fit minimises `½‖β‖² + C Σᵢ sᵢ [log(1 + exp(mᵢ)) − yᵢ mᵢ]` with margins `mᵢ = x̃ᵢ·β + b`.
-//! The features `x̃` are standardised with the training mean and population standard deviation,
-//! `sᵢ` is the row's class weight and the intercept `b` is not penalised. This is scikit-learn's
-//! `StandardScaler` followed by `LogisticRegression(C = C)` with its default L2 penalty.
-//!
-//! A feature that is inactive on the training rows under the crate's shared rule (every value
-//! within `1e-12 × max |x|` of the training mean) standardises to zero for every row and
-//! its coefficient is exactly zero, so held-out values of that feature never change a margin.
-//!
-//! With fewer rows than features the minimiser lies in the row space of `x̃`, so the problem is
-//! solved there: the Householder factorisation `x̃ᵀ = Q R` gives margins `Rᵀγ + b` with `β = Qγ`
-//! and `‖β‖ = ‖γ‖`. Newton's method with a dense Cholesky solve then works in at most
-//! `min(rows, features) + 1` dimensions.
+//! With fewer rows than features, the L2-penalised minimiser lies in the row space
+//! of the standardised design `x̃`. Householder QR of `x̃ᵀ` gives margins `Rᵀγ + b`
+//! with `β = Qγ` and `‖β‖ = ‖γ‖`, limiting the Newton solve to `min(rows, features) + 1`
+//! dimensions including the unpenalised intercept. See `docs/classifier.md` for the objective.
 
 use marklab_numerics::{
     dense::{cholesky, cholesky_solve},
@@ -24,7 +13,7 @@ use thiserror::Error;
 
 use crate::standardization::is_inactive;
 
-/// Largest `min(rows, features)`: the dimension of each Newton system.
+/// Largest `min(rows, features)`. The Newton system has one extra dimension for the intercept.
 pub const MAXIMUM_LOGISTIC_DIMENSION: usize = 4096;
 /// Largest number of feature values, `rows × features`, in one training set.
 pub const MAXIMUM_LOGISTIC_VALUES: usize = 100_000_000;
@@ -225,13 +214,11 @@ impl LogisticProblem {
         self.labels.len()
     }
 
-    /// Whether each column is inactive on the training rows.
     pub(crate) fn inactive(&self) -> &[bool] {
         &self.inactive
     }
 
-    /// Damped Newton iterations from `start` (the coefficients of the design followed by the
-    /// intercept); returns the minimiser in the same layout and the number of iterations.
+    /// Warm starts and solutions both store the intercept last.
     fn newton(&self, c: f64, start: Vec<f64>) -> Result<(Vec<f64>, usize), LogisticError> {
         let size = self.dimension + 1;
         let mut parameters = start;
@@ -273,8 +260,7 @@ impl LogisticProblem {
                 (parameters, margins, objective)
             };
             if decrement <= 1e-10 * reference {
-                // Close to the minimum, full steps converge quadratically. Stop when the
-                // predicted decrease is negligible or rounding stops it from shrinking.
+                // Near the minimum rounding can hide any further decrease.
                 let (next, next_margins, next_objective) = trial(1.0);
                 if next_objective > objective + 1e-12 * reference {
                     return Ok((parameters, iteration));
@@ -325,7 +311,7 @@ impl LogisticProblem {
         0.5 * penalty + c * loss.total()
     }
 
-    /// Gradient and the full (row-major) Hessian of the objective, intercept last.
+    /// Row-major square Hessian, lower triangle only, intercept last.
     fn gradient_and_hessian(
         &self,
         c: f64,
@@ -427,8 +413,7 @@ impl LogisticModel {
                 .zip(&self.mean)
                 .zip(&self.scale)
                 .zip(&self.coefficients)
-                // Skipping a zero term changes no nonzero sum, and an overflowing
-                // `(x − mean) / scale` cannot make `∞ × 0`.
+                // A zero coefficient must not multiply an overflowing standardized value.
                 .filter(|(_, beta)| **beta != 0.0)
                 .map(|(((x, mean), scale), beta)| (x - mean) / scale * beta)
                 .sum::<f64>())
@@ -439,12 +424,10 @@ impl LogisticModel {
         self.coefficients.len()
     }
 
-    /// Whether `column` has a coefficient of exactly zero.
     pub(crate) fn ignores(&self, column: usize) -> bool {
         self.coefficients.get(column) == Some(&0.0)
     }
 
-    /// Reject a deserialised model whose parts are inconsistent or not finite.
     pub(crate) fn check(&self) -> Result<(), LogisticError> {
         let columns = self.coefficients.len();
         if columns == 0 || self.mean.len() != columns || self.scale.len() != columns {
@@ -480,8 +463,6 @@ fn softplus(value: f64) -> f64 {
     value.max(0.0) + (-value.abs()).exp().ln_1p()
 }
 
-/// Training mean and population standard deviation of each column, and whether the column is
-/// inactive. An inactive column keeps its first value as the mean and a unit scale.
 struct Standardisation {
     mean: Vec<f64>,
     scale: Vec<f64>,
@@ -524,8 +505,7 @@ fn standardisation(
     })
 }
 
-/// Householder QR of `x̃ᵀ` (`columns × rows`, stored as the row-major `x̃`). Returns the
-/// row-major `rows × rows` design `Rᵀ` and the reflectors.
+/// Factor the transpose in place. The reduced design is row-major `Rᵀ`.
 fn row_space(mut packed: Vec<f64>, rows: usize, columns: usize) -> (Vec<f64>, RowSpace) {
     let mut heads = vec![0.0; rows];
     let mut norms = vec![0.0; rows];

@@ -80,9 +80,6 @@ fn run_with_output(
     )
 }
 
-/// The worker request of `bayes test-cell-patch-complementarity`, the multimodal comparison
-/// and `project test-cell-patch-complementarity`: the decoded patients and feature names with
-/// the parsed fold, ridge-penalty and timeout settings.
 pub(crate) fn request(
     (patients, feature_names): (Vec<ComplementarityPatientRow>, ComplementarityFeatureNames),
     repository: &Path,
@@ -106,8 +103,6 @@ pub(crate) fn request(
     )?)
 }
 
-/// Check the worker's answer to `request`, run the paired permutation comparison of each
-/// nested-model increment and assemble the published document.
 pub(crate) fn output(
     result_bytes: &[u8],
     request: &CellPatchComplementarityWorkerRequest,
@@ -231,7 +226,6 @@ pub(crate) fn read_patients(
     Ok((patients, feature_names))
 }
 
-/// One nested-model increment and its paired permutation test.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IncrementComparison {
@@ -246,19 +240,9 @@ pub(crate) struct IncrementComparison {
     pub(crate) seed: u64,
 }
 
-/// Largest per-patient loss difference, relative to the intercept-only model's mean held-out
-/// loss, that is an exact tie.
 const TIE_TOLERANCE: f64 = 1e-12;
 
-/// The six nested-model increments, each compared by a paired patient permutation test of
-/// absolute prediction error, with a per-comparison seed derived from `seed`.
-///
-/// A patient's loss difference whose magnitude is at most [`TIE_TOLERANCE`] times the mean
-/// held-out absolute error of the intercept-only model (each patient predicted by the mean
-/// target outside its outer fold) is an exact tie and enters the test as 0. Two models that both
-/// fit the target exactly then differ only by ties, which no longer decide the p-value: when
-/// every difference is a tie the statistic is 0 and the p-value 1. With a constant target that
-/// null loss is 0 and no difference is a tie.
+/// Scale ties to held-out intercept MAE. Zero MAE disables the tolerance.
 pub(crate) fn comparisons(
     models: &[ComplementarityModelResult],
     permutations: usize,
@@ -304,7 +288,6 @@ pub(crate) fn comparisons(
             let base_error = (base_prediction.predicted - base_prediction.observed).abs();
             let mut expanded_error =
                 (expanded_prediction.predicted - expanded_prediction.observed).abs();
-            // `tie > 0` keeps every difference when the target does not vary.
             if tie > 0.0 && (expanded_error - base_error).abs() <= tie {
                 expanded_error = base_error;
                 ties += 1;
@@ -363,7 +346,6 @@ pub(crate) fn comparisons(
     .collect()
 }
 
-/// `predictions` in patient order.
 fn by_patient(
     predictions: &[ComplementarityPrediction],
 ) -> impl Iterator<Item = &ComplementarityPrediction> {
@@ -372,8 +354,7 @@ fn by_patient(
     sorted.into_iter()
 }
 
-/// Mean held-out absolute error of the intercept-only model, which predicts each patient by the
-/// mean target of the patients outside its outer fold. It depends on the targets and folds only.
+/// The intercept predicts the mean target outside each patient's outer fold.
 fn null_mean_absolute_error(predictions: &[ComplementarityPrediction]) -> f64 {
     let mut training_means = BTreeMap::new();
     for prediction in predictions {
@@ -396,7 +377,6 @@ fn null_mean_absolute_error(predictions: &[ComplementarityPrediction]) -> f64 {
         / predictions.len() as f64
 }
 
-/// The published document of the direct and the project command.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Output {
@@ -424,8 +404,6 @@ mod tests {
 
     use super::comparisons;
 
-    /// The six models of the analysis for 24 patients in four outer folds; model `k` predicts
-    /// `predicted(k, patient)`.
     fn models(
         target: impl Fn(usize) -> f64,
         predicted: impl Fn(usize, usize) -> f64,
@@ -510,8 +488,6 @@ mod tests {
 
     #[test]
     fn with_a_constant_target_identical_predictions_are_still_refused() {
-        // The intercept-only model's loss is 0, so no difference counts as a tie and the paired
-        // test, as before, finds no variation.
         let models = models(|_| 2.5, |_, _| 2.5);
         let error = comparisons(&models, 99, 1409).unwrap_err();
         assert!(

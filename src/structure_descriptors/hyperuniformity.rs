@@ -1,20 +1,5 @@
-//! Structure factor and hyperuniformity indices of cells in a fully observed rectangle.
-//!
-//! * **Structure factor:** the scattering intensity `S(k) = |Σ_j e^{−i k·x_j}|² / N` at the
-//!   allowed wavevectors `k = 2π (m_x / L_x, m_y / L_y)`, `m ≠ 0`, with `|m_a| ≤ ⌊k_max L_a / 2π⌋`.
-//!   At these wavevectors the rectangle's Fourier transform vanishes, so the window adds no
-//!   bias (Hawat et al. 2023). `S → 1` at large `k` for any simple point pattern; Poisson
-//!   patterns have `S = 1` everywhere.
-//! * **Binned spectrum:** the mean of `S` over wavevectors with `|k|` in each declared bin
-//!   `[e_b, e_{b+1})`, with the standard error `sd / √count` (population standard deviation).
-//! * **Indices** from the nonempty bins whose centres lie below the declared stop:
-//!   `Ŝ(0)`, the intercept of the least-squares line through the binned means;
-//!   `H = Ŝ(0) / max(S_peak, 1)` with `S_peak` the first local maximum of the binned means
-//!   that reaches 1 (Torquato 2018); and `S ≈ c |k|^α` by least squares, solved exactly for
-//!   `c` at each `α` and minimized over `α` in `[−10, 10]`.
-//!
-//! Every cell of the pattern must lie in the rectangle and the rectangle must be fully observed;
-//! empty tissue inside it reads as large-scale density fluctuation.
+//! At the allowed nonzero wavevectors the rectangle's Fourier transform vanishes,
+//! removing the window contribution (Hawat et al. 2023).
 
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +55,7 @@ pub struct WavevectorValue {
     pub structure_factor: f64,
 }
 
-/// Binned spectrum.
+/// Spectrum summary for one wavenumber bin.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WavenumberBin {
@@ -268,7 +253,6 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
     })
 }
 
-/// Least-squares line `y = a + b x`; needs two distinct `x`.
 fn line_fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
     let n = points.len() as f64;
     let mean_x = points.iter().map(|p| p.0).sum::<f64>() / n;
@@ -284,9 +268,8 @@ fn line_fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
     })
 }
 
-/// Least squares of `y = c x^α` over `α ∈ [−10, 10]`: for each `α` the best `c` is
-/// `Σ y x^α / Σ x^{2α}`, leaving `Σ y² − (Σ y x^α)² / Σ x^{2α}` to minimize. A grid of step
-/// 0.005 locates the minimum and a golden-section search refines it.
+/// At fixed α the least-squares optimum is `c=Σ(y x^α)/Σx^(2α)`, leaving
+/// `Σy²−(Σ(y x^α))²/Σx^(2α)` to minimize.
 fn power_fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
     if points.len() < 2 || points.iter().any(|&(x, _)| x <= 0.0) {
         return None;

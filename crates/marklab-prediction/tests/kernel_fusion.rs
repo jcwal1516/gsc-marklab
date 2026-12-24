@@ -54,9 +54,8 @@ fn fixture(identical_modalities: bool) -> KernelFusionSpec {
 
 #[test]
 fn centered_kernel_ridge_matches_the_linear_closed_form() {
-    // Both affine-related feature blocks standardize to the same unit-trace linear kernel.
-    // Every outer-training set has 16 equally distributed rows; dual ridge shrinks the
-    // exact centered linear response by n/(n+lambda). This is independent of modal weights.
+    // Both affine-related blocks give the same kernel with trace n, so ridge shrinks
+    // this centered linear response by n/(n+lambda) regardless of the modal weights.
     for multiplier in [1e-100, 1.0, 1e90] {
         let mut spec = fixture(true);
         for patient in &mut spec.patients {
@@ -127,8 +126,6 @@ fn weights_learn_signal_without_using_outer_test_labels() {
 fn nonlinear_kernel_and_constant_training_support_are_explicit() {
     let mut spec = fixture(false);
     spec.modalities[0].kernel = KernelFusionKernel::Rbf { bandwidth: 0.7 };
-    // A constant source contains no centered training information. It remains visible
-    // as an inactive modality and predicts only the training intercept when used alone.
     for patient in &mut spec.patients {
         patient.features[1][0] = 1.0;
     }
@@ -185,7 +182,6 @@ fn invalid_folds_features_and_work_are_rejected() {
     let mut bad = good.clone();
     bad.ridge_penalties = vec![0.0];
     assert!(learn_multimodal_kernels(bad).is_err());
-    // Padded and 256-byte identifiers are rejected, never trimmed or truncated.
     for patient_id in [" p00".to_owned(), "p00\t".to_owned(), "p".repeat(256)] {
         let mut bad = good.clone();
         bad.patients[0].patient_id = patient_id;
@@ -209,8 +205,6 @@ fn invalid_folds_features_and_work_are_rejected() {
     );
 }
 
-/// `fixture(false)` with an RBF cell block and, optionally, a second cell feature that is zero
-/// on every patient outside outer fold 0 and varies inside it.
 fn fixture_with_cell_extra(extra: bool) -> KernelFusionSpec {
     let mut spec = fixture(false);
     spec.modalities[1].kernel = KernelFusionKernel::Rbf { bandwidth: 0.9 };
@@ -234,8 +228,7 @@ fn a_feature_constant_on_fold_training_patients_is_left_out_of_that_fold() {
     let without = learn_multimodal_kernels(fixture_with_cell_extra(false)).unwrap();
     for (model, reference) in with_extra.models.iter().zip(&without.models) {
         assert_eq!(model.id, reference.id);
-        // Fold 0 trains only on patients where cell_extra is zero: it standardizes to zero,
-        // leaves the RBF mean over features, and every number equals the run without it.
+        // In fold 0 `cell_extra` varies only on held-out rows, so the RBF mean excludes it.
         let (fold, expected) = (&model.folds[0], &reference.folds[0]);
         assert_eq!(fold.inactive_features, vec!["cell.cell_extra".to_owned()]);
         assert!(expected.inactive_features.is_empty());
@@ -252,7 +245,6 @@ fn a_feature_constant_on_fold_training_patients_is_left_out_of_that_fold() {
             assert_eq!(row.patient_id, expected.patient_id);
             assert_eq!(row.predicted.to_bits(), expected.predicted.to_bits());
         }
-        // The other folds train on fold-0 patients, where the feature varies.
         assert!(model.folds[1..]
             .iter()
             .all(|fold| fold.inactive_features.is_empty()));
@@ -286,8 +278,6 @@ fn a_fit_without_an_active_feature_is_the_intercept_only_model() {
     };
     let result = learn_multimodal_kernels(spec).unwrap();
     for model in &result.models {
-        // Fold 0 trains only on patients whose features are all constant: every feature is
-        // reported and the fit predicts the training mean of the target.
         let fold = &model.folds[0];
         assert_eq!(
             fold.inactive_features,

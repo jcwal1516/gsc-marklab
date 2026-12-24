@@ -1,4 +1,3 @@
-//! Shared publication, integrity, and typed dispatch for canonical columnar artifacts.
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use marklab_project::{
@@ -248,8 +247,8 @@ pub fn read<F: ColumnarFormat<E>, E: ColumnarEntity>(
     context: &E::ReadContext<'_>,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<E::Value, ColumnarError> {
-    // Preserve raw-profile error precedence for a mismatched bare source while
-    // retaining early file-limit and I/O failures. No value escapes a mismatch.
+    // Defer a content mismatch so raw-profile errors take precedence. File-limit and I/O
+    // errors remain immediate.
     let integrity = match verify_content::<F, E>(&mut source, record, budgets) {
         Ok(()) => Ok(()),
         Err(error @ ColumnarError::ArtifactBindingMismatch) => Err(error),
@@ -273,8 +272,6 @@ pub fn verify<F: ColumnarFormat<E>, E: ColumnarEntity>(
     context: &E::VerifyContext<'_>,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<E::Verified, ColumnarError> {
-    // Preserve raw-profile error precedence for a mismatched bare source while
-    // retaining early file-limit and I/O failures. No value escapes a mismatch.
     let integrity = match verify_content::<F, E>(&mut source, record, budgets) {
         Ok(()) => Ok(()),
         Err(error @ ColumnarError::ArtifactBindingMismatch) => Err(error),
@@ -514,10 +511,8 @@ fn cell_draft(
     )
 }
 
-/// Schema ID of the canonical row-link table in both encodings.
 pub(crate) const ROW_LINK_SCHEMA_ID: &str = "marklab.cell_embedding_row_link";
 
-/// Application metadata keys of the row-link table, in canonical order.
 pub(crate) const ROW_LINK_METADATA_KEYS: [&str; 9] = [
     "marklab.converter_artifact_id",
     "marklab.encoding_version",
@@ -530,7 +525,6 @@ pub(crate) const ROW_LINK_METADATA_KEYS: [&str; 9] = [
     "marklab.source_vectors_artifact_id",
 ];
 
-/// Content kind, encoding version and table format of the row-link table in one encoding.
 pub(crate) fn row_link_profile(
     encoding: SpatialPhysicalEncoding,
 ) -> (&'static str, &'static str, marklab_project::TableFormat) {
@@ -548,7 +542,6 @@ pub(crate) fn row_link_profile(
     }
 }
 
-/// Application metadata of the row-link table in one encoding.
 pub(crate) fn row_link_metadata(
     link: &CellEmbeddingRowLink,
     encoding: SpatialPhysicalEncoding,
@@ -571,8 +564,6 @@ pub(crate) fn row_link_metadata(
         .collect()
 }
 
-/// The canonical row-link columns in both encodings; a cell without an embedding has a null
-/// embedding row.
 impl LogicalRow for CellEmbeddingRowLinkEntry {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::utf8("cell_id", ColumnRole::Key, |row| row.cell_id().as_str()),
@@ -585,7 +576,6 @@ impl LogicalRow for CellEmbeddingRowLinkEntry {
     ];
 }
 
-/// Require a row-link record of `encoding` bound to `link`, with its exact length and manifest.
 pub(crate) fn validate_row_link_record(
     record: &ArtifactRecord,
     observed_byte_len: u64,

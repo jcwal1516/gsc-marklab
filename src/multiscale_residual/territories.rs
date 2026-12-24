@@ -74,9 +74,7 @@ impl ResidualTerritoryPlan {
         Self::build(pattern, index, Some(max_scale_um), storage_budget_bytes)
     }
 
-    /// Reject a plan that would exceed `storage_budget_bytes` without storing
-    /// its neighborhoods, so callers can fail before running earlier expensive
-    /// stages. Admission uses the same byte accounting as `new_with_index`.
+    /// Admission must match the storage cost of construction.
     pub(crate) fn admit_with_index(
         pattern: &Pattern,
         index: &SpatialIndex2D,
@@ -99,7 +97,6 @@ impl ResidualTerritoryPlan {
             let mut neighbor_entries = 0usize;
             for center in 0..pattern.len() {
                 index.visit_within_radius(center, radius_um, |_| neighbor_entries += 1)?;
-                // Each neighborhood also stores its center.
                 neighbor_entries = neighbor_entries.saturating_add(1);
                 if neighbor_entries > max_neighbor_entries {
                     return enforce_storage_budget(
@@ -319,7 +316,6 @@ fn validate_index_len(pattern: &Pattern, index: &SpatialIndex2D) -> Result<()> {
     Ok(())
 }
 
-/// Planned `(scale, neighborhood radius)` pairs no larger than `max_scale_um`.
 fn planned_scales(pattern: &Pattern, max_scale_um: Option<f64>) -> Result<Vec<(f64, f64)>> {
     territory_scales(pattern)
         .into_iter()
@@ -336,7 +332,6 @@ fn planned_scales(pattern: &Pattern, max_scale_um: Option<f64>) -> Result<Vec<(f
         .collect()
 }
 
-/// Per-scale bytes stored before any neighbor entry: the scale record and its offsets.
 fn fixed_scale_bytes(point_count: usize) -> usize {
     std::mem::size_of::<ScaleNeighborhoods>().saturating_add(
         point_count

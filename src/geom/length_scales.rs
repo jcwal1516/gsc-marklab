@@ -1,4 +1,3 @@
-/// Diameter of a circle with `area_um2`.
 pub(crate) fn equivalent_area_diameter_um(area_um2: f64) -> Option<f64> {
     if !area_um2.is_finite() || area_um2 <= 0.0 {
         return None;
@@ -7,7 +6,6 @@ pub(crate) fn equivalent_area_diameter_um(area_um2: f64) -> Option<f64> {
     diameter.is_finite().then_some(diameter)
 }
 
-/// Diagonal of the axis-aligned point bounding box.
 pub(crate) fn bounding_box_diagonal_um(x_um: &[f64], y_um: &[f64]) -> Option<f64> {
     if x_um.len() != y_um.len()
         || x_um.len() < 2
@@ -26,8 +24,6 @@ pub(crate) fn bounding_box_diagonal_um(x_um: &[f64], y_um: &[f64]) -> Option<f64
     (diagonal.is_finite() && diagonal > 0.0).then_some(diagonal)
 }
 
-/// Analysis length recorded on the window, with an explicit point-bounding-box
-/// fallback for programmatically constructed patterns that have no mask area.
 pub(crate) fn analysis_effective_length_um(
     recorded_length_um: f64,
     x_um: &[f64],
@@ -40,7 +36,6 @@ pub(crate) fn analysis_effective_length_um(
     }
 }
 
-/// Largest physical scale eligible for inference.
 pub(crate) fn maximum_interpretable_scale_um(
     analysis_effective_length_um: f64,
     fraction: f64,

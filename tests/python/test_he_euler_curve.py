@@ -18,7 +18,7 @@ HIGH_OD = math.log10(16.0)
 def make_fixture(directory):
     rgb = np.full((8, 8, 3), 255, dtype=np.uint8)
     rgb[1:4, 1:4, 0] = 15
-    rgb[2, 2, 0] = 255  # Hollow ring at the higher threshold.
+    rgb[2, 2, 0] = 255
     rgb[5, 5, 0] = 63
     rgb[6, 6, 0] = 63
     tile = directory / "tile.png"

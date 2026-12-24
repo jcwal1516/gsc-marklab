@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window lgcp agreement.
+//! PyMC–NumPyro posterior agreement for arbitrary-window log-Gaussian Cox processes.
 
 use super::arbitrary_window_lgcp_fit;
 use super::arbitrary_window_lgcp_fit::FitResult;

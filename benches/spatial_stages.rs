@@ -9,9 +9,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// These benchmarks report production stage timings, not whole-analysis latency.
-// Each measured stage builds one pair plan and evaluates observed labels plus
-// 19 seeded null labelings, then assembles its global envelope.
 fn bench_spatial_stages(c: &mut Criterion) {
     let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
     let sizes: &[usize] = if full { &[256, 512, 1_024] } else { &[256] };
@@ -22,9 +19,8 @@ fn bench_spatial_stages(c: &mut Criterion) {
         let side = (n as f64).sqrt().ceil() as usize;
         let pattern = lattice_pattern(n);
 
-        // Independent exhaustive geometry oracle, outside all timed iterations.
-        // Covariance follows E[Mi Mj] - p E[Mi + Mj] + p^2 rather than
-        // reproducing the production plan's centered-product accumulation.
+        // The oracle expands covariance as E[Mi Mj] - p E[Mi + Mj] + p^2 to avoid the
+        // production centered-product formula.
         let mut pair_counts = [0_usize; 5];
         let mut both_marked = [0_usize; 5];
         let mut marked_endpoints = [0_usize; 5];
@@ -268,9 +264,6 @@ fn configure_multimodal(config: &mut AnalysisConfig) {
     config.neighborhood.territory_min_radius_um = 0.5;
 }
 
-// Whole marked workflow, including real anisotropy null permutations and the
-// residual territory plan reused for observed labels and 19 null labelings.
-// Smoke uses 256 cells; full uses 1,024, independently of the stage-size sweep.
 fn bench_complete_marked_and_output(c: &mut Criterion) {
     let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
     let n = if full { 1_024 } else { 256 };
@@ -325,8 +318,6 @@ fn bench_complete_marked_and_output(c: &mut Criterion) {
     group.bench_function(format!("analysis_n{n}_b19"), |b| {
         b.iter(|| black_box(engine.analyze_pattern(black_box(&pattern))).expect("marked analysis"));
     });
-    // Only OutputWriter's transaction is timed: fixture analysis, directory
-    // setup, artifact checks, JSON reading, and cleanup are outside the timer.
     group.bench_function(format!("output_transaction_n{n}"), |b| {
         b.iter_custom(|iterations| {
             let mut elapsed = Duration::ZERO;
@@ -358,9 +349,6 @@ fn bench_complete_marked_and_output(c: &mut Criterion) {
     group.finish();
 }
 
-// Whole multimodal latency includes index, graph, enrichment, cross curves,
-// territory detection, and profiles. Only the radius case gets the full
-// 1,024..8,192-cell scaling sweep; kNN uses one size to avoid a Cartesian sweep.
 fn bench_complete_multimodal(c: &mut Criterion) {
     let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
     let radius_sizes: &[usize] = if full {
@@ -388,8 +376,8 @@ fn bench_complete_multimodal(c: &mut Criterion) {
             assert_eq!(expected.graph.n_nodes, n);
             assert_eq!(expected.transform.apply(2.0, 3.0), (2.0, 3.0));
             if k_nearest == 0 {
-                // At radius 1.5, exactly horizontal, vertical, and diagonal
-                // unit-grid neighbors connect. Count those once analytically.
+                // Radius 1.5 connects exactly the horizontal, vertical and diagonal grid
+                // neighbors.
                 let side = (n as f64).sqrt().ceil() as usize;
                 let mut edge_count = 0;
                 for i in 0..n {
@@ -406,8 +394,7 @@ fn bench_complete_multimodal(c: &mut Criterion) {
                     .iter()
                     .all(|edge| edge.distance_um <= radius));
             } else {
-                // Unit spacing exceeds radius 0.5, so every edge must come
-                // from the kNN query path and every node must have >= k edges.
+                // Unit spacing exceeds the radius, isolating kNN edges.
                 let mut degrees = vec![0; n];
                 for edge in &expected.graph.edges {
                     assert!(edge.distance_um > radius);

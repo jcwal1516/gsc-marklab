@@ -450,7 +450,6 @@ fn many_component_windows_reject_overlap_but_admit_islands_in_holes() {
             format!("[{}]", square(x, y, 1.0))
         })
         .collect::<Vec<_>>();
-    // A lake with an island: the island lies in the hole, not in the lake's area.
     components.push(format!(
         "[{},{}]",
         square(1000.0, 0.0, 30.0),
@@ -471,7 +470,6 @@ fn many_component_windows_reject_overlap_but_admit_islands_in_holes() {
         parse(&components).unwrap().descriptor().component_count,
         20_002
     );
-    // The same small square inside the lake's area overlaps it.
     let last = components.len() - 1;
     components[last] = format!("[{}]", square(1002.0, 2.0, 2.0));
     let error = parse(&components).unwrap_err().to_string();

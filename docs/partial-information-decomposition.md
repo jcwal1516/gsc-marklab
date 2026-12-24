@@ -1,22 +1,15 @@
 # Discrete partial information decomposition
 
-`marklab numerics partial-information-decomposition` splits the information that two
-categorical sources carry about a categorical target into redundancy, two unique parts and
-synergy. It uses the Williams–Beer `I_min` redundancy; other definitions give other answers.
-The example is the XOR control: one bit of synergy and nothing else.
-
 ```sh
 marklab numerics partial-information-decomposition \
   --input examples/partial-information-decomposition.json --out pid.json
 ```
 
-| Request field | Meaning |
-| --- | --- |
-| `format`, `version`, `estimator` | `marklab.partial_information_decomposition_request`, `1`, `williams_beer_i_min` |
-| `statistical_unit` | `patient` or `within_specimen_field_diagnostic`; a label only, independence is not checked |
-| `target`, `sources` | `name`, ordered `levels` and `definition` of each variable |
-| `counts` | Zero-based `target`, `source_a`, `source_b` level indices and a positive `count` |
-| `limits` | `maximum_entries`, `maximum_states`, `maximum_observations` |
+The [v1 XOR example](../examples/partial-information-decomposition.json) gives one
+bit of Williams–Beer synergy only. Declare target and two categorical sources, definitions,
+ordered levels and positive counts keyed by zero-based level indices. Bin continuous values first.
+`statistical_unit` (`patient` or `within_specimen_field_diagnostic`) records the unit only.
+Independence is unchecked. Limit entries, states and observations.
 
 ```text
 I_spec(t; A) = KL[p(A | t) || p(A)]
@@ -26,10 +19,6 @@ U_B = I(T; B) - R
 S = I(T; A,B) - I(T; A) - I(T; B) + R
 ```
 
-Values are in bits. The result also has the target entropy and the mutual information terms.
-
-## Limits
-
-- `I_min` compares amounts of information, not whether the sources say the same thing.
-- There are no pseudocounts, bias correction, uncertainty or test.
-- Inputs must already be categorical. Bin continuous values first.
+Report redundancy R (`I_min`), unique terms U, synergy S, target entropy and mutual information
+in bits. `I_min` compares amounts regardless of content. Other definitions can differ.
+No pseudocounts, bias correction, uncertainty or tests.

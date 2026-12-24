@@ -149,7 +149,6 @@ use hierarchical_models::{
     run_ordinal_group_site_hierarchy, run_student_t_hierarchy,
 };
 
-/// Read a project input within the command's memory budget and the shared file limit.
 fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
     let maximum = MAXIMUM_INPUT_BYTES.min(memory_bytes as u64);
     crate::input_file::read_regular_file(

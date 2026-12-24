@@ -37,7 +37,7 @@ pub struct CellVitHeArtifactBindings {
 }
 
 impl CellVitHeArtifactBindings {
-    /// Bind six exact source, identity, converter, and provenance records.
+    /// Bind the source cells, source vectors, expected cells, identity map and converter records.
     pub fn from_records(
         source_cells: ArtifactRecord,
         source_vectors: ArtifactRecord,

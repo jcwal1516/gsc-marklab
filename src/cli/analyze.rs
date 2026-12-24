@@ -48,8 +48,7 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
         observability,
         heap_profile,
     } = request;
-    // The observability files are published after the analysis and its output directory, so
-    // refuse an existing one before any work rather than after the run has been published.
+    // Check observability paths up front because analysis output is published first.
     require_new_observability_outputs(&observability)?;
     let _heap_profiler = start_heap_profiler(heap_profile.as_deref())?;
     init_logging(observability.log);
@@ -71,8 +70,7 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
     )?;
     let mask = TumorMask::from_geojson_str(&mask_text)?;
     let memory_budget_mib = config.performance.memory_budget_mib;
-    // The analysis refuses a pattern whose estimated peak memory exceeds the budget. The
-    // points retained so far are a lower bound on that estimate, so refuse them while loading.
+    // Retained points alone lower-bound the peak-memory estimate.
     let admit =
         |retained: usize| retained_points_estimate(retained).enforce_budget_mib(memory_budget_mib);
     let load_result = PatternLoader::new(&mask).load_within(&cells, &admit)?;
@@ -139,8 +137,6 @@ pub(super) fn run(request: AnalyzeRequest) -> Result<()> {
     Ok(())
 }
 
-/// The point storage of `points` retained cells, the part of the peak-memory estimate known
-/// before the pattern is complete.
 fn retained_points_estimate(points: usize) -> MemoryEstimate {
     estimate_peak_memory(MemoryInputs {
         n_points: points,

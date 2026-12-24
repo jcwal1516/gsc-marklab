@@ -24,7 +24,6 @@ pub struct JointCategoricalPoint {
 /// current worker consumes this specification to evaluate its location/mark likelihood or
 /// sample its priors. It must not be interpreted as a fitted point process or as evidence for
 /// a neighbourhood effect.
-///
 #[derive(Clone, Debug)]
 pub struct JointCategoricalMarkSpec {
     pub points: Vec<JointCategoricalPoint>,
@@ -195,7 +194,6 @@ pub struct JointContinuousPoint {
 /// for a shared-field location/mark model. The output is `experimental_model_construction`:
 /// no current Python worker consumes this type or evaluates its declared likelihood and
 /// priors. Constructing it neither estimates latent fields nor produces a posterior.
-///
 #[derive(Clone, Debug)]
 pub struct JointContinuousMarkSpec {
     pub points: Vec<JointContinuousPoint>,

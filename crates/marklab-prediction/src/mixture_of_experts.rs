@@ -420,8 +420,6 @@ impl MixtureOfExpertsWorkerResult {
     }
 }
 
-/// Mark each context feature the worker reported inactive. The names must be distinct context
-/// names in declared order, and at least one context feature must stay active.
 fn inactive_context(
     model: &MixtureGateModel,
     context_names: &[String],
@@ -449,7 +447,6 @@ fn inactive_context(
     Ok(inactive)
 }
 
-/// Training-standardized context; an inactive feature is exactly zero.
 fn standardized_context(model: &MixtureGateModel, inactive: &[bool], context: &[f64]) -> Vec<f64> {
     context
         .iter()

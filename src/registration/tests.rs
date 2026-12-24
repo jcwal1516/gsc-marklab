@@ -331,7 +331,6 @@ fn affine_rejects_singular_target_geometry() {
 
 #[test]
 fn affine_accepts_reflections_and_tiny_or_unequal_axis_scales() {
-    // Raw determinants are -1, 1e-12 and 1e-3; none of these maps collapses.
     for jacobian in [
         [[-1.0, 0.0], [0.0, 1.0]],
         [[1.0e-6, 0.0], [0.0, 1.0e-6]],

@@ -98,7 +98,6 @@ mod tests {
         .expect("row link");
 
         let present = |row: usize| row_link.entries()[row].source_embedding_row().is_some();
-        // Arrow 60 writes no bitmap for a batch without nulls.
         validate_optional_bitmap(&[], 1, present, BitmapPadding::Clear)
             .expect("present row without bitmap");
         validate_optional_bitmap(&[0b01], 2, present, BitmapPadding::Clear)

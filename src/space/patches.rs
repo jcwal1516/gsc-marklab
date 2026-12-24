@@ -1,19 +1,15 @@
-//! SPACE's randomized census for raster specimens (R `census_patches` and `random_census` on
-//! images). Within each disc, each layer's points form contiguous patches, 8-connected on the
-//! grid, of one class or of bright or dim intensity. A randomized census shuffles a layer's
-//! patches across discs and refills every disc to its own count of the layer's points, splitting
-//! a patch that straddles two discs and its scalar totals in proportion to the split.
+//! R's patch null preserves per-layer disc counts. Split a straddling patch's
+//! scalar totals in proportion to its allocated areas.
 
 use crate::common::seeds::{derive_seed, SeedEndpoint};
 use crate::permutation::labels::deterministic_shuffle;
 
-/// One layer's patches over every disc, in disc order.
 pub(crate) struct LayerPatches {
     /// Per disc, the layer's points: classified points of an object channel, every point for
     /// an independent scalar.
     pub capacities: Vec<u32>,
     pub areas: Vec<u32>,
-    /// Each patch's class (object layers) or 0.
+    /// Class index for objects, brightness (0 or 1) for independent scalars.
     pub classes: Vec<u32>,
     /// Per patch, `width` scalar totals over its points.
     pub totals: Vec<f64>,
@@ -21,8 +17,6 @@ pub(crate) struct LayerPatches {
 }
 
 impl LayerPatches {
-    /// Patches of `rows` (each disc's points, by `offsets`) with equal `state`; `totals` gives a
-    /// point's `width` scalar values given its state.
     pub(crate) fn new(
         offsets: &[usize],
         rows: &[u32],
@@ -66,8 +60,6 @@ impl LayerPatches {
         self.areas.len()
     }
 
-    /// Shuffle the patches with `seed` and refill the discs in order, calling
-    /// `place(disc, patch, area)` for each whole patch or piece placed.
     pub(crate) fn refill(
         &self,
         seed: u64,
@@ -104,14 +96,12 @@ impl LayerPatches {
         }
     }
 
-    /// A piece's share of a patch total: R converts totals to per-point means before splitting
-    /// and multiplies them back by each piece's size.
+    /// R divides totals by area before splitting, then multiplies by each piece's area.
     pub(crate) fn piece_total(&self, patch: usize, column: usize, area: u32) -> f64 {
         self.totals[patch * self.width + column] / f64::from(self.areas[patch]) * f64::from(area)
     }
 }
 
-/// Seed of one layer's shuffle in one randomized census, as the cell-table census seeds it.
 pub(crate) fn layer_seed(seed: u64, layer: usize) -> u64 {
     derive_seed(seed, SeedEndpoint::SpaceCisNull, layer)
 }
@@ -128,7 +118,6 @@ const NEIGHBOURS: [(i64, i64); 8] = [
     (1, 1),
 ];
 
-/// 8-connected labelling of the members of one disc, reusing its buffers across discs.
 #[derive(Default)]
 struct Labeller {
     grid: Vec<u32>,
@@ -202,7 +191,6 @@ fn find(parents: &mut [u32], mut node: u32) -> u32 {
 
 fn union(parents: &mut [u32], first: u32, second: u32) {
     let (first, second) = (find(parents, first), find(parents, second));
-    // The smaller index becomes the root, so labels do not depend on the scan.
     let (root, child) = (first.min(second), first.max(second));
     parents[child as usize] = root;
 }
@@ -217,8 +205,6 @@ mod tests {
         //   A . . B
         //   . A . B
         //   . . . A
-        // The two diagonal As form one patch; the B column another; the last A touches only
-        // B, so it is a third.
         let steps = [[0, 0], [3, 0], [1, 1], [3, 1], [3, 2]];
         let class = [0, 1, 0, 1, 0];
         let members = [0, 1, 2, 3, 4];
@@ -229,8 +215,6 @@ mod tests {
 
     #[test]
     fn refilling_keeps_each_discs_count_and_splits_totals_in_proportion() {
-        // Two discs: the first holds a class-0 patch of 3 points (total 6) and a class-1 patch
-        // of 1 (total 10); the second a class-1 patch of 2 (total 4).
         let steps = [[0, 0], [1, 0], [2, 0], [9, 9], [0, 5], [1, 5]];
         let class = [0, 0, 0, 1, 1, 1];
         let value = [2.0, 2.0, 2.0, 10.0, 2.0, 2.0];

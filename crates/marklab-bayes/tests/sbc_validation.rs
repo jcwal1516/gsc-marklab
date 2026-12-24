@@ -68,7 +68,6 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
                 "zero_parameter_log_normalizer",
             )
         };
-        // A failed replicate is still required to report the exact generation oracle.
         let baseline = json!({
             "format": format, "version": 1, "backend": backend, "jax_version": JAX_VERSION,
             "input_sha256": "input", "request_sha256": "request", "source_request_sha256": "source",
@@ -238,7 +237,6 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
                     .validate(&hierarchy, "request")
             }
         };
-        // Two ranks at the midpoint of each bin: exactly uniform, all covered.
         let rows: Vec<_> = (0..20)
             .map(|replicate| {
                 let mut row = json!({
@@ -296,8 +294,6 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
             );
         }
 
-        // Completed fits still have uniform ranks and full coverage. The other ten
-        // failures alone must prevent a complete calibration.
         let mut mixed = result.clone();
         mixed["replicates"].as_array_mut().unwrap().truncate(10);
         mixed["failures"] = json!((10..20)

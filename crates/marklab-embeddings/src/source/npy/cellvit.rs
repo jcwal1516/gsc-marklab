@@ -5,7 +5,7 @@ use super::{
     CELLVIT_DIMENSION,
 };
 
-/// Compatibility reader for the fixed 1,280-component CellViT source profile.
+/// Aggregate facts for the fixed 1,280-component CellViT source profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellVitNpySummary(pub(super) EmbeddingNpySummary);
 
@@ -38,7 +38,7 @@ impl CellVitNpySummary {
     pub fn encoded_byte_len(self) -> u64 {
         self.0.encoded_byte_len()
     }
-    /// Existing content identity for the exact source bytes.
+    /// Content digest of the exact source bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.0.content_digest()
     }
@@ -49,7 +49,7 @@ impl CellVitNpySummary {
 pub struct CellVitNpyMatrix<'a>(EmbeddingNpyMatrix<'a>);
 
 impl<'a> CellVitNpyMatrix<'a> {
-    /// Validate the original CellViT profile with unchanged resource and finite-value checks.
+    /// Validate the 1,280-column profile, finite values and resource bounds.
     pub fn from_bytes(
         bytes: &'a [u8],
         budgets: SourceBundleBudgets,

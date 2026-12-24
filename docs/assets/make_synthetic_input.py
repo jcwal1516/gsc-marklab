@@ -2,8 +2,7 @@
 
 Usage:  python docs/assets/make_synthetic_input.py <out_dir>
 Writes <out_dir>/cells.csv and <out_dir>/mask.geojson. Requires numpy + matplotlib.
-The pattern is SYNTHETIC: two planted high-mark-rate territories on a homogeneous
-background, inside an irregular polygonal window. It is not patient data.
+Irregular window, uniform background, three clusters and two high-mark territories.
 """
 
 import csv
@@ -18,7 +17,6 @@ from matplotlib.path import Path
 def main(out):
     rng = np.random.default_rng(20260828)
 
-    # Irregular tumor blob, ~2400 x 1700 um, star-shaped radial perturbation.
     cx, cy, n_v = 1200.0, 850.0, 220
     th = np.linspace(0, 2 * math.pi, n_v, endpoint=False)
     r = 760 + 190 * np.sin(3 * th + 0.7) + 110 * np.sin(5 * th + 2.1) + 55 * np.sin(9 * th + 0.3)
@@ -31,7 +29,6 @@ def main(out):
 
     poly = Path(np.column_stack([px, py]))
 
-    # Cells: homogeneous base + a few gland-like clusters, rejection sampled into mask.
     pts = []
     while len(pts) < 5200:
         batch = np.column_stack(
@@ -45,7 +42,6 @@ def main(out):
         loc = c + rng.normal(0, 95, size=(420, 2))
         pts = np.vstack([pts, loc[poly.contains_points(loc)]])
 
-    # Marks: base rate 0.28, elevated inside two territories -> real residual signal.
     territories = np.array([[880.0, 720.0, 300.0], [1660.0, 1020.0, 260.0]])
     p = np.full(len(pts), 0.28)
     for tx, ty, tr in territories:

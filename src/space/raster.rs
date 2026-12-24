@@ -1,6 +1,4 @@
-//! Rasters as SPACE inputs: label masks and marker images sampled at each cell's centroid, or a
-//! grid of points taken as the cells of a specimen. Pixel (column i, row j) covers
-//! `[origin + i·size, origin + (i+1)·size)` in micrometres.
+//! Pixel i covers [origin + i·size, origin + (i+1)·size) in micrometres.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,17 +8,14 @@ use serde::Deserialize;
 use super::{invalid, resource, SpaceError};
 use crate::multiplex_study::model::{Channel, ChannelKind};
 
-/// What a raster's samples mean.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum RasterKind {
     /// Integer labels of a categorical channel; 0 is background unless named.
     Labels,
-    /// Marker intensities of a continuous channel.
     Intensity,
 }
 
-/// The channel a raster provides.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RasterChannel {
@@ -32,7 +27,6 @@ pub(super) struct RasterChannel {
 }
 
 impl RasterChannel {
-    /// The label classes of a label raster, `None` for intensities.
     pub(super) fn classes(&self) -> Result<Option<LabelClasses>, SpaceError> {
         match self.kind {
             RasterKind::Labels => LabelClasses::new(self).map(Some),
@@ -48,7 +42,6 @@ impl RasterChannel {
         }
     }
 
-    /// The channel declaration this raster stands for.
     pub(super) fn declaration(&self, classes: Option<&LabelClasses>) -> Channel {
         Channel {
             id: self.channel.clone(),
@@ -70,7 +63,6 @@ impl RasterChannel {
     }
 }
 
-/// A raster channel sampled at the cells of another source (request `rasters`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RasterDeclaration {
@@ -92,7 +84,6 @@ impl RasterDeclaration {
     }
 }
 
-/// An image sampled at cells, with its placement in the specimen's frame.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SampledImage {
@@ -126,7 +117,6 @@ impl SampledImage {
     }
 }
 
-/// A specimen whose cells are the points of a pixel grid (source `raster`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RasterSpecimen {
@@ -148,7 +138,6 @@ fn one() -> usize {
     1
 }
 
-/// One image file; series, level and plane select within multi-image files.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(
@@ -179,7 +168,6 @@ pub(super) struct ImagePlane {
     pub t: u32,
 }
 
-/// Where a raster's pixels lie in the specimen's micrometre frame.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PixelGeometry {
@@ -202,7 +190,6 @@ impl PixelGeometry {
         Ok(())
     }
 
-    /// The pixel containing a point, if it lies within `width` × `height` pixels.
     fn pixel(&self, x_um: f64, y_um: f64, width: usize, height: usize) -> Option<(usize, usize)> {
         let column = ((x_um - self.origin_um[0]) / self.pixel_size_um[0]).floor();
         let row = ((y_um - self.origin_um[1]) / self.pixel_size_um[1]).floor();
@@ -231,8 +218,6 @@ impl Raster {
     }
 }
 
-/// Decode one greyscale image plane holding at most `maximum_pixels`. PNG files are read now;
-/// TIFF and slide formats arrive with the wsi-rs update.
 #[cfg(feature = "wsi")]
 pub(super) fn read_raster(
     path: &Path,
@@ -304,7 +289,6 @@ pub(super) fn read_raster(
     )))
 }
 
-/// The classes of a label raster: their names in label order, and each label value's class.
 pub(super) struct LabelClasses {
     pub names: Vec<String>,
     codes: BTreeMap<u16, u32>,
@@ -339,7 +323,6 @@ impl LabelClasses {
         })
     }
 
-    /// The class code of a label, `None` for unnamed background 0.
     fn code(&self, channel: &str, label: u16) -> Result<Option<u32>, SpaceError> {
         match self.codes.get(&label) {
             Some(&code) => Ok(Some(code)),
@@ -351,9 +334,7 @@ impl LabelClasses {
     }
 }
 
-/// Each cell's observation of a raster channel: the class code or intensity of the pixel
-/// holding its centroid. Labels outside the raster are unclassified; an intensity outside it
-/// is an error, as SPACE scalars are observed on every cell.
+/// Outside the raster, labels are unclassified but intensities must remain fully observed.
 pub(super) fn sample_at_cells(
     channel: &RasterChannel,
     classes: Option<&LabelClasses>,
@@ -393,13 +374,11 @@ pub(super) fn sample_at_cells(
     Ok(values)
 }
 
-/// Grid points of a raster specimen: every `stride`-th pixel's centre.
 pub(super) struct Grid {
     pub cell_ids: Vec<String>,
     pub coordinates_um: Vec<[f64; 2]>,
     /// Each point's (column, row) in grid steps, for patch adjacency.
     pub steps: Vec<[u32; 2]>,
-    /// Pixel (column, row) of each point.
     pixels: Vec<(usize, usize)>,
 }
 
@@ -439,7 +418,6 @@ impl Grid {
         Ok(grid)
     }
 
-    /// The grid's observations of one layer.
     pub(super) fn observe(
         &self,
         channel: &RasterChannel,
@@ -458,7 +436,6 @@ impl Grid {
             .collect()
     }
 
-    /// The raster rectangle as a GeoJSON window.
     pub(super) fn window(width: usize, height: usize, geometry: &PixelGeometry) -> String {
         let [x0, y0] = geometry.origin_um;
         let x1 = x0 + width as f64 * geometry.pixel_size_um[0];
@@ -469,9 +446,8 @@ impl Grid {
     }
 }
 
-/// R `census_image`'s binarization threshold (close to ImageJ's IsoData) for integer intensities:
-/// a value is bright when at least the threshold. R bins 8-bit images over 0 to 255; here the
-/// levels run to the largest value present, which gives R's threshold on 8-bit data.
+/// R `census_image` uses 0–255. Stopping at the highest observed level preserves 8-bit
+/// thresholds and permits 16-bit images.
 pub(super) fn isodata_threshold(values: impl IntoIterator<Item = u16>) -> u32 {
     let mut histogram = vec![0_u64; usize::from(u16::MAX) + 1];
     for value in values {
@@ -498,7 +474,6 @@ pub(super) fn isodata_threshold(values: impl IntoIterator<Item = u16>) -> u32 {
         counts[level + 1] = counts[level] + histogram[level];
         weighted[level + 1] = weighted[level] + histogram[level] * level as u64;
     }
-    // Mean of the levels in [low, high], NaN when none is present.
     let mean = |low: usize, high: usize| {
         if low > high {
             return f64::NAN;
@@ -506,7 +481,6 @@ pub(super) fn isodata_threshold(values: impl IntoIterator<Item = u16>) -> u32 {
         let count = counts[high + 1] - counts[low];
         (weighted[high + 1] - weighted[low]) as f64 / count as f64
     };
-    // R starts one above the smallest nonzero level.
     let smallest = present
         .iter()
         .find(|level| **level > 0)
@@ -515,7 +489,6 @@ pub(super) fn isodata_threshold(values: impl IntoIterator<Item = u16>) -> u32 {
     loop {
         let (low, high) = (mean(1, threshold - 1), mean(threshold + 1, top));
         if high.is_nan() {
-            // R steps back once no level lies above the threshold.
             return threshold as u32 - 1;
         }
         if ((low + high) / 2.0).round_ties_even() == threshold as f64 {

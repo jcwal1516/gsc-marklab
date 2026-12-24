@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::classical::{ClassicalInferenceSummary, ClassicalNullDesign, ClassicalWindowSummary};
 use crate::geom::window::ObservationWindowError;
 
-/// Exact resource ceilings for one translation-corrected K/L execution.
+/// Resource ceilings for translation-corrected K/L or pair correlation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranslationSpatialLimits {
@@ -266,7 +266,7 @@ pub enum TranslationSpatialError {
         /// Caller ceiling.
         maximum: usize,
     },
-    /// An eligible pair has zero overlap measure.
+    /// An eligible pair has nonpositive overlap area.
     #[error("translation overlap is nonpositive for pair rows {left} and {right}")]
     NonPositiveOverlap {
         /// First point row.

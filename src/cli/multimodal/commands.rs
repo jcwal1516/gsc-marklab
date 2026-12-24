@@ -50,8 +50,6 @@ pub(in crate::cli) fn prepost(
 }
 
 pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
-    // Every row is read and its output resolved before any row runs, so a malformed or repeated
-    // row writes nothing.
     let planned = plan_output_dirs(
         &manifest,
         &out,
@@ -110,7 +108,6 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// A required manifest identifier, rejected rather than trimmed when it breaks the rule.
 fn required_manifest_id(
     manifest: &Path,
     row_number: usize,

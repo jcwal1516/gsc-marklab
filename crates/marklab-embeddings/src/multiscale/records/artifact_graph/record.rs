@@ -160,7 +160,6 @@ pub(super) fn require_footprint_dependencies<R: GraphRole>(
     require_dependencies(required_record(catalog, role, id)?, role, &expected)
 }
 
-/// Reject a role table in which two roles name one artifact.
 #[cfg(feature = "parquet")]
 pub(super) fn require_distinct_roles<R: GraphRole, const N: usize>(
     roles: &[(R, ArtifactId); N],

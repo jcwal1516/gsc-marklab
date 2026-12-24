@@ -247,9 +247,8 @@ mod tests {
 
     #[test]
     fn zero_spread_sign_flip_replicates_exceed_the_observed_statistic() {
-        // Two visits per subject make the target coefficient the mean within-subject change.
-        // The changes share one magnitude with mixed signs, so a replicate that flips them all
-        // to one sign fits exactly: its statistic is infinite and must count as extreme.
+        // With two visits the coefficient is the mean change. Equal changes give an exact fit
+        // and an infinite statistic.
         let changes = [2.0, 2.0, 2.0, -2.0];
         let records = changes
             .iter()

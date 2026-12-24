@@ -1,12 +1,8 @@
-//! Shared resource and inference rules for spatial estimators.
-
 use crate::spatial::{
     ClassicalSpatialLimits, InhomogeneousSpatialLimits, IsotropicSpatialLimits,
     PiecewiseCompartmentSpatialLimits, TranslationSpatialLimits,
 };
 
-/// Keep the positional constructor for existing callers. Internal callers can name
-/// every ceiling in a struct literal and apply the same check with `checked`.
 macro_rules! impl_spatial_limits {
     ($limits:ident, $error:ident, $($field:ident),+ $(,)?) => {
         impl $limits {
@@ -28,8 +24,7 @@ macro_rules! impl_spatial_limits {
 
 pub(crate) use impl_spatial_limits;
 
-/// Project an estimator's ceilings onto the common geometry and sampling work.
-/// Callers validate the projection in their original error order.
+/// Callers preserve estimator-specific error precedence when validating these limits.
 pub(crate) trait GeometryLimits: Copy {
     fn geometry_limits(self) -> ClassicalSpatialLimits;
 }

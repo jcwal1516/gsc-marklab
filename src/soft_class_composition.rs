@@ -156,8 +156,8 @@ pub fn soft_class_composition(
     let mut aggregate_entropy = entropy(&means);
     let mut effective_class_count = aggregate_entropy.exp();
     if effective_class_count > classes as f64 {
-        // Admitted f32 rows can sum slightly above one. Correct an impossible count
-        // without changing the class means or the bits of previously publishable results.
+        // f32 row sums can slightly exceed one. Clamp only impossible counts to preserve
+        // class means and bitwise compatibility.
         let maximum_entropy = (classes as f64).ln();
         mean_row_entropy = mean_row_entropy.min(maximum_entropy);
         aggregate_entropy = aggregate_entropy.min(maximum_entropy);

@@ -137,7 +137,6 @@ fn projected_variograms_keep_biological_units_separate_in_pairs_and_permutations
         ] {
             for index in 0..2 {
                 let x = index + if translated { shift } else { 0 };
-                // A shared stratum name must not allow donors from another biological unit.
                 writeln!(
                     csv,
                     "{unit}{index},{unit},{split},shared,{x},0,{},0",

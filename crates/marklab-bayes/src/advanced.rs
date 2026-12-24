@@ -1,4 +1,4 @@
-//! Typed contracts for the existing advanced NumPy/SciPy research worker.
+//! Contracts for the advanced NumPy/SciPy worker.
 
 use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};

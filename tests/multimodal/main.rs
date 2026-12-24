@@ -1,8 +1,3 @@
-//! Multimodal model tests, built as one test binary.
-//!
-//! Each `mod` below is one test file in this directory; `tests/workspace_contract.rs` fails if a
-//! file here is not declared.
-
 mod multimodal_bayesian_pcca_cli;
 mod multimodal_cli;
 mod multimodal_dropout_robust_cli;

@@ -34,7 +34,6 @@ impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
         Self::new_with_sources(project, id, pattern, window, config, Vec::new())
     }
 
-    /// [`Self::new`] with the identities of the source files as further inputs.
     pub(crate) fn new_with_sources(
         project: &mut MarklabProject,
         id: NodeId,

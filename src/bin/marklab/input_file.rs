@@ -1,5 +1,3 @@
-//! Bounded reads of user-supplied input files.
-
 use std::path::Path;
 
 use crate::{
@@ -7,11 +5,6 @@ use crate::{
     cli_error::CliError,
 };
 
-/// Read a regular file of at most `maximum_bytes`.
-///
-/// Special files are rejected before opening, the opened handle is checked again, and the
-/// read itself is capped, so a file that grows after the check is rejected rather than
-/// truncated.
 pub(crate) fn read_regular_file(
     path: &Path,
     maximum_bytes: u64,
@@ -21,7 +14,6 @@ pub(crate) fn read_regular_file(
         .map_err(|error| input_error(path, invalid_message, error))
 }
 
-/// Read a JSON specification: a regular file of at most 16 MiB.
 pub(crate) fn read_specification(path: &Path) -> Result<Vec<u8>, CliError> {
     read_regular_file(
         path,

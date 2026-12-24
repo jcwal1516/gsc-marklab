@@ -14,7 +14,6 @@ use super::{charge, invalid};
 
 pub(super) type Point = [f64; 2];
 
-/// One tagged boundary or front segment.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Segment {
     pub start: Point,
@@ -50,10 +49,7 @@ pub(super) fn segment_distance_2(start: Point, end: Point, point: Point) -> f64 
     dx * dx + dy * dy
 }
 
-/// Indexed rings answering closed point-in-polygon and nearest-boundary queries.
-///
-/// Rings sharing a tag form one polygon set; even-odd parity per tag resolves holes.
-/// Points on any boundary belong to the tag of that boundary.
+/// Even-odd parity resolves holes within each tag. Boundary points belong to that tag.
 pub(super) struct RingIndex {
     tree: RTree<Segment>,
     maximum_x: f64,
@@ -101,7 +97,6 @@ impl RingIndex {
             .map(|segment| (segment.distance_2(&point).sqrt(), *segment))
     }
 
-    /// Every tag whose closed polygon set contains the point, in ascending order.
     pub(super) fn locate_all(&self, point: Point) -> Vec<u32> {
         let point = [canonical_zero(point[0]), canonical_zero(point[1])];
         let mut parity: Vec<(u32, bool)> = Vec::new();
@@ -157,7 +152,6 @@ pub(super) fn line_vertices(lines: &MultiLineString<f64>) -> usize {
     lines.0.iter().map(|line| line.0.len()).sum()
 }
 
-/// Charge an `n log n` overlay estimate for the summed input vertices.
 pub(super) fn charge_overlay(
     remaining: &mut usize,
     vertices: usize,
@@ -167,7 +161,6 @@ pub(super) fn charge_overlay(
     charge(remaining, vertices.saturating_mul(log).max(1), description)
 }
 
-/// Reject derived geometry that exceeds the declared vertex ceiling.
 pub(super) fn bounded(
     geometry: MultiPolygon<f64>,
     maximum_vertices: usize,
@@ -233,7 +226,6 @@ pub(super) fn line_length(line: &LineString<f64>) -> f64 {
         .sum()
 }
 
-/// Points at every multiple of `spacing_um` along each line, plus each line's end.
 pub(super) fn sample_lines(lines: &MultiLineString<f64>, spacing_um: f64) -> Vec<Point> {
     let mut samples = Vec::new();
     for line in &lines.0 {
@@ -281,7 +273,6 @@ pub(super) fn multilinestring_json(lines: &MultiLineString<f64>) -> serde_json::
     })
 }
 
-/// Strict GeoJSON MultiLineString with finite positions and no zero-length segments.
 pub(super) fn parse_multilinestring(
     value: &serde_json::Value,
     maximum_vertices: usize,

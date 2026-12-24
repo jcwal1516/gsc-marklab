@@ -58,7 +58,6 @@ WINDOW = {
 
 
 def data(shift=0.0):
-    # Intentionally reorder rows and variables; sparse materialization must select only the panel.
     rows = [2, 0, 5, 1, 4, 3]
     cd3 = np.array([1.0, 2.0 + shift, 4.0, 1.0 + shift, 8.0, 4.0 - shift])
     cd8 = np.array([3.0, 1.0, 4.0 + shift, 1.0, 5.0 + shift, 9.0])
@@ -150,7 +149,7 @@ class ClientTests(unittest.TestCase):
         adata = data()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "panel.h5ad"
-            # The admitted AnnData >=0.11 profile supports Pandas 3 nullable string indices.
+            # Pandas 3 string indices need AnnData’s nullable-string writer.
             with anndata.settings.override(allow_write_nullable_strings=True):
                 adata.write_h5ad(path)
             imported = slide(anndata.read_h5ad(path))

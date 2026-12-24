@@ -24,7 +24,6 @@ fn rejection_abc_cli_publishes_byte_identical_replays_and_claims() {
     let second = directory.path().join("second.json");
     run(&input, &first);
     run(&input, &second);
-    // The library replays in memory; this pins the published bytes across processes.
     assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
     let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
     assert_eq!(result["format"], "marklab.rejection_abc_growth_front");

@@ -76,8 +76,7 @@ fn execute_algorithm_inner<N: WorkflowNode>(
     runtime: NativeRuntimeProvenance,
     store: Option<&LocalArtifactStore>,
 ) -> Result<NodeRun<N::Output>, ExecuteAlgorithmError> {
-    // The recorded identity includes the runtime, so the key must bind it too: a rebuilt
-    // executable then misses and recomputes instead of conflicting with an earlier record.
+    // Rebuilding the executable must invalidate cached results before identity verification.
     let native_runtime = runtime.implementation_identity().to_owned();
     let cache_key = scheduler.durable_cache_key(node, &native_runtime)?;
     let material = node.cache_key_material();

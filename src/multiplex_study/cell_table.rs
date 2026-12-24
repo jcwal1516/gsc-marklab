@@ -1,9 +1,5 @@
-//! File-backed slides of a version 2 recipe: native CSV or Parquet cell tables read as
-//! `analyze` reads them, qualified like the Python client and sorted by cell ID.
-
 use super::model::ChannelKind;
 
-/// A native cell-table column a declared channel may read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NativeColumn {
     Mark,
@@ -35,7 +31,6 @@ impl NativeColumn {
         })
     }
 
-    /// The channel kind the column's values have.
     pub(super) fn kind(self) -> ChannelKind {
         match self {
             Self::Mark => ChannelKind::Binary,
@@ -51,7 +46,6 @@ impl NativeColumn {
     }
 }
 
-/// The channel kind as the recipe spells it.
 pub(super) fn kind_name(kind: ChannelKind) -> &'static str {
     match kind {
         ChannelKind::Continuous => "continuous",
@@ -63,7 +57,6 @@ pub(super) fn kind_name(kind: ChannelKind) -> &'static str {
 #[cfg(any(feature = "csv", feature = "parquet"))]
 pub(super) use reader::read_cell_rows;
 
-/// Without the CSV and Parquet readers no cell table can be read.
 #[cfg(not(any(feature = "csv", feature = "parquet")))]
 pub(super) fn read_cell_rows(
     _slide: &super::model::CellTableSlide,
@@ -108,10 +101,7 @@ mod reader {
         preparation::{CellBudget, CellRows, FileIdentity},
     };
 
-    /// The rows of `slide`'s cell table at `path` that `analyze` would retain inside `window`,
-    /// with cell IDs qualified as the Python client qualifies them,
-    /// `"{UTF-8 byte length of slide_id}:{slide_id}:{cell_id}"`, and sorted by them, plus the
-    /// table's identity. Each retained row is charged to `budget` before it is kept.
+    /// Match Python's sort on `{slide ID byte length}:{slide ID}:{cell ID}`.
     pub(in super::super) fn read_cell_rows(
         slide: &CellTableSlide,
         path: &Path,
@@ -157,7 +147,6 @@ mod reader {
         Ok((rows.finish()?, identity))
     }
 
-    /// The rows of one table kept so far, in file order.
     struct Retained<'a> {
         source_name: &'static str,
         prefix: String,
@@ -224,7 +213,6 @@ mod reader {
             Ok(())
         }
 
-        /// The kept rows sorted by qualified cell ID; a repeated ID is an error.
         fn finish(mut self) -> Result<CellRows> {
             let ids = &self.cell_ids;
             let mut order = (0..ids.len()).collect::<Vec<_>>();
@@ -256,8 +244,7 @@ mod reader {
         }
     }
 
-    /// Open the table, hash all of it, and rewind the same handle for decoding, so the digest
-    /// covers the bytes that are decoded.
+    /// Hash and decode through the same handle so path replacement cannot switch files.
     fn open_hashed(path: &Path) -> Result<(File, FileIdentity)> {
         let limit = MAXIMUM_CELL_TABLE_BYTES;
         let mut file = bounded_file::open(path, limit)
@@ -277,7 +264,6 @@ mod reader {
         Ok((file, FileIdentity { digest, byte_len }))
     }
 
-    /// One row's value of `channel` from its native `column`; an absent value is missing.
     fn observation(
         column: NativeColumn,
         channel: &Channel,

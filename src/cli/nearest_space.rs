@@ -112,7 +112,6 @@ fn prepare(request: &NearestSpaceRequest) -> Result<PreparedNearestSpace> {
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
     let mask = TumorMask::from_geojson_str(&window_text)?;
     let maximum_points = (memory_bytes / (2 * std::mem::size_of::<f64>())).max(1);
-    // The analysis refuses more points than the budget admits; refuse them while loading.
     let admit = |observed: usize| {
         if observed > maximum_points {
             return Err(MarklabError::Compute(

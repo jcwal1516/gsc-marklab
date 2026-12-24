@@ -4,7 +4,6 @@ use crate::Result;
 
 use super::{charge, input::BranchingDesign, invalid};
 
-/// Pruned skeleton summary of one rasterized epithelial component.
 pub(super) struct Skeleton {
     pub length_um: f64,
     pub branch_points: usize,
@@ -39,7 +38,6 @@ impl Grid {
     }
 }
 
-/// Foreground neighbor count and 0-to-1 transitions around the neighbor ring.
 fn counts(ring: &[u8; 8]) -> (u8, u8) {
     let occupied = ring.iter().sum();
     let transitions = (0..8)
@@ -48,8 +46,6 @@ fn counts(ring: &[u8; 8]) -> (u8, u8) {
     (occupied, transitions)
 }
 
-/// Rasterize pixel centres, thin with Zhang-Suen, prune terminal branches shorter than
-/// the declared length once, then count crossing-number branch points and ends.
 pub(super) fn measure(
     polygon: &Polygon<f64>,
     design: &BranchingDesign,
@@ -137,6 +133,7 @@ fn rasterize(
     Ok(grid)
 }
 
+// Zhang–Suen thinning.
 fn thin(grid: &mut Grid, remaining_work: &mut usize) -> Result<()> {
     let mut queued = vec![false; grid.pixels.len()];
     let mut candidates = (0..grid.pixels.len())
@@ -197,8 +194,7 @@ fn step_length(offset: (isize, isize)) -> f64 {
     }
 }
 
-/// Remove each endpoint-to-branch-point path shorter than `minimum_pixels`, traced on the
-/// unpruned skeleton; paths between two ends are kept.
+/// Trace on the unpruned skeleton. Never remove paths connecting two endpoints.
 fn prune(grid: &mut Grid, minimum_pixels: f64, remaining_work: &mut usize) -> Result<()> {
     if minimum_pixels <= 0.0 {
         return Ok(());

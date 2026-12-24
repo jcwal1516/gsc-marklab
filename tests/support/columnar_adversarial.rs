@@ -12,7 +12,6 @@ use arrow::{
 use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
 use thrift::protocol::{TCompactInputProtocol, TCompactOutputProtocol};
 
-/// Parquet's Thrift footer types, shared with marklab-embeddings' bounded preflight.
 #[allow(clippy::all)]
 #[rustfmt::skip]
 #[path = "../../crates/marklab-embeddings/src/columnar/parquet/format.rs"]
@@ -74,8 +73,6 @@ pub fn arrow_buffer_location(bytes: &[u8], index: usize) -> (usize, std::ops::Ra
     (descriptor, start..end)
 }
 
-/// Declare one byte for the first record batch's validity buffer `index`, which Arrow 60 leaves
-/// empty for a column without nulls.
 pub fn one_byte_validity(bytes: &[u8], index: usize) -> Vec<u8> {
     let (descriptor, validity) = arrow_buffer_location(bytes, index);
     assert!(

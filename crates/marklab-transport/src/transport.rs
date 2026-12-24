@@ -739,7 +739,6 @@ pub fn unbalanced_sinkhorn(
     })
 }
 
-/// Reject the first source or target support ID that breaks the identifier rule.
 fn require_support_ids(
     model: &str,
     source: &[TransportMass],

@@ -57,7 +57,6 @@ pub use reader::{
 };
 pub use writer::{write_patch_footprint_set_arrow, write_patch_overlap_graph_arrow};
 
-/// Downcast one stock-decoded column, rejecting an unexpected physical type.
 fn string_column(
     batch: &arrow::record_batch::RecordBatch,
     index: usize,

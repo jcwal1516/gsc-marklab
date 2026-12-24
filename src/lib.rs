@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
-//! Supported API for marked-pattern, multimodal, and bounded WSI analysis.
-//!
-//! The compatibility contract is what this crate root re-exports: the core analysis types
-//! directly, and each method family through a public module ([`spatial`], [`marks`],
-//! [`autocorrelation`], [`compartments`], [`embeddings`], [`workflow`], [`pathology`] and
-//! [`backend`]). Algorithm and orchestration modules remain private.
+//! The supported Marklab API comprises the crate-root exports and public modules.
+//! See `docs/public-api.md` for entry points and `docs/result-format-0.5.md` for stored results.
 
 #[cfg(all(test, feature = "dhat-heap", not(feature = "allocator-mimalloc")))]
 #[global_allocator]
@@ -754,7 +750,7 @@ pub mod embeddings {
     };
 }
 
-/// Workflow graphs, durable analysis nodes for every method, and the marked pre/post DAG.
+/// Workflow graphs, durable projects, marked-analysis nodes and the marked pre/post DAG.
 pub mod workflow {
     pub use crate::marked_prepost_dag::{
         execute_marked_prepost_dag, plan_marked_prepost_dag, MarkedPrePostDagError,

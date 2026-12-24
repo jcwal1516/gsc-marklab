@@ -60,8 +60,6 @@ impl LocalScheduler {
         self.cache_key(node, None)
     }
 
-    /// Run or replay one node of a durable execution under `native_runtime`, the runtime's
-    /// implementation identity, which the cache key binds in addition to the node's material.
     pub(crate) fn run_durable<N: WorkflowNode>(
         &self,
         project: &mut MarklabProject,
@@ -73,7 +71,6 @@ impl LocalScheduler {
         self.run_single_inner(project, graph, node, store, Some(native_runtime))
     }
 
-    /// The cache key [`Self::run_durable`] uses for `node` under `native_runtime`.
     pub(crate) fn durable_cache_key<N: WorkflowNode>(
         &self,
         node: &N,
@@ -273,8 +270,6 @@ impl LocalScheduler {
         }
     }
 
-    /// Key of `node`; a durable execution appends its native runtime as a final framed field, so
-    /// an in-memory key (`None`) is unchanged by it.
     fn cache_key<N: WorkflowNode>(
         &self,
         node: &N,

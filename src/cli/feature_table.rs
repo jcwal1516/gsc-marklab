@@ -1,8 +1,3 @@
-//! Feature tables: one Parquet row per unit (an isolate, specimen, patient, slide or anything
-//! else), an `id` column and numeric feature columns, with the modality, unit and provenance in
-//! the file's `marklab.feature_table` metadata. Every modality reaches `classifier fit` and
-//! `classifier predict` through this one format.
-
 use std::{io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -16,21 +11,15 @@ use crate::{
 #[cfg(feature = "parquet")]
 const METADATA_KEY: &str = "marklab.feature_table";
 
-/// What the features describe and how they were made.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FeatureTableMeta {
     pub version: u32,
-    /// Such as `maldi_tof`.
     pub modality: String,
-    /// What one row is, such as `isolate` or `patient`.
     pub unit: String,
-    /// Whatever determines the features, such as preprocessing steps and bins. A model only
-    /// accepts tables whose provenance equals its training table's.
     pub provenance: serde_json::Value,
 }
 
-/// Reject a modality or unit name that breaks the shared identifier rule; `subject` names it.
 pub(super) fn check_name(subject: &str, name: &str) -> Result<()> {
     if !bounded_label(name) {
         return Err(MarklabError::Validation(identifier_error(subject)));
@@ -75,8 +64,6 @@ pub(super) fn check_id(id: &str, row: usize) -> Result<()> {
     Ok(())
 }
 
-/// Write pretty JSON to `out`, which must not already exist. Shared by the `spectrum` and
-/// `classifier` commands.
 pub(super) fn write_new_json(out: &Path, value: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');

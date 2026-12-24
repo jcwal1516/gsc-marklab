@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated conditional multitype mark sbc.
+//! Rank and coverage checks for pairwise affinities, group shifts and hierarchy scales.
 
 use super::conditional_mark_sbc_checks as checks;
 use crate::backend_versions::JAX_VERSION;

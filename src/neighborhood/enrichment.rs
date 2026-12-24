@@ -305,8 +305,6 @@ fn count_pair_edges(
         .count()
 }
 
-/// One label pair resolved against a run's primary label encoding; either side is absent when
-/// no cell carries that label.
 #[derive(Clone, Copy)]
 pub(crate) struct EncodedLabelPair {
     pub(crate) a: Option<PrimaryLabelId>,
@@ -321,7 +319,6 @@ impl EncodedLabelPair {
         }
     }
 
-    /// Whether one edge joins this pair; a same-label pair needs both ends in that label.
     pub(crate) fn matches(
         self,
         left: Option<PrimaryLabelId>,

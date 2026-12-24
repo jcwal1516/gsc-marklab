@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for conditional multitype mark agreement.
+//! PyMC–NumPyro posterior agreement for conditional multitype marks.
 
 use super::conditional_multitype_mark::Output as FitOutput;
 use super::posterior_validation::summary_valid;

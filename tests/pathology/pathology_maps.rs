@@ -73,7 +73,6 @@ fn missing_constant_isolated_and_boundary_cells_remain_explicit() {
         output["slides"][0]["profiles"][0]["bands"][0]["missing_markers"],
         1
     );
-    // At a larger physical radius the edge cell gains neighbors but its disk crosses tissue.
     input["design"]["neighborhood_radii_um"] = json!([9.0]);
     let output = analyze(&input);
     let edge = &output["slides"][0]["neighborhood_maps"][0]["rows"][4];
@@ -271,7 +270,6 @@ fn planted_marker_cluster_and_outlier_receive_corrected_interpretable_labels() {
 #[test]
 fn malformed_measurements_and_resource_exhaustion_fail_instead_of_publishing_partial_maps() {
     let base = recipe();
-    // Full-slide callers retain explicit finite work/memory ceilings; defaults stay unchanged.
     #[cfg(target_pointer_width = "64")]
     {
         let mut extended_work = base.clone();
@@ -347,7 +345,6 @@ fn cli_publishes_library_results_and_spatial_overlays_atomically() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("recipe.json");
     let mut input_bytes = serde_json::to_vec(&recipe()).unwrap();
-    // Exercise the CLI and library input boundary above the former 16-MiB cap.
     input_bytes.resize(16 * 1024 * 1024 + 1, b' ');
     fs::write(&source, input_bytes).unwrap();
     let out = directory.path().join("output");

@@ -35,7 +35,6 @@ pub(crate) enum MarkPairPlanError {
     Dependency(String),
 }
 
-// These analyses expose the same planning failures in their own public error types.
 macro_rules! pair_plan_errors {
     ($($error:ident),+) => {$(
         impl From<MarkPairPlanError> for $error {
@@ -121,7 +120,6 @@ impl PairPlanLimits {
             maximum_points: self.maximum_points,
             maximum_radii: self.maximum_radii,
             maximum_pair_visits: self.maximum_pairs,
-            // Mark analyses keep the observed locations fixed.
             maximum_csr_draws: 1,
             maximum_retained_bytes: self.maximum_retained_bytes,
         }
@@ -265,7 +263,6 @@ impl MarkPairPlan {
     }
 }
 
-/// Conservative additional peak bytes allocated by the current ERL implementation.
 pub(crate) fn erl_workspace_bytes(permutations: usize, radii: usize) -> Option<usize> {
     let curves = permutations.checked_add(1)?;
     let copied_permutation_cells = permutations.checked_mul(radii)?;

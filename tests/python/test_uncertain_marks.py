@@ -1,5 +1,3 @@
-"""Probability-field propagation, independent of classifier training."""
-
 import copy
 import sys
 import unittest
@@ -102,7 +100,6 @@ class UncertainMarksTests(unittest.TestCase):
             rtol=1e-6,
             atol=1e-8,
         )
-        # Integrate the three-dimensional posterior under its independent normal priors.
         nodes, weights = np.polynomial.hermite.hermgauss(41)
         grid = np.stack(
             np.meshgrid(nodes, nodes, nodes, indexing="ij"), axis=-1

@@ -236,7 +236,6 @@ impl Output {
     }
 }
 
-/// Exact identity of one planar position; either signed zero is the same coordinate.
 fn position_key(x: f64, y: f64) -> (u64, u64) {
     let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
     (canonical(x).to_bits(), canonical(y).to_bits())

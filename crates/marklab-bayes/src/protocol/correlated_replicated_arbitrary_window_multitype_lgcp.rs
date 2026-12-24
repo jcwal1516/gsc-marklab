@@ -1,11 +1,11 @@
 //! Coregionalized replicated multitype LGCP with cross-type correlated latent fields (NumPyro).
 //!
 //! Likelihood, quadrature, fixed effects, hierarchy priors and centring are those of
-//! `replicated_arbitrary_window_multitype_lgcp`. In each pattern `latent = diag(field_scale) C Z`,
-//! where `Z = field_raw chol(K + jitter I)^T` is centred within the pattern and `K` is a
-//! unit-variance Matern-3/2 kernel with length `field_length_scale_um`, so `Cov(f_t(x), f_u(y))
-//! = field_scale_t field_scale_u (C C^T)_tu (K + jitter I)(x, y)` and jitter scales with
-//! `field_scale^2`. Priors: `field_scale_t ~ HalfNormal(marginal_field_scale)`, `C ~
+//! `replicated_arbitrary_window_multitype_lgcp`. Set `Z = field_raw chol(K + jitter I)^T`
+//! for unit-variance Matérn-3/2 `K` with length `field_length_scale_um`. Before centring,
+//! `diag(field_scale) C Z` has covariance `field_scale_t field_scale_u (C C^T)_tu (K + jitter I)(x,y)`.
+//! The worker centres each row of `Z` within its pattern before mixing. Priors are
+//! `field_scale_t ~ HalfNormal(marginal_field_scale)`, `C ~
 //! LKJCholesky(types, lkj_concentration)` with concentration at least 1, and
 //! `field_length_scale_um ~ HalfNormal(field_length_scale_scale_um)`. Posterior correlation
 //! matrices must have unit diagonal and be positive definite. A complete fit claims

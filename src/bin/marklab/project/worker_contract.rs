@@ -498,7 +498,6 @@ impl StaticBackendDescriptor {
         (self.result_schema_id, 1)
     }
 
-    /// Node contract for a worker request whose backend matches this descriptor.
     pub(super) fn contract(
         self,
         backend: &BackendContract,

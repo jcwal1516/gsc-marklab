@@ -84,7 +84,6 @@ fn covariate_matrix_cli_adjusts_an_exact_named_nuisance_matrix() {
 fn blocked_covariate_matrix_cli_reports_the_within_block_contrast() {
     let directory = tempfile::tempdir().expect("tempdir");
     let input = directory.path().join("blocked-patients.csv");
-    // Group A is concentrated in the high-outcome block; within each block the groups do not differ.
     let fixture = [
         ("north", "A", 1, 11.5),
         ("north", "A", 2, 10.0),

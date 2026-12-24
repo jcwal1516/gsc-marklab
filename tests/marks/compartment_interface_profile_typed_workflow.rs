@@ -147,6 +147,7 @@ fn run_once(
     let mut fixture = fixture();
     let partition = partition(&fixture);
     let (table, _) = input(&mut fixture, vec![0, 0, 1, 1]);
+    fixture.pattern.x_um[..2].copy_from_slice(&[1.1, 0.3]);
     let declared = DeclaredScalarPatternInput::from_mark_table(
         &fixture.project,
         &fixture.pattern,
@@ -312,6 +313,7 @@ fn compartment_interface_profile_reopens_as_a_verified_hit() {
     let project = root.path().join("project");
     let first = run_once(&project, 4);
     assert_eq!(first.0, CacheStatus::Miss);
+    assert_eq!(first.1.summaries[0].mean_absolute_distance_um, 4.3);
     assert_eq!(first.2, 1);
     let replay = run_once(&project, 4);
     assert_eq!(replay.0, CacheStatus::Hit);

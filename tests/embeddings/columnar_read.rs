@@ -9,8 +9,6 @@ use marklab::workflow::{LocalArtifactStore, StoreId, VerifiedReaderError};
 use std::io::Cursor;
 use tempfile::TempDir;
 
-// Budget enforcement has its own resource tests; these round trips need room for the
-// two-row-group matrix.
 fn budgets() -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(64 << 20, 64 << 20, 64 << 20, 64 << 20)
 }

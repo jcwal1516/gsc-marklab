@@ -11,7 +11,6 @@ permissions:
 jobs:
   negative-controls:
     runs-on: ubuntu-latest
-    # Run 04 took 24 minutes on a 12-core workstation with concurrent scenarios.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -46,7 +46,7 @@ impl ArtifactKey {
         Ok(Self(value))
     }
 
-    /// Borrow the normalized relative key.
+    /// Borrow the validated relative key.
     pub fn as_str(&self) -> &str {
         &self.0
     }

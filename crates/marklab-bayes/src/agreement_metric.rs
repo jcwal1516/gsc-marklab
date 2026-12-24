@@ -36,8 +36,6 @@ pub struct PatientAgreement {
     pub agreement: ElementwiseAgreement,
 }
 
-/// Corresponding rows from two fits of the same patient-level observations.
-/// More than one posterior quantity can be compared after checking alignment once.
 pub(crate) struct MatchedPatients<'a, T> {
     pymc: &'a [T],
     numpyro: &'a [T],
@@ -92,7 +90,7 @@ impl<'a, T> MatchedPatients<'a, T> {
     }
 }
 
-/// `difference / mcse`; `f64::MAX` stands in for an infinite ratio so results stay finite.
+/// Infinite MCSE ratios serialize as `f64::MAX`.
 pub(crate) fn standardized_mcse_difference(difference: f64, mcse: f64) -> f64 {
     if mcse > 0.0 {
         difference / mcse
@@ -173,8 +171,6 @@ pub fn compare_elements(
     }
 }
 
-/// Fit state, agreement status and claim of a two-backend comparison. The comparison is
-/// available only when both fits are complete and every compared quantity agrees.
 pub(crate) struct AgreementVerdict {
     pub(crate) fit_state: FitState,
     pub(crate) agreement_status: AgreementStatus,
@@ -207,12 +203,6 @@ impl AgreementVerdict {
     }
 }
 
-/// Reject a one-at-a-time prior-scale grid unless the material-shift threshold is positive
-/// and finite, there are `expected` runs, the first is `baseline`, and every scenario id is
-/// nonempty and distinct with positive, finite prior scales.
-///
-/// The errors are "{label} sensitivity controls are invalid" and "{label} sensitivity
-/// scenarios are invalid".
 pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
     label: &str,
     material_standardized_shift: f64,
@@ -244,8 +234,6 @@ pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
     Ok(())
 }
 
-/// RMS shifts in baseline standard deviations, retaining each model's row
-/// identity rule and accumulating the different outcomes in patient order.
 pub(crate) fn patient_rms_shifts<P, const N: usize>(
     model: &str,
     baseline: &[P],
@@ -253,7 +241,6 @@ pub(crate) fn patient_rms_shifts<P, const N: usize>(
     same_patient: impl Fn(&P, &P) -> bool,
     summaries: fn(&P) -> [McseScalarSummary; N],
 ) -> Result<[f64; N], BayesError> {
-    // Each caller checks dimensions before comparing the population parameters.
     debug_assert_eq!(baseline.len(), current.len());
     let mut squared = [0.0; N];
     for (base, patient) in baseline.iter().zip(current) {
@@ -273,7 +260,6 @@ pub(crate) fn patient_rms_shifts<P, const N: usize>(
     Ok(squared.map(|sum| (sum / baseline.len() as f64).sqrt()))
 }
 
-/// The published shift names are the names of the selected posterior fields.
 macro_rules! named_parameters {
     ($posterior:ident, $($field:ident),+ $(,)?) => {
         std::collections::BTreeMap::from([
@@ -298,7 +284,6 @@ pub(crate) fn parameter_shifts(
     Ok(shifts)
 }
 
-/// The existing result vocabulary differs for hierarchy, kernel, and tail sensitivity.
 pub(crate) enum SensitivityKind {
     Prior,
     HierarchicalPrior,
@@ -306,7 +291,6 @@ pub(crate) enum SensitivityKind {
     Tail,
 }
 
-/// Shared completion and scientific-claim gate for a declared sensitivity grid.
 pub(crate) struct SensitivityVerdict {
     pub(crate) fit_state: FitState,
     pub(crate) status: SensitivityStatus,
@@ -366,8 +350,6 @@ mod tests {
 
     #[test]
     fn tolerance_uses_each_quantitys_own_monte_carlo_error() {
-        // A well-mixed quantity (MCSE 0.001) must not inherit the tolerance that the worst
-        // parameter's effective sample size would imply (sd / sqrt(ESS) = 0.1 / sqrt(4) = 0.05).
         let pymc = summary(1.0, 0.1, 0.001);
         let numpyro = summary(1.02, 0.1, 0.001);
         let agreement = compare_parameter(&pymc, &numpyro, 4.0, 1e-3);

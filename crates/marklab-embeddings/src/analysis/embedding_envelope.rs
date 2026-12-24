@@ -19,7 +19,7 @@ use super::{
 pub struct EmbeddingEnvelopeRow {
     /// Stable object identity.
     pub object_id: String,
-    /// Group within which embedding rows may be permuted.
+    /// Stratum for both spatial pairing and row permutations.
     pub permutation_stratum: String,
     /// Object x coordinate, in micrometres.
     pub x_um: f64,
@@ -38,7 +38,7 @@ pub enum EmbeddingSpatialCurveFunction {
 }
 
 impl EmbeddingSpatialCurveFunction {
-    /// Parse one of the documented wire spellings for this policy.
+    /// Parse a curve function from its wire spelling.
     pub fn parse(value: &str) -> Result<Self, EmbeddingEnvelopeError> {
         match value {
             "vector_semivariogram" => Ok(Self::VectorSemivariogram),
@@ -52,7 +52,7 @@ impl EmbeddingSpatialCurveFunction {
 /// Distance bins and within-stratum label-permutation design for an embedding curve.
 #[derive(Clone, Debug)]
 pub struct EmbeddingSpatialDependenceSpec {
-    /// Ordered input or result rows.
+    /// Input rows sorted by `object_id` during analysis.
     pub rows: Vec<EmbeddingEnvelopeRow>,
     /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
@@ -66,7 +66,7 @@ pub struct EmbeddingSpatialDependenceSpec {
     pub alpha: f64,
     /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Maximum permitted spatial pair evaluations.
+    /// Maximum within-stratum pair visits across the observation and all permutations.
     pub maximum_pair_visits: u64,
 }
 
@@ -83,13 +83,13 @@ pub struct EmbeddingEnvelopeCurveRow {
     pub upper_inclusive: bool,
     /// Number of contributing pairs.
     pub pair_count: u64,
-    /// Observed statistic or response value.
+    /// Observed semivariance, absent for empty bins.
     pub observed: Option<f64>,
     /// Lower simultaneous-envelope bound, absent when the bin is unavailable.
     pub lower: Option<f64>,
     /// Upper simultaneous-envelope bound, absent when the bin is unavailable.
     pub upper: Option<f64>,
-    /// Whether this bin contains enough valid information for the declared inference.
+    /// Nonempty bins enter the simultaneous envelope.
     pub inference_eligible: bool,
 }
 
@@ -118,7 +118,7 @@ pub struct EmbeddingSpatialDependenceResult {
     pub alpha: f64,
     /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Number of spatial pairs examined.
+    /// Within-stratum pair visits across the observation and every permutation.
     pub pair_visits: u64,
     /// Global permutation p-value for the complete observed curve.
     pub p_global: f64,

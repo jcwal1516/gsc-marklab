@@ -1,9 +1,5 @@
-//! One logical column profile per table kind, shared by the Arrow IPC and Parquet encodings.
-//!
-//! A table kind declares its columns once, each as a name, a key role and a typed accessor into
-//! its canonical row. Both encodings derive their Arrow schema, table manifest, record batches,
-//! decoded-byte charges and stock-decoder comparison from that declaration. Framing, pages,
-//! levels, row groups and the physical preflight of a hostile file stay in each format.
+//! Arrow IPC and Parquet derive schemas, manifests, batches, byte charges and decoder checks
+//! from one column declaration. Physical framing and preflight remain format-specific.
 
 use std::{marker::PhantomData, mem::size_of, sync::Arc};
 
@@ -19,24 +15,17 @@ use marklab_project::{TableColumn, TableColumnType, TableManifestError, TableSca
 
 use super::ColumnarError;
 
-/// Whether a column belongs to the table's primary key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ColumnRole {
     /// Part of the primary key, in column order.
     Key,
-    /// A non-key value.
     Value,
 }
 
-/// The type of one canonical column and the accessor that reads it from a row.
 pub(crate) enum ColumnValues<R> {
-    /// Required UTF-8 text.
     Utf8(fn(&R) -> &str),
-    /// Required unsigned 64-bit integer.
     UInt64(fn(&R) -> u64),
-    /// Required signed 64-bit integer.
     Int64(fn(&R) -> i64),
-    /// Unsigned 64-bit integer that each row may leave null.
     OptionalUInt64(fn(&R) -> Option<u64>),
 }
 
@@ -48,7 +37,6 @@ impl<R> Clone for ColumnValues<R> {
 
 impl<R> Copy for ColumnValues<R> {}
 
-/// One canonical column.
 pub(crate) struct LogicalColumn<R> {
     pub(crate) name: &'static str,
     pub(crate) role: ColumnRole,
@@ -92,19 +80,16 @@ impl<R> LogicalColumn<R> {
         }
     }
 
-    /// Whether a row may leave this column null.
     pub(crate) const fn nullable(&self) -> bool {
         matches!(self.values, ColumnValues::OptionalUInt64(_))
     }
 }
 
-/// A canonical row whose table has one fixed, flat column profile.
 pub(crate) trait LogicalRow: Sized + 'static {
     /// Columns in physical order.
     const COLUMNS: &'static [LogicalColumn<Self>];
 }
 
-/// Arrow fields of the canonical schema; the Parquet writer encodes the same Arrow schema.
 pub(crate) fn arrow_fields<R: LogicalRow>() -> Vec<Field> {
     R::COLUMNS
         .iter()
@@ -119,7 +104,6 @@ pub(crate) fn arrow_fields<R: LogicalRow>() -> Vec<Field> {
         .collect()
 }
 
-/// Table-manifest columns and primary key of the canonical schema.
 pub(crate) fn manifest_columns<R: LogicalRow>(
 ) -> Result<(Vec<TableColumn>, Vec<String>), TableManifestError> {
     let columns = R::COLUMNS
@@ -145,7 +129,6 @@ pub(crate) fn manifest_columns<R: LogicalRow>(
     Ok((columns, key))
 }
 
-/// UTF-8 bytes of one text column across `rows`.
 pub(crate) fn text_bytes<R>(rows: &[R], get: fn(&R) -> &str) -> Result<usize, ColumnarError> {
     rows.iter().try_fold(0_usize, |total, row| {
         total
@@ -154,8 +137,6 @@ pub(crate) fn text_bytes<R>(rows: &[R], get: fn(&R) -> &str) -> Result<usize, Co
     })
 }
 
-/// Decoded Arrow bytes of one block of rows: validity per column, offsets and text per UTF-8
-/// column, and eight bytes per integer value.
 pub(crate) fn decoded_bytes<R: LogicalRow>(rows: &[R]) -> Result<usize, ColumnarError> {
     let mut text = 0_usize;
     let mut utf8_columns = 0_usize;
@@ -176,7 +157,6 @@ pub(crate) fn decoded_bytes<R: LogicalRow>(rows: &[R]) -> Result<usize, Columnar
     decoded_spatial_chunk_bytes(rows.len(), utf8_columns, text, integer_columns)
 }
 
-/// Decoded bytes summed over consecutive blocks of `block_rows` rows.
 pub(crate) fn aggregate_decoded_bytes<R: LogicalRow>(
     rows: &[R],
     block_rows: usize,
@@ -184,7 +164,6 @@ pub(crate) fn aggregate_decoded_bytes<R: LogicalRow>(
     sum_blocks(rows, block_rows, decoded_bytes)
 }
 
-/// `bytes` summed over consecutive blocks of `block_rows` rows.
 pub(crate) fn sum_blocks<R>(
     rows: &[R],
     block_rows: usize,
@@ -224,7 +203,6 @@ pub(crate) fn decoded_spatial_chunk_bytes(
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-/// Build one canonical record batch; `writer_error` is the encoding's writer failure.
 pub(crate) fn build_record_batch<R: LogicalRow>(
     schema: &Schema,
     rows: &[R],
@@ -256,7 +234,7 @@ pub(crate) fn build_record_batch<R: LogicalRow>(
                     }
                     Arc::new(values.finish())
                 }
-                // A null row stores zero; Arrow IPC writes no bitmap for a batch without nulls.
+                // Null rows still occupy a zero-filled value slot.
                 ColumnValues::OptionalUInt64(get) => {
                     let mut values = UInt64Builder::with_capacity(rows.len());
                     for row in rows {
@@ -270,7 +248,6 @@ pub(crate) fn build_record_batch<R: LogicalRow>(
     RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| writer_error)
 }
 
-/// One row of a stock-decoded record batch whose columns match the profile of `R`.
 pub(crate) struct StockRow<'a, R> {
     batch: &'a RecordBatch,
     local: usize,
@@ -278,7 +255,6 @@ pub(crate) struct StockRow<'a, R> {
 }
 
 impl<'a, R: LogicalRow> StockRow<'a, R> {
-    /// Text of a UTF-8 column, or `None` for another column.
     pub(crate) fn text(&self, column: usize) -> Option<&'a str> {
         let batch: &'a RecordBatch = self.batch;
         let values = batch.columns().get(column)?;
@@ -290,7 +266,6 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
         )
     }
 
-    /// Value of an unsigned 64-bit column, or `None` for another column.
     pub(crate) fn unsigned(&self, column: usize) -> Option<u64> {
         let values = self.batch.columns().get(column)?;
         Some(
@@ -301,14 +276,12 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
         )
     }
 
-    /// Value of a nullable unsigned 64-bit column, or `None` for another column.
     pub(crate) fn optional(&self, column: usize) -> Option<Option<u64>> {
         let values = self.batch.columns().get(column)?;
         let values = values.as_any().downcast_ref::<UInt64Array>()?;
         Some((!values.is_null(self.local)).then(|| values.value(self.local)))
     }
 
-    /// Value of a signed 64-bit column, or `None` for another column.
     pub(crate) fn signed(&self, column: usize) -> Option<i64> {
         let values = self.batch.columns().get(column)?;
         Some(
@@ -319,7 +292,6 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
         )
     }
 
-    /// Whether every cell equals the corresponding cell of the canonical row.
     pub(crate) fn matches(&self, expected: &R) -> bool {
         R::COLUMNS
             .iter()
@@ -333,8 +305,6 @@ impl<'a, R: LogicalRow> StockRow<'a, R> {
     }
 }
 
-/// Validate one stock-decoded batch against the profile of `R`, then visit each row with its
-/// global row index. `stock_decode` is the encoding's stock-decoder failure.
 pub(crate) fn visit_stock_batch<R: LogicalRow>(
     batch: &RecordBatch,
     stock_decode: ColumnarError,
@@ -377,7 +347,6 @@ pub(crate) fn visit_stock_batch<R: LogicalRow>(
     Ok(())
 }
 
-/// Require a stock-decoded batch to have `columns` columns whose arrays are fully valid.
 pub(crate) fn validate_stock_columns(
     batch: &RecordBatch,
     columns: usize,
@@ -392,7 +361,6 @@ pub(crate) fn validate_stock_columns(
     Ok(())
 }
 
-/// Require application metadata to equal the canonical entries, in order, within a byte limit.
 pub(crate) fn validate_metadata_entries<'a>(
     entries: impl ExactSizeIterator<Item = (Option<&'a str>, Option<&'a str>)>,
     expected: &[(String, String)],

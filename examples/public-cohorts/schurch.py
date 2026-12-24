@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download the openly licensed Schürch CODEX cell table into a fresh external directory.
+"""Download the Schürch CODEX table into a new external directory or validate a saved download.
 
 Source: Schürch, C. M. et al. (2020), doi:10.17632/mpjzbtfgfr.1, CC BY 4.0.
 The published cell table is preserved byte-for-byte; no source code is downloaded or run.
@@ -39,7 +39,6 @@ METADATA = {
         "https://www.cancerimagingarchive.net/wp-content/uploads/Details_on_image_acquisition_and_processing.docx"
     ),
 }
-# Fixed before reference or native comparisons, not tuned to observed p-values.
 DESIGN = {
     "groups": {"1": "CLR", "2": "DII"},
     "neighborhoods": {
@@ -64,11 +63,6 @@ DESIGN = {
     "reference_seed": 20261011,
     "alpha": 0.05,
 }
-# Both adjusted p-values are independent Monte Carlo estimates of the same quantity.
-# Their difference is compared with Z_LIMIT standard errors of a difference of two
-# binomial proportions, plus one permutation step on each side for discreteness.
-# This replaced a fixed 0.03 absolute limit after review on 2026-10-10: near
-# alpha=0.05 that limit admitted errors large enough to change the decision.
 TOLERANCES = {
     "effect_absolute": 1e-12,
     "studentized_absolute": 1e-10,
@@ -78,7 +72,6 @@ TOLERANCES = {
 
 
 def monte_carlo_p_limit(first: float, second: float, first_draws: int, second_draws: int) -> float:
-    """Allowed difference between two independent Monte Carlo p-value estimates."""
     p = (first + second) / 2
     steps = 1 / (first_draws + 1) + 1 / (second_draws + 1)
     return TOLERANCES["independent_mc_adjusted_p_z"] * math.sqrt(p * (1 - p) * steps) + steps
@@ -91,7 +84,6 @@ def request(url: str):
 
 
 def download(directory: Path) -> Path:
-    """Check the publisher's license, then preserve the original bounded CSV."""
     repository = Path(__file__).resolve().parents[2]
     directory = directory.resolve()
     if directory == repository or repository in directory.parents:
@@ -363,7 +355,6 @@ def run_patient_test(binary, output, name, values, groups, endpoints):
 
 
 def compare_h5ad(slide, channels, output):
-    """Round-trip a bounded real-cohort ROI, without claiming an upstream H5AD export."""
     import anndata
     import numpy as np
     import pandas as pd
@@ -426,9 +417,7 @@ def validate(directory: Path, output: Path, binary: Path) -> None:
     native = run_patient_test(binary, output, "neighborhood", fractions, groups, endpoints)
     cohort_rows = compare_max_t(fractions, groups, endpoints, native)
     (output / "cohort-comparison.json").write_text(json.dumps(cohort_rows, indent=2) + "\n")
-    # A combined 70-image run exceeds the native 100-million-edge-work cap.
-    # Partition by each patient's two existing cores, then average both patient
-    # vectors before ONE joint four-endpoint Max-T test. No cells/radii are changed.
+    # Both cores together exceed the 100-million-edge-work limit.
     by_patient = defaultdict(list)
     for slide in recipe["slides"]:
         by_patient[slide["patient_id"]].append(slide)

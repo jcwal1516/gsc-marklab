@@ -14,7 +14,6 @@ pub const WORKER_REQUEST_VERSION: u32 = 1;
 pub const MODEL_FORMAT: &str = "marklab.bayesian_model_ir";
 pub const MODEL_VERSION: u32 = 1;
 
-/// The pinned NumPyro backend contract for a worker with these environment and source digests.
 pub(crate) fn numpyro_contract(
     environment_lock_sha256: String,
     worker_sha256: String,
@@ -27,8 +26,6 @@ pub(crate) fn numpyro_contract(
     )
 }
 
-/// The NumPyro backend contract and source-request digest of a NumPyro refit of a PyMC
-/// `source_request`; `invalid` is the error when an identity is not a SHA-256 digest.
 pub(crate) fn numpyro_refit(
     invalid: &str,
     environment_lock_sha256: String,

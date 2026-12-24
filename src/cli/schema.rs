@@ -11,7 +11,7 @@ pub enum Commands {
     /// Print a whole-slide image's metadata as JSON.
     #[cfg(feature = "wsi")]
     InspectSlide {
-        /// Whole-slide image to inspect or extract from.
+        /// Whole-slide image to inspect.
         slide: PathBuf,
         /// Destination for the generated output.
         #[arg(long)]
@@ -37,7 +37,7 @@ pub enum Commands {
         /// Output directory.
         #[arg(long)]
         out: PathBuf,
-        /// Number of worker threads (default: all available cores).
+        /// Override performance.threads from the configuration.
         #[arg(long)]
         threads: Option<usize>,
     },
@@ -85,7 +85,7 @@ pub enum Commands {
     },
     /// Run the synthetic or multimodal smoke checks.
     Smoke {
-        /// Synthetic validation suite to execute.
+        /// Smoke suite to run (synthetic or multimodal).
         #[arg(long)]
         suite: String,
         /// Number of simulated or resampled datasets used by the analysis.
@@ -123,7 +123,7 @@ pub enum SimulateCommands {
         /// Number of cells in the synthetic pattern.
         #[arg(long)]
         n: usize,
-        /// Probability that a synthetic cell receives the positive mark.
+        /// Mark exactly round(n × p) cells, selected at random.
         #[arg(long)]
         p: f64,
         /// Random seed; the same seed gives the same result.

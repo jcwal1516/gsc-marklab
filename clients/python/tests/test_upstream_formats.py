@@ -100,7 +100,6 @@ def architecture_export():
     return [
         annotation("tissue", "Tissue", polygon(rectangle(0, 0, 2000, 2000))),
         annotation("artifact", "Artifact", polygon(rectangle(1900, 1900, 2000, 2000))),
-        # The gland is drawn by its outer boundary; the lumen is carved out of it.
         annotation("gland", "Epithelium", polygon(rectangle(600, 600, 1400, 1400))),
         annotation("fragment", "Epithelium", polygon(rectangle(1610, 960, 1630, 980))),
         annotation("lumen", "Lumen", polygon(rectangle(900, 900, 1100, 1100))),
@@ -339,7 +338,6 @@ class UpstreamFormatTests(unittest.TestCase):
             self.assertEqual(values[:2], [0, 0])
             self.assertAlmostEqual(values[2], math.sqrt(17))
             self.assertIsNone(values[3])
-            # A nucleus in a hole cannot be assigned to that fragment.
             window["coordinates"][0].append(rectangle(7.5, .5, 8.5, 1.5))
             with self.assertRaisesRegex(ValueError, "fragment"):
                 upstream_formats.qupath_nuclei_slide(source, **opts)
@@ -500,7 +498,6 @@ class UpstreamFormatTests(unittest.TestCase):
         fragment = next(row for row in slide["components"] if row["class"] == "highly_fragmented")
         # The fragment centre (810, 485) um is 110 um outside the gland's right side.
         self.assertAlmostEqual(fragment["signed_front_distance_um"], 110, delta=0.01)
-        # The declared line runs 5 um outside the middle of the right side.
         agreement = slide["front"]["declared_agreement"]["declared_to_derived"]
         self.assertAlmostEqual(agreement["mean_um"], 5, delta=0.01)
         self.assertAlmostEqual(agreement["maximum_um"], 5, delta=0.01)
@@ -517,7 +514,6 @@ class UpstreamFormatTests(unittest.TestCase):
                     {"Object": "1", "CD3": "3.5", "CD8": "4"},
                 ],
             )
-            # Steinbock/skimage centroids are row (Y), column (X).
             write_csv(
                 regionprops,
                 [
@@ -653,7 +649,6 @@ class UpstreamFormatTests(unittest.TestCase):
     def test_mcmicro_csv_preserves_ids_axes_scale_and_values(self):
         with tempfile.TemporaryDirectory() as directory:
             quantification = Path(directory) / "cell.csv"
-            # MCQuant: X_centroid is the column (X) and Y_centroid the row (Y), in pixels.
             write_csv(
                 quantification,
                 [

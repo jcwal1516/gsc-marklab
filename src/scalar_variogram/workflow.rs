@@ -102,7 +102,7 @@ pub fn scalar_semivariogram(
     })
 }
 
-/// Compute a deterministic blocked whole-value ERL envelope for the scalar semivariogram.
+/// Compute a deterministic ERL envelope by shuffling whole values globally or within compartments.
 pub fn scalar_semivariogram_permutation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,

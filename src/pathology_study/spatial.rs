@@ -167,13 +167,10 @@ pub struct PathologySpatialStudyResult {
     pub(crate) null_curves: Vec<SlideNullCurves>,
 }
 
-/// Bytes charged per exported curve value: a JSON number of at most 24 characters plus its
-/// separator, rounded up.
+/// Nominal memory charge per curve value. Pretty-printed JSON can exceed it.
 const NULL_CURVE_VALUE_BYTES: usize = 32;
 
-/// One slide's observed and simulated curves on the study's reported scale (`L(r) - r` or
-/// `g(r) - 1`). Simulated values are present only at radii eligible in the observed and every
-/// simulated curve, which are exactly the radii the slide's ERL envelope used.
+/// Export simulations only on joint ERL support, using L(r)−r or g(r)−1.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SlideNullCurves {
     slide_id: String,
@@ -489,7 +486,6 @@ pub fn analyze_pathology_spatial_study(bytes: &[u8]) -> Result<PathologySpatialS
         work_units:budget.work,estimated_storage_bytes:budget.bytes,claim_scope:"experimental_context_conditioned_curves; fitted_null_calibration_not_established; failed_slides_charge_reserved_work",null_curves})
 }
 
-/// Expected pair count per declared radius under [`SupportRule::ExpectedPairCount`].
 fn expected_pairs(
     result: &NativeSummary,
     d: &SpatialDesign,
@@ -525,7 +521,6 @@ fn expected_pairs(
         .collect()
 }
 
-/// One native simulated curve on the study's reported scale, masked to the envelope's radii.
 fn reported_scale(curve: &[f64], eligible: &[bool], d: &SpatialDesign) -> Result<Vec<Option<f64>>> {
     curve
         .iter()

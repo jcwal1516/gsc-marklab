@@ -7,9 +7,8 @@ use super::{
 };
 
 const MAXIMUM_NUISANCE_COVARIATES: usize = 32;
-// CPU only: permutations are generated and fitted one at a time, so memory stays O(patients x columns).
-// 1e10 admits hundreds of thousands of permutations for typical cohort designs, the
-// resolution that permutation p-values near 1e-5 need.
+// A p-value near 1e-5 needs hundreds of thousands of permutations. Streaming them
+// keeps memory proportional to patients × columns.
 const MAXIMUM_COVARIATE_MATRIX_WORK: usize = 10_000_000_000;
 
 /// One independent patient with an exact ordered nuisance-covariate vector.

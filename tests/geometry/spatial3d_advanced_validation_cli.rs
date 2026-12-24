@@ -62,8 +62,6 @@ fn advanced_3d_longitudinal_suite_runs_synthetic_controls_and_records_real_evide
         "synthetic_3d_longitudinal_validation_with_explicit_real_gap"
     );
 
-    // The typed worker contract preserves every serialized value, including the
-    // explicit gaps, and rejects vocabulary it cannot interpret.
     use marklab_spatial3d::protocol::AdvancedValidationResult;
     let typed: AdvancedValidationResult = serde_json::from_value(result.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), result);

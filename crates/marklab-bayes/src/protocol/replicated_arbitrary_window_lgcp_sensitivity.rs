@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window lgcp sensitivity.
+//! Standardized shifts from the baseline LGCP under alternative hierarchy priors and kernels.
 
 use super::replicated_arbitrary_window_lgcp_fit::ResultDocument;
 use crate::McseScalarSummary;

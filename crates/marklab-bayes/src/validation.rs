@@ -12,13 +12,10 @@ pub(crate) enum SummarySupport {
 pub(crate) use marklab_core::backend::is_sha256;
 pub(crate) use marklab_core::is_valid_identifier;
 
-/// `"{subject} {IDENTIFIER_RULE}"` ([`marklab_core::IDENTIFIER_RULE`]), the rejection message
-/// for one identifier field that breaks [`is_valid_identifier`].
 pub(crate) fn identifier_error(subject: impl std::fmt::Display) -> String {
     format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }
 
-/// Reject `value` as an invalid specification unless it satisfies [`is_valid_identifier`].
 pub(crate) fn require_identifier(
     subject: impl std::fmt::Display,
     value: &str,
@@ -30,9 +27,6 @@ pub(crate) fn require_identifier(
     }
 }
 
-/// Exact identity of one position; either signed zero is the same coordinate on every axis.
-///
-/// `protocol::conditional_multitype_mark` keeps its own planar copy of this rule.
 pub(crate) fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
     coordinates.map(|value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
 }
@@ -88,8 +82,6 @@ fn within(summary: &ScalarSummary, lower: f64, upper: f64) -> bool {
         && range.contains(&summary.interval_upper)
 }
 
-/// Validates a summary as [`validate_scalar_summary`] does and requires a finite, non-negative
-/// MCSE (zero only for constant draws).
 pub(crate) fn validate_mcse_summary(
     summary: &McseScalarSummary,
     support: SummarySupport,
@@ -115,7 +107,6 @@ mod tests {
 
     #[test]
     fn exact_names_reject_empty_padded_oversized_and_control_strings() {
-        // Model names, levels and labels once stopped at 128 bytes; the shared rule allows 255.
         assert!(is_valid_identifier("patient-01"));
         assert!(is_valid_identifier("site A"));
         assert!(is_valid_identifier(&"x".repeat(128)));

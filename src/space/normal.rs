@@ -1,5 +1,3 @@
-//! Normal tail probabilities to near machine precision, for SPACE's normal-approximation P values.
-
 /// Complementary error function by W. J. Cody's rational Chebyshev approximations
 /// (Math. Comp. 23, 1969, 631–637; SPECFUN `CALERF`). `exp(-x^2)` is split as in that routine
 /// so the large-argument tail keeps its relative accuracy.
@@ -94,12 +92,10 @@ pub(crate) fn erfc(x: f64) -> f64 {
     }
 }
 
-/// `2 * Phi(-|z|)`, R's `2 * pnorm(-abs(z))`.
 pub(crate) fn two_sided_p(z: f64) -> f64 {
     erfc(z.abs() / std::f64::consts::SQRT_2)
 }
 
-/// `1 - Phi(z)`, R's `pnorm(z, lower.tail = FALSE)`.
 pub(crate) fn upper_tail(z: f64) -> f64 {
     0.5 * erfc(z / std::f64::consts::SQRT_2)
 }
@@ -127,8 +123,7 @@ mod tests {
             (30.0, 9.813427854296374e-198),
             (37.0, 1.1451142445049154e-299),
         ];
-        // Rounding z / sqrt(2) costs about 2 x^2 epsilon relative error in the far tail; on a
-        // dense 0..38 grid the largest relative error against R was 1.9e-13 (z = 37).
+        // Rounding z / sqrt(2) costs about 2 x^2 epsilon relative error in the far tail.
         for (z, expected) in cases {
             let observed = two_sided_p(z);
             assert!(

@@ -1,5 +1,3 @@
-//! Epithelial architecture relative to a derived invasive front; geometry owners remain shared.
-
 mod bands;
 mod budding;
 mod components;

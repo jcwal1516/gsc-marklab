@@ -1,20 +1,3 @@
-//! Mapper graph of cell features over a one-dimensional lens (Singh, Mémoli and Carlsson
-//! 2007).
-//!
-//! * **Cover:** with lens range `[m, M]` split into `n` equal bins of width `b = (M − m) / n`,
-//!   interval `j` is the closed interval centred on bin `j` with half-length `b / (2(1 − p))`,
-//!   so consecutive intervals overlap by the fraction `p` of their length.
-//! * **Clustering:** within each interval, cells are joined when the Euclidean distance between
-//!   their feature vectors is at most the declared threshold; clusters are the connected
-//!   components (single linkage cut at the threshold). Clusters are numbered by their first
-//!   cell in input order.
-//! * **Graph:** each cluster is a node; two nodes are joined when they share at least the
-//!   declared number of cells.
-//!
-//! The graph depends on the lens, the feature scaling, `n`, `p` and the threshold, all of which
-//! are part of the declared design. It is a descriptive summary without a stability or
-//! significance assessment.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};
@@ -243,7 +226,6 @@ pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
         }
     }
 
-    // Each cell lies in a few consecutive intervals, so shared cells are found per cell.
     let mut nodes_of_cell = vec![Vec::<usize>::new(); request.cells.len()];
     for (node, cells) in node_cells.iter().enumerate() {
         for &cell in cells {

@@ -32,7 +32,6 @@ impl PrimaryLabelId {
     }
 }
 
-/// One deterministic compact encoding of every primary cell label in a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrimaryLabelEncoding {
     ids: Box<[Option<PrimaryLabelId>]>,
@@ -131,9 +130,6 @@ impl PrimaryLabelEncoding {
     }
 }
 
-/// The label a fused cell contributes. A missing, empty or whitespace-only H&E `cell_type`
-/// contributes none. Fusion rejects every other value that is not an identifier, so a label is
-/// used as given and never trimmed.
 pub(crate) fn primary_label(cell: &FusedCell) -> Option<&str> {
     match cell.source_section {
         CellSection::Ihc => ihc_mmr_label(cell),

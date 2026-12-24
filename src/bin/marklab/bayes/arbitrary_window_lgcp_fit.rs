@@ -30,7 +30,6 @@ use marklab_bayes::backend_versions::PYMC_VERSION;
 
 const WORKER: &str = "marklab_pymc_arbitrary_window_lgcp_worker.py";
 
-// Fixed latent-field covariance of the Gaussian-process intensity models.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct LgcpFieldArgs {
     /// Amplitude of the latent spatial field covariance.
@@ -44,7 +43,6 @@ pub(crate) struct LgcpFieldArgs {
     pub(crate) jitter: f64,
 }
 
-// Posterior predictive simulation settings of the arbitrary-window LGCP commands.
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct LgcpPredictionArgs {
     /// Number of posterior predictive simulations.

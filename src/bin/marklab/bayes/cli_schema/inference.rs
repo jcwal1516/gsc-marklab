@@ -38,7 +38,7 @@ pub(crate) struct NormalMeanSmcArgs {
     /// Number of independent posterior sampling chains.
     #[arg(long)]
     pub(in crate::bayes) chains: u32,
-    /// Effective sample-size target for sequential Monte Carlo adaptation.
+    /// Target effective sample size as a fraction of particles.
     #[arg(long)]
     pub(in crate::bayes) ess_target: f64,
     /// Correlation threshold used by the sequential Monte Carlo adaptation.
@@ -180,7 +180,7 @@ pub(crate) struct NormalMeanSbcArgs {
     /// Number of simulated datasets used for posterior calibration.
     #[arg(long)]
     pub(in crate::bayes) replicates: u32,
-    /// Posterior draws used to propagate fitted uncertainty.
+    /// Posterior draws per calibration replicate.
     #[arg(long)]
     pub(in crate::bayes) posterior_draws: u32,
     /// Random seed for reproducible simulation or inference.

@@ -29,9 +29,8 @@ fn paired_records(differences: &[f64]) -> Vec<PairedPatientEndpoint> {
 
 #[test]
 fn zero_spread_sign_flip_replicates_count_as_infinitely_extreme() {
-    // Equal magnitudes with mixed signs: the observed differences vary, but a replicate that
-    // flips them all to one sign has no spread, so its studentized mean is infinite in the
-    // direction of that sign, as the slow reference's plain division gives.
+    // Flipping equal magnitudes to one sign yields zero spread and a signed infinite
+    // studentized mean.
     for differences in [&[2.0, -2.0][..], &[2.0, 2.0, 2.0, -2.0]] {
         let records = paired_records(differences);
         for alternative in [

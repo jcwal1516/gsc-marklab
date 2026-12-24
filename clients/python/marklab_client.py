@@ -303,7 +303,7 @@ def anndata_slide(
         raise ValueError(
             "a selected quantitative channel is absent from AnnData variables"
         )
-    # Slice before to_df: AnnData documents that to_df densifies sparse matrices and drops obs.
+    # Slice before to_df, which densifies sparse matrices and drops obs.
     frame = adata[:, quantitative].to_df(layer=layer) if quantitative else None
     if frame is not None and (
         list(frame.index) != source_ids or list(frame.columns) != quantitative

@@ -29,7 +29,7 @@ pub enum DeclaredScalarInputError {
         /// Column row count.
         observed: usize,
     },
-    /// A finite continuous column contains a non-finite or non-positive nucleus area.
+    /// A continuous column contains a non-finite or non-positive nucleus area.
     #[error("continuous nucleus area at row {row} must be finite and positive")]
     InvalidContinuousValue {
         /// First invalid row.
@@ -263,17 +263,16 @@ pub enum DeclaredScalarInputError {
     /// Borrowed declared-input identity no longer matches its construction-time reference.
     #[error("declared scalar input identity changed after construction")]
     DeclaredIdentityMismatch,
-    /// Unchanged compatibility analysis failed.
+    /// Marked-pattern analysis or validation failed.
     #[error("declared scalar analysis failed: {source}")]
     Analysis {
-        /// Error from the marked-pattern analysis engine.
+        /// Underlying Marklab error.
         #[source]
         source: MarklabError,
     },
 }
 
 impl DeclaredScalarInputError {
-    /// Wrap an error returned by the unchanged marked-analysis engine.
     pub(crate) fn analysis(source: MarklabError) -> Self {
         Self::Analysis { source }
     }

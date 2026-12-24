@@ -38,7 +38,7 @@ pub struct CrossModalPair {
     pub compartment: String,
     /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Nonnegative contribution weight for this pair.
+    /// Finite, strictly positive pair weight.
     pub weight: f64,
 }
 
@@ -111,9 +111,9 @@ pub struct CrossModalCovarianceSummary {
     pub frobenius_norm: Option<f64>,
     /// Mean statistic over the declared label permutations.
     pub permutation_mean: Option<f64>,
-    /// Standard deviation over the declared label permutations.
+    /// Permutation SD, present only if finite and above `1e-14`.
     pub permutation_sd: Option<f64>,
-    /// Max-T adjusted permutation p-value, absent when inference is unavailable.
+    /// Max-T adjusted p-value, absent for empty bins or missing permutation SD.
     pub max_t_adjusted_p: Option<f64>,
 }
 

@@ -1,9 +1,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Content identity and the minimal in-memory Marklab project state.
+//! Project identity, [`DurableProject`] and [`LocalArtifactStore`].
 //!
-//! Input artifacts are reference-only. The project stores bytes only for the
-//! bounded result cache committed by the workflow scheduler.
+//! [`MarklabProject`] references inputs and keeps bytes only in the scheduler's bounded result cache.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -251,7 +250,7 @@ impl SuccessfulRun {
     }
 }
 
-/// Minimal project state for the first workflow vertical slice.
+/// In-memory project with bounded inline artifacts and a cache of successful runs.
 pub struct MarklabProject {
     max_inline_artifact_bytes: usize,
     hierarchy: Option<CohortHierarchy>,
@@ -519,7 +518,7 @@ pub enum ProjectError {
     /// Schema-bound artifact registration failed validation.
     #[error(transparent)]
     ArtifactCatalog(#[from] ArtifactCatalogError),
-    /// Artifact kind is empty, too long, or contains non-visible ASCII.
+    /// Artifact kind is outside 1–255 bytes or contains a byte other than visible ASCII.
     #[error("artifact kind must be 1-255 visible ASCII bytes")]
     InvalidArtifactKind,
     /// Encoded artifact length cannot be represented as `u64`.

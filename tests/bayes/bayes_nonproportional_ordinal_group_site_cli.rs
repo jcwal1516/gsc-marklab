@@ -86,7 +86,6 @@ fn nonproportional_ordinal_recovers_threshold_specific_group_shifts() {
     assert_eq!(result["input"]["site_count"], 8);
     assert_eq!(result["diagnostics"]["divergences"], 0);
 
-    // Reuse this fit to check that corrupted predictive probabilities fail worker validation.
     let mut response = result;
     let fields = response.as_object_mut().unwrap();
     for key in ["input", "model", "claim_status", "seed"] {

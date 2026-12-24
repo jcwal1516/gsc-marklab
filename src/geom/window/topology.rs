@@ -25,7 +25,6 @@ pub(super) struct BoundarySegment {
     global_index: usize,
 }
 
-/// Axis-aligned bounding box of the closed segment from `start` to `end`.
 pub(crate) fn segment_envelope(start: Point, end: Point) -> AABB<Point> {
     AABB::from_corners(
         [start[0].min(end[0]), start[1].min(end[1])],
@@ -325,8 +324,6 @@ fn validate_containment(polygons: &[Polygon]) -> Result<(), ObservationWindowErr
     Ok(())
 }
 
-/// Whether any ring's first vertex lies inside another member, testing only members whose
-/// bounding box holds that vertex.
 fn first_vertex_nested(rings: &[&[Point]], inside: impl Fn(usize, Point) -> bool) -> bool {
     let tree = RTree::bulk_load(
         rings
@@ -367,8 +364,6 @@ fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
         || (cd_b == 0.0 && point_on_segment(b, c, d))
 }
 
-/// Names the kind and location of a contact between two non-adjacent boundary segments,
-/// so the caller can find and fix it in the source geometry.
 fn describe_contact(segment: &BoundarySegment, other: &BoundarySegment) -> String {
     let rings = if segment.ring_id == other.ring_id {
         "a ring meets itself"

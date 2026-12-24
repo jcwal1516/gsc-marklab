@@ -24,9 +24,7 @@ pub(super) fn run(args: SmcAbcGrowthFrontArgs) -> Result<(), CliError> {
     publish_json(&args.out, &result)
 }
 
-/// Read the initial growth front at `args.input` and build the analysis request of
-/// `bayes smc-abc-growth-front` and `project smc-abc-growth-front`; the bytes read are returned
-/// for the project's source identity.
+/// Project identity binds the exact bytes read from the growth-front file.
 pub(crate) fn read_spec(
     args: &SmcAbcGrowthFrontArgs,
 ) -> Result<(Vec<u8>, SmcAbcGrowthFrontSpec), CliError> {

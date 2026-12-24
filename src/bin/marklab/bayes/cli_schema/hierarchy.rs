@@ -13,7 +13,7 @@ pub(crate) enum HierarchyCommands {
     BetaBinomialHierarchy(Fit<BetaBinomialArgs>),
     /// Compare PyMC and NumPyro posterior estimates for hierarchical beta-binomial counts.
     BetaBinomialHierarchyAgreement(Agreement<BetaBinomialArgs, CountTolerances>),
-    /// Assess sensitivity to declared prior and model settings for hierarchical beta-binomial counts.
+    /// Assess prior-scale sensitivity for hierarchical beta-binomial counts.
     BetaBinomialHierarchySensitivity(Sensitivity<BetaBinomialArgs>),
     /// Check posterior calibration with simulated data for hierarchical beta-binomial counts.
     BetaBinomialHierarchySbc(Sbc<BetaBinomialArgs>),
@@ -25,7 +25,7 @@ pub(crate) enum HierarchyCommands {
     BetaBinomialGroupGenderRegressionAgreement(
         Agreement<BetaBinomialGenderArgs, RegressionTolerances>,
     ),
-    /// Assess sensitivity to declared prior and model settings for beta-binomial group and gender effects.
+    /// Assess prior-scale sensitivity for beta-binomial group and gender effects.
     BetaBinomialGroupGenderRegressionSensitivity(Sensitivity<BetaBinomialGenderArgs>),
     /// Check posterior calibration with simulated data for beta-binomial group and gender effects.
     BetaBinomialGroupGenderRegressionSbc(Sbc<BetaBinomialGenderArgs>),
@@ -33,7 +33,7 @@ pub(crate) enum HierarchyCommands {
     BetaBinomialGroupGenderSlideHierarchy(Fit<BetaBinomialSlideArgs>),
     /// Compare PyMC and NumPyro posterior estimates for beta-binomial group contrasts.
     BetaBinomialGroupRegressionAgreement(Agreement<BetaBinomialGroupArgs, RegressionTolerances>),
-    /// Assess sensitivity to declared prior and model settings for beta-binomial group contrasts.
+    /// Assess prior-scale sensitivity for beta-binomial group contrasts.
     BetaBinomialGroupRegressionSensitivity(Sensitivity<BetaBinomialGroupArgs>),
     /// Check posterior calibration with simulated data for beta-binomial group contrasts.
     BetaBinomialGroupRegressionSbc(Sbc<BetaBinomialGroupArgs>),
@@ -41,7 +41,7 @@ pub(crate) enum HierarchyCommands {
     StudentTHierarchy(Fit<StudentTArgs>),
     /// Compare PyMC and NumPyro posterior estimates for a Student-t patient hierarchy.
     StudentTHierarchyAgreement(Agreement<StudentTArgs, StudentTolerances>),
-    /// Assess sensitivity to declared prior and model settings for a Student-t patient hierarchy.
+    /// Assess prior-scale sensitivity for a Student-t patient hierarchy.
     StudentTHierarchySensitivity(Sensitivity<StudentTArgs>),
     /// Check posterior calibration with simulated data for a Student-t patient hierarchy.
     StudentTHierarchySbc(Sbc<StudentTArgs>),
@@ -59,7 +59,7 @@ pub(crate) enum HierarchyCommands {
     BetaBinomialGroupGenderSlideHierarchyAgreement(
         Box<Agreement<BetaBinomialSlideArgs, SlideTolerances>>,
     ),
-    /// Assess sensitivity to declared prior and model settings for a beta-binomial patient/slide hierarchy.
+    /// Assess prior-scale sensitivity for a beta-binomial patient/slide hierarchy.
     BetaBinomialGroupGenderSlideHierarchySensitivity(Box<Sensitivity<BetaBinomialSlideArgs>>),
     /// Check posterior calibration with simulated data for a beta-binomial patient/slide hierarchy.
     BetaBinomialGroupGenderSlideHierarchySbc(Box<Sbc<BetaBinomialSlideArgs>>),
@@ -67,7 +67,7 @@ pub(crate) enum HierarchyCommands {
     DirichletMultinomialGroup(Box<Fit<DirichletGroupArgs>>),
     /// Compare PyMC and NumPyro posterior estimates for Dirichlet-multinomial group compositions.
     DirichletMultinomialGroupAgreement(Box<Agreement<DirichletGroupArgs, CompositionTolerances>>),
-    /// Assess sensitivity to declared prior and model settings for Dirichlet-multinomial group compositions.
+    /// Assess prior-scale sensitivity for Dirichlet-multinomial group compositions.
     DirichletMultinomialGroupSensitivity(Box<Sensitivity<DirichletGroupArgs>>),
     /// Check posterior calibration with simulated data for Dirichlet-multinomial group compositions.
     DirichletMultinomialGroupSbc(Box<Sbc<DirichletGroupArgs>>),
@@ -450,7 +450,7 @@ pub(crate) struct NormalSimulation {
 
 #[derive(Debug, Args)]
 pub(crate) struct NormalTolerance {
-    /// Minimum absolute comparison tolerance for absolute.
+    /// Minimum absolute tolerance for comparing backend estimates.
     #[arg(long)]
     pub(in crate::bayes) minimum_absolute_tolerance: f64,
 }

@@ -347,7 +347,7 @@ pub enum GlobalSpatialAutocorrelationError {
     /// Histologic-compartment conditioning was requested but not supplied.
     #[error("global spatial-autocorrelation histologic_compartment stratum is missing")]
     MissingCompartmentStratum,
-    /// No declared stratum contains exchangeable distinct values.
+    /// No stratum has exchangeable distinct values, or compartment conditioning has fewer than two strata.
     #[error("global spatial-autocorrelation random-labeling null is degenerate")]
     DegenerateNull,
     /// Continuous values have zero variance.

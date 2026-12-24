@@ -19,7 +19,7 @@ pub use identity::{
     IDENTIFIER_RULE,
 };
 
-/// Derive the existing 256-bit simulation seed from a namespace and little-endian seed.
+/// Derive a 256-bit simulation seed from the namespace followed by the seed's little-endian bytes.
 ///
 /// The namespace bytes, including any trailing NUL, are part of the deterministic contract.
 pub fn derive_simulation_seed(namespace: &[u8], seed: u64) -> [u8; 32] {

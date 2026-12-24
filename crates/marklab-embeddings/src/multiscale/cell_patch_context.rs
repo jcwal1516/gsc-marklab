@@ -104,10 +104,9 @@ pub enum CellPatchContextError {
 
 /// Compute one bounded weighted patch-context vector and overlap-aware effective patch count.
 ///
-/// `CellPatchLink` is the canonical validation owner for cell/patch IDs, context/scale, and link
-/// weights. This function additionally requires its patch identities to agree with a materialized
-/// table and positive-area overlap graph before reading any vector. Runtime is `O(k log p + k*d)`
-/// for `k` linked patches and dimension `d`, with `O(d + k)` result/scratch storage.
+/// `CellPatchLink` validates identities, context, scale and weights. Patch identities must also
+/// match the table and overlap graph. For `c` cells, `p` patches, `k` links to this cell and
+/// dimension `d`, runtime is `O(log c + k log p + k*d)` with `O(d+k)` result and scratch storage.
 pub fn cell_patch_context(
     cell_id: &CellId,
     table: &PatchEmbeddingTable,

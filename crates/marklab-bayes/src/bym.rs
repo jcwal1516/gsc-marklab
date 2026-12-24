@@ -28,7 +28,6 @@ use marklab_core::backend::ModelMaturity;
 /// sigma_s T z` and `u = sigma_u v`, with independent standard-normal `z` and `v`. The
 /// supplied ICAR transform `T` constrains the structured effect to sum to zero within each
 /// connected component.
-///
 #[derive(Clone, Debug)]
 pub struct BymFitSpec {
     pub region_ids: Vec<String>,

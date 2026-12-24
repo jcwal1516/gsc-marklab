@@ -7,7 +7,7 @@ use crate::{ArtifactRecordError, ArtifactStoreError, ContentDigest, ProjectError
 /// Durable project validation, integrity, recovery, and I/O failures.
 #[derive(Debug, Error)]
 pub enum DurableProjectError {
-    /// At least one limit is zero or the record limit exceeds the ledger limit.
+    /// A limit is zero or the record byte limit exceeds the ledger byte limit.
     #[error(
         "durable project limits must be positive and record bytes may not exceed ledger bytes"
     )]
@@ -169,11 +169,11 @@ pub enum DurableProjectError {
     /// System time cannot be represented in milliseconds.
     #[error("system clock milliseconds exceed u64")]
     ClockOverflow,
-    /// Test-only crash point interrupted the durable commit.
+    /// Simulate a crash with completed writes left in place for recovery.
     #[cfg(test)]
     #[error("injected durable project failure {stage}")]
     InjectedFailure {
-        /// Interrupted lifecycle stage.
+        /// Last completed step before interruption.
         stage: &'static str,
     },
     /// Immutable artifact declaration is invalid.

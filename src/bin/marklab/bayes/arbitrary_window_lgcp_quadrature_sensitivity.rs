@@ -25,22 +25,22 @@ pub(crate) struct Arguments {
     /// Observation-window geometry used for spatial integration or edge correction.
     #[arg(long)]
     window: PathBuf,
-    /// Coarse version of: table binding observed events to their declared components or quadrature cells.
+    /// Coarse event membership by component or quadrature cell.
     #[arg(long)]
     coarse_event_membership: PathBuf,
-    /// Coarse version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Coarse quadrature nodes, weights and covariates.
     #[arg(long)]
     coarse_quadrature: PathBuf,
-    /// Intermediate version of: table binding observed events to their declared components or quadrature cells.
+    /// Intermediate event membership by component or quadrature cell.
     #[arg(long)]
     intermediate_event_membership: PathBuf,
-    /// Intermediate version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Intermediate quadrature nodes, weights and covariates.
     #[arg(long)]
     intermediate_quadrature: PathBuf,
-    /// Baseline version of: table binding observed events to their declared components or quadrature cells.
+    /// Baseline event membership by component or quadrature cell.
     #[arg(long)]
     baseline_event_membership: PathBuf,
-    /// Baseline version of: quadrature nodes, weights and covariates for spatial integration.
+    /// Baseline quadrature nodes, weights and covariates.
     #[arg(long)]
     baseline_quadrature: PathBuf,
     #[command(flatten)]

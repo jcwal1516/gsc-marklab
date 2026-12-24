@@ -1,6 +1,3 @@
-/// Median of a finite, ascending slice, averaging the two middle values.
-///
-/// Returns `None` for empty, non-finite, or unsorted input.
 pub(crate) fn median_sorted_average_even(sorted_values: &[f64]) -> Option<f64> {
     if sorted_values.is_empty()
         || sorted_values.iter().any(|value| !value.is_finite())
@@ -17,7 +14,6 @@ pub(crate) fn median_sorted_average_even(sorted_values: &[f64]) -> Option<f64> {
     }
 }
 
-/// Sort finite values in place and return the average-even median.
 pub(crate) fn median_average_even(values: &mut [f64]) -> Option<f64> {
     if values.iter().any(|value| !value.is_finite()) {
         return None;
@@ -26,7 +22,6 @@ pub(crate) fn median_average_even(values: &mut [f64]) -> Option<f64> {
     median_sorted_average_even(values)
 }
 
-/// Return the average-even median after dropping non-finite observations.
 pub(crate) fn median_ignoring_nonfinite(values: &[f64]) -> Option<f64> {
     let mut finite = values
         .iter()
@@ -36,7 +31,6 @@ pub(crate) fn median_ignoring_nonfinite(values: &[f64]) -> Option<f64> {
     median_average_even(&mut finite)
 }
 
-/// Arithmetic mean that rejects empty input and any non-finite observation.
 pub(crate) fn mean_all_finite(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut sum = 0.0;
     let mut count = 0_usize;
@@ -51,7 +45,6 @@ pub(crate) fn mean_all_finite(values: impl IntoIterator<Item = f64>) -> Option<f
     mean.is_finite().then_some(mean)
 }
 
-/// Arithmetic mean over finite observations only.
 pub(crate) fn mean_ignoring_nonfinite(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut sum = 0.0;
     let mut count = 0_usize;
@@ -63,12 +56,10 @@ pub(crate) fn mean_ignoring_nonfinite(values: impl IntoIterator<Item = f64>) -> 
     mean.is_finite().then_some(mean)
 }
 
-/// Population variance with denominator `n`; rejects empty or non-finite input.
 pub(crate) fn population_variance(values: &[f64]) -> Option<f64> {
     variance_with_denominator(values, values.len())
 }
 
-/// Sample variance with denominator `n - 1`; requires at least two observations.
 pub(crate) fn sample_variance(values: &[f64]) -> Option<f64> {
     let denominator = values.len().checked_sub(1)?;
     if denominator == 0 {
@@ -77,7 +68,6 @@ pub(crate) fn sample_variance(values: &[f64]) -> Option<f64> {
     variance_with_denominator(values, denominator)
 }
 
-/// Sample standard deviation with denominator `n - 1`.
 pub(crate) fn sample_standard_deviation(values: &[f64]) -> Option<f64> {
     let standard_deviation = sample_variance(values)?.sqrt();
     standard_deviation.is_finite().then_some(standard_deviation)
@@ -97,7 +87,6 @@ fn variance_with_denominator(values: &[f64], denominator: usize) -> Option<f64> 
     variance.is_finite().then_some(variance)
 }
 
-/// Minimum and maximum after dropping non-finite observations.
 pub(crate) fn min_max_ignoring_nonfinite(values: &[f64]) -> Option<(f64, f64)> {
     let mut finite = values.iter().copied().filter(|value| value.is_finite());
     let first = finite.next()?;
@@ -106,10 +95,6 @@ pub(crate) fn min_max_ignoring_nonfinite(values: &[f64]) -> Option<(f64, f64)> {
     }))
 }
 
-/// Nearest-rank percentile for finite ascending values.
-///
-/// Percentiles are accepted on the closed interval `[0, 1]`. Zero selects
-/// the first value; positive percentiles use `ceil(p * n)`.
 pub(crate) fn percentile_nearest_rank_sorted(
     sorted_values: &[f64],
     percentile: f64,
@@ -124,7 +109,6 @@ pub(crate) fn percentile_nearest_rank_sorted(
         .copied()
 }
 
-/// Finite division. Zero or non-finite denominators and non-finite results are undefined.
 pub(crate) fn safe_finite_ratio(numerator: f64, denominator: f64) -> Option<f64> {
     if !numerator.is_finite() || !denominator.is_finite() || denominator == 0.0 {
         return None;
@@ -133,7 +117,6 @@ pub(crate) fn safe_finite_ratio(numerator: f64, denominator: f64) -> Option<f64>
     ratio.is_finite().then_some(ratio)
 }
 
-/// Median of the other runs, sorted once for all exclusions.
 pub(crate) fn leave_one_out_medians(values: &[f64]) -> Option<Vec<f64>> {
     if values.len() < 2 || values.iter().any(|value| !value.is_finite()) {
         return None;

@@ -52,7 +52,6 @@ fn quadrats_tile_the_window_exactly_and_cells_use_half_open_cells() {
     // q = 6, N = 5, sum n(n-1) = 2 + 2: I = 6 * 4 / 20.
     assert_eq!(result.morisita_index, Some(6.0 * 4.0 / 20.0));
 
-    // An L-shaped window: quadrats crossing the notch are excluded with their cells.
     let l_shape = json!({"type": "MultiPolygon", "coordinates": [[[[0, 0], [300, 0], [300, 100],
         [150, 100], [150, 200], [0, 200], [0, 0]]]]});
     let result = marklab::structure::morisita_dispersion_from_json(&request(
@@ -84,7 +83,6 @@ fn malformed_morisita_requests_are_rejected() {
     assert!(marklab::structure::morisita_dispersion_from_json(&outside).is_err());
     let zero_width = request(rectangle(100.0, 100.0), &[(50.0, 50.0)], [0.0, 0.0], 0.0);
     assert!(marklab::structure::morisita_dispersion_from_json(&zero_width).is_err());
-    // Padded and 256-byte identifiers are rejected, never trimmed or truncated.
     let valid = request(
         rectangle(100.0, 100.0),
         &[(50.0, 50.0), (10.0, 10.0)],
@@ -121,7 +119,6 @@ fn malformed_morisita_requests_are_rejected() {
 }
 
 fn kriging_request(search_radius: f64) -> Vec<u8> {
-    // Block (0, 0) holds the value 1 and block (1, 0) the value 3, 100 um blocks from 0.
     let observations = (0..8)
         .map(|index| {
             let (x, value) = if index < 4 { (20.0, 1.0) } else { (120.0, 3.0) };
@@ -156,7 +153,6 @@ fn kriging_hold_out_uses_only_other_blocks() {
     }
     assert_eq!(result.cross_validation.summary.available, 8);
     assert!((result.cross_validation.summary.rmse.unwrap() - 2.0).abs() < 1e-12);
-    // A radius that excludes the other block leaves every held-out prediction unavailable.
     let isolated = marklab::structure::ordinary_kriging_from_json(&kriging_request(60.0)).unwrap();
     assert_eq!(isolated.cross_validation.summary.available, 0);
     assert!(isolated.cross_validation.summary.rmse.is_none());
@@ -202,7 +198,6 @@ fn lattices_have_their_known_k_atic_order_and_border_cells_are_excluded() {
     // Triangular lattice, spacing 10 um, rotated by 0.1 rad: interior cells have psi_6 = e^{0.6 i}.
     let (spacing, angle) = (10.0_f64, 0.1_f64);
     let mut hexagonal = Vec::new();
-    // The lattice fills the whole window, as the border rule assumes of observed cells.
     for row in -20..=20 {
         for column in -20..=20 {
             let x = spacing * (column as f64 + 0.5 * row as f64);
@@ -230,7 +225,6 @@ fn lattices_have_their_known_k_atic_order_and_border_cells_are_excluded() {
     }
     assert!((result.magnitude_of_mean.unwrap() - 1.0).abs() < 1e-12);
 
-    // Square lattice: four nearest neighbors give psi_4 = 1 and psi_6 = 0.
     let square = (0..20)
         .flat_map(|i| (0..20).map(move |j| (5.0 + 10.0 * i as f64, 5.0 + 10.0 * j as f64)))
         .collect::<Vec<_>>();
@@ -243,7 +237,6 @@ fn lattices_have_their_known_k_atic_order_and_border_cells_are_excluded() {
         ))
         .unwrap();
         assert!((result.mean_magnitude.unwrap() - expected).abs() < 1e-12);
-        // Cells within 10.5 um of the boundary (the outer ring) are excluded.
         assert_eq!(result.excluded_cells, 4 * 19);
     }
 }
@@ -326,7 +319,6 @@ fn masks_have_their_known_dimension_and_lacunarity() {
         .collect::<Vec<_>>();
     assert_eq!(occupied, [1, 1, 1]);
     assert_eq!(result.box_counting_dimension, Some(0.0));
-    // Constant counts have no variance to explain, so R^2 = 1 - RSS / TSS is undefined.
     assert!(result.regression_r_squared.is_none());
     let empty = vec!["000".to_string(); 3];
     let result =
@@ -334,7 +326,6 @@ fn masks_have_their_known_dimension_and_lacunarity() {
             .unwrap();
     assert!(result.box_counting_dimension.is_none() && result.scales[0].lacunarity.is_none());
 
-    // Ragged rows, foreign characters and box sizes that are not increasing or exceed a side.
     for (rows, sizes) in [
         (vec!["11".to_string(), "1".to_string()], vec![1]),
         (vec!["12".to_string(), "11".to_string()], vec![1]),
@@ -401,7 +392,6 @@ fn mutual_information_has_its_hand_computed_value_and_blocks_restrict_the_null()
     assert!(singletons.null_standard_deviation_nats.unwrap() < 1e-15);
     assert_eq!(singletons.upper_p_value, Some(1.0));
 
-    // One block is the ordinary permutation test; the seed fixes the draws.
     let pooled = information_request(&mixed, blocks(1000.0), 19);
     let first = marklab::marks::mutual_information_from_json(&pooled).unwrap();
     assert_eq!(first.occupied_blocks, Some(1));
@@ -411,7 +401,6 @@ fn mutual_information_has_its_hand_computed_value_and_blocks_restrict_the_null()
         marklab::marks::mutual_information_from_json(&pooled).unwrap()
     );
 
-    // A cell with k identical joint neighbors has epsilon = 0, outside the continuous estimator.
     let tied = [(0.0, 0.0), (0.0, 0.0), (1.0, 3.0), (3.0, 1.0)];
     assert!(
         marklab::marks::mutual_information_from_json(&information_request(&tied, blocks(1.0), 0))
@@ -421,7 +410,6 @@ fn mutual_information_has_its_hand_computed_value_and_blocks_restrict_the_null()
 
 #[test]
 fn variogram_matching_surrogates_are_reproducible_and_bounded() {
-    // Twenty cells on a line, 10 um apart, with a smooth trend in the second mark.
     let marks = (0..20)
         .map(|i| ((i * 7 % 20) as f64 + 0.1 * i as f64, (i as f64 / 3.0).sin()))
         .collect::<Vec<_>>();
@@ -440,7 +428,6 @@ fn variogram_matching_surrogates_are_reproducible_and_bounded() {
     // Pairs at 10, 20, ..., 60 um: 19 + 18 + 17 + 16 + 15 + 14 of them.
     assert_eq!(first.variogram_pairs, Some(99));
     assert!(first.occupied_blocks.is_none() && first.upper_p_value.is_some());
-    // One lag bin cannot be fitted; a declared pair budget below the pair count is refused.
     let single_bin = information_request(&marks, null(json!([0.0, 15.0])), 9);
     assert!(marklab::marks::mutual_information_from_json(&single_bin).is_err());
     let mut tight: Value = serde_json::from_slice(&request).unwrap();
@@ -451,7 +438,6 @@ fn variogram_matching_surrogates_are_reproducible_and_bounded() {
 }
 
 fn mapper_request(threshold: f64, minimum_shared: usize, lens_constant: bool) -> Vec<u8> {
-    // Ten cells whose lens and single feature are 0, 1, ..., 9.
     let cells = (0..10)
         .map(|i| {
             let lens = if lens_constant { 1.0 } else { i as f64 };
@@ -496,11 +482,9 @@ fn mapper_cover_clusters_and_nerve_have_their_known_graph() {
         (result.nodes.len(), result.edges.len(), result.components),
         (14, 4, 10)
     );
-    // Requiring 5 shared cells removes the only edge of the threshold-1 graph.
     let result =
         marklab::structure::mapper_graph_from_json(&mapper_request(1.0, 5, false)).unwrap();
     assert_eq!((result.edges.len(), result.components), (0, 2));
-    // A constant lens has no cover.
     assert!(marklab::structure::mapper_graph_from_json(&mapper_request(1.0, 1, true)).is_err());
 }
 
@@ -543,7 +527,6 @@ fn landy_szalay_counts_pairs_once_in_half_open_bins() {
     assert_eq!(counts(|bin| bin.random_random_pairs), [0, 1]);
     assert!(result.bins[0].xi.is_none());
     assert!((result.bins[1].xi.unwrap() - 5.0 / 3.0).abs() < 1e-12);
-    // Random points must sample the window.
     let outside = landy_szalay_request(&[[0.0, 1.0], [20.0, 0.0]]);
     assert!(marklab::structure::landy_szalay_from_json(&outside).is_err());
 }
@@ -592,7 +575,6 @@ fn structure_factor_vanishes_for_a_filling_lattice_and_matches_two_points() {
         let expected = 1.0 + (std::f64::consts::TAU * value.m[0] as f64 * 0.25).cos();
         assert!((value.structure_factor - expected).abs() < 1e-12);
     }
-    // A cell on the far edge is outside the half-open rectangle.
     assert!(
         marklab::structure::hyperuniformity_from_json(&structure_factor_request(&[
             (101.0, 205.0),

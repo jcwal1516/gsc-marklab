@@ -1,5 +1,3 @@
-//! Reconstruction uses the same bounded page validators as physical verification.
-
 use std::{
     io::{Read, Seek, SeekFrom},
     sync::Arc,

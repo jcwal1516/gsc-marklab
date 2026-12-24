@@ -129,7 +129,6 @@ impl<'a> BoundedCompactProtocol<'a> {
     }
 }
 
-/// Require the parsed value to reproduce the exact bounded compact-Thrift bytes.
 pub(super) fn is_canonical_compact<T: TSerializable>(
     value: &T,
     bytes: &[u8],

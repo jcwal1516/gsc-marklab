@@ -121,9 +121,7 @@ pub(super) fn validate_nonstationary_adaptive_result(
     Ok(())
 }
 
-/// The worker echoes declared values after parsing them as Python `int` or `float`, so `2`
-/// and `2.0` denote the same declaration. Two integers still compare exactly, because `f64`
-/// cannot distinguish integers above 2^53.
+/// Python may echo `2` as `2.0`. Converting two integers to f64 loses distinctions above 2^53.
 fn same_number(echoed: &Number, declared: &Number) -> bool {
     echoed == declared
         || ((echoed.is_f64() || declared.is_f64())
@@ -240,10 +238,8 @@ mod tests {
             "background"
         )
         .is_err());
-        // A worker that truncates a fractional limit is still detected.
         assert!(same_number(&number("1000"), &number("1000.0")));
         assert!(!same_number(&number("1000"), &number("1000.7")));
-        // Integers above 2^53 compare exactly rather than through f64.
         assert!(!same_number(
             &number("9007199254740993"),
             &number("9007199254740992")

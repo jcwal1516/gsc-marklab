@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for arbitrary window lgcp sbc.
+//! NumPyro LGCP calibration on an arbitrary window. `validate_outer` checks request and node identity.
 
 use super::arbitrary_window_lgcp_fit;
 use super::arbitrary_window_lgcp_fit::InputIdentity;

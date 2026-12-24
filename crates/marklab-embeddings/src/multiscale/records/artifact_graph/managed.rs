@@ -96,7 +96,6 @@ pub(super) fn require_available_for<R: GraphRole>(
     require_available(store, required_record(catalog, role, id)?, role)
 }
 
-/// Only the cell-patch and patch-region input graphs require a full physical decode.
 #[cfg(feature = "parquet")]
 pub(super) fn validate_physical_footprints<R: GraphRole>(
     store: &LocalArtifactStore,

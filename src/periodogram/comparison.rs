@@ -203,7 +203,6 @@ fn compare(
         .reduce(f64::min)
         .ok_or("empty pattern")?;
     let prevalence = pattern.n_marked() as f64 / pattern.len() as f64;
-    // Identical cell weights in both estimators. Only original vs assigned coordinates differ.
     let weighted = pattern
         .x_um
         .iter()

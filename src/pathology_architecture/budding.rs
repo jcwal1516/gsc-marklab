@@ -18,7 +18,6 @@ const DEFINITION: &str = "epithelial_component_with_1_to_maximum_cells_epithelia
     mucin_associated_components_excluded; hotspot_field_centered_on_the_front";
 const ITBCC_FIELD_MM2: f64 = 0.785;
 
-/// Mark tumor buds and find the front-centred field containing the most buds.
 pub(super) fn analyze(
     design: &BuddingDesign,
     slide: &SlideGeometry,
@@ -86,9 +85,8 @@ pub(super) fn analyze(
     })
 }
 
-/// Exact maximum over field centres on the front: each bud contributes the closed
-/// parameter interval of a segment within the field radius, and a sweep finds the
-/// largest overlap. Ties keep the first segment and smallest parameter.
+/// Each bud covers a closed interval along the front. Maximum overlap gives the exact
+/// hotspot. Ties favor the first segment, then its smallest parameter.
 fn hotspot(
     design: &BuddingDesign,
     slide: &SlideGeometry,

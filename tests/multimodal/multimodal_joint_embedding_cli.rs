@@ -78,7 +78,6 @@ fn arbitrary_paired_views_fit_transform_and_evaluate_through_the_pinned_worker()
         .failure();
     assert!(!rejected.exists());
 
-    // No partial artifact may be published when admission or optimizer support fails.
     let mut bad: Value =
         serde_json::from_str(include_str!("../../examples/joint-embedding.json")).unwrap();
     bad["limits"]["maximum_work_units"] = 1.into();

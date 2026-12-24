@@ -141,7 +141,7 @@ pub struct GaussianBandwidthSelectionSummary {
     pub objective: BandwidthSelectionObjective,
     /// Exact-tie policy.
     pub tie_break: BandwidthTieBreak,
-    /// Selection cannot inspect downstream K/L/g values.
+    /// Whether selection inspected downstream K/L/g values. Always `false` for this method.
     pub selection_uses_spatial_curve: bool,
     /// Zero-based selected candidate index.
     pub selected_index: usize,

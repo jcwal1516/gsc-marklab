@@ -56,7 +56,6 @@ pub fn write_patch_overlap_graph_arrow(
     write_rows(output, &schema, rows, budgets)
 }
 
-/// Write the canonical rows of a profile in record batches.
 pub(super) fn write_rows<R: LogicalRow>(
     output: &mut dyn Write,
     schema: &Schema,
@@ -114,8 +113,7 @@ fn estimated_footer_bytes(row_count: usize) -> Result<usize, ColumnarError> {
         .ok_or(ColumnarError::SizeOverflow)
 }
 
-/// Reject a table whose IPC footer could exceed the profile limit: one 64 KiB schema message
-/// plus one block entry per record batch.
+/// Allow one 64 KiB schema message plus one footer block entry per batch.
 pub(super) fn enforce_footer_bound(row_count: usize) -> Result<(), ColumnarError> {
     if estimated_footer_bytes(row_count)? > MAXIMUM_FOOTER_BYTES {
         return Err(ColumnarError::ArrowWriter);

@@ -2,7 +2,7 @@ use crate::columnar::driver::*;
 use crate::*;
 use marklab_project::{ArtifactPublication, LocalArtifactStore};
 
-/// Count/hash, replay, and durably publish a fresh canonical parquet artifact.
+/// Durably publish a new canonical Parquet cell embedding table in two passes (size/digest, replay).
 pub fn publish_cell_embedding_table_parquet(
     store: &LocalArtifactStore,
     table: &CellEmbeddingTable,

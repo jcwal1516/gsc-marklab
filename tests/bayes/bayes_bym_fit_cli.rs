@@ -21,7 +21,6 @@ fn bym_fit_recovers_positive_effect_and_separate_ring_fields() {
     }
     fs::write(&edges, edge_csv).expect("edges");
     let data = directory.path().join("data.csv");
-    // Data rows may arrive in a different order from the region list.
     fs::write(
         &data,
         "region_id,count,expected,x\n\
@@ -128,7 +127,6 @@ fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
     let data = directory.path().join("data.csv");
     let output = directory.path().join("fit.json");
     for (predictors, message) in [
-        // A control character is no whitespace, so trimming never caught it.
         (
             "x\u{1}",
             "BYM predictor name must be a nonempty identifier of at most 255 bytes without \
@@ -147,7 +145,6 @@ fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
             format!("region_id,count,expected,{predictors}\n{rows}"),
         )
         .expect("data");
-        // The data file is refused before the worker assets are looked up: here there are none.
         Command::cargo_bin("marklab")
             .expect("binary")
             .env("MARKLAB_RUNTIME_ROOT", directory.path())

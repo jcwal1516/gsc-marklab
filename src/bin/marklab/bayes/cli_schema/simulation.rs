@@ -2,7 +2,7 @@ use super::{Args, PathBuf, Subcommand};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SimulationInferenceCommands {
-    /// Infer a growth rate by rejection ABC against simulated front summaries.
+    /// Infer a growth rate by rejection ABC against observed final mass.
     RejectionAbcGrowthFront(RejectionAbcGrowthFrontArgs),
     /// Infer a growth rate with sequentially tightened ABC tolerances.
     SmcAbcGrowthFront(SmcAbcGrowthFrontArgs),
@@ -164,7 +164,7 @@ pub(crate) struct GrowthFrontLikelihoodArgs {
     /// Shrinkage applied to the simulated-summary covariance estimate.
     #[arg(long)]
     pub(in crate::bayes) covariance_shrinkage: f64,
-    /// Number of optimization or sampling iterations.
+    /// Number of sampler iterations.
     #[arg(long)]
     pub(in crate::bayes) iterations: u32,
     /// Initial sampler iterations to discard.
@@ -216,7 +216,7 @@ pub(crate) struct GrowthFrontRejectionAbcSbcArgs {
     /// Largest standardized simulation discrepancy accepted by rejection ABC.
     #[arg(long)]
     pub(in crate::bayes) epsilon: f64,
-    /// Posterior draws used to propagate fitted uncertainty.
+    /// Accepted ABC draws per calibration replicate.
     #[arg(long)]
     pub(in crate::bayes) posterior_draws: u32,
     /// Upper bound on proposals per replicate.
@@ -275,7 +275,7 @@ pub(crate) struct GrowthFrontPpcArgs {
     /// Observed maximum density at the final simulation time.
     #[arg(long)]
     pub(in crate::bayes) observed_maximum_density: f64,
-    /// Number of simulated or resampled datasets used by the analysis.
+    /// Number of posterior predictive replicates.
     #[arg(long)]
     pub(in crate::bayes) replicates: u32,
     /// Probability contained in the reported predictive interval.

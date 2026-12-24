@@ -1,5 +1,3 @@
-//! Concrete multiplex panel → slide summaries → independent-patient inference application.
-
 mod cell_table;
 pub(crate) mod model;
 mod nodes;
@@ -29,7 +27,7 @@ use crate::{
 use model::{Availability, ChannelResult, SlideResult};
 use preparation::{PreparedSlide, PreparedStudy};
 
-/// Analyze a complete version-one multiplex study using canonical Moran/Geary and patient Max-T.
+/// Analyze a version 1 or 2 multiplex study with Moran/Geary and patient Max-T.
 ///
 /// The strict JSON recipe freezes physical coordinates, assay metadata, missingness, endpoints,
 /// patient identities/reduction, exchangeability and bounded work. Unknown fields are rejected.

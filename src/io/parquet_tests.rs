@@ -371,7 +371,6 @@ fn public_schurch_cells_round_trip_through_csv_parquet_and_geojson() {
         117
     );
 
-    // The declared acquired field is not a tissue segmentation. Only I/O is tested here.
     let mask_path = out.join("acquired-field.geojson");
     let (left, bottom, right, top) = (
         -0.5 * 0.377442,

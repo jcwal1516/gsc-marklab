@@ -1,5 +1,3 @@
-//! Bounded raw collection followed by the existing canonical preflight and stock comparer.
-
 use std::io::{Read, Seek, SeekFrom};
 
 use marklab_project::{ArtifactRecord, TableColumnType, TableScalarType};
@@ -77,7 +75,6 @@ impl RawBatch<'_> {
         row: usize,
     ) -> Result<Option<u64>, ColumnarError> {
         let bitmap = self.buffers[validity];
-        // Arrow 60 writes an empty bitmap for a column without nulls; preflight has checked that.
         if !bitmap.is_empty() && bitmap.len() != self.rows.div_ceil(8) {
             return invalid();
         }

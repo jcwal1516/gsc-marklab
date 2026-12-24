@@ -43,7 +43,6 @@ pub struct AnisotropicGp3dPredictionCoordinate {
 /// `Normal(mean_prior_mean, mean_prior_sd)` prior. Amplitude, each length scale, and noise SD
 /// have independent half-normal priors with their corresponding supplied scales. Coordinates
 /// and length scales are in micrometres; predictions are conditional latent-field draws.
-///
 #[derive(Clone, Debug)]
 pub struct AnisotropicGp3dSpec {
     pub mean_prior_mean: f64,
@@ -184,9 +183,8 @@ impl AnisotropicGp3dWorkerRequest {
         let n = spec.observations.len() as u128;
         let m = spec.predictions.len() as u128;
         let posterior_draws = u128::from(sampling.chains) * u128::from(sampling.draws_per_chain);
-        // Each conditional draw builds the three covariance blocks, factors the
-        // observed covariance, forms the Schur complement, and factors the full
-        // prediction covariance for a joint Gaussian draw.
+        // Each joint draw costs three covariance blocks, a Schur complement and both observed
+        // and prediction factorizations.
         let conditional_work =
             n.pow(2) + n * m + m.pow(2) + n.pow(3) + n.pow(2) * m + n * m.pow(2) + m.pow(3);
         let work = u128::from(total_iterations) * n.pow(3) + posterior_draws * conditional_work;
@@ -245,9 +243,8 @@ fn validate_axis_length_identifiability(
     observations: &[AnisotropicGp3dObservation],
     spans: [f64; 3],
 ) -> Result<(), BayesError> {
-    // Squared kernel distances are linear in the inverse squared axis lengths.
-    // Normalize each column by its axis span before checking their Gram matrix;
-    // coordinate units and different physical axis scales must not change rank.
+    // Squared distances are linear in inverse squared axis lengths. Span normalization makes
+    // the rank test independent of units and axis scales.
     let mut gram = [[0.0; 3]; 3];
     for (index, left) in observations.iter().enumerate() {
         for right in &observations[index + 1..] {
@@ -401,9 +398,7 @@ impl AnisotropicGp3dWorkerResult {
             self.posterior.length_scale_y_um.mean,
             self.posterior.length_scale_z_um.mean,
         ];
-        // Plug-in metric at the posterior mean lengths. Inverse-square length
-        // moments need not be finite under the half-normal priors; the legacy
-        // output key does not mean an average of the per-draw metric matrices.
+        // Averaging per-draw metrics needs inverse-square moments that may diverge under half-normal priors.
         let metric = [
             [1.0 / lengths[0].powi(2), 0.0, 0.0],
             [0.0, 1.0 / lengths[1].powi(2), 0.0],
@@ -496,7 +491,6 @@ pub fn anisotropic_matern32_covariance(
         .map(|((left, right), scale)| ((left - right) / scale).powi(2))
         .sum::<f64>()
         .sqrt();
-    // `radius` is already scaled by the per-axis length scales.
     let covariance = marklab_numerics::kernel::matern32(radius, amplitude, 1.0);
     if !covariance.is_finite() {
         return Err(BayesError::InvalidSpec(

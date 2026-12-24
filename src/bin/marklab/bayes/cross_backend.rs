@@ -1,5 +1,3 @@
-//! Shared execution for the typed cross-backend model commands.
-
 use std::path::Path;
 
 use marklab_bayes::*;
@@ -7,7 +5,6 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use super::{publish_json, run_worker, worker_identity, worker_process::WorkerIdentity, CliError};
 
-/// A concrete worker request paired with its model-specific result validator.
 pub(super) trait ValidatedWorkerRequest: Serialize + Sized {
     const WORKER: &'static str;
     type Response: DeserializeOwned;
@@ -24,7 +21,6 @@ pub(super) trait ValidatedWorkerRequest: Serialize + Sized {
     ) -> Result<Self::Value, CliError>;
 }
 
-/// The prepared model retains its existing input and PyMC result validation.
 pub(super) trait CrossBackendModel: Sized {
     type Request;
     type InputIdentity: Clone;
@@ -114,9 +110,6 @@ pub(super) fn ensure_same_input<M: CrossBackendModel>(
     Ok(())
 }
 
-/// One-at-a-time prior-scale scenarios: the baseline scales, then each scale in turn
-/// multiplied by `lower` and then by `upper` with the others at baseline, named
-/// `{name}_lower` and `{name}_upper`.
 pub(super) fn scale_scenarios<const P: usize>(
     names: [&str; P],
     baseline: [f64; P],
@@ -134,8 +127,6 @@ pub(super) fn scale_scenarios<const P: usize>(
     scenarios
 }
 
-/// Prepare and fit every scenario in order, requiring each to read the baseline's input,
-/// and pair each scenario's id and scales with its fit through `finish`.
 pub(super) fn sensitivity<M: CrossBackendModel, Run, const P: usize>(
     scenarios: Vec<(String, [f64; P])>,
     input_changed_message: &str,

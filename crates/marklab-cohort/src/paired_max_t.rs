@@ -77,9 +77,8 @@ pub struct PairedMaxTPermutationResult {
 
 /// Test a complete paired endpoint family while signing each patient's difference vector once.
 ///
-/// A replicate in which an endpoint's flipped differences have zero spread has an infinite
-/// maximum and exceeds every observed statistic; the test fails only when such replicates
-/// make the reported critical value infinite.
+/// Zero-spread sign flips contribute infinite statistics to maxima that include the
+/// endpoint. An infinite critical value prevents reporting the test.
 pub fn paired_max_t_permutation(
     records: &[PairedPatientEndpointVector],
     spec: &PairedMaxTPermutationSpec,

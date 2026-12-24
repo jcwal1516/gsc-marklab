@@ -91,7 +91,7 @@ pub struct MarkedAnalysisRun {
 pub struct DeclaredMarkedAnalysisRun {
     /// Marked-pattern result.
     pub result: MarkedPatternResult,
-    /// Thread count selected by the unchanged analysis engine.
+    /// Actual worker thread count.
     pub actual_thread_count: usize,
     /// Runtime-only scalar declarations and endpoint routing.
     pub mark_use: DeclaredMarkUse,
@@ -159,9 +159,7 @@ impl AnalysisEngine {
 
     /// Analyze an identity-, frame-, status-, and provenance-bound scalar pattern.
     ///
-    /// The declared wrapper validates configuration routing and then delegates to
-    /// the unchanged compatibility computation. It does not mutate or copy the
-    /// borrowed pattern values.
+    /// Validates routing before calling [`Self::analyze_pattern_run`] without copying or mutating the pattern.
     pub fn analyze_declared_scalar_pattern(
         &self,
         input: &DeclaredScalarPatternInput<'_>,

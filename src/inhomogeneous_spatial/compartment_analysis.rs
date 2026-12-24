@@ -45,7 +45,7 @@ pub(super) struct SampledPiecewisePattern {
 /// The location null fixes the observed count in each exact compartment and
 /// samples uniformly inside the corresponding polygonal window. Observed
 /// events on the shared interface and compartments with fewer than two events
-/// are rejected because their leave-one-out event intensity is undefined.
+/// are rejected because weighting requires an unambiguous, positive leave-one-out intensity.
 pub fn analyze_piecewise_compartment_spatial_pattern(
     pattern: &Pattern,
     partition: &BinaryCompartmentPartition2D,
@@ -54,7 +54,6 @@ pub fn analyze_piecewise_compartment_spatial_pattern(
     analyze_piecewise_compartment_spatial_pattern_capturing(pattern, partition, config, None)
 }
 
-/// [`analyze_piecewise_compartment_spatial_pattern`], optionally retaining the null curves.
 pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
     pattern: &Pattern,
     partition: &BinaryCompartmentPartition2D,

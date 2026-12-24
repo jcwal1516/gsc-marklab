@@ -11,7 +11,6 @@ use marklab_bayes::backend_versions;
 
 use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
 
-// The library's own architecture ceilings, compiled into the CLI so both enforce one rule.
 #[allow(dead_code)]
 #[path = "../../pathology_architecture/host_memory.rs"]
 mod host_memory;
@@ -164,8 +163,7 @@ fn regional_assay(bytes: &[u8], out: &std::path::Path) -> Result<(), super::cli_
     super::topology::publish_json(out, &result)
 }
 
-/// The worker request: the backend block and the recipe bytes exactly as read, so the worker
-/// still sees, and refuses, a recipe with duplicate fields. `recipe` is valid JSON.
+/// Keep the original JSON bytes so the worker can still detect duplicate recipe fields.
 fn regional_assay_request(
     backend: &serde_json::Value,
     recipe: &[u8],

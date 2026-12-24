@@ -1,9 +1,8 @@
 """Render the README overview figure (light and dark) from a marklab run directory.
 
 Usage:  python docs/assets/make_overview_figure.py <work_dir>
-Expects <work_dir>/cells.csv, <work_dir>/mask.geojson and a completed run in
-<work_dir>/run. Writes marklab-overview-{light,dark}.svg into <work_dir>.
-All plotted values are read from the run's result.json and residual_territories.geojson.
+Reads cells.csv, mask.geojson, run/result.json and run/residual_territories.geojson
+under <work_dir> and writes marklab-overview-{light,dark}.svg there.
 """
 
 import csv
@@ -41,13 +40,13 @@ THEMES = {
 
 W, H = 1180, 520
 PAD = 28
-AW = 560  # panel A width
+AW = 560
 AX, AY = PAD, 92
 AH = H - AY - 46
-BX, BY, BW, BH = AX + AW + 56, 92, 470, 170  # scale energy
-CX, CY, CW, CH = BX, 320, 470, 150  # spectrum
-TL = BX + 116  # panel B track left
-TW = BW - 116 - 62  # panel B track width
+BX, BY, BW, BH = AX + AW + 56, 92, 470, 170
+CX, CY, CW, CH = BX, 320, 470, 150
+TL = BX + 116
+TW = BW - 116 - 62
 FONT = "-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"
 
 
@@ -88,7 +87,6 @@ def build(t, res, ring, cells, terr):
     )
     a(f'<rect width="{W}" height="{H}" fill="{t["bg"]}"/>')
 
-    # ---- header
     a(
         f'<text x="{PAD}" y="30" fill="{t["ink"]}" font-size="17" font-weight="600">'
         "marklab analyze</text>"
@@ -100,7 +98,6 @@ def build(t, res, ring, cells, terr):
         "synthetic pattern, 999 permutations</text>"
     )
 
-    # ---- Panel A: tissue
     a(
         f'<text x="{AX}" y="{AY - 10}" fill="{t["ink"]}" font-size="12.5" font-weight="600">'
         "Marked pattern and residual territories</text>"
@@ -136,7 +133,6 @@ def build(t, res, ring, cells, terr):
         f"{len(terr['features'])} candidate territories</text>"
     )
 
-    # ---- Panel B: scale energy vs global envelope (per-band bullet rows)
     se = res["scale_energy_curve"]
     p_se = res["scale_energy"]["value"]["p_global"]
     a(
@@ -203,7 +199,6 @@ def build(t, res, ring, cells, terr):
         "observed (per-band scale)</text>"
     )
 
-    # ---- Panel C: whitened spectrum
     sc = [p for p in res["spectrum_curve"] if p["inference_eligible"]]
     spectrum = res["spectrum"]["value"]
     a(

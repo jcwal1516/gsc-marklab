@@ -1,6 +1,5 @@
-//! Private pipe transport for the SciPy worker's pair accumulation. PCA, PCG64 and max-t
-//! reduction remain in the worker; only unit codes, coordinates, projected values and row permutations
-//! cross this boundary. Dimensions are checked before allocating, and batches are bounded.
+//! The Rust kernel receives unit codes, bin edges, coordinates, projections and row permutations.
+//! It returns pair counts and semivariances. SciPy owns PCA, PCG64 and max-t reduction.
 
 use std::{
     collections::BTreeMap,
@@ -139,9 +138,8 @@ fn write_semivariograms(
     Ok(())
 }
 
-// Error-free partial sums with a final half-even correction preserve math.fsum's accuracy
-// and permutation ties. This is the partial-sum algorithm described in CPython's mathmodule.c;
-// a single compensated accumulator can differ by one ulp on halfway cases.
+// CPython's math.fsum uses partials and a final half-even correction. A one-ulp
+// difference with a single compensated accumulator can break permutation ties.
 fn add_partial(partials: &mut Vec<f64>, mut value: f64) -> io::Result<()> {
     let mut retained = 0;
     for index in 0..partials.len() {

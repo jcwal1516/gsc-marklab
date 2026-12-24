@@ -1,5 +1,3 @@
-"""The Python identifier predicate agrees with ``marklab_core::is_valid_identifier``."""
-
 import importlib.util
 import json
 import sys
@@ -12,9 +10,6 @@ from marklab_worker_support.protocol import ContractError, identifier, is_identi
 
 CASES = ROOT / "tests/fixtures/identifier_rule_cases.json"
 
-# Code points where Python's str.strip() and Rust's str::trim disagree, or that only one of them
-# treats as whitespace. Each answer follows the Rust rule: a value that starts or ends with a
-# White_Space or Cc code point is invalid, and a Cc code point anywhere is invalid.
 EDGE_CASES = [
     ("\x1ccell", False, "U+001C is Cc; Python strips it but Rust does not trim it"),
     ("cell\x1f", False, "U+001F is Cc; Python strips it but Rust does not trim it"),

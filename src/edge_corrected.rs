@@ -1,7 +1,4 @@
-//! Shared pair traversal for exact isotropic and translation estimators.
-//!
-//! Correction implementations retain the original arithmetic order and work budgets;
-//! callers retain their result types, seed domains, and storage estimates.
+//! Callers own seed domains and storage estimates. Preserve summation order and work budgets.
 
 pub(crate) mod document;
 pub(crate) mod inference;
@@ -169,8 +166,7 @@ pub(crate) struct PreparedGeometry {
     pub(crate) logical_digest: String,
 }
 
-/// Check the observed pattern before allocating its geometry. Translation must bound
-/// its polygon overlap work before the estimator computes its own storage requirement.
+/// Translation must bound polygon overlap work before the estimator budgets storage.
 pub(crate) fn prepare_geometry<C: EdgeWeighting>(
     pattern: &Pattern,
     window: &ObservationWindow2D,
@@ -219,7 +215,7 @@ pub(crate) struct CurveWork {
     pub(crate) weighted_sums: Vec<f64>,
 }
 
-/// `bandwidth = None` accumulates K/L suffix counts; `Some` uses compact Epanechnikov support.
+/// K/L bins each pair at its first eligible radius.
 pub(crate) fn estimate_curve<C: EdgeWeighting>(
     x: &[f64],
     y: &[f64],

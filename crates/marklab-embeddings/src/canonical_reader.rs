@@ -6,7 +6,6 @@ pub(crate) enum CanonicalReaderError {
     Read,
 }
 
-/// Compare generated chunks with a stored artifact without buffering the entire payload.
 pub(crate) struct CanonicalComparator<'a, R: ?Sized> {
     reader: &'a mut R,
     emitted: usize,
@@ -51,7 +50,6 @@ impl<'a, R: Read + ?Sized> CanonicalComparator<'a, R> {
         Ok(())
     }
 
-    /// Both the encoder and the stored stream must end at the declared length.
     pub(crate) fn finish(mut self) -> Result<(), CanonicalReaderError> {
         if self.emitted != self.encoded_len {
             return Err(CanonicalReaderError::Mismatch);

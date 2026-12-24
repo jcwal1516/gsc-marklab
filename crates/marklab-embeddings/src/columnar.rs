@@ -210,7 +210,7 @@ impl MultiscaleEmbeddingTableReadBindings {
     }
 }
 
-/// Exact embedding-table artifact IDs and logical identities carried by physical metadata.
+/// Dependency artifact IDs and logical identities in the embedding table's physical metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingTablePhysicalBindings {
     expected_cells_artifact_id: ArtifactId,

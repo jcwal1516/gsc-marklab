@@ -42,7 +42,7 @@ pub(crate) struct FitArguments {
     nuts: PosteriorSamplingArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
+    /// Upper bound on chains × draws per chain × quadrature nodes.
     #[arg(long)]
     maximum_draw_node_work: u64,
     /// Maximum worker execution time in seconds.

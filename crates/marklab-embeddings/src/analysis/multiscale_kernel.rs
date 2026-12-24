@@ -16,12 +16,12 @@ pub struct MultiscaleEmbeddingSummary {
     pub embedding: Vec<f64>,
 }
 
-/// Prespecified nonnegative weight of one spatial scale.
+/// Prespecified positive weight for one spatial scale.
 #[derive(Clone, Debug)]
 pub struct MultiscaleKernelWeight {
     /// Spatial summary scale, in micrometres.
     pub scale_um: f64,
-    /// Nonnegative contribution weight of this spatial scale.
+    /// Strictly positive contribution weight.
     pub weight: f64,
 }
 
@@ -69,7 +69,7 @@ pub struct MultiscaleEmbeddingKernelSpec {
     pub sample_b: String,
     /// Similarity kernel applied at each scale.
     pub base_kernel: MultiscaleBaseKernel,
-    /// Fixed positive kernel bandwidth when required by the kernel family.
+    /// Positive bandwidth for RBF/Laplacian, `None` for linear/cosine.
     pub kernel_scale: Option<f64>,
     /// Maximum number of feature-component and scale evaluations.
     pub maximum_component_scale_visits: u64,
@@ -80,11 +80,11 @@ pub struct MultiscaleEmbeddingKernelSpec {
 pub struct MultiscaleKernelScaleResult {
     /// Spatial summary scale, in micrometres.
     pub scale_um: f64,
-    /// Nonnegative contribution weight of this spatial scale.
+    /// Declared positive weight. Weights must sum to one within `1e-12`.
     pub weight: f64,
     /// Unweighted similarity at this scale.
     pub raw_kernel: f64,
-    /// Similarity multiplied by the normalized scale weight.
+    /// Raw similarity times the supplied weight.
     pub contribution: f64,
 }
 

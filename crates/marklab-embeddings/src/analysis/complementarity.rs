@@ -43,21 +43,21 @@ pub struct ComplementarityPatientRow {
 /// Ordered feature names for each complementarity predictor block.
 #[derive(Clone, Debug, Serialize)]
 pub struct ComplementarityFeatureNames {
-    /// Technical predictor block in declared feature order.
+    /// Technical predictor names in declared feature order.
     pub technical: Vec<String>,
-    /// Clinical predictor block in declared feature order.
+    /// Clinical predictor names in declared feature order.
     pub clinical: Vec<String>,
-    /// Compartment predictor block in declared feature order.
+    /// Compartment predictor names in declared feature order.
     pub compartment: Vec<String>,
-    /// Acquisition predictor block in declared feature order.
+    /// Acquisition predictor names in declared feature order.
     pub acquisition: Vec<String>,
-    /// Cell predictor block in declared feature order.
+    /// Cell predictor names in declared feature order.
     pub cell: Vec<String>,
-    /// Patch predictor block in declared feature order.
+    /// Patch predictor names in declared feature order.
     pub patch: Vec<String>,
-    /// Neighbor predictor block in declared feature order.
+    /// Neighbor predictor names in declared feature order.
     pub neighbor: Vec<String>,
-    /// Measured predictor block in declared feature order.
+    /// Measured predictor names in declared feature order.
     pub measured: Vec<String>,
 }
 
@@ -85,7 +85,7 @@ pub struct ComplementarityResourceLimits {
     pub maximum_patients: u32,
     /// Maximum number of predictor features.
     pub maximum_features: u32,
-    /// Maximum permitted declared computation units.
+    /// Ceiling on patients × outer folds × inner folds × ridge penalties × features × 6.
     pub maximum_work_units: u64,
     /// Maximum permitted worker response size, in bytes.
     pub maximum_output_bytes: u64,
@@ -197,7 +197,7 @@ pub struct ComplementarityPrediction {
     pub patient_id: String,
     /// Prespecified held-out outer-fold assignment.
     pub outer_fold: u32,
-    /// Observed statistic or response value.
+    /// Patient target from the request, matched bit for bit.
     pub observed: f64,
     /// Held-out prediction for the observed response.
     pub predicted: f64,
@@ -225,7 +225,7 @@ pub struct ComplementarityFoldSelection {
 pub struct ComplementarityModelResult {
     /// Identity of the fitted feature-block model.
     pub model_id: String,
-    /// Feature names in the same order as the input vectors.
+    /// Predictor names in this model's feature order.
     pub feature_names: Vec<String>,
     /// Regularization selected separately for each outer fold.
     pub fold_selections: Vec<ComplementarityFoldSelection>,
@@ -446,8 +446,7 @@ fn validate_patients(spec: &CellPatchComplementaritySpec) -> Result<(), WorkerEr
     Ok(())
 }
 
-/// Whether `names` are distinct entries of `declared`, in declared order. Every feature may be
-/// listed: a fold without an active feature fits the intercept-only model.
+/// Every feature may be inactive. Such a fold fits the intercept-only model.
 fn ordered_subset(names: &[String], declared: &[String]) -> bool {
     let mut remaining = declared.iter();
     names

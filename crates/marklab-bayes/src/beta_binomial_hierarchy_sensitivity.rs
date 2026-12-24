@@ -110,7 +110,6 @@ impl BetaBinomialSensitivityResult {
         let mut scenarios: Vec<BetaBinomialSensitivityScenarioResult> =
             Vec::with_capacity(runs.len());
         for run in runs {
-            // The baseline is the first run, then the first output owns its patient rows.
             let baseline_patients = scenarios
                 .first()
                 .map_or(&run.result.patients, |base| &base.patients);

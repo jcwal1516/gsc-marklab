@@ -50,7 +50,7 @@ pub struct VoxelWindowK3dSpec {
     pub radii_um: Vec<f64>,
     /// Named 3-D edge correction.
     pub correction: K3dCorrection,
-    /// Caller ceiling for retained unordered point pairs.
+    /// Caller ceiling on unordered point pairs visited.
     pub maximum_unordered_pairs: u64,
     /// Caller ceiling for point-to-exposed-face distance checks.
     pub maximum_boundary_face_checks: u64,
@@ -170,7 +170,7 @@ pub struct VoxelWindowK3dResult {
     pub normalized_points: Vec<NormalizedPoint3D>,
     /// Radius-indexed K/L curve.
     pub curve: Vec<VoxelWindowK3dCurvePoint>,
-    /// Retained unordered point pairs.
+    /// Number of unordered point pairs visited.
     pub unordered_pairs_visited: u64,
     /// Pair-radius eligibility evaluations.
     pub pair_radius_evaluations: u64,

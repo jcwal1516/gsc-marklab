@@ -1,15 +1,12 @@
 # Pipelines
 
-Recipes that chain Marklab commands. The commands are named for what they do, not for the data
-they were first written for: the classifier that fits MALDI-TOF spectra fits lab values the same
-way. See also [paired feature representations](../docs/joint-embedding.md), with a synthetic pilot
-in [`joint_embedding_pilot.py`](joint_embedding_pilot.py), and
-[class probabilities in spatial interactions](../docs/uncertain-marks.md).
+[Joint embeddings](../docs/joint-embedding.md) · [Synthetic pilot](joint_embedding_pilot.py) ·
+[Uncertain marks](../docs/uncertain-marks.md)
 
 ## Predict a binary label from any features
 
-Make a [feature table](../docs/classifier.md#feature-tables) and a label CSV, name the positive and
-negative label values in the configuration ([example](maldi-ast-fit.json)), then fit and predict:
+[Feature table and label CSV](../docs/classifier.md#feature-tables) · [Config](maldi-ast-fit.json).
+Works with spectra or lab values.
 
 ```sh
 marklab classifier fit --features features.parquet --labels labels.csv \
@@ -17,14 +14,10 @@ marklab classifier fit --features features.parquet --labels labels.csv \
 marklab classifier predict --model model.json --features new.parquet --out predictions.json
 ```
 
-In the report read `evaluation.mean_fold_auroc`, `brier_score`, `reliability` and
-`evaluation.conformal`. Each predicted row gets `probability_positive` and a `call`. Fields, method
-and limits: [calibrated binary classifier](../docs/classifier.md).
+Under `evaluation` read `mean_fold_auroc`, `brier_score`, `reliability` and `conformal`.
+[Prediction fields](../docs/classifier.md#outputs).
 
 ## MALDI-TOF spectra to antimicrobial susceptibility
-
-The same pipeline with [preprocessed spectra](../docs/spectrum-preprocessing.md) as the features
-and resistance as the positive class:
 
 ```sh
 mkdir -p spectra
@@ -35,19 +28,16 @@ done
 marklab spectrum feature-table --spectra spectra --modality maldi_tof --unit isolate --out maldi.parquet
 ```
 
-Then fit and predict as above with [`maldi-ast-fit.json`](maldi-ast-fit.json), which models
-*E. coli* and ceftriaxone; add `"group_column"` when one patient contributes several isolates. Use
-`--bruker <acquisition directory>` for Bruker flex data and
-[area bins](../docs/spectrum-preprocessing.md#configuration) when instruments sample m/z at different
-spacings. The report maps to [susceptibility terms](../docs/classifier.md#antimicrobial-susceptibility-terms).
+Fit above with [E. coli/ceftriaxone config](maldi-ast-fit.json).
+Set `group_column` for repeated patients. Use `--bruker <acquisition directory>` for flex,
+[area bins](../docs/spectrum-preprocessing.md#configuration) for differing spacings.
+[Susceptibility terms](../docs/classifier.md#antimicrobial-susceptibility-terms).
 
 ## Compare two groups or sites
 
-`cohort max-t` finds which features differ between two groups, with family-wise error control.
-`cohort mmd` tests whether two sites or batches differ overall, for example before carrying a model
-to another site; `cohort energy` is the energy-distance version. Both read a long CSV, one row per
-unit and feature: `patient_id,group,endpoint,value` for `max-t`, `patient_id,group,feature,value`
-(standardized over the pooled sample) for `mmd`. `patient_id` holds your unit, such as an isolate.
+One row per unit/feature. `patient_id` identifies the unit (e.g. isolate).
+Max-T uses `patient_id,group,endpoint,value`. MMD uses `patient_id,group,feature,value`,
+standardized across pooled units. `cohort energy` substitutes energy distance.
 
 ```sh
 marklab cohort max-t --input features-long.csv --group-a R --group-b S \
@@ -57,14 +47,14 @@ marklab cohort mmd --input sites-long.csv --group-a A --group-b B --kernel rbf \
   --out mmd.json
 ```
 
-`max-t` gives each endpoint the group A minus group B effect and a step-down adjusted p-value, with
-units × endpoints × (permutations + 1) ≤ 10⁸. `mmd` reports `mmd_squared` and its `p_value`, with
-units² × (permutations + 1) ≤ 10⁸: 707 units at 199 permutations, so subsample larger sites.
+Max-T gives A−B and step-down adjusted p per endpoint. MMD gives `mmd_squared` and
+`p_value` for overall site differences. Cap units × endpoints × (B+1) or MMD
+units² × (B+1) at 10⁸. Subsample above 707 units for B=199 MMD.
 
 ## Whether a label clusters among similar rows
 
-Build a nearest-neighbor graph of the units and write `node_id,permutation_stratum,signal_0` with
-the 0/1 label, and `left_node_id,right_node_id,weight`:
+Write nearest-neighbor graph CSVs with `node_id,permutation_stratum,signal_0` (binary)
+and `left_node_id,right_node_id,weight`.
 
 ```sh
 marklab project graph-smoothness-permutation-test --project project --nodes nodes.csv \
@@ -73,13 +63,13 @@ marklab project graph-smoothness-permutation-test --project project --nodes node
   --maximum-component-edge-visits <edges × 10000> --memory-budget-mib 256 --out smoothness.json
 ```
 
-A small `p_low` means the label changes along fewer edges than under permutation: it clusters.
-Shared lineage produces that, and so do shared label-associated features.
+Small `p_low` means fewer label changes than shuffled. Lineage and shared
+label-associated features can both cause clustering.
 
 ## Matching peaks between spectra
 
-Write the peak lists as `source_id,mass` and `target_id,mass` (heights divided by their sum) and a
-full `source_id,target_id,cost` table, such as squared ln(m/z) difference over a squared tolerance:
+Normalize heights to unit mass. Supply `source_id,mass` and `target_id,mass` plus
+all `source_id,target_id,cost` (e.g. squared log m/z difference over squared tolerance).
 
 ```sh
 marklab bayes unbalanced-sinkhorn --source peaks.csv --target reference.csv --cost cost.csv \
@@ -87,4 +77,4 @@ marklab bayes unbalanced-sinkhorn --source peaks.csv --target reference.csv --co
   --out plan.json
 ```
 
-`plan` gives the mass moved between each pair; unpartnered peaks stay unmatched. Check `converged`.
+Check `converged` before interpreting `plan` pair masses. Peaks may remain unmatched.

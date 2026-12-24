@@ -7,8 +7,8 @@ use thiserror::Error;
 mod execution_mode;
 mod validation_ladder;
 
-// The identifier rule of `marklab-core`, restated because this crate sits in the same layer and
-// may not depend on it. `tests/contracts/identifier_rule.rs` holds both to the shared fixture.
+// This crate cannot depend on its peer marklab-core. tests/contracts/identifier_rule.rs
+// checks both against the same fixture.
 pub(crate) const IDENTIFIER_RULE: &str = "must be a nonempty identifier of at most 255 bytes \
      without surrounding whitespace or control characters";
 

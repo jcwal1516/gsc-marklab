@@ -16,8 +16,6 @@ pub(crate) struct PreparedEquivalence {
     pub(crate) spec: TostEquivalenceSpec,
 }
 
-/// Read the patient effects and build the request of `cohort equivalence` and
-/// `project cohort-equivalence`.
 pub(crate) fn prepare(args: &EquivalenceArgs) -> Result<PreparedEquivalence, CohortError> {
     Ok(PreparedEquivalence {
         effects: read_effects(&args.input)?,

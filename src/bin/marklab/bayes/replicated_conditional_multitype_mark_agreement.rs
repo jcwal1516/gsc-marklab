@@ -59,7 +59,7 @@ pub(crate) struct Args {
     /// Largest standardized difference accepted between backend estimates.
     #[arg(long)]
     maximum_standardized_difference: f64,
-    /// Minimum absolute comparison tolerance for absolute.
+    /// Minimum absolute tolerance for comparing backend estimates.
     #[arg(long)]
     minimum_absolute_tolerance: f64,
     /// Maximum worker execution time in seconds.

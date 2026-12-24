@@ -1,5 +1,3 @@
-//! Python worker identity and the bounded process runner shared by every worker command.
-
 use std::{
     ffi::OsString,
     fmt::Display,
@@ -21,20 +19,14 @@ const MAXIMUM_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_SOURCE_FILES: usize = 4096;
 const PROJECTED_VARIOGRAM_WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
-/// The files of one Python worker and the digests every request binds for them.
 pub(crate) struct WorkerAssets {
     pub(crate) repository: PathBuf,
     pub(crate) worker_path: PathBuf,
-    /// SHA-256 of `workers/python/uv.lock`.
     pub(crate) environment_lock_sha256: String,
-    /// SHA-256 of the worker source manifest: the entry script, the other worker scripts it
-    /// may import and the support package (see `worker_source_sha256`).
     pub(crate) worker_sha256: String,
 }
 
-/// Resolve `worker_file_name` under `repository` and digest the environment lock and the
-/// worker sources. Strict workers recompute both digests with `protocol.worker_digests` and
-/// refuse a request that binds different values.
+/// Strict workers recompute both digests with `protocol.worker_digests` and reject a mismatch.
 pub(crate) fn worker_assets(
     repository: &Path,
     worker_file_name: &str,
@@ -90,9 +82,6 @@ fn worker_source_sha256(directory: &Path, entry: &str) -> Result<String, CliErro
     Ok(marklab_bayes::sha256_hex(&manifest))
 }
 
-/// The `.py` files and real subdirectories of `directory`, skipping names that start with `.`
-/// and `__pycache__`. File types are those of the entries themselves, so links are neither
-/// files nor directories here.
 fn source_entries(directory: &Path) -> Result<Vec<(OsString, PathBuf, fs::FileType)>, CliError> {
     let entries = fs::read_dir(directory).map_err(|error| unreadable(directory, error))?;
     let mut admitted = Vec::new();
@@ -134,7 +123,6 @@ fn collect_support_sources(
     Ok(())
 }
 
-/// Admit one manifest entry; only included sources need UTF-8 paths.
 fn push_source(
     sources: &mut Vec<(String, PathBuf)>,
     relative: OsString,
@@ -157,7 +145,6 @@ fn too_many_sources(directory: &Path) -> CliError {
     )
 }
 
-/// Read a worker asset of at most [`MAXIMUM_ASSET_BYTES`].
 fn read_asset(path: &Path) -> Result<Vec<u8>, CliError> {
     let file = fs::File::open(path).map_err(|error| unreadable(path, error))?;
     let metadata = file.metadata().map_err(|error| unreadable(path, error))?;
@@ -178,7 +165,6 @@ fn unreadable(path: &Path, error: io::Error) -> CliError {
     asset_error(path, format_args!("is missing or unreadable: {error}"))
 }
 
-/// The one error every missing, unreadable or unusable worker asset reports.
 fn asset_error(path: &Path, problem: impl Display) -> CliError {
     CliError::Backend(format!(
         "required backend artifact {} {problem}",
@@ -186,26 +172,21 @@ fn asset_error(path: &Path, problem: impl Display) -> CliError {
     ))
 }
 
-/// Process environment a worker receives on top of the curated base environment.
 #[derive(Clone, Copy)]
 pub(crate) enum WorkerEnvironment {
-    /// `JAX_PLATFORMS=cpu` and single-threaded XLA Eigen; inert for workers without JAX.
     JaxCpu,
     /// `PYTENSOR_FLAGS` naming the backend compilation cache, which is created first; the
     /// projected-variogram worker also receives this executable's path.
     PyTensorCache,
 }
 
-/// The backend a worker command runs: its name in errors and its process environment.
 #[derive(Clone, Copy)]
 pub(crate) struct WorkerBackend {
-    /// Names the backend in timeout, exit and output-limit errors, e.g. `SimpleITK worker`.
     pub(crate) label: &'static str,
     pub(crate) environment: WorkerEnvironment,
 }
 
 impl WorkerBackend {
-    /// A worker that receives the JAX CPU environment.
     pub(crate) const fn jax_cpu(label: &'static str) -> Self {
         Self {
             label,
@@ -214,8 +195,6 @@ impl WorkerBackend {
     }
 }
 
-/// Run the Python `worker` under the pinned interpreter with `request` on stdin and return
-/// its stdout, naming `backend` in every failure.
 pub(crate) fn run_python_worker(
     repository: &Path,
     worker: &Path,
@@ -245,9 +224,6 @@ pub(crate) fn run_python_worker(
     })
 }
 
-/// Send the JSON `request` to the worker in `assets` and return its JSON result. The result
-/// must echo the request's `backend`, bind the SHA-256 of the exact request bytes and satisfy
-/// `accept`; any other result is the backend failure `mismatch`.
 pub(crate) fn round_trip(
     assets: &WorkerAssets,
     request: &serde_json::Value,
@@ -363,7 +339,6 @@ fn run_worker(
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Reap the child and join every pipe on both the success and failure paths.
         let written = writer.join();
         let stdout = stdout_reader.join();
         let stderr = stderr_reader.join();
@@ -432,7 +407,6 @@ mod tests {
     const FIXTURE_SOURCE_SHA256: &str =
         "5fddf61cb287ff759377bef9b6a4157f527bcd6b8ed3e5f31fb6b3dccc30b6a1";
 
-    /// The fixture tree shared with `test_marklab_worker_support.py`.
     fn source_fixture(repository: &Path) -> PathBuf {
         let workers = repository.join(WORKER_DIRECTORY);
         for (relative, contents) in [

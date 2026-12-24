@@ -77,10 +77,8 @@ pub fn graph_sparse_radius_basis_workflow(
         let available_nonzero = component.global_nodes.len().saturating_sub(1);
         let primary_count = nonzero_needed.min(available_nonzero);
         let component_stream = (component_index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        // A dense block avoids the structural blind spot of coordinate-prefix seeds. Reserve the
-        // final accepted candidate for a separately seeded search in the block's complement. A
-        // clearly lower complement mode invalidates the primary enumeration; it is not silently
-        // substituted into a result whose remaining omitted spectrum has not been inspected.
+        // Dense seeds can reach modes missed by coordinate prefixes. A lower mode in the
+        // independent complement invalidates the ordering of the unchecked spectrum.
         let mut component_modes = if primary_count == 0 {
             Vec::new()
         } else {
@@ -285,9 +283,8 @@ pub fn graph_sparse_radius_basis_workflow(
 }
 
 pub(super) fn eigenvalue_cluster_tolerance(residual_tolerance: f64, node_count: usize) -> f64 {
-    // Each converged symmetric Ritz pair has an eigenvalue uncertainty no larger than its
-    // residual norm. Two such intervals can therefore overlap by two requested residuals.
-    // The additional term covers f64 comparisons at the combinatorial-Laplacian scale, whose
-    // spectral norm is bounded by twice the maximum degree and hence by 2 * node_count.
+    // Ritz uncertainty intervals can overlap by two residual norms. The roundoff allowance
+    // uses the Laplacian norm bound of twice the maximum degree, at most twice the node
+    // count.
     2.0 * residual_tolerance + 256.0 * f64::EPSILON * (node_count.max(1) as f64)
 }

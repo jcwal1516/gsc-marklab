@@ -1,7 +1,6 @@
 #![cfg(feature = "parquet")]
 
 use crate::support::cell_patch_columnar as support;
-/// Parquet's Thrift footer types, shared with marklab-embeddings' bounded preflight.
 use crate::support::parquet_format;
 
 use std::{io::Write, mem::size_of};
@@ -127,7 +126,7 @@ fn arrow_reader_requirements(bytes: &[u8]) -> (usize, usize, u64) {
             .iter()
             .map(|buffer| usize::try_from(buffer.length()).expect("buffer length"))
             .sum::<usize>()
-            // Arrow 60 omits the validity bitmap of a column without nulls; readers still charge it.
+            // Decoded budgets include the all-valid bitmap Arrow 60 omits.
             + batch
                 .nodes()
                 .expect("nodes")

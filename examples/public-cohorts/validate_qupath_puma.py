@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Validate the QuPath nuclei adapter on one bounded biological PUMA ROI.
+"""Check QuPath centroids by shoelace on one reviewed 1024×1024 ROI.
 
-The source is PUMA v5's CC0 nuclei GeoJSON archive. The script selects one
-reviewed 1024 by 1024 ROI, derives expected centroids independently with the
-shoelace formula, and writes all derived output outside the checkout.
+Use the PUMA v5 CC0 nuclei GeoJSON archive. Keep outputs outside the checkout.
 """
 
 from __future__ import annotations
@@ -156,7 +154,6 @@ def download_sources(directory: Path) -> tuple[Path, bytes]:
 
 
 def reuse_sources(directory: Path) -> tuple[Path, bytes]:
-    """Validate and reuse a preserved PUMA nuclei archive without rewriting it."""
     directory = directory.resolve()
     if directory == REPOSITORY or REPOSITORY in directory.parents:
         raise ValueError("raw-data directory must remain outside the checkout")
@@ -166,7 +163,6 @@ def reuse_sources(directory: Path) -> tuple[Path, bytes]:
 
 
 def polygon_centroid(ring) -> tuple[float, float]:
-    """Independent simple-polygon area centroid oracle."""
     cross_sum = 0.0
     x_sum = 0.0
     y_sum = 0.0

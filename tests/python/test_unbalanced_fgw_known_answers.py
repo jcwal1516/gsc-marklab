@@ -60,12 +60,11 @@ class UnbalancedFgwKnownAnswers(unittest.TestCase):
         self.assertLess(abs(fit["objective"]["total"]), IDENTITY_PLAN_TOLERANCE)
 
     def test_single_points_reach_the_global_scalar_minimum(self):
-        """For one source and one target point ``P = Q = p`` minimizes
-        ``f(p) = a c p + rho (KL(p^2 | u^2) + KL(p^2 | v^2))``. Since
-        ``f'(p) = a c + 4 rho p log(p^2 / (u v))`` is positive near zero, ``p = 0`` is a local
-        minimum; an interior minimum is the larger root of ``f'``, in ``[sqrt(uv)/e, sqrt(uv)]``,
-        and exists only when ``a c < 8 rho sqrt(uv) / e``. The expected plan is the global one;
-        when that is the zero plan, the worker must report POT's coupling collapse.
+        """For P = Q = p, f(p) = a c p + rho (KL(p² | u²) + KL(p² | v²)).
+
+        At zero cost the optimum is sqrt(uv). For positive a c compare p = 0 with the
+        larger root of a c + 4 rho p log(p² / (u v)) = 0 in [sqrt(uv)/e, sqrt(uv)]
+        when a c < 8 rho sqrt(uv)/e.
         """
         for source_mass, target_mass, cost, weight, relaxation in [
             (0.6, 1.5, 0.0, 1.0, 0.5),

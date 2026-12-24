@@ -1,5 +1,3 @@
-//! Typed study input from native estimators. JSON is retained only for published detail fields.
-
 use super::{native, Failure};
 use serde::Serialize;
 use serde_json::Value;

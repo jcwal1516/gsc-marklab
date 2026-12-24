@@ -45,7 +45,6 @@ pub(super) fn validate_flatbuffer_schema(
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<(), ColumnarError> {
     validate_schema_features(observed)?;
-    // The caller has validated the table's domain, so its metadata is always available.
     validate_schema_metadata(
         observed,
         &matrix_metadata(

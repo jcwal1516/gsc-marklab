@@ -27,10 +27,10 @@ const WORKER: &str = "marklab_numpyro_joint_replicated_location_embedding_worker
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Args {
-    /// Observed locations and their replicate bindings.
+    /// Replicated location counts by quadrature node, keyed by pattern_id and node_id.
     #[arg(long)]
     pub(crate) location_input: PathBuf,
-    /// Input embedding observations and their replicate bindings.
+    /// CSV with pattern_id,patient_id,group,point_id,x_um,y_um then at least two embedding_* columns.
     #[arg(long)]
     pub(crate) embedding_input: PathBuf,
     /// Group level used as the regression reference.
@@ -39,7 +39,7 @@ pub(crate) struct Args {
     /// Group level whose effect is compared with the reference group.
     #[arg(long)]
     pub(crate) comparison_group: String,
-    /// Identifier of the embedding projection used by the model.
+    /// SHA-256 digest identifying the embedding projection.
     #[arg(long)]
     pub(crate) embedding_projection_identity: String,
     /// Number of shared latent factors.
@@ -70,7 +70,7 @@ pub(crate) struct Args {
         _ => unreachable!("possible values validated by clap"),
     }))]
     pub(crate) embedding_residual_family: EmbeddingResidualFamily,
-    /// Degrees of freedom of the Student-t residual distribution.
+    /// Degrees of freedom for Student-t only (required, >2 and ≤100).
     #[arg(long)]
     pub(crate) student_t_degrees_of_freedom: Option<f64>,
     /// Prior scale, in micrometers, for field length scale.
@@ -124,7 +124,7 @@ pub(crate) struct Args {
     /// Upper bound on working bytes.
     #[arg(long)]
     pub(crate) maximum_working_bytes: u64,
-    /// Upper bound on tree depth.
+    /// Maximum NUTS tree depth (10–14).
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
     /// Maximum worker execution time in seconds.

@@ -45,13 +45,10 @@ impl JsonPublicationError for CliError {
     }
 }
 
-/// Reject `value` unless it satisfies `marklab_core::is_valid_identifier`; the message is
-/// `"{subject} {IDENTIFIER_RULE}"`.
 pub(crate) fn require_identifier(subject: &str, value: &str) -> Result<(), CliError> {
     require_identifiers([(subject, value)])
 }
 
-/// Reject the first `(subject, value)` whose value breaks the shared identifier rule.
 pub(crate) fn require_identifiers<'a>(
     fields: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), CliError> {
@@ -67,9 +64,7 @@ pub(crate) fn require_identifiers<'a>(
     }
 }
 
-/// Report a JSON decode failure for `context` as a schema mismatch.
 pub(crate) fn schema_error(context: &str, error: serde_json::Error) -> CliError {
-    // Keep serde's field and type detail; it names what to fix in the input file.
     CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
         "{context} schema mismatch: {error}"
     )))

@@ -284,10 +284,8 @@ pub(in crate::columnar::parquet) fn visit_assignment_batch(
     })
 }
 
-/// Cell ID, status, anchor, edge start and edge count of one decoded assignment.
 type ParsedAssignment<'a> = (&'a str, CellPatchAssignmentStatus, [f64; 2], u64, u64);
 
-/// Parse one decoded assignment: finite anchors without negative zero and a known status.
 fn parse_assignment<'a>(
     row: &StockRow<'a, CellPatchAssignment>,
 ) -> Result<ParsedAssignment<'a>, ColumnarError> {

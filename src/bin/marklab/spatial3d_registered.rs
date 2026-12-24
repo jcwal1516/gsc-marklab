@@ -493,8 +493,6 @@ fn invalid(error: impl std::fmt::Display) -> RegisteredSerialVoxelKError {
     RegisteredSerialVoxelKError::Invalid(error.to_string())
 }
 
-/// `"{subject} must be a nonempty identifier …"`, the rejection message for one identifier
-/// field that breaks `marklab_core::is_valid_identifier`.
 fn identifier_error(subject: &str) -> String {
     format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }

@@ -110,7 +110,6 @@ fn rectangle_and_hole_visible_arc_fractions_match_analytic_oracles() {
         analyze_isotropic_spatial_pattern(&pattern([3.0, 3.0], [5.0, 7.0]), &donut, &config(2.0))
             .expect("donut isotropic K/L");
 
-    // Fractions are 5/6 from (3,5) and 11/12 from (3,7).
     assert_abs_diff_eq!(
         donut_result.curve[0].visible_arc_fraction_sum,
         7.0 / 4.0,

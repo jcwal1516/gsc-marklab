@@ -1,6 +1,3 @@
-//! Ensembles of census variables and the options cisMI and transMI share: `depth`,
-//! `bootstraps`, `max_bins`, `all`, `alo` and `not` (R `measure_cisMI` and `measure_transMI`).
-
 use std::collections::BTreeSet;
 
 use super::census::check_retained;
@@ -18,7 +15,6 @@ pub(crate) struct EnsembleOptions<'a> {
 }
 
 impl EnsembleOptions<'_> {
-    /// Checks shared by every ensemble analysis (R's `stop` conditions and Marklab's bounds).
     pub(crate) fn validate(&self, input: &SpaceInput) -> Result<(), SpaceError> {
         if self.depth == 0 {
             return Err(invalid("depth must be at least 1"));
@@ -46,8 +42,7 @@ impl EnsembleOptions<'_> {
         Ok(())
     }
 
-    /// The candidate variables left after `not` and, when `all` plus one `alo` slot fill the
-    /// depth, after dropping every variable outside them, as R does.
+    /// R prunes nonrequired candidates early when `all` and one `alo` slot fill the depth.
     pub(crate) fn active(
         &self,
         input: &SpaceInput,
@@ -67,7 +62,6 @@ impl EnsembleOptions<'_> {
     }
 }
 
-/// Positions of the requested census radii, all when none are named.
 pub(crate) fn selected_radii(input: &SpaceInput, radii: &[f64]) -> Result<Vec<usize>, SpaceError> {
     if radii.is_empty() {
         return Ok((0..input.census.radii_um.len()).collect());
@@ -88,7 +82,6 @@ pub(crate) fn selected_radii(input: &SpaceInput, radii: &[f64]) -> Result<Vec<us
     Ok(positions)
 }
 
-/// Positions of the requested specimens, all when none are named.
 pub(crate) fn selected_specimens(
     input: &SpaceInput,
     specimens: &[String],
@@ -108,8 +101,7 @@ pub(crate) fn selected_specimens(
         .collect())
 }
 
-/// Ensembles reported at each size: every combination below `depth`, and at `depth` those
-/// satisfying `all` and `alo` (R applies the constraints only at full depth).
+/// R applies `all` and `alo` only at full depth. Smaller subsets feed inclusion–exclusion.
 pub(crate) struct Ensembles {
     pub(crate) variable_count: usize,
     pub(crate) depth: usize,
@@ -140,7 +132,7 @@ impl Ensembles {
                 input.limits.maximum_ensembles
             )));
         }
-        // The tables hold every enumerated ensemble, the largest size briefly twice.
+        // The full and filtered lists coexist at the largest ensemble size.
         let table_bytes = enumerated.saturating_mul(2 * depth as u64 * size_of::<u16>() as u64);
         check_retained(
             input,
@@ -151,7 +143,6 @@ impl Ensembles {
             .collect::<Vec<_>>();
         let mut largest = combinations(variable_count, depth);
         if options.all.len() > all.len() {
-            // A required variable is absent from this specimen: no full-depth ensemble qualifies.
             largest.clear();
         }
         if !options.alo.is_empty() && alo.is_empty() {

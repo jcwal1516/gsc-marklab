@@ -1,5 +1,3 @@
-"""Observable contracts for the production paired-feature workflow."""
-
 import copy
 import sys
 import unittest
@@ -78,7 +76,6 @@ class JointEmbeddingTests(unittest.TestCase):
             - joint.loss(parameters - 1e-5 * direction, first, second, weights, 2)
         ) / 2e-5
         np.testing.assert_allclose(derivative, difference, rtol=1e-6, atol=1e-7)
-        # A wide feature matrix: compare the SVD solution with an independent primal solve.
         rng = np.random.default_rng(2)
         train, test, target = (
             rng.normal(size=(6, 12)),
@@ -91,7 +88,7 @@ class JointEmbeddingTests(unittest.TestCase):
         np.testing.assert_allclose(
             joint._ridge_scaled(train, test, target, 0.3), expected, atol=1e-12
         )
-        # Unit-trace kernels of affine-related views have analytic n/(n+alpha) shrinkage.
+        # With unit mean diagonal, affine-related views give n/(n+alpha) shrinkage.
         train, test = np.arange(-4.0, 5.0)[:, None], np.array([[-2.5], [6.0]])
         for weight in (0.0, 0.25, 1.0):
             actual, _ = joint._predict(
@@ -105,8 +102,6 @@ class JointEmbeddingTests(unittest.TestCase):
             np.testing.assert_allclose(actual, 7 + 3 * test[:, 0] * 9 / 9.5, atol=1e-12)
 
     def test_ridge_without_an_active_feature_is_the_training_mean(self):
-        # Columns constant on the training groups leave only the intercept-only null model,
-        # as before the inactive-feature rule, and every column is reported inactive.
         train = np.column_stack([np.full(9, 2.5), np.full(9, -1.0)])
         test = np.array([[0.0, 7.0], [3.0, -1.0]])
         target = 7 + 3 * np.arange(9.0)
@@ -132,7 +127,6 @@ class JointEmbeddingTests(unittest.TestCase):
         self.assertEqual(len(transformed["rows"]), len(spec["rows"]))
         self.assertEqual(len(transformed["groups"]), 24)
         self.assertGreater(fitted["diagnostics"]["minimum_standard_deviation"], 0.8)
-        # Replicating every row of one group must not increase that group's influence.
         repeated = copy.deepcopy(spec)
         for row in spec["rows"]:
             if row["group_id"] == "plot00":
@@ -171,7 +165,6 @@ class JointEmbeddingTests(unittest.TestCase):
         )
         self.assertLess(shared["rmse"], 0.3)
 
-        # Held-out feature values must not alter training normalization or projection weights.
         data = joint._data(spec)
         indices = np.flatnonzero(data["membership"] % 3 != 0)
         settings = joint._settings(spec["settings"])
@@ -186,12 +179,10 @@ class JointEmbeddingTests(unittest.TestCase):
         extended["views"]["first"]["feature_names"] = ["a", "b", "c", "d"]
         fold_of = {g["group_id"]: g["outer_fold"] for g in spec["evaluation"]["groups"]}
         for index, row in enumerate(extended["rows"]):
-            # d is 0.25 on every row of outer-fold 1 and 2 groups and varies in fold 0.
             row["first"] = [*row["first"], 0.25 if fold_of[row["group_id"]] else float(index)]
         with_d, without = joint.run("evaluate", extended), joint.run("evaluate", spec)
         fold, expected = with_d["folds"][0], without["folds"][0]
         self.assertEqual(fold["diagnostics"].pop("inactive_features"), {"first": ["d"]})
-        # Preserve the relative accuracy of the fits, including near-zero losses.
         close = dict(rtol=1e-9, atol=0.0)
         for key, value in fold["diagnostics"].items():
             np.testing.assert_allclose(value, expected["diagnostics"][key], **close, err_msg=key)
@@ -212,7 +203,6 @@ class JointEmbeddingTests(unittest.TestCase):
                     np.testing.assert_allclose(row["predicted"], other_row["predicted"], **close)
         self.assertNotIn("inactive_features", with_d["folds"][1]["diagnostics"])
 
-        # A fit on rows where d is constant zeroes its weights; held-out d values are ignored.
         training = copy.deepcopy(extended)
         training.pop("evaluation")
         for row in training["rows"]:
@@ -242,7 +232,6 @@ class JointEmbeddingTests(unittest.TestCase):
             fitted_reference["diagnostics"]["final_loss"],
             **close,
         )
-        # Held-out rows carry varying d values; they standardize to zero and change nothing.
         transformed = joint.run(
             "transform", {"views": extended["views"], "rows": extended["rows"]}, fitted
         )

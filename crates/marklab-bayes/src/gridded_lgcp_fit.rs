@@ -27,7 +27,6 @@ const RELATIVE_TOLERANCE: f64 = 1e-10;
 /// independent normal priors on `alpha` and `beta` with the construction's means and SDs, and
 /// the non-centred field `u = chol(K) z`, `z ~ Normal(0, I)`. Kernel amplitude, length scale,
 /// and jitter remain fixed at their construction values.
-///
 #[derive(Clone, Debug)]
 pub struct GriddedLgcpFitSpec {
     pub construction: GriddedLgcpSpec,

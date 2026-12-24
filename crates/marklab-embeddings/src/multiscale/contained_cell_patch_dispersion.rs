@@ -13,9 +13,9 @@ use super::{
 /// Availability of contained-patch cell-embedding local dispersion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainedCellPatchEmbeddingDispersionStatus {
-    /// At least one represented patch has two present cell-embedding incidences.
+    /// Some patch has at least two present cell-embedding incidences.
     Available,
-    /// No represented patch has two present cell-embedding incidences.
+    /// Every patch has fewer than two present cell-embedding incidences.
     InsufficientEligiblePatches,
 }
 
@@ -228,13 +228,13 @@ pub enum ContainedCellPatchEmbeddingDispersionError {
     },
 }
 
-/// Measure cell-embedding dispersion within exact producer-declared contained patches.
+/// Measure cell-embedding dispersion over contained-shared patch incidences.
 ///
 /// The computation joins one verified cell embedding table to a verified multiscale contained-shared link,
 /// sorts incidences by patch and assignment, and reports the incidence-weighted mean squared
 /// component deviation from patch-local present-cell centroids. Overlapping patches repeat exact
-/// incidences and are not independent replicates. Runtime is `O(E log E + E*D)` with one
-/// `E`-element edge-index vector and one reusable `f64[D]` centroid.
+/// incidences and are not independent replicates. For C assignments, E edges and dimension D,
+/// runtime is `O(C + E log E + E*D)`. Scratch holds E edge indices and one `f64[D]` centroid.
 ///
 /// # Errors
 ///

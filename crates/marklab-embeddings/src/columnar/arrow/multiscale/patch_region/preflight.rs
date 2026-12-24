@@ -19,8 +19,6 @@ use crate::columnar::{
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
-/// Patch-region bodies check every bitmap before any values and report a negative text offset as
-/// a non-canonical row.
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: true,
     negative_offset: ArrowIpcFailure::InvalidCanonicalRows,

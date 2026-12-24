@@ -49,7 +49,7 @@ pub struct AnalyzeRequest {
     /// Output directory.
     #[arg(long)]
     pub(super) out: PathBuf,
-    /// Number of worker threads (default: all available cores).
+    /// Override performance.threads from the configuration.
     #[arg(long)]
     pub(super) threads: Option<usize>,
     #[command(flatten)]
@@ -196,7 +196,7 @@ pub(super) struct ObservabilityOptions {
     /// Log level.
     #[arg(long, value_enum)]
     pub(super) log: Option<LogLevel>,
-    /// Write a JSON trace of the run to this file.
+    /// Write one stage-timing event per line as JSON Lines.
     #[arg(long)]
     pub(super) trace_json: Option<PathBuf>,
     /// Write stage timings to this file.

@@ -8,7 +8,7 @@ use crate::{
 
 use super::marked::compare_marked_prepost;
 
-/// Runtime-only declared context around one unchanged marked pre/post result.
+/// Runtime-only declarations for a marked pre/post comparison.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredMarkedPrePostResult<'a> {
     /// Pre/post comparison result.
@@ -45,13 +45,13 @@ pub struct DeclaredMarkedPrevalenceChange<'a> {
     pub pre_n_cells: usize,
     /// Number of binary-marked rows in the pre output.
     pub pre_n_marked: usize,
-    /// Exact canonical binary marked-row prevalence in the pre output.
+    /// Pre-treatment binary prevalence. The stored zero for an empty sample is not an estimate.
     pub pre_prevalence: f64,
     /// Number of rows in the post output.
     pub post_n_cells: usize,
     /// Number of binary-marked rows in the post output.
     pub post_n_marked: usize,
-    /// Exact canonical binary marked-row prevalence in the post output.
+    /// Post-treatment binary prevalence, also stored as zero for an empty sample.
     pub post_prevalence: f64,
     /// Post minus pre binary prevalence, absent when either side has no rows.
     pub delta_prevalence: Option<f64>,

@@ -63,8 +63,6 @@ impl SbcReplicateRow for DirichletMultinomialGroupSbcReplicate {
         self.replicate
     }
 
-    /// Ranks in diagnostics order: baseline logits, group effects, concentration, then
-    /// class-probability differences.
     fn ranks(&self) -> Vec<(u32, bool)> {
         let pairs = |ranks: &[u32], covered: &[bool]| -> Vec<(u32, bool)> {
             ranks.iter().copied().zip(covered.iter().copied()).collect()

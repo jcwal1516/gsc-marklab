@@ -2,7 +2,6 @@
 
 #[path = "support/multiscale_columnar.rs"]
 mod support;
-/// Parquet's Thrift footer types, shared with marklab-embeddings' bounded preflight.
 #[allow(clippy::all)]
 #[rustfmt::skip]
 #[path = "../crates/marklab-embeddings/src/columnar/parquet/format.rs"]

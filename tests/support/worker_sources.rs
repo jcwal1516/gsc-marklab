@@ -1,12 +1,9 @@
-//! The worker source digest that requests bind, as the Python workers compute it.
-
 use std::{path::Path, process::Command};
 
 const PROGRAM: &str = "import sys; from pathlib import Path; worker = Path(sys.argv[1]); \
 sys.path.insert(0, str(worker.parent)); \
 from marklab_worker_support.protocol import worker_digests; print(worker_digests(worker)[1])";
 
-/// `protocol.worker_digests(worker)[1]` from the `workers/python` tree that holds `worker`.
 pub fn worker_source_sha256(worker: &Path) -> String {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
     let interpreter = marklab::backend::python_backend_interpreter(checkout).expect("interpreter");

@@ -168,7 +168,6 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
     })
 }
 
-/// One evaluated curve: result points, envelope values and per-radius inference eligibility.
 pub(super) struct Evaluation<P> {
     pub(super) points: Vec<P>,
     pub(super) values: Vec<f64>,
@@ -176,7 +175,6 @@ pub(super) struct Evaluation<P> {
     pub(super) pair_visits: usize,
 }
 
-/// A curve point that carries the global-envelope bounds of its radius.
 pub(super) trait EnvelopePoint {
     fn attach_bounds(&mut self, lower: f64, upper: f64);
 }
@@ -205,13 +203,11 @@ impl EnvelopePoint for super::InhomogeneousCategoricalCrossPairCorrelationPoint 
     }
 }
 
-/// Global-envelope summary of the null simulations.
 pub(super) struct NullEnvelope {
     pub(super) p_global: Option<f64>,
     pub(super) erl_depth: Option<f64>,
     pub(super) critical_depth: Option<f64>,
     pub(super) eligible_radius_count: usize,
-    /// Redraws under a declared support rule; `None` without one.
     pub(super) support_redraws: Option<usize>,
 }
 
@@ -235,7 +231,6 @@ impl From<NullLoopError<InhomogeneousSpatialError>> for InhomogeneousSpatialErro
     }
 }
 
-/// Seed of one null draw: the simulation's own seed first, then redraw seeds derived from it.
 pub(super) fn null_draw_seed(
     seed: u64,
     endpoint: SeedEndpoint,
@@ -250,12 +245,6 @@ pub(super) fn null_draw_seed(
     }
 }
 
-/// Run the null simulations in order and attach the global envelope to `observed`.
-///
-/// `simulate(simulation, draw)` samples and evaluates one null pattern. Under a declared
-/// `support` rule a simulated curve that does not cover the observed support is redrawn with the
-/// next `draw`, up to the rule's limit; without one every simulation takes its first draw. The
-/// simulated curves and joint eligibility move into `capture` after the envelope is computed.
 pub(super) fn null_envelope<P: EnvelopePoint, E>(
     observed: &mut Evaluation<P>,
     simulations: usize,

@@ -39,7 +39,6 @@ pub(crate) fn load_pattern_parquet_with_builder(
     pattern_builder.finish()
 }
 
-/// Decode every row of the Parquet cell table `file`, numbering rows from 1.
 pub(crate) fn visit_decoded_file(
     file: File,
     visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,

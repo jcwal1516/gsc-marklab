@@ -325,12 +325,10 @@ pub enum InhomogeneousSpatialError {
     SupportRedrawsExhausted { simulation: usize, draws: usize },
 }
 
-/// Simulated null curves of one within-specimen envelope test, retained for export.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NullCurveCapture {
     /// Untransformed simulated curves (L, g or cross-type g), one per simulation, in order.
     /// Entries at radii outside `jointly_eligible` are placeholders, not estimates.
     pub(crate) simulated: Vec<Vec<f64>>,
-    /// Radii eligible in the observed curve and in every simulated curve.
     pub(crate) jointly_eligible: Vec<bool>,
 }

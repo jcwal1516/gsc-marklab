@@ -1,5 +1,3 @@
-//! What a result may be used to claim.
-
 crate::vocabulary_enum! {
     /// What a result may be used to claim.
     pub enum ClaimStatus {

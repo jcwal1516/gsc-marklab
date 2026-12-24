@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window lgcp inferred kernel sbc.
+//! Rank and coverage checks for replicated LGCPs with inferred kernel parameters.
 
 use super::replicated_arbitrary_window_lgcp_fit::WorkerRequest as SourceRequest;
 use crate::backend_versions::JAX_VERSION;

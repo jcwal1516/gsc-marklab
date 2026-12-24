@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window multitype lgcp inferred kernel sbc.
+//! Per-scenario rank diagnostics for multitype LGCPs with inferred kernels.
 use std::collections::BTreeMap;
 
 use crate::backend_versions::JAX_VERSION;

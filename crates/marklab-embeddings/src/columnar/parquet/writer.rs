@@ -300,8 +300,8 @@ pub(super) fn estimate_metadata_retained_bytes_for_columns(
         .checked_add(MAXIMUM_ENCODED_FOOTER_BASE_BYTES)
         .and_then(|value| value.checked_add(size_of::<FileMetaData>()))
         .and_then(|value| value.checked_add(size_of::<ParquetMetaData>()))
-        // Parquet 60.2 now owns the high-level file metadata through an Arc.
-        // Its allocation is separate from both the handle and the raw Thrift footer.
+        // Parquet 60.2 allocates Arc-backed metadata separately from the handle and raw
+        // Thrift footer.
         .and_then(|value| value.checked_add(size_of::<parquet::file::metadata::FileMetaData>()))
         .ok_or(ColumnarError::SizeOverflow)?;
     base.checked_add(
@@ -333,9 +333,8 @@ impl<'a> ParquetDigestingWriter<'a> {
         }
     }
 
-    /// Finish data pages first. Parquet 60.2 omits RLE for required scalar columns
-    /// that have no levels. Profile v1 always declares PLAIN and RLE in that order.
-    /// Keep the file bytes stable without buffering or rewriting any data pages.
+    /// Parquet 60.2 omits RLE for required scalar columns without levels. Profile v1 requires
+    /// PLAIN then RLE in the footer even for those columns.
     pub(super) fn profile_footer(
         writer: ArrowWriter<&mut Self>,
     ) -> Result<ParquetMetaData, ColumnarError> {
@@ -362,7 +361,6 @@ impl<'a> ParquetDigestingWriter<'a> {
                 }
             }
         }
-        // These writers disable page indexes, bloom filters and Arrow schema metadata.
         let properties = file.properties();
         let metadata = PhysicalFileMetaData::new(
             properties.writer_version().as_num(),
@@ -376,8 +374,6 @@ impl<'a> ParquetDigestingWriter<'a> {
     }
 
     pub(super) fn write_footer(&mut self, metadata: &ParquetMetaData) -> Result<(), ColumnarError> {
-        // The retained-memory estimate includes the encoded footer. Check its size
-        // before committing it to the same budgeted, digesting sink as the pages.
         let mut footer = Vec::new();
         parquet::file::metadata::ParquetMetaDataWriter::new(&mut footer, metadata)
             .finish()
@@ -399,8 +395,6 @@ impl<'a> ParquetDigestingWriter<'a> {
         self.digest.finish()
     }
 
-    /// Require the trailer written last to declare a footer of at most `maximum_bytes`, so that
-    /// preflight accepts the file.
     pub(super) fn require_footer_within(&self, maximum_bytes: usize) -> Result<(), ColumnarError> {
         let (length, magic) = self.trailer.split_at(TRAILER_BYTES - PARQUET_MAGIC.len());
         let complete = self.byte_len >= TRAILER_BYTES as u64 && magic == PARQUET_MAGIC;

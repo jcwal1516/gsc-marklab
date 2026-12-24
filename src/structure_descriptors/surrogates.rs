@@ -1,16 +1,11 @@
-//! Variogram-matching surrogates of one cell mark (Viladomat et al. 2014; Burt et al. 2020).
-//!
-//! A surrogate keeps the mark's spatial autocorrelation but breaks its link to any other
-//! mark: the values are randomly permuted over the cells, smoothed over each cell's `k`
-//! nearest cells with weights `exp(−d / d_k)` (`d_k` the distance to the `k`-th of them; the
-//! cell itself has weight 1), and scaled as `√|β| z + √|α| ε` with independent standard normal
-//! `ε`, where `α` and `β` come from the least-squares fit of the observed semivariogram on the
-//! smoothed one over the declared lag bins. Of the declared `k` values, the one with the
-//! smallest residual sum of squares is used. Finally the observed values are reassigned in the
-//! surrogate's rank order, so every surrogate has exactly the observed marginal distribution.
-//!
-//! The semivariogram of lag bin `(e_b, e_{b+1}]` is `Σ (z_i − z_j)² / (2 N_b)` over the `N_b`
-//! cell pairs whose distance falls in it.
+//! Viladomat et al. (2014) and Burt et al. (2020) approximate spatial autocorrelation
+//! while preserving the marginal distribution exactly. For each candidate `k`, smooth
+//! permuted values over the `k` nearest cells with weights `exp(−d/d_k)` and unit self-weight.
+//! If the farthest distance `d_k` is zero, all weights are one. Fit the observed semivariogram
+//! on the smoothed one, retaining the least residual sum of squares. Reassign sorted values by
+//! the ranks of `√|β| z + √|α| ε`, where `z` is the smoothed field, `α` and `β` are the fitted
+//! intercept and slope, and `ε` is independent standard normal. Lag bin `(e_b, e_{b+1}]` uses
+//! `Σ (z_i − z_j)² / (2 N_b)` over its `N_b` pairs.
 
 use crate::common::seeds::{derive_seed, splitmix64, SeedEndpoint};
 use crate::errors::{MarklabError, Result};
@@ -21,27 +16,22 @@ fn invalid(message: impl Into<String>) -> MarklabError {
     MarklabError::Validation(message.into())
 }
 
-/// Precomputed neighbor lists and lag-binned pairs for one set of cell positions.
 pub(crate) struct VariogramSurrogates<'a> {
     values: &'a [f64],
     sorted: Vec<f64>,
     candidates: &'a [usize],
-    /// Each cell's nearest cells, nearest first, up to the largest candidate `k`.
     neighbors: Vec<Vec<(usize, f64)>>,
     pairs: Vec<(u32, u32, u16)>,
     pair_counts: Vec<u64>,
     target: Vec<f64>,
 }
 
-/// What one surrogate draw used.
 pub(crate) struct Draw {
     pub(crate) candidate: usize,
     pub(crate) r_squared: f64,
 }
 
 impl<'a> VariogramSurrogates<'a> {
-    /// Fails when the cell pairs within the last lag edge exceed `maximum_pairs`, or fewer than
-    /// two lag bins hold pairs.
     pub(crate) fn new(
         xs: &[f64],
         ys: &[f64],
@@ -119,7 +109,6 @@ impl<'a> VariogramSurrogates<'a> {
             .collect()
     }
 
-    /// Write one surrogate of the values into `out`.
     pub(crate) fn draw(&self, seed: u64, out: &mut [f64]) -> Result<Draw> {
         let endpoint = SeedEndpoint::MutualInformationVariogramSurrogate;
         let mut permuted = self.values.to_vec();

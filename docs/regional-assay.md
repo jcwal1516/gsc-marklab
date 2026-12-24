@@ -1,41 +1,31 @@
-# Regional assays and H&E fingerprints
+# Regional assays
 
-`marklab pathology regional-assay` matches measurements to the tissue an assay sampled,
-compares a predicted mask or front with a reference, and tests whether regional image features
-predict a phenotype in held-out patients. It needs the [Python backend](python-backends.md).
+[Python](python-backends.md) · [Recipe](../examples/regional-assay.json).
+One µm frame per section.
 
 ```sh
 marklab pathology regional-assay --recipe examples/regional-assay.json --out regional-result.json
 ```
 
-Coordinates are micrometers in one frame per section. The recipe's `operation` selects the work:
-
-| Operation | What it does |
-| --- | --- |
-| `footprints` | Assigns observations to regions. A polygon region admits a point, or a whole disk of `radius_um`, that lies more than `uncertainty_um` inside it. A barcode region lists `barcodes`; with `reference_barcodes`, only IDs in both lists are members and the rest are disputed. |
-| `summarize` | The same, plus a `sum`, `median` or `mean` of a column per region, optionally restricted by a zero/one `where` column. |
-| `geometry` | Compares `predicted` with `reference` within `tolerance_um`. `kind:"mask"` gives Dice, intersection over union and boundary coverage. `kind:"front"` gives the fraction of each trace within tolerance of the other. `kind:"front_labels"` gives the AUROC of front distance against labeled border spots. |
-| `evaluate` | Compares a `baseline` and an expanded (`baseline + added`) ridge model on held-out patients. |
-| `fit`, `apply` | Fits a portable `model`, then applies it to H&E features alone. |
-| `score` | Makes the same comparison for two already frozen scores (`score_names`), without fitting. |
+- `footprints` requires whole point/disk farther than `uncertainty_um` inside polygon.
+  With `reference_barcodes` use intersection, flag disagreements.
+- `summarize` adds regional sum, median or mean with optional binary `where`.
+- `geometry` compares predicted/reference at `tolerance_um`. Masks give Dice,
+  IoU and boundary coverage. Fronts give bidirectional coverage. `front_labels`
+  gives border-spot AUROC by front distance.
+- `evaluate` compares baseline and expanded ridge. `score` compares two frozen
+  `score_names`. `fit` produces a portable model for H&E-only `apply`.
 
 ## Evaluation
 
-Use the field names in the [synthetic example](../examples/regional-assay.json). Each region
-gives its features, its center and a measurement: a number, or a `numerator` and `denominator`.
+Provide region center, features and numeric outcome or numerator/denominator.
+Regions count equally within sections. Pool upstream for cell weighting.
 
-- **Local prediction.** A ridge model of differences within `within` (`"section"` or
-  `"patient"`): Spearman correlation and pairwise concordance. `gain` is expanded minus baseline.
-- **Between-patient prediction.** A separate ridge fit on patient means: Spearman correlation
-  of out-of-fold predictions with patient measurements.
-- **Folds.** A null `external_cohort` means leave-one-patient-out; a named cohort is held out.
-- **Intervals.** `ci95` and `mean_ci95` resample patients, given the fitted predictions.
-- **Displacement control.** `shift_um` scores each prediction against the region that far away.
+Local differences within section/patient use Spearman and pair concordance.
+Patient means use separate out-of-fold Spearman. Gain = expanded − baseline.
+Hold out `external_cohort` or leave one patient out. Keep feature extraction,
+selection and thresholds independent of held-out patients.
 
-## Limits
-
-- Research tier ([capabilities](capabilities.md#command-maturity)). A labeled geometry check or
-  an external rank correlation alone cannot establish assay calibration or diagnostic accuracy.
-- Local and between-patient predictions are different estimands. Regional fractions weigh
-  regions equally within a section; pool counts upstream for a cell-weighted patient fraction.
-- Keep feature extraction, thresholds and feature selection independent of held-out patients.
+`ci95`/`mean_ci95` resample patients conditional on predictions.
+`shift_um` tests displaced regions. Geometry and rank agreement alone establish
+neither calibration nor diagnostic accuracy.

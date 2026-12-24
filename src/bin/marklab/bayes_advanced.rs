@@ -82,12 +82,10 @@ fn run(mode: &str, SpecFiles { input, out }: SpecFiles) -> Result<(), CliError> 
 }
 
 impl PreparedAdvancedBayes {
-    /// The worker environment lock the request was bound to.
     pub(crate) fn lock_path(&self) -> PathBuf {
         self.repository.join("workers/python/uv.lock")
     }
 
-    /// The worker script the request was bound to.
     pub(crate) fn worker_path(&self) -> &std::path::Path {
         &self.worker_path
     }
@@ -117,8 +115,6 @@ pub(crate) fn prepare(
         &marklab::backend::python_backend_assets_root()?,
         "marklab_scipy_advanced_bayes_worker.py",
     )?;
-    // The durable project commands bind the lock and entry script as content-identified
-    // sources; the request binds the shared lock and worker-source digests.
     let lock = read_required(&assets.repository.join("workers/python/uv.lock"))?;
     let worker = read_required(&assets.worker_path)?;
     let adaptive_window = if let Some(geometry) = spec.window() {
@@ -156,7 +152,7 @@ pub(crate) fn prepare(
             .map(|window| window.descriptor().logical_digest.to_string()),
         canonical_window_area: adaptive_window.as_ref().map(ObservationWindow2D::area_um2),
     };
-    // Preserve the sorted keys and raw numeric forms bound into existing request hashes.
+    // Keep the existing request serialization for cache identity.
     let request_bytes = serde_json::to_vec(&serde_json::to_value(&request)?)?;
     Ok(PreparedAdvancedBayes {
         input_bytes,

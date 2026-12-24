@@ -78,7 +78,6 @@ fn config_errors_identify_the_nested_field_path() {
         "unexpected error: {error}"
     );
 
-    // A document that fails before any field is reached has no path to name.
     let directory = tempfile::tempdir().expect("temporary directory");
     let malformed = directory.path().join("malformed.toml");
     std::fs::write(&malformed, "{}").expect("write malformed config");

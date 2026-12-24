@@ -1,10 +1,5 @@
 # Directed categorical pairs
 
-`marklab project categorical-pair` measures how cells of one `histologic_compartment` level
-are arranged around cells of another on one section. It reports a shell-wise mark-connection
-probability and cumulative directed cross-K and cross-L, each with a random-labeling
-envelope. Swapping source and target is a different analysis.
-
 ```bash
 marklab project categorical-pair \
   --project out/categorical-pair-project --cells cells.csv --mask window.geojson \
@@ -15,43 +10,36 @@ marklab project categorical-pair \
   --max-null-pair-evaluations 99900000000
 ```
 
-All arguments are needed. `--out` must be a new file; the project directory caches results.
+All flags required. Use `histologic_compartment` levels, one section and new output.
+The project caches each direction separately.
 
 ## Estimators and test
 
-Let `A` be the window area, `n_j` the number of target cells, `m_i(r)` the source cells at
-least `r` from every boundary, and `N_ij(r)` the ordered source-to-target pairs within `r`.
+A = window area, n_j = target count. Of sources ≥r from every boundary,
+m_i(r) counts sources and N_ij(r) counts ordered pairs within r.
 
 ```text
 K_ij(r) = A N_ij(r) / (m_i(r) n_j)
 L_ij(r) = sqrt(K_ij(r) / pi)
 ```
 
-Under independent labeling, `K_ij(r) = pi r²` and `L_ij(r) = r`. For the shell ending at
-`r`, `connection_probability` is the share of boundary-eligible ordered pairs in that shell
-that run from source to target.
+Homogeneous independence gives K=πr², L=r. No inhomogeneous cross-K.
+`connection_probability` is the source→target fraction of eligible ordered pairs
+in (previous radius,r], starting at zero.
 
-The null permutes labels over the fixed cell positions and keeps the level counts. Mark
-connection and cross-K each get a two-sided global envelope (extreme rank lengths) at level
-`--alpha`. The cross-L envelope is the transformed cross-K envelope.
+Shuffle labels preserving locations and counts. Separate two-sided ERL envelopes for
+connection and cross-K at `--alpha`. Transform K envelope for L.
 
 ## Result
 
-The output is a `marklab.categorical-pair/2` document, not a result format 0.5 document.
-
-| Field | Meaning |
-| --- | --- |
-| `curve[].connection_probability`, `lower_connection`, `upper_connection` | Shell value and envelope; `null` with status `no_pairs_in_shell` |
-| `curve[].cross_k`, `cross_l`, `theoretical_cross_*`, `lower_cross_*`, `upper_cross_*` | Cumulative curves, reference and envelopes; `null` where no source center is eligible |
-| `inference.connection`, `inference.cross_k` | `p_global`, `erl_depth`, `critical_depth`, `eligible_radius_count` |
+[`marklab.categorical-pair/2` fields](../src/categorical_pair/types.rs). `curve[]` holds connection and cumulative cross-K/L,
+references and bounds. Empty shell gives null connection (`no_pairs_in_shell`).
+No eligible center gives null cross-curves. `inference.connection` and `inference.cross_k`
+report `p_global`, `erl_depth`, `critical_depth` and `eligible_radius_count`.
 
 ## Evidence and limits
 
-Both directions on the `spatstat.data` amacrine and betacells patterns agree with spatstat
-`Kcross` (border correction): cross-K within `4.21e-16` scaled error and cross-L within
-`4.27e-14` µm, against tolerances of `1e-10`. spatstat must be evaluated on a fine radius
-grid; on the 17 output radii alone it differs by 2.90%–6.15%.
-[Reference comparisons](reference-point-patterns.md) has the command.
-
-- The estimator is homogeneous and border-corrected. There is no inhomogeneous cross-K.
-- The comparison covers the observed curves, not the random-labeling test.
+Against [spatstat Kcross](reference-point-patterns.md) in both directions on amacrine
+and betacells, border K scaled error was ≤4.21e-16, L ≤4.27e-14 µm (limit 1e-10).
+Evaluate spatstat on a fine grid. Zero plus 16 output radii differs by 2.90–6.15%.
+Observed curves only.

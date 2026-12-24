@@ -18,7 +18,6 @@ pub(super) fn canonical_json_len<T: Serialize>(
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
 }
 
-/// Decode one JSON document with `seed`; anything but whitespace after it is rejected.
 pub(super) fn deserialize_canonical_json<'de, S: DeserializeSeed<'de>>(
     seed: S,
     bytes: &'de [u8],

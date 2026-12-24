@@ -11,7 +11,6 @@ use crate::{
 use super::ColumnarError;
 use crate::columnar::logical::{ColumnRole, LogicalColumn, LogicalRow};
 
-/// The canonical patch-region columns, shared by the Arrow IPC and Parquet profiles.
 impl LogicalRow for PatchRegionDeclaration {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::utf8("patch_id", ColumnRole::Key, |row| row.patch_id().as_str()),

@@ -1,9 +1,4 @@
-# Steinbock object-table import
-
-`steinbock_csv_slide`, in the Python client, imports one image's pair of Steinbock object CSV
-files as a Marklab slide: the mean-intensity table from `intensities/` and the matching table
-from `regionprops/`. The two are joined on `Object`; a missing, extra or duplicated object is an
-error.
+# Steinbock object tables
 
 ```python
 from upstream_formats import steinbock_csv_slide
@@ -22,34 +17,22 @@ slide = steinbock_csv_slide(
 )
 ```
 
-| Input | Meaning |
-|---|---|
-| `Object` | Cell identity, kept inside Marklab's slide-qualified cell ID |
-| `centroid-1`, `centroid-0` | X (column) and Y (row) in pixels, in scikit-image order |
-| `channel_columns` | Marklab channel ID to intensity column; continuous channels only |
-| `coordinate_scale_um` | Micrometres per pixel on X and Y. For IMC, `images.csv` may give `acquisition_width_um / width_px` and `acquisition_height_um / height_px`. |
-| `window` | Observation window in the same micrometre frame |
-
-An empty marker field is a missing value; a zero is an observed zero.
+One ROI. Require one-to-one `Object` join, retained in slide-qualified IDs.
+scikit-image `centroid-1` is X, `centroid-0` Y. Supply local µm window and scales.
+Check `images.csv` acquisition width/height in µm divided by corresponding pixel count.
+Continuous intensities only. Empty means missing, zero observed.
+No morphology channels, masks, graphs, multi-image indices, FCS or phenotype import.
 
 ## Evidence
 
-[`validate_steinbock.py`](../examples/public-cohorts/validate_steinbock.py) reads one eight-object
-ROI of the [BodenmillerGroup TestData v1.0.7](https://github.com/BodenmillerGroup/TestData/releases/tag/v1.0.7)
-IMC mock dataset (CC BY 4.0). IDs, coordinates and marker values equal an independent reading of
-the files exactly, through both `steinbock_csv_slide` and an H5AD read by `anndata_slide`
-(AnnData 0.12.4).
+[Eight-object IMC mock](https://github.com/BodenmillerGroup/TestData/releases/tag/v1.0.7)
+(CC BY 4.0). [Independent read](../examples/public-cohorts/validate_steinbock.py)
+matched IDs, coordinates and markers exactly through CSV and `anndata_slide`
+(H5AD, AnnData 0.12.4). No biological validation.
 
 ```bash
 target/client-venv/bin/python examples/public-cohorts/validate_steinbock.py \
   ../marklab-data/steinbock-raw ../marklab-data/steinbock-validation
 ```
 
-Both directories must be new and outside the checkout; `--reuse-source` reuses an earlier download.
-
-## Limits
-
-- The evidence is mock data from real Steinbock output, not a biological cohort.
-- One ROI per call. Masks, neighbor graphs, multi-image indices, FCS files and phenotype labels
-  are not imported, and morphology columns cannot be channels.
-- The tables carry no physical calibration, so the scales are yours to supply and check.
+[Client environment](qupath-import.md#evidence). Use new external directories or `--reuse-source`.

@@ -190,7 +190,6 @@ fn preflight(
     let mut patient_ids = HashSet::new();
     let mut group_a_count = 0;
     let mut group_b_count = 0;
-    // In the order and words of the direct command's check in `marklab_cohort`.
     for patient in patients {
         require_identifier("cohort Max-T patient_id", &patient.patient_id)?;
         if !patient_ids.insert(patient.patient_id.as_str()) {

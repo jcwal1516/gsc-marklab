@@ -278,7 +278,7 @@ fn local_flow(
                 "vascular source/uptake flow became non-finite".into(),
             ));
         }
-        // 1 - (1 - exp(-x))/x also suffers cancellation near zero. Its Taylor
+        // 1 - (1 - exp(-x))/x suffers cancellation near zero. Its Taylor
         // expansion measures actual uptake of newly supplied material, independently
         // of the rounded concentration change used in the mass-balance diagnostic.
         let consumed_source_fraction = if exposure < 1e-4 {

@@ -173,7 +173,6 @@ fn adjusted_whole_cluster_inference_is_bounded_then_replays_exact_direct_bytes()
         assert!(!output.exists(), "{name} must precede publication");
     }
 
-    // A wrong header reads the same in the project command as in the direct one.
     let faulty = directory.path().join("wrong-header.csv");
     fs::write(
         &faulty,

@@ -72,8 +72,6 @@ pub(super) fn run(
     Ok(())
 }
 
-/// Read every row of a batch manifest with its row number (the header is row 1), within the
-/// specification limit both batch commands apply to their manifests.
 pub(super) fn read_manifest_rows<T: DeserializeOwned>(
     manifest: &Path,
     description: &str,

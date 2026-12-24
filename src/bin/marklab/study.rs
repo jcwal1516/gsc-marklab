@@ -8,7 +8,7 @@ use marklab::{
 
 use crate::bounded_file::{self, BoundedFileError};
 
-/// The recipe cap the library enforces; reading stops as soon as a recipe exceeds it.
+/// Must match the library limit in `multiplex_study/preparation.rs`.
 const MAXIMUM_RECIPE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Subcommand)]

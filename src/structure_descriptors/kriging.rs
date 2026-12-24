@@ -1,20 +1,3 @@
-//! Ordinary kriging of one cell-level value with a declared variogram and held-out checks.
-//!
-//! The semivariogram is declared, not fitted here: `γ(h) = b + c (1 − e^{−h/a})`
-//! (exponential), `b + c (1.5 h/a − 0.5 (h/a)³)` for `h ≤ a` and `b + c` beyond (spherical), or
-//! `b + c (1 − e^{−h²/a²})` (Gaussian), with nugget `b`, partial sill `c` and range parameter
-//! `a`, and `γ(0) = 0`. A prediction at `x₀` uses the observations within the declared search
-//! radius, nearest first (ties by input order), up to `maximum_neighbors`; with fewer than
-//! `minimum_neighbors` it is unavailable. The weights solve the ordinary-kriging system
-//! `[Γ 1; 1ᵀ 0][λ; μ] = [γ₀; 1]` and the kriging variance is `Σ λᵢ γ₀ᵢ + μ`, the error
-//! variance for a new observation at `x₀` (it includes the nugget).
-//!
-//! Held-out check: square blocks of the declared width tile the plane from the declared
-//! origin. Each nonempty block is left out in turn and its observations are predicted from
-//! the rest. The summary reports RMSE, mean error, the mean and mean square of the
-//! standardized errors `(z − ẑ)/σ` and the coverage of `ẑ ± 1.959964 σ`. A well-specified
-//! model has mean squared standardized error near 1 and coverage near 0.95.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};
@@ -195,7 +178,6 @@ struct Kriging {
 }
 
 impl Kriging {
-    /// Predict at `(x, y)` from the observations whose `available` flag is set.
     fn predict(
         &mut self,
         id: &str,
@@ -332,7 +314,6 @@ pub fn ordinary_kriging_from_json(input: &[u8]) -> Result<OrdinaryKrigingResult>
     super::require_identifiers(observation_ids.map(|id| ("observation id", id)))?;
     let target_ids = request.targets.iter().map(|row| row.id.as_str());
     super::require_identifiers(target_ids.map(|id| ("target id", id)))?;
-    // Each target is one result row named by its ID, so a repeated ID would be ambiguous.
     let mut target_rows = std::collections::HashMap::with_capacity(request.targets.len());
     for (index, target) in request.targets.iter().enumerate() {
         if let Some(first) = target_rows.insert(target.id.as_str(), index) {
@@ -515,12 +496,10 @@ mod system_tests {
         assert!((result.prediction.unwrap() - 2.0).abs() < 1e-14);
         let expected = 2.0 * gamma(4.0) - gamma(8.0) / 2.0;
         assert!((result.kriging_variance.unwrap() - expected).abs() < 1e-14);
-        // Without a nugget, kriging at an observed location returns it with zero variance.
         let mut exact = kriging(&[0.0, 8.0, 3.0], &[0.0, 0.0, 5.0], &[1.0, 3.0, -2.0], 0.0);
         let at_data = exact.predict("o", 3.0, 5.0, &[true, true, true]).unwrap();
         assert!((at_data.prediction.unwrap() + 2.0).abs() < 1e-12);
         assert!(at_data.kriging_variance.unwrap().abs() < 1e-12);
-        // Too few neighbors leaves the prediction unavailable.
         let empty = exact
             .predict("x", 3.0, 5.0, &[false, false, false])
             .unwrap();

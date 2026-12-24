@@ -1,5 +1,3 @@
-"""Known posterior curvature and identified prediction variances for factor workers."""
-
 import sys
 import unittest
 from pathlib import Path
@@ -48,7 +46,6 @@ class FactorPosteriorMathTests(unittest.TestCase):
                     )
 
     def test_null_directions_allow_only_identified_predictions(self):
-        # Rotating the parameter coordinates must not change an identified prediction.
         rotation = np.asarray([[0.6, -0.8], [0.8, 0.6]])
         covariance = self.fitted_covariance(rotation @ np.diag([0.0, 2.0]) @ rotation.T)
         self.assertAlmostEqual(

@@ -1,13 +1,12 @@
-//! SPACE: Spatial Patterning Analysis of Cellular Ensembles, on cell tables.
+//! SPACE: Spatial Patterning Analysis of Cellular Ensembles on cell tables and raster images.
 //!
 //! A native port of the R package SPACE (Schrom et al., PNAS 2025,
 //! doi 10.1073/pnas.2412146122; github.com/eschrom/SPACE at commit
 //! `94f0a0f9311e2ee2b406ebc45c84a4e93f2f38f8`, Apache-2.0). A census samples discs of
 //! fixed radius around seed cells and records, per disc, the percentage of each object
 //! class, mean scalar values on linked classes and mean independent scalars. cisMI ranks
-//! every ensemble of up to `depth` variables by co-information relative to censuses whose
-//! cells were shuffled between discs. See `docs/space.md` for the method, parameters and
-//! the documented deviations from the R code.
+//! ensembles by co-information against shuffled cells or raster patches. See `docs/space.md`
+//! for parameters and differences from R.
 
 mod binning;
 mod census;
@@ -135,9 +134,7 @@ fn worker_threads() -> usize {
     }
 }
 
-/// Apply `operation(state, chunk_index, chunk)` to consecutive chunks, in parallel when the
-/// `parallel` feature is enabled. Each chunk's result depends only on its index, so output is
-/// identical at any thread count.
+/// Only the chunk index may affect results, so thread count cannot change the output.
 fn for_each_chunk<T, S>(
     data: &mut [T],
     chunk: usize,

@@ -1,5 +1,3 @@
-//! Installed Python asset and environment locations shared by existing backend adapters.
-
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -8,7 +6,6 @@ use std::{
 
 use thiserror::Error;
 
-/// Executable search path for workers when `MARKLAB_BACKEND_PATH` is unset.
 const DEFAULT_WORKER_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Build the curated startup policy shared by the static scientific worker runners.

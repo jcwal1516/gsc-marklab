@@ -35,11 +35,8 @@ const MAXIMUM_CELL_TABLE_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(feature = "cli")]
 const MAXIMUM_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_RADII: usize = 64;
-/// Class index of a cell with no class in an object channel (SPACE's background).
 pub(crate) const NO_CLASS: u32 = u32::MAX;
-/// Largest scalar magnitude accepted. Binning squares differences of disc means, so
-/// values beyond about 1e154 would overflow to infinity; this bound keeps every census mean,
-/// grid step and squared distance finite.
+/// Binning squares differences of disc means. Values above about 1e154 risk overflow.
 const MAXIMUM_SCALAR_MAGNITUDE: f64 = 1e150;
 #[cfg(feature = "cli")]
 const CELLVIT_CLASS_CHANNEL: &str = "cellvit_class";
@@ -60,7 +57,6 @@ struct Request {
     independent_scalars: Vec<String>,
     #[serde(default)]
     merge: Vec<MergeRule>,
-    /// Raster channels sampled at every specimen's cells.
     #[serde(default)]
     rasters: Vec<RasterDeclaration>,
     census: SpaceCensusDesign,
@@ -83,14 +79,12 @@ enum Source {
         #[serde(default)]
         minimum_class_probability: f64,
     },
-    /// Grid points of label and intensity images.
     Raster {
         layers: Vec<RasterChannel>,
         specimens: Vec<RasterSpecimen>,
     },
 }
 
-/// One CellViT classification table and the specimen it describes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(
@@ -119,7 +113,6 @@ struct InlineSpecimen {
     window: serde_json::Value,
     cell_ids: Vec<String>,
     coordinates_um: Vec<[f64; 2]>,
-    /// Depth of each cell for a three-dimensional table; discs become spheres.
     #[serde(default)]
     z_um: Option<Vec<f64>>,
     observations: BTreeMap<String, Vec<Option<f64>>>,
@@ -151,8 +144,9 @@ pub struct SpaceCensusDesign {
     /// discs for specimens without `seed_cell_ids`; `space suggest` reads a request without it.
     #[serde(default)]
     pub sample_size: Option<Vec<usize>>,
-    /// Object classes whose cells may be disc centres, by channel (SPACE `seed_points`).
-    /// Absent: every cell with a class in any object channel. Channels not listed contribute none.
+    /// Eligible center classes by channel (SPACE `seed_points`). Omitted channels contribute none.
+    /// By default, use classified cells plus raster points bright in any independent scalar.
+    /// Without object channels, every non-raster cell is eligible.
     #[serde(default)]
     pub seed_classes: Option<BTreeMap<String, Vec<String>>>,
     /// Explicit disc centres by specimen, one list of cell IDs per radius.
@@ -173,7 +167,7 @@ pub struct SpaceLimits {
     pub maximum_disc_members: usize,
     pub maximum_ensembles: usize,
     pub maximum_bootstraps: usize,
-    /// Ensembles × (bootstraps + 1) × discs, the cell visits of every joint-entropy count.
+    /// Visit budget for entropy counts, map training and curve matching.
     pub maximum_entropy_visits: u64,
     pub maximum_retained_bytes: usize,
 }
@@ -255,7 +249,6 @@ pub(crate) enum VariableSpec {
     },
 }
 
-/// The grid behind a raster specimen's points, for patch nulls and default seeds.
 pub(crate) struct RasterGrid {
     /// Each point's (column, row) in grid steps.
     pub steps: Vec<[u32; 2]>,
@@ -269,23 +262,18 @@ pub(crate) struct Specimen {
     pub cell_ids: Vec<String>,
     pub x_um: Vec<f64>,
     pub y_um: Vec<f64>,
-    /// Depths of a three-dimensional table.
     pub z_um: Option<Vec<f64>>,
     /// Per object channel, the class of every cell or [`NO_CLASS`].
     pub classes: Vec<Vec<u32>>,
-    /// Per object channel, the number of cells of each class.
     pub class_counts: Vec<Vec<usize>>,
-    /// Per scalar channel, the value of every cell.
     pub scalars: Vec<Vec<f64>>,
     pub index: CellIndex,
-    /// The pixel grid of a raster specimen.
     pub grid: Option<RasterGrid>,
     /// Cell indices of explicit disc centres, one list per radius.
     pub explicit_seeds: Option<Vec<Vec<usize>>>,
 }
 
 impl Specimen {
-    /// Whether the specimen contains the cells a variable describes.
     pub(crate) fn has(&self, variable: VariableSpec) -> bool {
         match variable {
             VariableSpec::Object { map, class } | VariableSpec::Linked { map, class, .. } => {
@@ -305,7 +293,6 @@ struct RawSpecimen {
     coordinates_um: Vec<[f64; 2]>,
     z_um: Option<Vec<f64>>,
     observations: BTreeMap<String, Vec<Option<f64>>>,
-    /// Grid steps of a raster specimen's points.
     grid_steps: Option<Vec<[u32; 2]>>,
 }
 
@@ -542,8 +529,6 @@ fn load_source(
                 ));
             }
             validate_recipe_slides(&recipe).map_err(study_rejection)?;
-            // File-backed slides resolve against the recipe's directory and retain what SPACE's
-            // own limits allow.
             let directory = recipe_directory(&path);
             let mut budget = CellBudget::new(
                 limits.maximum_cells_per_specimen,
@@ -602,11 +587,9 @@ fn load_source(
     }
 }
 
-/// One slide of a recipe that passed the study's slide checks, read through the study's own
-/// slide adapter. Observations come from the slide itself, not the adapter's mark table, which
-/// stores binary values as booleans and turns -0.0 into 0.0; SPACE keeps the recipe's values.
+/// Use original recipe values because the study adapter converts binary values to booleans and
+/// loses the sign of zero.
 fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, SpaceError> {
-    // SPACE applies its own per-specimen row limit in `prepare_specimen`.
     let cells = recipe_slide_cells(&slide, channels, usize::MAX).map_err(study_rejection)?;
     let window_geojson = serde_json::to_string(&slide.window)
         .map_err(|error| invalid(format!("window JSON: {error}")))?;
@@ -618,8 +601,6 @@ fn recipe_specimen(slide: Slide, channels: &[Channel]) -> Result<RawSpecimen, Sp
     ))
 }
 
-/// One file-backed slide of a version 2 recipe, read through the study's adapter. Its mask is
-/// the window and its observations come from the slide's mark table.
 fn cell_table_specimen(
     slide: &CellTableSlide,
     channels: &[Channel],
@@ -658,7 +639,6 @@ fn cell_table_specimen(
     ))
 }
 
-/// A specimen with the slide's identity, frame, cell IDs and coordinates.
 fn cells_specimen(
     cells: &SlideCells,
     group: String,
@@ -687,7 +667,6 @@ fn cells_specimen(
     }
 }
 
-/// A multiplex study rejection, worded as `marklab study` words it.
 fn study_rejection(error: MarklabError) -> SpaceError {
     match error {
         MarklabError::Validation(message) => SpaceError::Invalid(message),
@@ -695,12 +674,10 @@ fn study_rejection(error: MarklabError) -> SpaceError {
     }
 }
 
-/// Decoded raster samples are 16-bit; the retained-memory limit bounds one image's pixels.
 fn maximum_raster_pixels(limits: SpaceLimits) -> usize {
     limits.maximum_retained_bytes / size_of::<u16>()
 }
 
-/// Grid points of each specimen's images, one channel per layer.
 fn raster_source(
     layers: Vec<RasterChannel>,
     specimens: Vec<RasterSpecimen>,
@@ -797,7 +774,6 @@ fn raster_source(
     Ok(("raster", channels, raw))
 }
 
-/// Add each declared raster channel to every specimen, sampled at its cells.
 fn sample_rasters(
     rasters: &[RasterDeclaration],
     channels: &mut Vec<Channel>,
@@ -853,7 +829,6 @@ fn sample_rasters(
     Ok(())
 }
 
-/// CellViT H&E classification tables, one per specimen, with one class list across them.
 #[cfg(feature = "cli")]
 fn cellvit_source(
     specimens: Vec<CellvitSpecimen>,
@@ -861,7 +836,6 @@ fn cellvit_source(
     base: Option<&Path>,
     maximum_specimens: usize,
 ) -> Result<(&'static str, Vec<Channel>, Vec<RawSpecimen>), SpaceError> {
-    // Checked before any table is read; other sources are bounded by their file size.
     if specimens.len() > maximum_specimens {
         return Err(resource(format!(
             "{} CellViT tables exceed the maximum of {maximum_specimens} specimens",
@@ -1069,8 +1043,7 @@ fn declared_channels(channels: Vec<Channel>) -> Result<BTreeMap<String, Channel>
     Ok(declared)
 }
 
-/// Apply merge rules to one channel's classes: the merged class takes the position of the
-/// first class it absorbs. Returns the new classes and the map from old to new positions.
+/// Merged classes inherit the position of the first absorbed class.
 fn merged_classes(
     channel: &Channel,
     rules: &[MergeRule],
@@ -1330,7 +1303,6 @@ fn prepare_specimen(
     }
     let index = CellIndex::new(&x_um, &y_um, raw.z_um.as_deref())
         .map_err(|error| invalid(format!("specimen {id}: {error}")))?;
-    // Raster intensities are 16-bit integers.
     let grid = raw.grid_steps.map(|steps| RasterGrid {
         steps,
         thresholds: scalars

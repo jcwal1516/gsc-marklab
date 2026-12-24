@@ -323,8 +323,6 @@ impl FunctionalPermutationOutput {
     }
 }
 
-/// Patient-population design of the functional, MMD and energy outputs; `null_family` and
-/// `block_count` appear only for a blocked design.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PopulationDesignSummary {
@@ -337,7 +335,6 @@ pub(crate) struct PopulationDesignSummary {
 }
 
 impl PopulationDesignSummary {
-    /// The design of a patient-label permutation, blocked when `block_count` is given.
     fn new(block_count: Option<usize>) -> Self {
         Self {
             randomization_unit: "patient".into(),
@@ -355,7 +352,6 @@ pub(crate) struct FunctionalGroupSummary {
     pub(crate) group_b_patients: usize,
 }
 
-/// The `marklab.cohort_max_t` result of the direct and the project Max-T command.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MaxTOutput {
@@ -432,7 +428,6 @@ pub(crate) struct MaxTEndpointOutput {
     pub(crate) adjusted_p_value: f64,
 }
 
-/// The `marklab.cohort_mmd` result of the direct and the project MMD command.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MmdOutput {
@@ -485,7 +480,6 @@ impl MmdOutput {
     }
 }
 
-/// The MMD kernel; `bandwidth` is serialized as `null` for the linear kernel.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MmdKernelOutput {
@@ -514,7 +508,6 @@ pub(crate) fn mmd_estimator_name(estimator: MmdEstimator) -> &'static str {
     }
 }
 
-/// The `marklab.cohort_energy` result of the direct and the project energy command.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnergyOutput {

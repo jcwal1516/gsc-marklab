@@ -338,8 +338,6 @@ fn residual_territory_plan_rejects_storage_over_budget() {
         .to_string()
         .contains("remaining geometry memory budget"));
 
-    // Admission without storing neighborhoods must accept and reject exactly
-    // the budgets that plan construction does.
     let required = ResidualTerritoryPlan::new_with_index(&pattern, &index, 3.0, usize::MAX)
         .expect("unbounded plan")
         .estimated_storage_bytes();

@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated arbitrary window multitype lgcp prior calibration.
+//! Prior checks of multitype LGCP moments, centered field covariance and Poisson residuals.
 
 use crate::backend_versions::NUMPY_VERSION;
 use crate::BackendContract;

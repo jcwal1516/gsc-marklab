@@ -1,5 +1,3 @@
-//! The [`BackendCapability`] vocabulary.
-
 crate::vocabulary_enum! {
     /// The inference capability a backend provides for a model.
     pub enum BackendCapability {

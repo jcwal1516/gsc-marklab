@@ -68,7 +68,6 @@ pub(super) fn run(args: CohortClusterCovariatePermutationProjectArgs) -> Result<
     })?;
     let input_bytes = super::read_bounded(&input_path, memory_bytes, "cluster-covariate input")?;
     let source = Source::from_bytes(input_path.clone(), INPUT_KIND, &input_bytes)?;
-    // The reader's own message, without the prefix the cohort error type displays.
     let records = read_records_from_bytes(&input_bytes).map_err(|error| match error {
         CohortError::Input(message) => CliError::Input(message),
         error => CliError::Input(error.to_string()),

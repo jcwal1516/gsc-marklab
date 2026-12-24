@@ -110,7 +110,6 @@ fn composition_pools_exposure_keeps_zeros_and_respects_holes() {
 fn composition_balances_and_grid_offsets_have_independent_oracles() {
     let mut input = recipe();
     input["design"]["balances"][0]["kind"] = json!("geometric_balance");
-    // One immune cell each side of x=500: shifting by 250 joins the pair.
     for slide in input["study"]["slides"].as_array_mut().unwrap() {
         slide["cells"][0]["x_um"] = json!(490.0);
         slide["cells"][1]["x_um"] = json!(510.0);
@@ -218,8 +217,6 @@ fn spatial_refits_preserve_observed_curves_and_actual_phenotype_identity() {
     )
     .unwrap();
     assert_eq!(refit["slides"][0]["values"], plugin["slides"][0]["values"]);
-    // Refitting evaluates intensities of each simulated pattern, not the
-    // observed fit; the two nulls are distinct computations, not a relabeling.
     assert_eq!(
         refit["slides"][0]["null_model"],
         "refitted_gridded_inhomogeneous_binomial_experimental"
@@ -642,7 +639,6 @@ fn declared_support_rule_handles_sparse_centers_and_zero_pair_curves() {
     assert_eq!(supported["values"][1].as_f64(), Some(-1.0));
     assert!(supported["p_global"].as_f64().is_some());
 
-    // A rule the pattern cannot meet keeps every bin and reports the slide unavailable.
     with_rule["support_rule"]["minimum_expected_pairs"] = json!(1e6);
     let strict = spatial_slide(&single_slide_spatial(clustered, with_rule));
     let reason = strict["unavailable"].as_str().unwrap();

@@ -1,4 +1,4 @@
-//! Typed messages and scientific checks for replicated conditional multitype mark agreement.
+//! PyMC–NumPyro posterior agreement for patient-level multitype mark models.
 
 use super::posterior_validation::summary_valid;
 use super::replicated_arbitrary_window_lgcp_agreement::compare_scalar;

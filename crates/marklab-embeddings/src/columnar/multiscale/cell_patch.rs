@@ -12,7 +12,6 @@ use crate::{
 use super::ColumnarError;
 use crate::columnar::logical::{ColumnRole, LogicalColumn, LogicalRow};
 
-/// The canonical cell-patch assignment columns, shared by the Arrow IPC and Parquet profiles.
 impl LogicalRow for CellPatchAssignment {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::utf8("cell_id", ColumnRole::Key, |row| row.cell_id().as_str()),
@@ -30,7 +29,7 @@ impl LogicalRow for CellPatchAssignment {
     ];
 }
 
-/// The canonical cell-patch edge columns; both weights are null for contained links.
+/// Contained links have two null weights.
 impl LogicalRow for CellPatchEdge {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[
         LogicalColumn::uint64("assignment_row", ColumnRole::Key, |row| {

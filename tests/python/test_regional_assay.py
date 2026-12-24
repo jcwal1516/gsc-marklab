@@ -1,5 +1,3 @@
-"""Scientific behavior at the same entry point used by the pathology CLI."""
-
 import copy
 import json
 import subprocess
@@ -95,7 +93,6 @@ class TestRegionalAssay(unittest.TestCase):
     def test_inactive_features_are_reported_and_feature_units_do_not_matter(self):
         request = evaluate()
         result = analyze(request)
-        # The all-zero baseline is inactive in every fit; that is not an error here.
         fits = {
             f"{level}_{model}": {"baseline": ["constant"]}
             for level in ("local", "between")
@@ -105,8 +102,6 @@ class TestRegionalAssay(unittest.TestCase):
             result["inactive_features"],
             [dict(held_out_patients=["P5", "P6", "P7"], fits=fits)],
         )
-        # The added feature expressed in a unit 1e12 times larger stays active and gives the
-        # same predictions.
         rescaled = copy.deepcopy(request)
         for section in rescaled["sections"]:
             for region in section["regions"]:

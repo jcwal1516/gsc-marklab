@@ -23,8 +23,6 @@ use crate::columnar::{
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
-/// Footprint and overlap bodies check each column's bitmap just before its values and report a
-/// negative text offset as an invalid buffer.
 const BODY_CHECKS: BodyChecks = BodyChecks {
     bitmaps_first: false,
     negative_offset: ArrowIpcFailure::InvalidBuffers,

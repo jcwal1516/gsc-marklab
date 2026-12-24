@@ -97,8 +97,6 @@ fn bench_spectrum_permutations(c: &mut Criterion) {
         let engine = AnalysisEngine::new(config.clone()).expect("engine");
         let expected = engine.analyze_pattern(&pattern).expect("analysis");
         assert!(!expected.spectrum_curve.is_empty());
-        // Keep a fixed 64-mode reference for every chunk size. This checks
-        // that the sweep measures identical seeded scientific results.
         for &chunk_size in chunk_sizes {
             let mut chunk_config = config.clone();
             chunk_config.performance.k_chunk_modes = chunk_size;

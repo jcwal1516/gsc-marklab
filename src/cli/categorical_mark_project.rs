@@ -37,20 +37,16 @@ pub(super) struct PrepareRequest<'a> {
     pub analysis: CategoricalAnalysis,
 }
 
-/// The analysis a command runs on the prepared marks, which names the retained-byte limit
-/// error reported when the cells exceed the memory budget while they load.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CategoricalAnalysis {
     Pair,
     CrossPairCorrelation,
     InhomogeneousCrossPairCorrelation,
-    /// The scalar variogram. Its analysis bounds points, not retained bytes, so the load
-    /// limit is worded here.
+    /// Scalar variograms cap points, so the loader owns the retained-byte error.
     ScalarVariogram,
 }
 
 impl CategoricalAnalysis {
-    /// The error reported when the retained cells exceed the memory budget while they load.
     fn over_budget_message(self) -> fn(usize, usize) -> String {
         match self {
             Self::Pair => |required, maximum| {

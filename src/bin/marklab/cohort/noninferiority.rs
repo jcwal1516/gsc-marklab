@@ -34,8 +34,6 @@ pub(crate) struct PreparedNoninferiority {
     pub(crate) spec: NoninferioritySpec,
 }
 
-/// Read the patient effects and build the request of `cohort noninferiority` and
-/// `project cohort-noninferiority`.
 pub(crate) fn prepare(args: &NoninferiorityArgs) -> Result<PreparedNoninferiority, CohortError> {
     Ok(PreparedNoninferiority {
         effects: read_effects(&args.input)?,

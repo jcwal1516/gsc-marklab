@@ -377,7 +377,6 @@ pub(crate) fn permutation_whitened_anisotropy_dense_reference(
             powers[mode_index] = power;
         }
     }
-    // Independent oracle: explicitly exclude each run before taking the median.
     let runs = std::iter::once(observed)
         .chain(permutation_powers)
         .collect::<Vec<_>>();

@@ -21,7 +21,6 @@ DIRECTED_EDGES = ((0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2))
 
 
 def statistics(values: tuple[Fraction, ...]) -> tuple[Fraction, Fraction]:
-    """Return canonical global Moran's I and Geary's C on the fixed graph."""
     count = len(values)
     mean = sum(values) / count
     centered = tuple(value - mean for value in values)
@@ -41,7 +40,6 @@ def statistics(values: tuple[Fraction, ...]) -> tuple[Fraction, Fraction]:
 
 
 def compare_esda(expected: tuple[Fraction, Fraction]) -> None:
-    """Require esda binary agreement and a distinct row-standardized result."""
     import numpy as np
     from esda import Geary, Moran
     from libpysal.weights import W

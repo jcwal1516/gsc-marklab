@@ -30,7 +30,6 @@ pub fn recipe() -> Value {
     })
 }
 
-/// Native cell-table columns the file-backed slides of [`native_pair`] read.
 #[allow(dead_code)]
 pub const NATIVE_COLUMNS: [(&str, &str); 4] = [
     ("CD3", "local_dab_od"),
@@ -39,7 +38,6 @@ pub const NATIVE_COLUMNS: [(&str, &str); 4] = [
     ("cell_type", "histologic_compartment"),
 ];
 
-/// One row of a native cell table.
 #[allow(dead_code)]
 pub struct NativeRow {
     pub cell_id: String,
@@ -54,10 +52,8 @@ pub struct NativeRow {
     pub histologic_compartment: Option<String>,
 }
 
-/// The [`recipe`] with slides 0 and 1 as a native table would give them inline (cell IDs
-/// qualified as `"{len}:{slide}:{id}"`, f32 values, a complete binary channel), and the version 2
-/// recipe whose slides 0 (CSV) and 1 (Parquet when compiled in, else CSV) are file-backed.
-/// Tables and masks are written to `directory`; `path` turns a file name into the recipe path.
+/// Mirror the native table's qualified IDs, f32 values and complete binary channel
+/// in the inline recipe so both inputs describe identical cells.
 #[allow(dead_code)]
 pub fn native_pair(directory: &std::path::Path, path: impl Fn(&str) -> String) -> (Value, Value) {
     let mut inline = recipe();
@@ -97,8 +93,6 @@ pub fn native_pair(directory: &std::path::Path, path: impl Fn(&str) -> String) -
     (inline, file_backed)
 }
 
-/// The rows of an inline slide prepared by [`native_pair`], last row first, plus one row outside
-/// the window and one failing IHC QC, both of which the study drops.
 #[allow(dead_code)]
 pub fn native_rows(slide: &Value) -> Vec<NativeRow> {
     let slide_id = slide["slide_id"].as_str().unwrap();
@@ -136,7 +130,6 @@ pub fn native_rows(slide: &Value) -> Vec<NativeRow> {
     rows
 }
 
-/// Write `rows` as a CSV or Parquet cell table, by `path`'s extension.
 #[allow(dead_code)]
 pub fn write_native_table(path: &std::path::Path, rows: &[NativeRow]) {
     if path

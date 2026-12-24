@@ -33,7 +33,7 @@ pub(crate) enum NumericsCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Measure distance-dependent enrichment between ordered cell classes.
+    /// Measure distance-dependent enrichment for ordered pairs of cell classes.
     CategoricalCoOccurrence(super::co_occurrence::Arguments),
     /// Compare categorical edge counts with a fixed-count label null.
     CategoricalEnrichment {
@@ -200,7 +200,6 @@ pub(crate) fn run_cli(command: NumericsCommand) -> Result<(), CliError> {
     }
 }
 
-/// Read the JSON request at `input`, analyze its bytes and publish the result to `out`.
 fn run_request<R: Serialize, E: Display>(
     input: &Path,
     out: &Path,
