@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    super::columns::{decode_row_groups, row_group_peak},
+    super::columns::decode_row_groups,
     preflight::{
         prepare_cell_embedding_row_link_parquet_reader, PreparedCellEmbeddingRowLinkParquet,
     },
@@ -127,18 +127,6 @@ fn decode_row_link_parquet<R: Read + Seek + ?Sized>(
         metadata,
         summary.retained_preflight_bytes,
         row_link.entries().len(),
-        |group, _| {
-            // The decoder holds the encoded group, two eight-byte columns and the cell-ID offsets.
-            row_group_peak(group, 3, |rows, encoded| {
-                encoded
-                    .checked_add(
-                        rows.checked_mul(size_of::<u64>() * 2)
-                            .ok_or(ColumnarError::SizeOverflow)?,
-                    )
-                    .and_then(|value| value.checked_add((rows + 1).checked_mul(size_of::<i32>())?))
-                    .ok_or(ColumnarError::SizeOverflow)
-            })
-        },
         budgets,
         |batch, global_row| validate_batch(batch, row_link, global_row),
     )?;

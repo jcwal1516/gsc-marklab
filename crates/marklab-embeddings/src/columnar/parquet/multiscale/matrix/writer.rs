@@ -1,4 +1,3 @@
-use crate::columnar::parquet::multiscale::writer_resources::enforce_footer_bound;
 use std::{io::Write, mem::size_of, sync::Arc};
 
 use arrow::{
@@ -11,18 +10,11 @@ use crate::{PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingTable};
 
 use super::profile::{schema, writer_properties, COLUMN_COUNT};
 use crate::columnar::{
-    arrow::physical::validity_bytes,
-    multiscale::{
-        enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
-        matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable,
-    },
+    multiscale::{matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable},
     parquet::{
         columns::write_row_groups,
+        memory::{enforce_footer_bound, estimate_writer, GroupInput, WriterEstimates},
         profile::ROW_GROUP_ROWS,
-        writer::{
-            estimate_metadata_retained_bytes_for_columns, PAGE_OVERHEAD_BYTES,
-            WRITER_FIXED_RETAINED_BYTES,
-        },
     },
     ColumnarError, ColumnarWriteSummary, EmbeddingColumnarBudgets,
 };
@@ -51,10 +43,7 @@ fn write_matrix_parquet(
 ) -> Result<ColumnarWriteSummary, ColumnarError> {
     validate_matrix_domain(table)?;
     enforce_footer_bound(table.row_count())?;
-    let estimates = writer_estimates(table)?;
-    enforce_decoded_budget(estimates.decoded_bytes, budgets)?;
-    enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
-    enforce_retained_budget(estimates.retained_bytes, budgets)?;
+    writer_estimates(table)?.enforce(budgets)?;
 
     let written = write_row_groups(
         output,
@@ -126,85 +115,24 @@ fn build_batch(
         .map_err(|_| ColumnarError::ParquetWriter)
 }
 
-#[derive(Clone, Copy)]
-struct WriterEstimates {
-    decoded_bytes: u64,
-    row_group_bytes: usize,
-    retained_bytes: usize,
-}
-
 fn writer_estimates(table: &dyn MultiscaleMatrixTable) -> Result<WriterEstimates, ColumnarError> {
     let dimension = usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
-    let mut decoded_bytes = 0_u64;
-    let mut maximum_input = 0_usize;
-    let mut maximum_plain = 0_usize;
-    let mut start = 0_usize;
-    while start < table.row_count() {
-        let end = start
-            .checked_add(ROW_GROUP_ROWS)
-            .map(|value| value.min(table.row_count()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let decoded = matrix_decoded_bytes(table, start, end)?;
-        decoded_bytes = decoded_bytes
-            .checked_add(u64::try_from(decoded).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        maximum_input = maximum_input.max(decoded);
-        let rows = end - start;
-        let components = rows
-            .checked_mul(dimension)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let (ids, statuses) = text_bytes(table, start, end)?;
-        let plain = components
-            .checked_mul(size_of::<f32>())
-            .and_then(|value| value.checked_add(rows.checked_mul(2 * size_of::<u32>())?))
-            .and_then(|value| value.checked_add(ids))
-            .and_then(|value| value.checked_add(statuses))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        maximum_plain = maximum_plain.max(plain);
-        start = end;
-    }
-    let group_rows = table.row_count().min(ROW_GROUP_ROWS);
-    let group_components = group_rows
-        .checked_mul(dimension)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let level_bytes = validity_bytes(group_components)?
-        .checked_mul(4)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_overhead = group_rows
-        .checked_mul(COLUMN_COUNT)
-        .and_then(|value| value.checked_mul(PAGE_OVERHEAD_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let level_workspace = group_components
-        .checked_mul(16)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let plain_and_levels = maximum_plain
-        .checked_add(level_bytes)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let row_group_bytes = maximum_input
-        .checked_add(level_workspace)
-        .and_then(|value| value.checked_add(plain_and_levels.checked_mul(2)?))
-        .and_then(|value| value.checked_add(page_overhead))
-        .and_then(|value| value.checked_add(plain_and_levels.checked_mul(4)?))
-        .and_then(|value| value.checked_add(WRITER_FIXED_RETAINED_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata = estimate_metadata_retained_bytes_for_columns(
-        table.row_count().div_ceil(ROW_GROUP_ROWS),
+    let row_count = table.row_count();
+    estimate_writer(
+        row_count,
         COLUMN_COUNT,
+        (0..row_count).step_by(ROW_GROUP_ROWS).map(|start| {
+            let end = row_count.min(start + ROW_GROUP_ROWS);
+            let vector_bytes = (end - start)
+                .checked_mul(dimension)
+                .and_then(|components| components.checked_mul(size_of::<f32>()))
+                .ok_or(ColumnarError::SizeOverflow)?;
+            Ok(GroupInput {
+                bytes: matrix_decoded_bytes(table, start, end)?,
+                vector_bytes,
+            })
+        }),
     )
-    .map_err(|_| ColumnarError::SizeOverflow)?;
-    let retained_bytes = row_group_bytes
-        .checked_add(metadata)
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(
-            metadata
-                .checked_add(WRITER_FIXED_RETAINED_BYTES)
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-    Ok(WriterEstimates {
-        decoded_bytes,
-        row_group_bytes,
-        retained_bytes,
-    })
 }
 
 fn text_bytes(

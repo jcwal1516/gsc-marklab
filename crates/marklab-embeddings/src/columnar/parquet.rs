@@ -1,5 +1,6 @@
 mod columns;
 mod levels;
+mod memory;
 mod multiscale;
 pub(in crate::columnar::parquet) mod physical;
 mod preflight;

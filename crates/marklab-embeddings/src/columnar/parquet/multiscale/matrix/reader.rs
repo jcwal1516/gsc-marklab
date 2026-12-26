@@ -1,7 +1,6 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use arrow::array::{Array, FixedSizeListArray, Float32Array};
-use marklab_parquet::{ParquetMetaData, RowGroupMetaData};
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
@@ -13,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    super::super::physical::{validated_group_range, visit_row_groups},
+    super::super::{memory::decode_peak, physical::visit_row_groups},
     super::string_column,
     preflight::{
         parquet_failure, prepare_reader, MultiscaleMatrixParquetPreflight,
@@ -24,7 +23,7 @@ use super::{
 use crate::columnar::{
     admission::validate_identity,
     multiscale::{
-        enforce_file_budget, enforce_retained_budget, matrix_decoded_bytes, matrix_dependencies,
+        enforce_file_budget, enforce_retained_budget, matrix_dependencies,
         MatrixPhysicalAccumulator, MultiscaleMatrixTable,
     },
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
@@ -229,23 +228,16 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     prepared: PreparedMultiscaleMatrixParquet,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let maximum_group_peak = maximum_group_peak(&prepared.metadata, table)?;
-    let retained = prepared
-        .metadata
-        .memory_size()
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(maximum_group_peak))
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(prepared.retained_preflight_bytes);
+    let schema = schema(table)?;
+    let retained =
+        decode_peak(&prepared.metadata, &schema, 0)?.max(prepared.retained_preflight_bytes);
     enforce_retained_budget(retained, budgets)?;
 
     let mut accumulator = MatrixPhysicalAccumulator::new(table)?;
     let global_row = visit_row_groups(
         source,
         &prepared.metadata,
-        schema(table)?,
-        |group, group_start| estimate_group_peak(group, table, group_start),
+        schema,
         budgets,
         |batch, global_row| validate_batch(batch, table, &mut accumulator, global_row),
     )?;
@@ -256,27 +248,6 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
         return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
     }
     Ok(())
-}
-
-fn maximum_group_peak(
-    metadata: &ParquetMetaData,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<usize, ColumnarError> {
-    let mut maximum = 0_usize;
-    let mut group_start = 0_usize;
-    for group in metadata.row_groups() {
-        maximum = maximum.max(estimate_group_peak(group, table, group_start)?);
-        group_start = group_start
-            .checked_add(
-                usize::try_from(group.num_rows())
-                    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    if group_start != table.row_count() {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    Ok(maximum)
 }
 
 fn validate_batch(
@@ -374,25 +345,6 @@ pub(in crate::columnar::parquet) fn visit_batch(
             .ok_or(ColumnarError::SizeOverflow)?;
     }
     Ok(())
-}
-
-fn estimate_group_peak(
-    group: &RowGroupMetaData,
-    table: &dyn MultiscaleMatrixTable,
-    group_start: usize,
-) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_group_range(group, COLUMN_COUNT)?;
-    let rows = usize::try_from(group.num_rows())
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let group_end = group_start
-        .checked_add(rows)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let decoded = matrix_decoded_bytes(table, group_start, group_end)?;
-    encoded
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(decoded.checked_mul(2)?))
-        .and_then(|value| value.checked_add(rows.checked_mul(4)?))
-        .ok_or(ColumnarError::SizeOverflow)
 }
 
 pub(in crate::columnar::parquet) fn validate_record(

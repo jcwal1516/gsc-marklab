@@ -171,13 +171,13 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
         raw,
         footer_start,
         raw_retained,
-        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
         || footer_compact_limits(row_count.div_ceil(ROW_GROUP_ROWS)),
         budgets,
     )?;
+    let mut retained = raw_retained;
     validate_metadata_tree(
         footer_start,
         &raw,

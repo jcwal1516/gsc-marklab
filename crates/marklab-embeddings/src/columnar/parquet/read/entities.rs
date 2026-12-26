@@ -381,7 +381,8 @@ macro_rules! matrix_reader {
             let mut prepared = prepare(reader, record, profile, count, row_bytes, budgets)?;
             prepared.collection_bytes = <$table>::predicted_retained_bytes(dimension, expected)
                 .map_err(map_multiscale_error)?;
-            collection_budget(&prepared, budgets)?;
+            let schema = profile.schema()?;
+            collection_budget(&prepared, &schema, budgets)?;
             let mut values = try_capacity(
                 count
                     .checked_mul(dimension as usize)
@@ -391,7 +392,7 @@ macro_rules! matrix_reader {
             visit_groups(
                 reader,
                 &prepared.metadata,
-                profile.schema()?,
+                schema,
                 count,
                 prepared.retained_preflight_bytes,
                 prepared.collection_bytes,

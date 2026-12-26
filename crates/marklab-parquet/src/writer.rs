@@ -382,6 +382,9 @@ impl ColumnWriter {
             Shape::List(length) => LEVEL_BATCH.div_ceil(length),
             _ => LEVEL_BATCH,
         };
+        if self.dictionary.is_none() {
+            self.reserve_pages(&array.slice(rows.start, rows.len()))?;
+        }
         let mut start = rows.start;
         while start < rows.end {
             let count = step.min(rows.end - start);
@@ -402,6 +405,19 @@ impl ColumnWriter {
                 self.closed_dictionary = self.dictionary.take();
             }
         }
+        Ok(())
+    }
+
+    /// Growing by doubling would briefly take three times the size of the pages. The extra eighth
+    /// holds the levels and page headers of values that take at least four bytes.
+    fn reserve_pages(&mut self, array: &ArrayRef) -> Result<()> {
+        let bytes = array.to_data().get_slice_memory_size()?;
+        let space = bytes + bytes / 8 + 1_024;
+        if self.pages.is_empty() && self.pages.capacity() < space {
+            // Drops the space of the last row group before taking more.
+            self.pages = Vec::new();
+        }
+        self.pages.reserve(space);
         Ok(())
     }
 
@@ -639,5 +655,65 @@ impl ColumnWriter {
             add(data_page, Encoding::PLAIN, self.plain_pages);
         }
         (encodings, pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::{
+        array::{FixedSizeListArray, Float32Array, StringArray, UInt64Array},
+        datatypes::Field,
+    };
+
+    use super::*;
+    use crate::schema::leaf;
+
+    /// The memory estimates for embedding files rely on this.
+    #[test]
+    fn plain_pages_fit_into_the_reserved_space() -> Result<()> {
+        let properties = WriterProperties {
+            data_page_v2: true,
+            dictionary: false,
+            page_rows: 1_024,
+            ..WriterProperties::default()
+        };
+        let list = |length: usize, rows: usize| -> ArrayRef {
+            let items = Float32Array::from(vec![0.5; rows * length]);
+            let item = Arc::new(Field::new("element", DataType::Float32, false));
+            Arc::new(FixedSizeListArray::new(
+                item,
+                length as i32,
+                Arc::new(items),
+                None,
+            ))
+        };
+        for rows in [1, 1_025, 8_192] {
+            let arrays: [ArrayRef; 7] = [
+                list(1, rows),
+                list(2, rows),
+                list(7, rows),
+                list(500, rows),
+                Arc::new(StringArray::from(vec![""; rows])),
+                Arc::new(UInt64Array::from(vec![None; rows])),
+                Arc::new(
+                    (0..rows as u64)
+                        .map(|row| (row % 3 != 1).then_some(row))
+                        .collect::<UInt64Array>(),
+                ),
+            ];
+            for array in arrays {
+                let nullable = array.null_count() > 0;
+                let field = Field::new("column", array.data_type().clone(), nullable);
+                let mut writer = ColumnWriter::new(leaf(0, &field)?, &properties);
+                writer.reserve_pages(&array)?;
+                let reserved = writer.pages.capacity();
+                writer.write(&array, 0..rows, &properties)?;
+                writer.close_page(&properties)?;
+                assert_eq!(writer.pages.capacity(), reserved, "{rows} rows of {field}");
+            }
+        }
+        Ok(())
     }
 }

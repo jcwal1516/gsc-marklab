@@ -1,11 +1,10 @@
 use std::{
     io::{Read, Seek, Write},
-    mem::size_of,
     sync::Arc,
 };
 
 use arrow::{datatypes::Schema, record_batch::RecordBatch};
-use marklab_parquet::{ArrowWriter, ParquetMetaData, RowGroupMetaData, WriterProperties};
+use marklab_parquet::{ArrowWriter, ParquetMetaData, WriterProperties};
 
 use super::{
     compact::CompactLimits,
@@ -14,10 +13,11 @@ use super::{
         SchemaElement, Type,
     },
     levels::check_level_stream,
+    memory::{decode_peak, estimate_writer, GroupInput, WriterEstimates},
     physical::{
         decode_metadata, level_error, parquet_failure, read_bytes_at, read_data_page, read_footer,
         validate_fixed_width, validate_plain_strings, validate_plain_u64, validate_row_group_tree,
-        validate_strings, validated_group_range, visit_row_groups, PhysicalDataPage, RawFooter,
+        validate_strings, visit_row_groups, PhysicalDataPage, RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{
@@ -25,17 +25,13 @@ use super::{
         PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS,
     },
     schema::{is_flat_group, is_required_i64, is_required_utf8, is_unsigned_u64},
-    writer::{
-        estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter, PAGE_OVERHEAD_BYTES,
-        WRITER_FIXED_RETAINED_BYTES,
-    },
+    writer::ParquetDigestingWriter,
 };
 use crate::columnar::{
-    arrow::physical::validity_bytes,
-    enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
+    enforce_retained_budget,
     logical::{
-        build_record_batch, decoded_bytes, text_bytes, validate_metadata_entries,
-        visit_stock_batch, ColumnValues, LogicalColumn, LogicalRow, StockRow,
+        build_record_batch, decoded_bytes, validate_metadata_entries, visit_stock_batch,
+        ColumnValues, LogicalColumn, LogicalRow, StockRow,
     },
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure, SpatialColumnarWriteSummary,
 };
@@ -228,7 +224,6 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
         raw,
         footer_start,
         raw_retained,
-        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
@@ -242,6 +237,7 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
         },
         budgets,
     )?;
+    let mut retained = raw_retained;
     validate_metadata_tree::<R, _>(
         footer_start,
         &raw,
@@ -512,12 +508,6 @@ fn validate_plain_values<R: LogicalRow>(
     }
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::columnar::parquet) enum GroupPeak {
-    CanonicalDecoded,
-    EncodedOutput,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn decode_groups<R: LogicalRow, S: Read + Seek + ?Sized>(
     source: &mut S,
@@ -525,7 +515,6 @@ pub(in crate::columnar::parquet) fn decode_groups<R: LogicalRow, S: Read + Seek 
     expected_schema: Schema,
     prepared_metadata: ParquetMetaData,
     retained_preflight: usize,
-    group_peak: GroupPeak,
     budgets: EmbeddingColumnarBudgets,
     mut visit: impl FnMut(usize, &StockRow<'_, R>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
@@ -536,17 +525,6 @@ pub(in crate::columnar::parquet) fn decode_groups<R: LogicalRow, S: Read + Seek 
         prepared_metadata,
         retained_preflight,
         canonical.len(),
-        |group, group_start| {
-            row_group_peak(group, R::COLUMNS.len(), |rows, encoded| match group_peak {
-                GroupPeak::CanonicalDecoded => {
-                    decoded_bytes(canonical_group(canonical, group_start, rows)?)
-                }
-                GroupPeak::EncodedOutput => encoded
-                    .checked_add(rows.checked_mul(24).ok_or(ColumnarError::SizeOverflow)?)
-                    .and_then(|value| value.checked_add(rows.checked_add(1)?.checked_mul(8)?))
-                    .ok_or(ColumnarError::SizeOverflow),
-            })
-        },
         budgets,
         |batch, global_row| visit_stock_batch(batch, stock_decode, global_row, &mut visit),
     )
@@ -559,35 +537,16 @@ pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
     prepared_metadata: ParquetMetaData,
     retained_preflight: usize,
     expected_rows: usize,
-    group_peak: impl Fn(&RowGroupMetaData, usize) -> Result<usize, ColumnarError>,
     budgets: EmbeddingColumnarBudgets,
     visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    let stock_decode = parquet_failure(ParquetFailure::StockDecode);
-    let mut maximum_group_peak = 0_usize;
-    let mut group_start = 0_usize;
-    for group in prepared_metadata.row_groups() {
-        maximum_group_peak = maximum_group_peak.max(group_peak(group, group_start)?);
-        group_start = group_start
-            .checked_add(usize::try_from(group.num_rows()).map_err(|_| stock_decode)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    if group_start != expected_rows {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    let retained = prepared_metadata
-        .memory_size()
-        .checked_add(maximum_group_peak)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(retained_preflight);
+    let retained = decode_peak(&prepared_metadata, &expected_schema, 0)?.max(retained_preflight);
     enforce_retained_budget(retained, budgets)?;
 
     let global_row = visit_row_groups(
         source,
         &prepared_metadata,
         expected_schema,
-        group_peak,
         budgets,
         visit_batch,
     )?;
@@ -597,174 +556,19 @@ pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// Peak includes two copies of decoded Arrow output alongside encoded data, decoder and levels.
-pub(in crate::columnar::parquet) fn row_group_peak(
-    group: &RowGroupMetaData,
-    columns: usize,
-    decoded: impl FnOnce(usize, usize) -> Result<usize, ColumnarError>,
-) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_group_range(group, columns)?;
-    let rows = usize::try_from(group.num_rows())
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let decoded = decoded(rows, encoded)?;
-    encoded
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(decoded.checked_mul(2)?))
-        .and_then(|value| value.checked_add(rows.checked_mul(4)?))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-pub(in crate::columnar::parquet) fn canonical_group<T>(
-    canonical: &[T],
-    group_start: usize,
-    rows: usize,
-) -> Result<&[T], ColumnarError> {
-    let group_end = group_start
-        .checked_add(rows)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    canonical
-        .get(group_start..group_end)
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowCount))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::columnar::parquet) struct WriterEstimates {
-    pub(in crate::columnar::parquet) decoded_bytes: u64,
-    pub(in crate::columnar::parquet) row_group_bytes: usize,
-    pub(in crate::columnar::parquet) retained_bytes: usize,
-}
-
-impl WriterEstimates {
-    pub(in crate::columnar::parquet) fn enforce(
-        self,
-        budgets: EmbeddingColumnarBudgets,
-    ) -> Result<(), ColumnarError> {
-        enforce_decoded_budget(self.decoded_bytes, budgets)?;
-        enforce_row_group_budget(self.row_group_bytes, budgets)?;
-        enforce_retained_budget(self.retained_bytes, budgets)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::columnar::parquet) struct ChunkEstimate {
-    pub(in crate::columnar::parquet) decoded_bytes: usize,
-    pub(in crate::columnar::parquet) input_batch_bytes: usize,
-    pub(in crate::columnar::parquet) uncompressed_value_bytes: usize,
-}
-
 pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
 ) -> Result<WriterEstimates, ColumnarError> {
     estimate_writer(
         rows.len(),
         R::COLUMNS.len(),
-        rows.chunks(ROW_GROUP_ROWS).map(chunk_estimate),
+        rows.chunks(ROW_GROUP_ROWS).map(|group| {
+            Ok(GroupInput {
+                bytes: decoded_bytes(group)?,
+                vector_bytes: 0,
+            })
+        }),
     )
-}
-
-fn chunk_estimate<R: LogicalRow>(chunk: &[R]) -> Result<ChunkEstimate, ColumnarError> {
-    // PLAIN encodes a four-byte length before each string and eight bytes per integer; an
-    // optional column encodes only its present values, and charges two bytes of definition
-    // levels per validity byte.
-    let fixed_row_bytes = R::COLUMNS
-        .iter()
-        .map(|column| match column.values {
-            ColumnValues::Utf8(_) => size_of::<u32>(),
-            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => size_of::<u64>(),
-            ColumnValues::OptionalUInt64(_) => 0,
-        })
-        .sum::<usize>();
-    let mut plain = chunk
-        .len()
-        .checked_mul(fixed_row_bytes)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    for column in R::COLUMNS {
-        let bytes = match column.values {
-            ColumnValues::Utf8(get) => text_bytes(chunk, get)?,
-            ColumnValues::OptionalUInt64(get) => chunk
-                .iter()
-                .filter(|row| get(row).is_some())
-                .count()
-                .checked_mul(size_of::<u64>())
-                .ok_or(ColumnarError::SizeOverflow)?,
-            ColumnValues::UInt64(_) | ColumnValues::Int64(_) => 0,
-        };
-        plain = plain
-            .checked_add(bytes)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    let optional_columns = R::COLUMNS.iter().filter(|column| column.nullable()).count();
-    let levels = validity_bytes(chunk.len())?
-        .checked_mul(2 * optional_columns)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let decoded = decoded_bytes(chunk)?;
-    Ok(ChunkEstimate {
-        decoded_bytes: decoded,
-        input_batch_bytes: decoded,
-        uncompressed_value_bytes: plain
-            .checked_add(levels)
-            .ok_or(ColumnarError::SizeOverflow)?,
-    })
-}
-
-/// Writer metadata spans all groups. Only the largest group's input, encoder workspace
-/// and permanent and temporary pages contribute to the working peak.
-pub(in crate::columnar::parquet) fn estimate_writer(
-    row_count: usize,
-    columns: usize,
-    chunks: impl Iterator<Item = Result<ChunkEstimate, ColumnarError>>,
-) -> Result<WriterEstimates, ColumnarError> {
-    let mut decoded = 0_u64;
-    let mut maximum_input = 0_usize;
-    let mut maximum_plain = 0_usize;
-    for chunk in chunks {
-        let chunk = chunk?;
-        decoded = decoded
-            .checked_add(
-                u64::try_from(chunk.decoded_bytes).map_err(|_| ColumnarError::SizeOverflow)?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-        maximum_input = maximum_input.max(chunk.input_batch_bytes);
-        maximum_plain = maximum_plain.max(chunk.uncompressed_value_bytes);
-    }
-    let group_rows = row_count.min(ROW_GROUP_ROWS);
-    let page_overhead = group_rows
-        .checked_mul(columns)
-        .and_then(|value| value.checked_mul(PAGE_OVERHEAD_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    // Even required leaves with no encoded levels need encoder workspace.
-    let encoder_workspace = group_rows
-        .checked_mul(16)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let retained_chunks = maximum_plain
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(page_overhead))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_transient = maximum_plain
-        .checked_mul(4)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let row_group_bytes = maximum_input
-        .checked_add(encoder_workspace)
-        .and_then(|value| value.checked_add(retained_chunks))
-        .and_then(|value| value.checked_add(page_transient))
-        .and_then(|value| value.checked_add(WRITER_FIXED_RETAINED_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata =
-        estimate_metadata_retained_bytes_for_columns(row_count.div_ceil(ROW_GROUP_ROWS), columns)
-            .map_err(|_| ColumnarError::SizeOverflow)?;
-    let retained_bytes = row_group_bytes
-        .checked_add(metadata)
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(
-            metadata
-                .checked_add(WRITER_FIXED_RETAINED_BYTES)
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-    Ok(WriterEstimates {
-        decoded_bytes: decoded,
-        row_group_bytes,
-        retained_bytes,
-    })
 }
 
 pub(in crate::columnar::parquet) fn write_rows<R: LogicalRow>(

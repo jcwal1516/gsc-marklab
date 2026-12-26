@@ -9,11 +9,10 @@ use crate::{
 
 use super::{
     super::{
-        physical::visit_row_groups, preflight::PreparedCellEmbeddingParquet,
+        memory::decode_peak, physical::visit_row_groups, preflight::PreparedCellEmbeddingParquet,
         profile::embedding_schema,
     },
     record::{map_table_construction_error, parquet_failure, parse_embedding_status},
-    resources::{estimate_group_peak, estimate_maximum_group_peak},
 };
 use crate::columnar::{
     enforce_retained_budget, estimate_materialized_table_bytes, ColumnarError,
@@ -32,17 +31,11 @@ pub(super) fn materialize_cell_embedding_table_parquet<R: Read + Seek + ?Sized>(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellEmbeddingTable, ColumnarError> {
     let final_table_bytes = estimate_materialized_table_bytes(expected, dimension)?;
-    let maximum_group_peak = estimate_maximum_group_peak(&prepared, dimension)?;
-    let metadata_bytes = prepared
-        .metadata
-        .memory_size()
-        .checked_mul(2)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let materialization_peak = final_table_bytes
-        .checked_add(metadata_bytes)
-        .and_then(|value| value.checked_add(maximum_group_peak))
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?;
+    let materialization_peak = decode_peak(
+        &prepared.metadata,
+        &embedding_schema(dimension)?,
+        final_table_bytes,
+    )?;
     let required_retained = materialization_peak.max(prepared.summary.retained_preflight_bytes);
     enforce_retained_budget(required_retained, budgets)?;
 
@@ -111,17 +104,11 @@ pub(super) fn scan_cell_embedding_table_parquet<R: Read + Seek + ?Sized>(
     prepared: PreparedCellEmbeddingParquet,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<EmbeddingQcSummary, ColumnarError> {
-    let maximum_group_peak = estimate_maximum_group_peak(&prepared, dimension)?;
-    let metadata_bytes = prepared
-        .metadata
-        .memory_size()
-        .checked_mul(2)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let scan_peak = metadata_bytes
-        .checked_add(maximum_group_peak)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .and_then(|value| value.checked_add(size_of::<EmbeddingQcAccumulator>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
+    let scan_peak = decode_peak(
+        &prepared.metadata,
+        &embedding_schema(dimension)?,
+        size_of::<EmbeddingQcAccumulator>(),
+    )?;
     enforce_retained_budget(
         scan_peak.max(prepared.summary.retained_preflight_bytes),
         budgets,
@@ -175,7 +162,6 @@ where
         source,
         &prepared.metadata,
         embedding_schema(dimension)?,
-        |group, _| estimate_group_peak(group, dimension),
         budgets,
         |batch, global_row| {
             validate_batch(batch, expected, row_link, dimension, global_row, &mut visit)

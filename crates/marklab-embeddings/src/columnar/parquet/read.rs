@@ -1,7 +1,7 @@
 use std::io::{Read, Seek};
 
 use arrow::{datatypes::Schema, record_batch::RecordBatch};
-use marklab_parquet::{ParquetMetaData, RowGroupMetaData};
+use marklab_parquet::ParquetMetaData;
 use marklab_project::{ArtifactRecord, TableColumnType, TableScalarType};
 
 use crate::columnar::parquet::format::{SchemaElement, Type};
@@ -24,10 +24,11 @@ use crate::{
 use super::{
     columns,
     compact::CompactLimits,
+    memory::decode_peak,
     multiscale::{self, cell_patch, matrix, patch_region, profile::SpatialParquetProfile},
     physical::{
-        decode_metadata, read_bytes_at, read_footer, validate_row_group_tree,
-        validated_group_range, visit_row_groups, RawFooter,
+        decode_metadata, read_bytes_at, read_footer, validate_row_group_tree, visit_row_groups,
+        RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_ROWS, ROW_GROUP_ROWS},
@@ -298,8 +299,8 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
         raw,
         footer_start,
         raw_retained,
-        mut retained,
     } = read_footer(reader, encoded, || profile.limits(groups), budgets)?;
+    let mut retained = raw_retained;
     if raw.version != 2
         || usize::try_from(raw.num_rows).ok() != Some(rows)
         || raw.row_groups.len() != groups
@@ -408,22 +409,6 @@ pub(super) fn match_metadata(
     Ok(())
 }
 
-pub(super) fn group_peak(group: &RowGroupMetaData) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_group_range(group, group.num_columns())?;
-    let rows = usize::try_from(group.num_rows()).map_err(|_| ColumnarError::SizeOverflow)?;
-    // Retain the encoded window and decoder buffers, plus Arrow values, offsets and validity.
-    encoded
-        .checked_mul(6)
-        .and_then(|n| {
-            rows.checked_add(1)
-                .and_then(|rows| rows.checked_mul(group.num_columns()))
-                .and_then(|nrows| nrows.checked_mul(32))
-                .and_then(|arrays| n.checked_add(arrays))
-        })
-        .and_then(|n| rows.checked_mul(4).and_then(|levels| n.checked_add(levels)))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn visit_groups<R: Read + Seek + ?Sized>(
     source: &mut R,
@@ -435,28 +420,9 @@ pub(super) fn visit_groups<R: Read + Seek + ?Sized>(
     budgets: EmbeddingColumnarBudgets,
     visit: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    let maximum_group = metadata
-        .row_groups()
-        .iter()
-        .try_fold(0_usize, |maximum, group| {
-            Ok::<_, ColumnarError>(maximum.max(group_peak(group)?))
-        })?;
-    let required = metadata
-        .memory_size()
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(maximum_group))
-        .and_then(|n| n.checked_add(held))
-        .and_then(|n| n.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?;
+    let required = decode_peak(metadata, &schema, held)?;
     enforce_retained_budget(required.max(retained_preflight), budgets)?;
-    let global = visit_row_groups(
-        source,
-        metadata,
-        schema,
-        |group, _| group_peak(group),
-        budgets,
-        visit,
-    )?;
+    let global = visit_row_groups(source, metadata, schema, budgets, visit)?;
     if global != rows {
         return Err(failure(ParquetFailure::InvalidRowCount));
     }
@@ -472,12 +438,13 @@ fn collect_rows<R: Read + Seek + ?Sized, T>(
     mut collect: impl FnMut(&RecordBatch, &mut usize, &mut Vec<T>) -> Result<(), ColumnarError>,
 ) -> Result<(PreparedRead, Vec<T>), ColumnarError> {
     let prepared = prepare(reader, record, profile, rows, size_of::<T>(), budgets)?;
-    collection_budget(&prepared, budgets)?;
+    let schema = profile.schema()?;
+    collection_budget(&prepared, &schema, budgets)?;
     let mut values = crate::columnar::read_context::try_capacity(rows)?;
     visit_groups(
         reader,
         &prepared.metadata,
-        profile.schema()?,
+        schema,
         rows,
         prepared.retained_preflight_bytes,
         prepared.collection_bytes,
@@ -492,23 +459,10 @@ fn collect_rows<R: Read + Seek + ?Sized, T>(
 
 fn collection_budget(
     prepared: &PreparedRead,
+    schema: &Schema,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    let group = prepared
-        .metadata
-        .row_groups()
-        .iter()
-        .try_fold(0_usize, |maximum, group| {
-            Ok::<_, ColumnarError>(maximum.max(group_peak(group)?))
-        })?;
-    let required = prepared
-        .metadata
-        .memory_size()
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(group))
-        .and_then(|n| n.checked_add(prepared.collection_bytes))
-        .and_then(|n| n.checked_add(64 * 1024))
-        .ok_or(ColumnarError::SizeOverflow)?;
+    let required = decode_peak(&prepared.metadata, schema, prepared.collection_bytes)?;
     enforce_retained_budget(required.max(prepared.retained_preflight_bytes), budgets)
 }
 

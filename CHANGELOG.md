@@ -109,6 +109,9 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   provenance is 4 GiB (was 1 GiB).
 - `project scalar-variogram` honors `--memory-budget-mib` while loading cells.
 - Patch-overlap table writers charge slightly less memory, so a near-miss write now succeeds.
+- Parquet embedding tables charge the memory they need, for wide tables about a fifth of the earlier
+  charge to write and half to read, so more tables fit a budget. Writing wide tables also takes about
+  a quarter less memory.
 - Failures print as `Error: <message>`, not the Rust debug form; exit codes are unchanged.
 - Configuration parse errors drop the `.: ` prefix, worker failures name the backend that ran, and
   `project` cohort and cell-patch commands use the direct commands' wording.

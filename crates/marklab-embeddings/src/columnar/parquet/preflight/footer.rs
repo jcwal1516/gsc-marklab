@@ -78,13 +78,13 @@ pub(in crate::columnar::parquet) fn prepare_cell_embedding_table_parquet_reader<
         raw,
         footer_start,
         raw_retained,
-        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
         || footer_compact_limits(expected.cells().len()),
         budgets,
     )?;
+    let mut retained = raw_retained;
     validate_file_metadata(
         &raw,
         footer_start,

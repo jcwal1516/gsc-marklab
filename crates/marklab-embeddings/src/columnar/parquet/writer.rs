@@ -1,40 +1,26 @@
 use std::{
     io::{self, Write},
+    ops::Range,
     sync::Arc,
 };
 
-use marklab_parquet::{ColumnChunkMetaData, ParquetMetaData, RowGroupMetaData};
 use marklab_project::{ContentDigest, ContentDigestWriter};
-
-use crate::columnar::parquet::format::{
-    ColumnChunk, ColumnMetaData, Encoding, FileMetaData, PageEncodingStats, RowGroup,
-};
 
 use crate::{CellEmbeddingTable, EmbeddingStatus};
 
 use super::{
     super::{
-        arrow::{
-            build_embedding_record_batch, physical::validity_bytes,
-            validate_embedding_table_bindings,
-        },
-        enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
-        CellEmbeddingTablePhysicalBindings, ColumnarError, ColumnarWriteSummary,
-        EmbeddingColumnarBudgets,
+        arrow::{build_embedding_record_batch, validate_embedding_table_bindings},
+        enforce_decoded_budget, CellEmbeddingTablePhysicalBindings, ColumnarError,
+        ColumnarWriteSummary, EmbeddingColumnarBudgets,
     },
     columns::write_row_groups,
+    memory::{enforce_footer_bound, estimate_writer, GroupInput, WriterEstimates},
     profile::{
-        embedding_decoded_bytes, embedding_schema, writer_properties,
-        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS,
-        PARQUET_MAGIC, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS, TRAILER_BYTES,
+        embedding_decoded_bytes, embedding_schema, writer_properties, MAXIMUM_DIMENSION,
+        MAXIMUM_ROWS, PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
     },
 };
-
-pub(super) const MAXIMUM_ENCODED_FOOTER_BASE_BYTES: usize = 64 * 1024;
-pub(super) const MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP: usize = 2 * 1024;
-pub(super) const WRITER_FIXED_RETAINED_BYTES: usize = 64 * 1024;
-/// Allowance for the header and bookkeeping of one page.
-pub(super) const PAGE_OVERHEAD_BYTES: usize = 1024 + 128;
 
 /// Write the exact deterministic Parquet profile for a canonical embedding table.
 ///
@@ -49,7 +35,7 @@ pub fn write_cell_embedding_table_parquet(
     if table.dimension() > MAXIMUM_DIMENSION || table.row_count() > MAXIMUM_ROWS {
         return Err(ColumnarError::ParquetWriter);
     }
-    let (identifier_bytes, status_bytes) = total_text_bytes(table)?;
+    let (identifier_bytes, status_bytes) = text_bytes(table, 0..table.row_count())?;
     let decoded_bytes = embedding_decoded_bytes(
         table.row_count(),
         table.dimension(),
@@ -57,9 +43,8 @@ pub fn write_cell_embedding_table_parquet(
         status_bytes,
     )?;
     enforce_decoded_budget(decoded_bytes, budgets)?;
-    let estimates = estimate_writer_memory(table)?;
-    enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
-    enforce_retained_budget(estimates.retained_bytes, budgets)?;
+    enforce_footer_bound(table.row_count())?;
+    writer_estimates(table)?.enforce_working_memory(budgets)?;
 
     let written = write_row_groups(
         output,
@@ -79,138 +64,43 @@ pub fn write_cell_embedding_table_parquet(
     ))
 }
 
-#[derive(Clone, Copy)]
-struct WriterMemoryEstimate {
-    row_group_bytes: usize,
-    retained_bytes: usize,
-}
-
-fn estimate_writer_memory(
-    table: &CellEmbeddingTable,
-) -> Result<WriterMemoryEstimate, ColumnarError> {
-    let row_group_count = table.row_count().div_ceil(ROW_GROUP_ROWS);
-    let encoded_footer_bytes = MAXIMUM_ENCODED_FOOTER_BASE_BYTES
-        .checked_add(
-            row_group_count
-                .checked_mul(MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP)
-                .ok_or(ColumnarError::SizeOverflow)?,
-        )
-        .ok_or(ColumnarError::SizeOverflow)?;
-    if encoded_footer_bytes > MAXIMUM_FOOTER_BYTES {
-        return Err(ColumnarError::ParquetWriter);
-    }
-
-    let group_rows = table.row_count().min(ROW_GROUP_ROWS);
-    let batch_rows = table.row_count().min(PUBLIC_BATCH_ROWS);
+fn writer_estimates(table: &CellEmbeddingTable) -> Result<WriterEstimates, ColumnarError> {
     let dimension = usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
-    let group_components = group_rows
-        .checked_mul(dimension)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let batch_components = batch_rows
-        .checked_mul(dimension)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let (group_identifier_bytes, group_status_bytes) = maximum_text_bytes(table, ROW_GROUP_ROWS)?;
-    let (batch_identifier_bytes, _) = maximum_text_bytes(table, PUBLIC_BATCH_ROWS)?;
-    let batch_status_bytes = batch_rows
-        .checked_mul(EmbeddingStatus::ExtractionFailed.wire_name().len())
-        .ok_or(ColumnarError::SizeOverflow)?;
-
-    let uncompressed_value_bytes = group_components
-        .checked_mul(size_of::<f32>())
-        .and_then(|value| value.checked_add(group_rows.checked_mul(size_of::<i32>())?))
-        .and_then(|value| value.checked_add(group_identifier_bytes))
-        .and_then(|value| value.checked_add(group_rows.checked_mul(size_of::<i32>())?))
-        .and_then(|value| value.checked_add(group_status_bytes))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let level_bytes = validity_bytes(group_components)?
-        .checked_mul(4)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_count_bound = group_rows
-        .checked_mul(3)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_overhead = page_count_bound
-        .checked_mul(PAGE_OVERHEAD_BYTES)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let retained_row_group_chunks = uncompressed_value_bytes
-        .checked_add(level_bytes)
-        .and_then(|value| value.checked_mul(2))
-        .and_then(|value| value.checked_add(page_overhead))
-        .ok_or(ColumnarError::SizeOverflow)?;
-
-    let batch_input_bytes = batch_components
-        .checked_mul(size_of::<f32>())
-        .and_then(|value| value.checked_add(batch_identifier_bytes))
-        .and_then(|value| value.checked_add(batch_status_bytes))
-        .and_then(|value| {
-            value.checked_add(
-                batch_rows
-                    .checked_add(1)?
-                    .checked_mul(size_of::<i32>())?
-                    .checked_mul(2)?,
-            )
-        })
-        .and_then(|value| value.checked_add(validity_bytes(batch_rows).ok()?.checked_mul(3)?))
-        .and_then(|value| value.checked_add(validity_bytes(batch_components).ok()?))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let fixed_list_level_workspaces = batch_components
-        .checked_mul(16)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_assembly_transient = uncompressed_value_bytes
-        .checked_add(level_bytes)
-        .and_then(|value| value.checked_mul(4))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let metadata_retained = estimate_metadata_retained_bytes(row_group_count)?;
-    let row_group_local_peak = batch_input_bytes
-        .checked_add(fixed_list_level_workspaces)
-        .and_then(|value| value.checked_add(retained_row_group_chunks))
-        .and_then(|value| value.checked_add(page_assembly_transient))
-        .and_then(|value| value.checked_add(WRITER_FIXED_RETAINED_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let row_group_peak = row_group_local_peak
-        .checked_add(metadata_retained)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let footer_peak = metadata_retained
-        .checked_add(WRITER_FIXED_RETAINED_BYTES)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    Ok(WriterMemoryEstimate {
-        row_group_bytes: row_group_local_peak,
-        retained_bytes: row_group_peak.max(footer_peak),
-    })
+    let row_count = table.row_count();
+    estimate_writer(
+        row_count,
+        3,
+        (0..row_count).step_by(ROW_GROUP_ROWS).map(|start| {
+            let rows = start..row_count.min(start + ROW_GROUP_ROWS);
+            let (identifier_bytes, _) = text_bytes(table, rows.clone())?;
+            // The batch builder makes room for the longest status in every row.
+            let status_bytes = rows.len() * EmbeddingStatus::ExtractionFailed.wire_name().len();
+            let vector_bytes = rows
+                .len()
+                .checked_mul(dimension)
+                .and_then(|components| components.checked_mul(size_of::<f32>()))
+                .ok_or(ColumnarError::SizeOverflow)?;
+            let bytes = embedding_decoded_bytes(
+                rows.len(),
+                table.dimension(),
+                identifier_bytes,
+                status_bytes,
+            )?;
+            Ok(GroupInput {
+                bytes: usize::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?,
+                vector_bytes,
+            })
+        }),
+    )
 }
 
-fn maximum_text_bytes(
+fn text_bytes(
     table: &CellEmbeddingTable,
-    chunk_rows: usize,
+    rows: Range<usize>,
 ) -> Result<(usize, usize), ColumnarError> {
-    let mut maximum_identifiers = 0_usize;
-    let mut maximum_statuses = 0_usize;
     let mut identifiers = 0_usize;
     let mut statuses = 0_usize;
-    for index in 0..table.row_count() {
-        if index != 0 && index % chunk_rows == 0 {
-            maximum_identifiers = maximum_identifiers.max(identifiers);
-            maximum_statuses = maximum_statuses.max(statuses);
-            identifiers = 0;
-            statuses = 0;
-        }
-        let row = table.row(index).map_err(|_| ColumnarError::ParquetWriter)?;
-        identifiers = identifiers
-            .checked_add(row.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        statuses = statuses
-            .checked_add(row.status().wire_name().len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok((
-        maximum_identifiers.max(identifiers),
-        maximum_statuses.max(statuses),
-    ))
-}
-
-fn total_text_bytes(table: &CellEmbeddingTable) -> Result<(usize, usize), ColumnarError> {
-    let mut identifiers = 0_usize;
-    let mut statuses = 0_usize;
-    for index in 0..table.row_count() {
+    for index in rows {
         let row = table.row(index).map_err(|_| ColumnarError::ParquetWriter)?;
         identifiers = identifiers
             .checked_add(row.cell_id().as_str().len())
@@ -220,62 +110,6 @@ fn total_text_bytes(table: &CellEmbeddingTable) -> Result<(usize, usize), Column
             .ok_or(ColumnarError::SizeOverflow)?;
     }
     Ok((identifiers, statuses))
-}
-
-pub(super) fn estimate_metadata_retained_bytes(
-    row_group_count: usize,
-) -> Result<usize, ColumnarError> {
-    estimate_metadata_retained_bytes_for_columns(row_group_count, 3)
-}
-
-pub(super) fn estimate_metadata_retained_bytes_for_columns(
-    row_group_count: usize,
-    column_count: usize,
-) -> Result<usize, ColumnarError> {
-    let raw_group_inline = size_of::<RowGroup>()
-        .checked_add(
-            column_count
-                .checked_mul(size_of::<ColumnChunk>())
-                .ok_or(ColumnarError::SizeOverflow)?,
-        )
-        .and_then(|value| value.checked_add(column_count.checked_mul(size_of::<ColumnMetaData>())?))
-        .and_then(|value| value.checked_add(column_count.checked_mul(2 * size_of::<Encoding>())?))
-        .and_then(|value| {
-            value.checked_add(
-                column_count
-                    .checked_add(2)?
-                    .checked_mul(size_of::<String>())?,
-            )
-        })
-        .and_then(|value| {
-            value.checked_add(column_count.checked_mul(size_of::<PageEncodingStats>())?)
-        })
-        .and_then(|value| value.checked_add(128))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let high_level_group_inline = size_of::<RowGroupMetaData>()
-        .checked_add(
-            column_count
-                .checked_mul(size_of::<ColumnChunkMetaData>())
-                .ok_or(ColumnarError::SizeOverflow)?,
-        )
-        .and_then(|value| value.checked_add(256))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let per_group = raw_group_inline
-        .checked_add(high_level_group_inline)
-        .and_then(|value| value.checked_add(MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP))
-        .and_then(|value| value.checked_mul(2))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let base = MAXIMUM_APPLICATION_METADATA_BYTES
-        .checked_add(MAXIMUM_ENCODED_FOOTER_BASE_BYTES)
-        .and_then(|value| value.checked_add(size_of::<FileMetaData>()))
-        .and_then(|value| value.checked_add(size_of::<ParquetMetaData>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    base.checked_add(
-        row_group_count
-            .checked_mul(per_group)
-            .ok_or(ColumnarError::SizeOverflow)?,
-    )
-    .ok_or(ColumnarError::SizeOverflow)
 }
 
 pub(super) struct ParquetDigestingWriter<'a> {

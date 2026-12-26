@@ -294,7 +294,7 @@ fn parquet_preflight_rejects_wrong_compact_wire_types_before_stock_decode() {
 }
 
 #[test]
-fn parquet_writer_charges_fixed_list_levels_chunks_and_metadata() {
+fn parquet_writer_charges_input_and_pages() {
     let row_count = 128_usize;
     let dimension = 1_280_u32;
     let cells = (0..row_count)
@@ -327,17 +327,23 @@ fn parquet_writer_charges_fixed_list_levels_chunks_and_metadata() {
         table.qc_summary().logical_digest(),
     )
     .expect("bindings");
-    let limits = EmbeddingColumnarBudgets::new(
-        64 * 1024 * 1024,
-        6 * 1024 * 1024,
-        64 * 1024 * 1024,
-        64 * 1024 * 1024,
-    );
+    let write = |retained| {
+        let limits = EmbeddingColumnarBudgets::new(
+            64 * 1024 * 1024,
+            retained,
+            64 * 1024 * 1024,
+            64 * 1024 * 1024,
+        );
+        write_cell_embedding_table_parquet(&mut Vec::new(), &table, bindings, limits)
+    };
 
+    // The vectors take 640 KiB. They are charged five times: as input, as finished pages and as
+    // open pages that grow by doubling.
     assert!(matches!(
-        write_cell_embedding_table_parquet(&mut Vec::new(), &table, bindings, limits),
+        write(3 * 1024 * 1024),
         Err(ColumnarError::RetainedByteBudgetExceeded { .. })
     ));
+    write(4 * 1024 * 1024).expect("budget above the estimate");
 }
 
 #[test]

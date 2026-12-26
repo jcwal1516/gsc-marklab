@@ -17,6 +17,7 @@ use crate::columnar::{
     enforce_retained_budget, enforce_row_group_budget,
     parquet::{
         compact::{is_canonical_compact, BoundedCompactProtocol, CompactLimits},
+        memory::group_peak,
         preflight::estimate_raw_preflight_bytes,
         profile::{
             CREATED_BY, MAXIMUM_FOOTER_BYTES, MAXIMUM_PAGE_BYTES, MAXIMUM_PAGE_HEADER_BYTES,
@@ -30,8 +31,6 @@ pub(super) struct RawFooter {
     pub(super) raw: FileMetaData,
     pub(super) footer_start: usize,
     pub(super) raw_retained: usize,
-    /// Peak while the footer is parsed and reduced.
-    pub(super) retained: usize,
 }
 
 pub(super) fn read_footer<R: Read + Seek + ?Sized>(
@@ -77,12 +76,12 @@ pub(super) fn read_footer<R: Read + Seek + ?Sized>(
     let limits = compact_limits()?;
     let raw_retained = estimate_raw_preflight_bytes(footer_len, limits)
         .map_err(|_| ColumnarError::SizeOverflow)?;
-    let retained = estimate_raw_preflight_bytes(MAXIMUM_FOOTER_BYTES, limits)
-        .map_err(|_| ColumnarError::SizeOverflow)?
-        .checked_mul(2)
-        .ok_or(ColumnarError::SizeOverflow)?
-        .max(raw_retained);
-    enforce_retained_budget(retained, budgets)?;
+    // The footer is also encoded again, into space that grows by doubling. One copy is already
+    // part of the estimate.
+    let peak = raw_retained
+        .checked_add(2 * footer_len)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    enforce_retained_budget(peak, budgets)?;
     let footer = read_bytes_at(reader, footer_start as u64, footer_len)?;
     let mut protocol = BoundedCompactProtocol::new(&footer, limits);
     let raw = FileMetaData::read_from_in_protocol(&mut protocol)
@@ -100,7 +99,6 @@ pub(super) fn read_footer<R: Read + Seek + ?Sized>(
         raw,
         footer_start,
         raw_retained,
-        retained,
     })
 }
 
@@ -113,7 +111,6 @@ pub(super) fn visit_row_groups<R: Read + Seek + ?Sized>(
     source: &mut R,
     metadata: &ParquetMetaData,
     schema: Schema,
-    group_peak: impl Fn(&RowGroupMetaData, usize) -> Result<usize, ColumnarError>,
     budgets: EmbeddingColumnarBudgets,
     mut visit: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<usize, ColumnarError> {
@@ -121,7 +118,7 @@ pub(super) fn visit_row_groups<R: Read + Seek + ?Sized>(
     let mut row = 0;
     for group in metadata.row_groups() {
         let (start, length) = validated_group_range(group, schema.fields().len())?;
-        enforce_row_group_budget(group_peak(group, row)?, budgets)?;
+        enforce_row_group_budget(group_peak(group, &schema)?, budgets)?;
         let bytes = read_bytes_at(source, start, length)?;
         let batch = decode_row_group(group, &schema, start, bytes)
             .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;

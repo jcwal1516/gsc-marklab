@@ -5,6 +5,7 @@ use crate::support::parquet_format;
 
 use std::{io::Write, mem::size_of};
 
+use arrow::datatypes::DataType;
 use marklab::{
     embeddings::{
         preflight_cell_patch_assignment_table_arrow_bytes,
@@ -27,9 +28,7 @@ use marklab::{
     },
     workflow::{LocalArtifactStore, StoreId},
 };
-use marklab_parquet::{
-    ColumnChunkMetaData, ParquetMetaData, ParquetRecordBatchReaderBuilder, RowGroupMetaData,
-};
+use marklab_parquet::ParquetRecordBatchReaderBuilder;
 use parquet_format::{
     ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
     RowGroup, SchemaElement,
@@ -65,23 +64,6 @@ fn assignment_decoded(rows: &[CellPatchAssignment]) -> usize {
     validity + offsets + text + rows.len() * size_of::<u64>() * 4
 }
 
-fn assignment_text_bytes(rows: &[CellPatchAssignment]) -> usize {
-    rows.iter()
-        .map(|row| {
-            row.cell_id().as_str().len()
-                + match row.status() {
-                    CellPatchAssignmentStatus::Assigned => "assigned".len(),
-                    CellPatchAssignmentStatus::OutsideSampledSupport => {
-                        "outside_sampled_support".len()
-                    }
-                    CellPatchAssignmentStatus::InterpolationUnavailable => {
-                        "interpolation_unavailable".len()
-                    }
-                }
-        })
-        .sum()
-}
-
 fn edge_decoded(rows: &[CellPatchEdge]) -> usize {
     let validity = rows.len().div_ceil(8) * 4;
     let offsets = (rows.len() + 1) * size_of::<i32>();
@@ -90,10 +72,6 @@ fn edge_decoded(rows: &[CellPatchEdge]) -> usize {
         .map(|row| row.patch_id().as_str().len())
         .sum::<usize>();
     validity + offsets + text + rows.len() * size_of::<u64>() * 3
-}
-
-fn edge_text_bytes(rows: &[CellPatchEdge]) -> usize {
-    rows.iter().map(|row| row.patch_id().as_str().len()).sum()
 }
 
 fn arrow_reader_requirements(bytes: &[u8]) -> (usize, usize, u64) {
@@ -150,7 +128,6 @@ fn parquet_reader_requirements(
     columns: usize,
     decoded_groups: &[usize],
 ) -> (usize, usize, u64) {
-    const MAXIMUM_FOOTER_BYTES: usize = 1024 * 1024;
     const MAXIMUM_PAGE_HEADER_BYTES: usize = 64 * 1024;
     const READER_WORKSPACE: usize = 64 * 1024;
     const METADATA_ENTRIES: usize = 11;
@@ -158,10 +135,9 @@ fn parquet_reader_requirements(
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes)
         .expect("write trusted Parquet fixture");
-    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
-        .expect("trusted Parquet metadata")
-        .metadata()
-        .clone();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(&file).expect("trusted Parquet metadata");
+    let (schema, metadata) = (builder.schema(), builder.metadata());
     assert_eq!(metadata.row_groups().len(), decoded_groups.len());
     let footer_length = u32::from_le_bytes(
         bytes[bytes.len() - 8..bytes.len() - 4]
@@ -193,7 +169,6 @@ fn parquet_reader_requirements(
         metadata_tree + protocol_state + footer + page_workspace
     };
     let raw_retained = estimate_raw(footer_length);
-    let stock_retained = estimate_raw(MAXIMUM_FOOTER_BYTES) * 2;
     let maximum_chunk = metadata
         .row_groups()
         .iter()
@@ -201,21 +176,26 @@ fn parquet_reader_requirements(
         .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
         .max()
         .unwrap_or(0);
-    let retained_preflight = raw_retained
-        .max(stock_retained)
-        .max(raw_retained + maximum_chunk);
+    let retained_preflight = raw_retained + maximum_chunk.max(2 * footer_length);
     let maximum_group = metadata
         .row_groups()
         .iter()
-        .zip(decoded_groups)
-        .map(|(group, decoded)| {
-            let encoded = group
+        .map(|group| {
+            let rows = usize::try_from(group.num_rows()).expect("group rows");
+            group
                 .columns()
                 .iter()
-                .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
-                .sum::<usize>();
-            let rows = usize::try_from(group.num_rows()).expect("group rows");
-            encoded * 2 + decoded * 2 + rows * 4
+                .zip(schema.fields())
+                .map(|(column, field)| {
+                    let encoded = usize::try_from(column.compressed_size()).expect("chunk bytes");
+                    encoded
+                        + match field.data_type() {
+                            DataType::Utf8 => 3 * encoded,
+                            DataType::UInt64 if field.is_nullable() => encoded + 12 * rows,
+                            _ => encoded,
+                        }
+                })
+                .sum::<usize>()
         })
         .max()
         .unwrap_or(0);
@@ -275,50 +255,46 @@ fn parquet_metadata_writer_bytes(row_groups: usize, columns: usize) -> usize {
         + (columns + 2) * size_of::<String>()
         + columns * size_of::<PageEncodingStats>()
         + 128;
-    let high_group =
-        size_of::<RowGroupMetaData>() + columns * size_of::<ColumnChunkMetaData>() + 256;
-    let per_group = (raw_group + high_group + FOOTER_PER_GROUP) * 2;
-    let base = APPLICATION_METADATA
-        + FOOTER_BASE
-        + size_of::<FileMetaData>()
-        + size_of::<ParquetMetaData>();
+    let per_group = (raw_group + FOOTER_PER_GROUP) * 2;
+    let base = APPLICATION_METADATA + FOOTER_BASE + size_of::<FileMetaData>();
     base + row_groups * per_group
 }
 
 fn parquet_writer_requirements(
     row_count: usize,
     columns: usize,
-    chunks: &[(usize, usize, usize)],
+    decoded_groups: &[usize],
 ) -> WriterRequirements {
     const FIXED_WORKSPACE: usize = 64 * 1024;
-    const PAGE_OVERHEAD: usize = 1_024 + 128;
-    let decoded = chunks
-        .iter()
-        .map(|(decoded, _, _)| u64::try_from(*decoded).expect("decoded bytes"))
-        .sum();
-    let maximum_input = chunks
-        .iter()
-        .map(|(decoded, _, _)| *decoded)
-        .max()
-        .unwrap_or(0);
-    let maximum_values = chunks
-        .iter()
-        .map(|(_, plain, levels)| plain + levels)
-        .max()
-        .unwrap_or(0);
-    let group_rows = row_count.min(BATCH_ROWS);
-    let page_overhead = group_rows * columns * PAGE_OVERHEAD;
-    let encoder_workspace = group_rows * 16;
-    let retained_chunks = maximum_values * 2 + page_overhead;
-    let page_transient = maximum_values * 4;
-    let group =
-        maximum_input + encoder_workspace + retained_chunks + page_transient + FIXED_WORKSPACE;
-    let metadata = parquet_metadata_writer_bytes(row_count.div_ceil(BATCH_ROWS), columns);
+    let decoded = decoded_groups.iter().copied().max().unwrap_or(0);
+    let finished_pages = decoded + decoded / 8 + columns * 1024;
+    let group = decoded + finished_pages + 3 * decoded + FIXED_WORKSPACE;
     WriterRequirements {
-        decoded,
+        decoded: decoded_groups
+            .iter()
+            .map(|decoded| u64::try_from(*decoded).expect("decoded bytes"))
+            .sum(),
         group,
-        retained: (group + metadata).max(metadata + FIXED_WORKSPACE),
+        retained: group + parquet_metadata_writer_bytes(row_count.div_ceil(BATCH_ROWS), columns),
     }
+}
+
+fn assignment_parquet_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
+    let decoded = link
+        .assignments()
+        .chunks(BATCH_ROWS)
+        .map(assignment_decoded)
+        .collect::<Vec<_>>();
+    parquet_writer_requirements(link.assignment_count(), 6, &decoded)
+}
+
+fn edge_parquet_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
+    let decoded = link
+        .edges()
+        .chunks(BATCH_ROWS)
+        .map(edge_decoded)
+        .collect::<Vec<_>>();
+    parquet_writer_requirements(link.edge_count(), 4, &decoded)
 }
 
 fn assignment_arrow_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
@@ -337,40 +313,6 @@ fn edge_arrow_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
         .map(edge_decoded)
         .collect::<Vec<_>>();
     arrow_writer_requirements(link.edge_count(), &chunks, 9)
-}
-
-fn assignment_parquet_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
-    let chunks = link
-        .assignments()
-        .chunks(BATCH_ROWS)
-        .map(|rows| {
-            (
-                assignment_decoded(rows),
-                rows.len() * 40 + assignment_text_bytes(rows),
-                0,
-            )
-        })
-        .collect::<Vec<_>>();
-    parquet_writer_requirements(link.assignment_count(), 6, &chunks)
-}
-
-fn edge_parquet_writer_requirements(link: &CellPatchLink) -> WriterRequirements {
-    let fixed_values = match link.mode() {
-        marklab::embeddings::CellPatchAssignmentMode::ContainedShared => 12,
-        marklab::embeddings::CellPatchAssignmentMode::DeclaredWeightedInterpolation => 28,
-    };
-    let chunks = link
-        .edges()
-        .chunks(BATCH_ROWS)
-        .map(|rows| {
-            (
-                edge_decoded(rows),
-                rows.len() * fixed_values + edge_text_bytes(rows),
-                rows.len().div_ceil(8) * 4,
-            )
-        })
-        .collect::<Vec<_>>();
-    parquet_writer_requirements(link.edge_count(), 4, &chunks)
 }
 
 fn assert_writer_budget_edges(

@@ -20,11 +20,9 @@ use super::{
 use crate::{
     columnar::{
         admission::validate_identity,
-        logical::{decoded_bytes, validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
+        logical::{validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
         multiscale::{cell_patch_dependencies, enforce_file_budget},
-        parquet::columns::{
-            canonical_group, decode_groups, decode_row_groups, row_group_peak, GroupPeak,
-        },
+        parquet::columns::{decode_groups, decode_row_groups},
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
     multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
@@ -234,7 +232,6 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
                 schema,
                 prepared.metadata,
                 prepared.retained_preflight_bytes,
-                GroupPeak::CanonicalDecoded,
                 budgets,
                 |index, row| {
                     parse_assignment(row)?;
@@ -254,11 +251,6 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
             prepared.metadata,
             prepared.retained_preflight_bytes,
             link.edge_count(),
-            |group, group_start| {
-                row_group_peak(group, CellPatchEdge::COLUMNS.len(), |rows, _| {
-                    decoded_bytes(canonical_group(link.edges(), group_start, rows)?)
-                })
-            },
             budgets,
             |batch, global_row| validate_edge_batch(batch, link, global_row),
         ),

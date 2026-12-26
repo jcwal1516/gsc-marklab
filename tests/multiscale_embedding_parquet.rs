@@ -5,6 +5,7 @@ mod support;
 
 use std::{fs, io::Write, mem::size_of, process::Command};
 
+use arrow::datatypes::DataType;
 use marklab::{
     embeddings::{
         preflight_patch_footprint_set_parquet_bytes, preflight_patch_overlap_graph_parquet_bytes,
@@ -49,17 +50,15 @@ fn parquet_footer_start(bytes: &[u8]) -> usize {
 }
 
 fn parquet_reader_requirements(bytes: &[u8]) -> (usize, usize) {
-    const MAXIMUM_FOOTER_BYTES: usize = 1024 * 1024;
     const MAXIMUM_PAGE_HEADER_BYTES: usize = 64 * 1024;
     const READER_WORKSPACE: usize = 64 * 1024;
 
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes)
         .expect("write trusted Parquet fixture");
-    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
-        .expect("parse trusted Parquet metadata")
-        .metadata()
-        .clone();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(&file).expect("parse trusted Parquet metadata");
+    let (schema, metadata) = (builder.schema(), builder.metadata());
     let groups = metadata.row_groups().len();
     let footer_length = bytes.len() - 8 - parquet_footer_start(bytes);
     let maximum_inline_element = [
@@ -86,7 +85,6 @@ fn parquet_reader_requirements(bytes: &[u8]) -> (usize, usize) {
         metadata_tree + protocol_state + footer + page_workspace
     };
     let raw_retained = estimate_raw(footer_length);
-    let stock_retained = estimate_raw(MAXIMUM_FOOTER_BYTES) * 2;
     let maximum_chunk = metadata
         .row_groups()
         .iter()
@@ -94,21 +92,26 @@ fn parquet_reader_requirements(bytes: &[u8]) -> (usize, usize) {
         .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
         .max()
         .unwrap_or(0);
-    let retained_preflight = raw_retained
-        .max(stock_retained)
-        .max(raw_retained + maximum_chunk);
+    let retained_preflight = raw_retained + maximum_chunk.max(2 * footer_length);
     let maximum_group_peak = metadata
         .row_groups()
         .iter()
         .map(|group| {
-            let encoded = group
+            let rows = usize::try_from(group.num_rows()).expect("group rows");
+            group
                 .columns()
                 .iter()
-                .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
-                .sum::<usize>();
-            let rows = usize::try_from(group.num_rows()).expect("group rows");
-            let arrow_output = encoded + rows * 24 + (rows + 1) * 8;
-            encoded * 2 + arrow_output * 2 + rows * 4
+                .zip(schema.fields())
+                .map(|(column, field)| {
+                    let encoded = usize::try_from(column.compressed_size()).expect("chunk bytes");
+                    encoded
+                        + match field.data_type() {
+                            DataType::Utf8 => 3 * encoded,
+                            DataType::UInt64 if field.is_nullable() => encoded + 12 * rows,
+                            _ => encoded,
+                        }
+                })
+                .sum::<usize>()
         })
         .max()
         .unwrap_or(0);
@@ -895,7 +898,7 @@ fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
     .expect("write overlap budget fixture");
     // Writer metadata for two leaf columns in the one row group; the formula's constants are
     // private to the crate.
-    let overlap_retained = 212_314;
+    let overlap_retained = 208_836;
     let overlap_retained_exact = EmbeddingColumnarBudgets::new(
         generous.maximum_file_bytes(),
         overlap_retained,
@@ -927,9 +930,9 @@ fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
             overlap_retained_short,
         ),
         Err(ColumnarError::RetainedByteBudgetExceeded {
-            required: 212314,
+            required,
             ..
-        })
+        }) if required == overlap_retained
     ));
     let overlap_exact = EmbeddingColumnarBudgets::new(
         generous.maximum_file_bytes(),

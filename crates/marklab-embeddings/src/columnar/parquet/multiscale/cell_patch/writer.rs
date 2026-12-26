@@ -2,11 +2,13 @@ use std::io::Write;
 
 use crate::CellPatchLink;
 
-use super::super::writer_resources::enforce_footer_bound;
 use super::profile::{assignment_schema, edge_schema, writer_properties, CellPatchParquetProfile};
 use crate::columnar::{
     multiscale::validate_cell_patch_domain,
-    parquet::columns::{write_rows, writer_estimates},
+    parquet::{
+        columns::{write_rows, writer_estimates},
+        memory::enforce_footer_bound,
+    },
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 

@@ -49,13 +49,13 @@ pub(in crate::columnar::parquet::row_link) fn prepare_cell_embedding_row_link_pa
         raw,
         footer_start,
         raw_retained,
-        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
         || footer_compact_limits_with_metadata(expected_groups, ROW_LINK_METADATA_KEYS.len()),
         budgets,
     )?;
+    let mut retained = raw_retained;
     validate_metadata_tree(
         footer_start,
         &raw,

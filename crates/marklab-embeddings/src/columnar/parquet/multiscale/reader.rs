@@ -24,7 +24,7 @@ use crate::{
             enforce_file_budget, footprint_dependencies, overlap_dependencies,
             validate_spatial_record,
         },
-        parquet::columns::{decode_groups, GroupPeak},
+        parquet::columns::decode_groups,
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
@@ -361,7 +361,6 @@ fn decode_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
         schema,
         prepared.metadata,
         prepared.retained_preflight_bytes,
-        GroupPeak::EncodedOutput,
         budgets,
         |index, row| {
             let expected = canonical

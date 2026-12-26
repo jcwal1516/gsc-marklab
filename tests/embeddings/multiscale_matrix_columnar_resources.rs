@@ -5,6 +5,7 @@ use crate::support::parquet_format;
 
 use std::{io::Write, mem::size_of};
 
+use arrow::datatypes::DataType;
 use marklab::{
     embeddings::{
         preflight_patch_embedding_table_arrow_bytes, preflight_patch_embedding_table_parquet_bytes,
@@ -18,9 +19,7 @@ use marklab::{
     },
     workflow::{LocalArtifactStore, StoreId},
 };
-use marklab_parquet::{
-    ColumnChunkMetaData, ParquetMetaData, ParquetRecordBatchReaderBuilder, RowGroupMetaData,
-};
+use marklab_parquet::ParquetRecordBatchReaderBuilder;
 use parquet_format::{
     ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
     RowGroup, SchemaElement,
@@ -31,7 +30,6 @@ use support::{patch_table_with_rows, LARGE};
 
 const BATCH_ROWS: usize = 8_192;
 const FIXED_WORKSPACE: usize = 64 * 1_024;
-const MAXIMUM_FOOTER_BYTES: usize = 1_024 * 1_024;
 const COLUMN_COUNT: usize = 3;
 const METADATA_ENTRIES: usize = 9;
 
@@ -117,49 +115,32 @@ fn parquet_metadata_writer_bytes(row_groups: usize) -> usize {
         + (COLUMN_COUNT + 2) * size_of::<String>()
         + COLUMN_COUNT * size_of::<PageEncodingStats>()
         + 128;
-    let high_group =
-        size_of::<RowGroupMetaData>() + COLUMN_COUNT * size_of::<ColumnChunkMetaData>() + 256;
     FIXED_WORKSPACE
         + FOOTER_BASE
         + size_of::<FileMetaData>()
-        + size_of::<ParquetMetaData>()
-        + row_groups * 2 * (raw_group + high_group + FOOTER_PER_GROUP)
+        + row_groups * 2 * (raw_group + FOOTER_PER_GROUP)
 }
 
 fn parquet_writer_requirements(table: &PatchEmbeddingTable) -> WriterRequirements {
-    const PAGE_OVERHEAD: usize = 1_024 + 128;
+    /// One MiB, then one more of the longest vectors.
+    const VECTOR_PAGE: usize = 1_024 * 1_024 + (65_536 + 1_024) * 4;
     let groups = (0..table.row_count())
         .step_by(BATCH_ROWS)
         .map(|start| {
             let end = (start + BATCH_ROWS).min(table.row_count());
-            let rows = end - start;
-            let components = rows * table.dimension() as usize;
-            let (ids, statuses) = text_bytes(table, start, end);
-            (
-                decoded(table, start, end),
-                components * size_of::<f32>() + rows * 2 * size_of::<u32>() + ids + statuses,
-            )
+            let vectors = (end - start) * table.dimension() as usize * size_of::<f32>();
+            let decoded = decoded(table, start, end);
+            let finished_pages = decoded + decoded / 8 + COLUMN_COUNT * 1_024;
+            let open_pages = decoded - vectors + vectors.min(VECTOR_PAGE);
+            let peak = decoded + finished_pages + 3 * open_pages + FIXED_WORKSPACE;
+            (decoded, peak)
         })
         .collect::<Vec<_>>();
-    let maximum_input = groups.iter().map(|(bytes, _)| *bytes).max().unwrap_or(0);
-    let maximum_plain = groups.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0);
-    let group_rows = table.row_count().min(BATCH_ROWS);
-    let group_components = group_rows * table.dimension() as usize;
-    let level_bytes = 4 * group_components.div_ceil(8);
-    let page_overhead = group_rows * COLUMN_COUNT * PAGE_OVERHEAD;
-    let level_workspace = group_components * 16;
-    let plain_and_levels = maximum_plain + level_bytes;
-    let group = maximum_input
-        + level_workspace
-        + 2 * plain_and_levels
-        + page_overhead
-        + 4 * plain_and_levels
-        + FIXED_WORKSPACE;
-    let metadata = parquet_metadata_writer_bytes(groups.len());
+    let group = groups.iter().map(|(_, peak)| *peak).max().unwrap_or(0);
     WriterRequirements {
-        decoded: groups.iter().map(|(bytes, _)| *bytes as u64).sum(),
+        decoded: groups.iter().map(|(decoded, _)| *decoded as u64).sum(),
         group,
-        retained: (group + metadata).max(metadata + FIXED_WORKSPACE),
+        retained: group + parquet_metadata_writer_bytes(groups.len()),
     }
 }
 
@@ -243,10 +224,9 @@ fn parquet_reader_requirements(
 ) -> (usize, usize, u64) {
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes).expect("trusted Parquet fixture");
-    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
-        .expect("trusted Parquet metadata")
-        .metadata()
-        .clone();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(&file).expect("trusted Parquet metadata");
+    let (schema, metadata) = (builder.schema(), builder.metadata());
     assert_eq!(metadata.row_groups().len(), expected_decoded_groups.len());
     let footer_len = u32::from_le_bytes(
         bytes[bytes.len() - 8..bytes.len() - 4]
@@ -254,8 +234,6 @@ fn parquet_reader_requirements(
             .expect("footer length"),
     ) as usize;
     let raw_retained = raw_parquet_preflight_bytes(footer_len, metadata.row_groups().len());
-    let stock_retained =
-        2 * raw_parquet_preflight_bytes(MAXIMUM_FOOTER_BYTES, metadata.row_groups().len());
     let maximum_chunk = metadata
         .row_groups()
         .iter()
@@ -263,26 +241,30 @@ fn parquet_reader_requirements(
         .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
         .max()
         .unwrap_or(0);
-    let retained_preflight = raw_retained
-        .max(stock_retained)
-        .max(raw_retained + maximum_chunk);
+    let retained_preflight = raw_retained + maximum_chunk.max(2 * footer_len);
     let maximum_group = metadata
         .row_groups()
         .iter()
-        .zip(expected_decoded_groups)
-        .map(|(group, decoded)| {
-            let encoded = group
+        .map(|group| {
+            let rows = usize::try_from(group.num_rows()).expect("group rows");
+            group
                 .columns()
                 .iter()
-                .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
-                .sum::<usize>();
-            let rows = usize::try_from(group.num_rows()).expect("group rows");
-            2 * encoded + 2 * decoded + 4 * rows
+                .zip(schema.fields())
+                .map(|(column, field)| {
+                    let encoded = usize::try_from(column.compressed_size()).expect("chunk bytes");
+                    encoded
+                        + match field.data_type() {
+                            DataType::Utf8 => 3 * encoded,
+                            DataType::UInt64 if field.is_nullable() => encoded + 12 * rows,
+                            _ => encoded,
+                        }
+                })
+                .sum::<usize>()
         })
         .max()
         .unwrap_or(0);
-    let retained =
-        retained_preflight.max(2 * metadata.memory_size() + maximum_group + FIXED_WORKSPACE);
+    let retained = retained_preflight.max(metadata.memory_size() + maximum_group + FIXED_WORKSPACE);
     (
         maximum_group,
         retained,

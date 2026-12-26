@@ -2,11 +2,13 @@ use std::io::Write;
 
 use crate::PatchRegionLink;
 
-use super::super::writer_resources::enforce_footer_bound;
 use super::profile::{schema, writer_properties};
 use crate::columnar::{
     multiscale::validate_patch_region_domain,
-    parquet::columns::{write_rows, writer_estimates},
+    parquet::{
+        columns::{write_rows, writer_estimates},
+        memory::enforce_footer_bound,
+    },
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
