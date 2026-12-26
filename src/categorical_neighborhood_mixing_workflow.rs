@@ -1,15 +1,16 @@
-use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
+use crate::workflow_node::{
+    adapter_identity, declared_window_artifacts, json_artifact, verify_inputs, NodeAnalysis,
+    NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
     categorical_neighborhood_mixing::{configuration_digest, entropy_nats},
-    marked_workflow::pattern_artifact,
     marks::{
         CategoricalNeighborhoodMixingConfig, CategoricalNeighborhoodMixingResult,
         DeclaredScalarPatternInput, ScalarMarkId,
@@ -23,7 +24,6 @@ const CONFIG_KIND: &str =
 const RESULT_KIND: &str = "application/vnd.marklab.categorical-neighborhood-mixing+json;version=1";
 const POLICY: &[u8] = b"serial;exact-undirected-physical-radius-graph;complete-categorical-rows;directed-mixing-matrix;fixed-count-random-label-expectation";
 
-/// Cache-addressed multiclass categorical neighborhood-mixing node.
 pub struct CategoricalNeighborhoodMixingAnalysisNode<'a> {
     node: TypedNode<CategoricalNeighborhoodMixingAnalysis<'a>>,
 }
@@ -47,23 +47,20 @@ impl<'a> CategoricalNeighborhoodMixingAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(input, window, mark_id, config)?;
-        let configuration_digest = config_ref.digest();
         let analysis = CategoricalNeighborhoodMixingAnalysis {
             input,
             window,
             mark_id,
             config,
         };
+        let inputs = analysis.input_artifacts()?;
+        let configuration_digest = inputs[3].digest();
         let node = TypedNode::register(
             project,
             id,
             NodeKind::fixed(NODE_KIND, 1, POLICY),
             analysis,
-            [pattern, declared, window_ref, config_ref],
+            inputs,
             configuration_digest,
             adapter_identity("categorical-neighborhood-mixing-node-v1"),
         )?;
@@ -72,6 +69,14 @@ impl<'a> CategoricalNeighborhoodMixingAnalysisNode<'a> {
 
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
+    }
+}
+
+impl CategoricalNeighborhoodMixingAnalysis<'_> {
+    fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
+        declared_window_artifacts(self.input, self.window, || {
+            config_artifact(self.input, self.window, self.mark_id, self.config)
+        })
     }
 }
 
@@ -84,15 +89,7 @@ impl NodeAnalysis for CategoricalNeighborhoodMixingAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(self.input, self.window, self.mark_id, self.config)?,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        verify_inputs(inputs, self.input_artifacts()?)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -140,14 +137,15 @@ fn config_artifact(
     config: &CategoricalNeighborhoodMixingConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(input, window, mark_id, config).map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        radius_um: config.radius_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            mark_id: mark_id.as_str(),
+            radius_um: config.radius_um(),
+            limits: config.limits(),
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(
@@ -242,8 +240,8 @@ fn validate(
             if result.observed_pair_fractions[index].to_bits() != observed.to_bits()
                 || result.random_label_pair_expectations[index].to_bits() != expected.to_bits()
                 || result.pair_fraction_excess[index].to_bits() != (observed - expected).to_bits()
-                || !finite_unit(result.observed_pair_fractions[index])
-                || !finite_unit(result.random_label_pair_expectations[index])
+                || !unit_interval(result.observed_pair_fractions[index])
+                || !unit_interval(result.random_label_pair_expectations[index])
                 || !result.pair_fraction_excess[index].is_finite()
             {
                 return Err(invalid("categorical mixing fraction is inconsistent"));
@@ -266,8 +264,8 @@ fn validate(
         || result.cross_edge_fraction_minus_expectation.to_bits()
             != (result.cross_class_edge_fraction - result.random_label_cross_edge_expectation)
                 .to_bits()
-        || !finite_unit(result.cross_class_edge_fraction)
-        || !finite_unit(result.random_label_cross_edge_expectation)
+        || !unit_interval(result.cross_class_edge_fraction)
+        || !unit_interval(result.random_label_cross_edge_expectation)
     {
         return Err(invalid("categorical cross-edge summary is inconsistent"));
     }
@@ -301,8 +299,4 @@ fn validate(
         return Err(invalid("categorical zero-neighbor counts disagree"));
     }
     Ok(())
-}
-
-fn finite_unit(value: f64) -> bool {
-    value.is_finite() && (0.0..=1.0).contains(&value)
 }

@@ -1,99 +1,14 @@
 use approx::assert_abs_diff_eq;
 use marklab::{
     marks::{
-        categorical_mark_connection_cross_k, BinaryMarkDeclaration, CategoricalPairConfig,
-        CategoricalPairLimits, CategoricalPairPointStatus, DeclaredScalarPatternInput,
-        HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        categorical_mark_connection_cross_k, CategoricalPairConfig, CategoricalPairLimits,
+        CategoricalPairPointStatus,
     },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    MeasurementStatus,
 };
 
-use crate::support::declared_scalar as support;
-use support::*;
-
-fn input_fixture(codes: [u32; 4]) -> (Fixture, marklab::Pattern, MarkTable, ObservationWindow2D) {
-    let mut fixture = fixture();
-    let mut pattern = fixture.pattern.clone();
-    pattern.categorical_strata.insert(
-        "histologic_compartment".into(),
-        Vec::from(codes).into_boxed_slice(),
-    );
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"categorical-pair-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let category_provenance = publish_record(
-        &mut fixture,
-        b"categorical-pair-compartment-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        histologic_compartment_metadata(
-            MeasurementStatus::ImportedPrediction,
-            &["tumor", "stroma"],
-        ),
-    );
-    let binary = BinaryMarkDeclaration::independent(
-        ScalarMarkId::new("mmr_loss").expect("binary mark ID"),
-        "MMR loss",
-        MeasurementStatus::Measured,
-        binary_provenance,
-    )
-    .expect("binary declaration");
-    let category = HistologicCompartmentMarkDeclaration::new(
-        vec!["tumor".into(), "stroma".into()],
-        MeasurementStatus::ImportedPrediction,
-        category_provenance,
-    )
-    .expect("category declaration");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                binary,
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::histologic_compartment(
-                category,
-                ScalarMarkModality::Histology,
-                ScalarMarkUnit::Categorical,
-                MissingnessPolicy::NotPermitted,
-                pattern.categorical_strata["histologic_compartment"].clone(),
-            )
-            .expect("category column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-2,-2],[5,-2],[5,2],[-2,2],[-2,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    (fixture, pattern, table, window)
-}
+use super::pair_fixtures::compartment_fixture;
+use crate::support::mark_columns::declared_input;
 
 fn config(seed: u64) -> CategoricalPairConfig {
     CategoricalPairConfig::new(
@@ -110,15 +25,8 @@ fn config(seed: u64) -> CategoricalPairConfig {
 
 #[test]
 fn typed_categorical_mark_connection_and_directed_cross_k_match_hand_oracles() {
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
 
     let result = categorical_mark_connection_cross_k(&input, &window, &config(20260827))
         .expect("categorical pair result");
@@ -200,15 +108,8 @@ fn same_levels_and_one_short_pair_work_are_rejected() {
     )
     .is_err());
 
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
     let unknown = CategoricalPairConfig::new(
         vec![1.1],
         "immune",
@@ -264,15 +165,8 @@ fn same_levels_and_one_short_pair_work_are_rejected() {
 #[test]
 fn alternating_labels_increase_connection_and_cross_k_over_segregated_labels() {
     let run = |codes| {
-        let (fixture, pattern, table, window) = input_fixture(codes);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let (fixture, pattern, table, window) = compartment_fixture(codes);
+        let input = declared_input(&fixture, &pattern, &table);
         categorical_mark_connection_cross_k(&input, &window, &config(59))
             .expect("categorical pair result")
     };

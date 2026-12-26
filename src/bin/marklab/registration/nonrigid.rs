@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 
 use super::{
     super::topology::{publish_json, read_input},
@@ -32,10 +32,7 @@ pub(super) fn run_nonrigid(input: PathBuf, out: PathBuf) -> Result<(), CliError>
     let bytes = read_input(&input)?;
     let spec: NonrigidSpec = serde_json::from_slice(&bytes)?;
     validate_nonrigid(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_simpleitk_nonrigid_worker.py",
-    )?;
+    let assets = installed_worker("marklab_simpleitk_nonrigid_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.simpleitk_nonrigid_request",
         "version": 1,
@@ -84,19 +81,7 @@ fn validate_nonrigid(spec: &NonrigidSpec) -> Result<(), CliError> {
             spec.moving.frame.as_str(),
         ),
     ])?;
-    let height = spec.fixed.pixels.len();
-    let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
-    let valid_image = |image: &RegistrationImage| {
-        image
-            .spacing_um
-            .iter()
-            .all(|value| value.is_finite() && *value > 0.0)
-            && image.pixels.len() == height
-            && image
-                .pixels
-                .iter()
-                .all(|row| row.len() == width && row.iter().all(|value| value.is_finite()))
-    };
+    let (height, width) = spec.fixed.size();
     let valid_mask = |mask: &[Vec<bool>]| {
         mask.len() == height
             && mask.iter().all(|row| row.len() == width)
@@ -106,8 +91,8 @@ fn validate_nonrigid(spec: &NonrigidSpec) -> Result<(), CliError> {
     if !(16..=256).contains(&height)
         || !(16..=256).contains(&width)
         || height.saturating_mul(width) > 65_536
-        || !valid_image(&spec.fixed)
-        || !valid_image(&spec.moving)
+        || !spec.fixed.is_finite_grid((height, width))
+        || !spec.moving.is_finite_grid((height, width))
         || spec.fixed.frame == spec.moving.frame
         || !valid_mask(&spec.fixed_mask)
         || !valid_mask(&spec.moving_mask)

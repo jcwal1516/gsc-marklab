@@ -1,7 +1,9 @@
 use serde::Serialize;
 
 use super::{
-    diffusion_step, reaction_step, time_grid::TimeGrid, trapezoidal_mass, SimulationError,
+    diffusion_step, maximum, reaction_step,
+    time_grid::{admit_work, planned_steps, TimeGrid},
+    trapezoidal_mass, SimulationError,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -332,18 +334,12 @@ fn validate(spec: &CompetitionSpec) -> Result<(f64, u32), SimulationError> {
             "competition grid must be strictly increasing and equally spaced".into(),
         ));
     }
-    let maximum_steps = (spec.final_time / spec.time_step).ceil().max(1.0);
-    if !maximum_steps.is_finite() || maximum_steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "competition step count is invalid".into(),
-        ));
-    }
-    let work = maximum_steps as u64 * spec.initial.len() as u64 * 2;
-    if work > spec.maximum_cell_species_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{work} cell-species-steps exceed the declared resource bound"
-        )));
-    }
+    let steps = planned_steps(spec.final_time, spec.time_step, "competition")?;
+    admit_work(
+        u64::from(steps) * spec.initial.len() as u64 * 2,
+        spec.maximum_cell_species_steps,
+        "cell-species-steps",
+    )?;
     for (label, diffusion) in [
         ("a", spec.diffusion_a_um2_per_time),
         ("b", spec.diffusion_b_um2_per_time),
@@ -355,7 +351,7 @@ fn validate(spec: &CompetitionSpec) -> Result<(f64, u32), SimulationError> {
             )));
         }
     }
-    Ok((spacing, maximum_steps as u32))
+    Ok((spacing, steps))
 }
 
 fn check_state(
@@ -403,8 +399,4 @@ fn snapshot(time: f64, density_a: &[f64], density_b: &[f64], spacing: f64) -> Co
         maximum_density_a: maximum(density_a),
         maximum_density_b: maximum(density_b),
     }
-}
-
-fn maximum(values: &[f64]) -> f64 {
-    values.iter().copied().fold(f64::NEG_INFINITY, f64::max)
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use marklab_simulation::{simulate_phase_field, PhaseFieldSpec};
 use serde::Deserialize;
 
-use crate::{cli::project_output::write_new_file, MarklabError, Result};
+use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,9 +65,6 @@ pub(crate) fn run(args: PhaseFieldArgs) -> Result<()> {
         time_step,
         record_every_steps,
         maximum_cell_steps,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let mut bytes = serde_json::to_vec_pretty(&result)?;
-    bytes.push(b'\n');
-    write_new_file(&out, &bytes)
+    });
+    super::write_result(result, &out)
 }

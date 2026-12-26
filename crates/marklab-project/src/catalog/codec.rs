@@ -1,7 +1,6 @@
 use super::{validation::validate_decoded_graph, *};
 
 impl ArtifactCatalog {
-    /// Encode a deterministic strict catalog snapshot with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, ArtifactCatalogError> {
         ensure_catalog_size(self.minimum_encoded_bytes())?;
         let wire = WireCatalog {
@@ -11,10 +10,10 @@ impl ArtifactCatalog {
         };
         let mut encoded = BoundedCatalogWriter::default();
         if let Err(source) = serde_json::to_writer(&mut encoded, &wire) {
-            return Err(encoded.map_write_error(source));
+            return Err(encoded.map_error(source));
         }
         if let Err(source) = encoded.write_all(b"\n") {
-            return Err(encoded.map_io_error(source));
+            return Err(encoded.map_error(source));
         }
         Ok(encoded.bytes)
     }
@@ -87,7 +86,6 @@ impl ArtifactCatalog {
         Ok(catalog)
     }
 
-    /// Digest the exact canonical snapshot bytes.
     pub fn digest(&self) -> Result<ContentDigest, ArtifactCatalogError> {
         Ok(ContentDigest::from_bytes(&self.to_canonical_json()?))
     }
@@ -139,20 +137,7 @@ struct BoundedCatalogWriter {
 }
 
 impl BoundedCatalogWriter {
-    fn map_write_error(&self, source: serde_json::Error) -> ArtifactCatalogError {
-        if let Some(observed) = self.overflow_at {
-            ArtifactCatalogError::CatalogTooLarge {
-                observed,
-                maximum: MAX_CATALOG_BYTES,
-            }
-        } else {
-            ArtifactCatalogError::Json {
-                reason: source.to_string(),
-            }
-        }
-    }
-
-    fn map_io_error(&self, source: io::Error) -> ArtifactCatalogError {
+    fn map_error(&self, source: impl std::fmt::Display) -> ArtifactCatalogError {
         if let Some(observed) = self.overflow_at {
             ArtifactCatalogError::CatalogTooLarge {
                 observed,

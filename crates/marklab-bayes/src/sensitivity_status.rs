@@ -1,5 +1,4 @@
 marklab_core::vocabulary_enum! {
-    /// Whether any scenario in a declared sensitivity grid moved the result materially.
     pub enum SensitivityStatus {
         DecisionSensitive => "decision_sensitive",
         DecisionStable => "decision_stable",

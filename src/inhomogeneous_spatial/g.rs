@@ -1,4 +1,4 @@
-use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
+use crate::result_vocabulary::EdgeCorrection;
 use marklab_project::ContentDigest;
 
 use marklab_numerics::summation::NeumaierSum;
@@ -7,22 +7,20 @@ use crate::common::finite::canonical_zero;
 
 use crate::{
     classical::{window_summary, SpatialGeometryPlan2D},
-    common::seeds::SeedEndpoint,
     pair_correlation::epanechnikov_weight,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
     ObservationWindow2D, Pattern,
 };
 
 use super::{
-    analysis::{dependency, null_draw_seed, null_envelope, Counters},
+    analysis::{check_pattern, check_retained_bytes, dependency, test_gaussian_curve, Counters},
     g_types::{
         InhomogeneousPairCorrelationConfig, InhomogeneousPairCorrelationPoint,
         InhomogeneousPairCorrelationResult,
     },
-    identity::{configuration_digest, into_intensity_summary, retained_bytes},
-    intensity::{evaluate_fixed_intensities, fit_intensity, sample_fixed_grid_pattern},
-    pair::geometry_limits,
-    types::{InhomogeneousSpatialError, InhomogeneousSpatialInference},
+    identity::{configuration_digest, retained_bytes},
+    pair::zeroed_vec,
+    types::InhomogeneousSpatialError,
 };
 
 type Evaluation = super::analysis::Evaluation<InhomogeneousPairCorrelationPoint>;
@@ -49,129 +47,48 @@ pub(crate) fn analyze_inhomogeneous_pair_correlation_with_policy(
     capture: Option<&mut super::NullCurveCapture>,
 ) -> Result<InhomogeneousPairCorrelationResult, InhomogeneousSpatialError> {
     let base = &config.intensity;
-    if pattern.len() < 2 {
-        return Err(InhomogeneousSpatialError::InsufficientPoints);
-    }
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-        || pattern.len() > base.limits.maximum_points
-    {
-        return Err(InhomogeneousSpatialError::Dependency(
-            "pattern shape, validity, or point limit is invalid".into(),
-        ));
-    }
-    let required_bytes = g_retained_bytes(pattern.len(), config)?
-        .checked_mul(if policy.refit { 2 } else { 1 })
+    check_pattern(pattern, base.limits.maximum_points)?;
+    let required_bytes = retained_bytes(pattern.len(), base)?
+        .checked_add(g_curve_bytes(base.radii_um.len())?)
+        .and_then(|value| value.checked_mul(if policy.refit { 2 } else { 1 }))
         .ok_or(InhomogeneousSpatialError::SizeOverflow)?;
-    if required_bytes > base.limits.maximum_retained_bytes {
-        return Err(InhomogeneousSpatialError::RetainedByteLimitExceeded {
-            required: required_bytes,
-            maximum: base.limits.maximum_retained_bytes,
-        });
-    }
-    let mut counters = Counters {
-        intensity_evaluations: 0,
-        pair_visits: 0,
-        null_draws: 0,
-    };
-    let fitted = fit_intensity(pattern, window, base, &mut counters)?;
-    let geometry_limits = geometry_limits(base.limits)?;
-    let observed_plan =
-        SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
-            .map_err(dependency)?;
-    let mut observed = evaluate_g(
-        &observed_plan,
-        &fitted.observed_intensities,
-        &base.radii_um,
-        config.pair_bandwidth_um,
-        base.limits.maximum_pair_visits,
+    check_retained_bytes(required_bytes, base.limits.maximum_retained_bytes)?;
+    let mut counters = Counters::default();
+    let tested = test_gaussian_curve(
+        pattern,
+        window,
+        base,
+        policy,
         &mut counters,
-    )?;
-    let observed_pair_visits = observed.pair_visits;
-    let envelope = null_envelope(
-        &mut observed,
-        base.simulations,
-        base.alpha,
-        policy.support,
         capture,
-        |simulation, draw| {
-            let seed = null_draw_seed(
-                base.seed,
-                SeedEndpoint::InhomogeneousSpatialNull,
-                simulation,
-                draw,
-            );
-            let (x, y) = sample_fixed_grid_pattern(
-                window,
-                pattern.len(),
-                &fitted.grid,
-                &fitted.probe_cdf,
-                fitted.fixed_grid_total_mass,
-                seed,
-                base,
-                &mut counters,
-            )?;
-            let intensities = if policy.refit {
-                super::study_fit::refit_intensities(
-                    &x,
-                    &y,
-                    pattern,
-                    &fitted.grid,
-                    base,
-                    policy,
-                    &mut counters,
-                )?
-            } else {
-                evaluate_fixed_intensities(&x, &y, pattern, &fitted, base, &mut counters)?
-            };
-            let plan =
-                SpatialGeometryPlan2D::new(&x, &y, window, geometry_limits).map_err(dependency)?;
+        |plan, intensities, counters| {
             evaluate_g(
-                &plan,
-                &intensities,
+                plan,
+                intensities,
                 &base.radii_um,
                 config.pair_bandwidth_um,
                 base.limits.maximum_pair_visits,
-                &mut counters,
+                counters,
             )
         },
     )?;
-    let intensity = into_intensity_summary(pattern, window, base, fitted)?;
     Ok(InhomogeneousPairCorrelationResult {
         case_id: pattern.meta.case_id.clone(),
         timepoint: pattern.meta.timepoint.clone(),
         window: window_summary(window.descriptor()),
-        intensity,
+        intensity: tested.intensity,
         kernel: PairCorrelationKernel::Epanechnikov,
         pair_bandwidth_um: config.pair_bandwidth_um,
         intensity_bandwidth_um: base.bandwidth_um,
         edge_correction: EdgeCorrection::StandardBorderRadiusPlusPairBandwidthInverseIntensityRatio,
         configuration_digest: g_configuration_digest(config).to_string(),
-        observed_pair_visits,
+        observed_pair_visits: tested.observed_pair_visits,
         total_pair_visits: counters.pair_visits,
         intensity_evaluations: counters.intensity_evaluations,
         estimated_storage_bytes: required_bytes,
         limits: base.limits,
-        curve: observed.points,
-        inference: InhomogeneousSpatialInference {
-            null_model: if policy.refit {
-                InhomogeneousNullModel::RefittedGriddedInhomogeneousBinomialExperimental
-            } else {
-                InhomogeneousNullModel::FixedGriddedInhomogeneousBinomial
-            },
-            randomization_unit: SpatialRandomizationUnit::WholeLocationPatternConditionedOnCount,
-            p_global: envelope.p_global,
-            erl_depth: envelope.erl_depth,
-            critical_depth: envelope.critical_depth,
-            eligible_radius_count: envelope.eligible_radius_count,
-            simulations_completed: base.simulations,
-            seed: base.seed,
-            alpha: base.alpha,
-            null_draws: counters.null_draws,
-            support_redraws: envelope.support_redraws,
-        },
+        curve: tested.curve,
+        inference: tested.inference,
     })
 }
 
@@ -299,23 +216,14 @@ pub(super) fn evaluate_g(
     })
 }
 
-fn g_retained_bytes(
-    points: usize,
-    config: &InhomogeneousPairCorrelationConfig,
-) -> Result<usize, InhomogeneousSpatialError> {
-    let base = retained_bytes(points, &config.intensity)?;
-    let extra = config
-        .intensity
-        .radii_um
-        .len()
+pub(super) fn g_curve_bytes(radii: usize) -> Result<usize, InhomogeneousSpatialError> {
+    radii
         .checked_mul(
             2 * std::mem::size_of::<InhomogeneousPairCorrelationPoint>()
                 + 6 * std::mem::size_of::<f64>()
                 + 3 * std::mem::size_of::<usize>()
                 + 2 * std::mem::size_of::<bool>(),
         )
-        .ok_or(InhomogeneousSpatialError::SizeOverflow)?;
-    base.checked_add(extra)
         .ok_or(InhomogeneousSpatialError::SizeOverflow)
 }
 
@@ -325,9 +233,4 @@ pub(crate) fn g_configuration_digest(config: &InhomogeneousPairCorrelationConfig
         configuration_digest(&config.intensity).as_bytes(),
         &config.pair_bandwidth_um.to_bits().to_be_bytes(),
     ])
-}
-
-fn zeroed_vec<T: Default + Clone>(length: usize) -> Result<Vec<T>, InhomogeneousSpatialError> {
-    crate::common::alloc::try_filled(length, T::default())
-        .map_err(|_| InhomogeneousSpatialError::AllocationFailed)
 }

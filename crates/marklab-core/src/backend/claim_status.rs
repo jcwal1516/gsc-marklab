@@ -2,17 +2,14 @@ crate::vocabulary_enum! {
     /// What a result may be used to claim.
     pub enum ClaimStatus {
         AdvancedTransportNotCausalOrHemodynamicTruth => "advanced_transport_not_causal_or_hemodynamic_truth",
-        /// Similarity under the fixed metric, without a biological identity claim.
         AnalogousUnderFrozenMetricNotBiologicallyIdentical => "analogous_under_frozen_metric_not_biologically_identical",
         AnalyticScalarDesignUtilityOnly => "analytic_scalar_design_utility_only",
         ApproximateSyntheticLikelihoodNotBiologicalCalibration => "approximate_synthetic_likelihood_not_biological_calibration",
         ArithmeticSmokeOnlyMissingProductionCalibrationAndProspectiveEvidence => "arithmetic_smoke_only_missing_production_calibration_and_prospective_evidence",
-        /// Association without a transport or resource-causality claim.
         AssociationNotTransportOrResourceCausality => "association_not_transport_or_resource_causality",
         BoundedOutcomePartialIdentificationOnly => "bounded_outcome_partial_identification_only",
         BoundedPhysical3dGraphDescriptiveOnly => "bounded_physical_3d_graph_descriptive_only",
         CoordinatePerturbationStabilityDiagnostic => "coordinate_perturbation_stability_diagnostic",
-        /// Descriptive alignment without an identity correspondence claim.
         DescriptiveAlignmentNotCorrespondence => "descriptive_alignment_not_correspondence",
         DescriptiveTypedMessagePassingOnly => "descriptive_typed_message_passing_only",
         DescriptiveVoxelWindow3dPointProcessOnly => "descriptive_voxel_window_3d_point_process_only",
@@ -25,7 +22,6 @@ crate::vocabulary_enum! {
         DiagnosticOnlyPriorKernelSensitivity => "diagnostic_only_prior_kernel_sensitivity",
         DiagnosticOnlyPriorSensitivity => "diagnostic_only_prior_sensitivity",
         DiagnosticOnlyPriorTailSensitivity => "diagnostic_only_prior_tail_sensitivity",
-        /// Ensemble descriptive alignment without an identity correspondence claim.
         EnsembleDescriptiveAlignmentNotCorrespondence => "ensemble_descriptive_alignment_not_correspondence",
         ExactWitnessDiagramBottleneckStabilityDiagnostic => "exact_witness_diagram_bottleneck_stability_diagnostic",
         Experimental => "experimental",
@@ -139,16 +135,13 @@ crate::vocabulary_enum! {
         FittedArbitraryWindowSpdeDiagnostic => "fitted_arbitrary_window_spde_diagnostic",
         FittedNonstationaryAnisotropicAdaptiveSpdeDiagnostic => "fitted_nonstationary_anisotropic_adaptive_spde_diagnostic",
         HomogeneousCuboid3dDescriptiveOnly => "homogeneous_cuboid_3d_descriptive_only",
-        /// A reported complete state that failed its validation policy.
         InvalidCompleteState => "invalid_complete_state",
         JointSpatialAssociationNotCommunicationOrCausality => "joint_spatial_association_not_communication_or_causality",
         JointSpatialEmbeddingAssociationNotCommunicationOrCausality => "joint_spatial_embedding_association_not_communication_or_causality",
         LinearGaussianModelOnly => "linear_gaussian_model_only",
         MatchedPairHiddenBiasSensitivityOnly => "matched_pair_hidden_bias_sensitivity_only",
-        /// Probabilistic compatibility without a cell identity claim.
         ProbabilisticCompatibilityNotCellIdentity => "probabilistic_compatibility_not_cell_identity",
         RandomizedDesignMechanicsOnly => "randomized_design_mechanics_only",
-        /// A converged Bayesian Thomas cluster posterior: Research tier, not a validated measurement.
         ResearchOnlyBayesianThomasClusterPosterior => "research_only_bayesian_thomas_cluster_posterior",
         ResearchOnlyDeclaredCompartmentInterpretation => "research_only_declared_compartment_interpretation",
         ResearchOnlyDesignGatedSyntheticDecomposition => "research_only_design_gated_synthetic_decomposition",

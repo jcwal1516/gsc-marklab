@@ -4,7 +4,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_distr::StandardNormal;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::SbiError;
+use crate::{front_controls_are_valid, growth_rate_prior_is_valid, SbiError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug)]
@@ -316,16 +316,10 @@ fn validate(spec: &SmcAbcGrowthFrontSpec) -> Result<u64, SbiError> {
     ]
     .iter()
     .all(|value| value.is_finite() && *value > 0.0)
-        && spec.diffusion_um2_per_time.is_finite()
-        && spec.diffusion_um2_per_time >= 0.0
+        && front_controls_are_valid(spec.diffusion_um2_per_time, spec.front_threshold_fraction)
+        && growth_rate_prior_is_valid(spec.growth_rate_prior_min, spec.growth_rate_prior_max)
         && spec.observed_final_mass.is_finite()
         && spec.observed_final_mass >= 0.0
-        && spec.growth_rate_prior_min.is_finite()
-        && spec.growth_rate_prior_min >= 0.0
-        && spec.growth_rate_prior_max.is_finite()
-        && spec.growth_rate_prior_max > spec.growth_rate_prior_min
-        && spec.front_threshold_fraction.is_finite()
-        && (0.0..1.0).contains(&spec.front_threshold_fraction)
         && (2..=10_000).contains(&spec.particles)
         && spec.maximum_proposals_per_stage >= spec.particles
         && spec.maximum_proposals_per_stage <= 1_000_000;

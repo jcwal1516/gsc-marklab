@@ -17,7 +17,7 @@ mod thomas_minimum_contrast;
 mod time_grid;
 mod vascular_transport;
 
-use time_grid::TimeGrid;
+use time_grid::{admit_work, planned_steps, TimeGrid};
 
 pub use agent_competition::{
     simulate_agent_competition, Agent, AgentCompetitionEvent, AgentCompetitionEventCounts,
@@ -253,8 +253,8 @@ pub fn simulate_growth_front(spec: GrowthFrontSpec) -> Result<GrowthFrontResult,
         "unavailable_no_threshold_crossing"
     };
     let final_mass = trapezoidal_mass(&density, grid_spacing);
-    let minimum_density = density.iter().copied().fold(f64::INFINITY, f64::min);
-    let maximum_density = density.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let minimum_density = minimum(&density);
+    let maximum_density = maximum(&density);
     let cell_steps = u64::from(completed_steps) * density.len() as u64;
     Ok(GrowthFrontResult {
         format: "marklab.fisher_kpp_growth_front",
@@ -354,25 +354,19 @@ fn validate_growth_front(spec: &GrowthFrontSpec) -> Result<(f64, u32), Simulatio
             "growth-front grid must be strictly increasing and equally spaced".into(),
         ));
     }
-    let maximum_steps = (spec.final_time / spec.time_step).ceil().max(1.0);
-    if !maximum_steps.is_finite() || maximum_steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "growth-front step count is invalid".into(),
-        ));
-    }
-    let cell_steps = maximum_steps as u64 * spec.initial.len() as u64;
-    if cell_steps > spec.maximum_cell_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{cell_steps} cell-steps exceed the declared resource bound"
-        )));
-    }
+    let steps = planned_steps(spec.final_time, spec.time_step, "growth-front")?;
+    admit_work(
+        u64::from(steps) * spec.initial.len() as u64,
+        spec.maximum_cell_steps,
+        "cell-steps",
+    )?;
     let cfl = spec.diffusion_um2_per_time * spec.time_step / grid_spacing.powi(2);
     if !cfl.is_finite() || cfl > 0.5 + 1e-14 {
         return Err(SimulationError::Invalid(format!(
             "diffusion CFL {cfl} exceeds 0.5"
         )));
     }
-    Ok((grid_spacing, maximum_steps as u32))
+    Ok((grid_spacing, steps))
 }
 
 fn reaction_step(
@@ -424,6 +418,18 @@ fn diffusion_step(
         ));
     }
     Ok(())
+}
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+fn minimum(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+fn maximum(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::NEG_INFINITY, f64::max)
 }
 
 fn trapezoidal_mass(density: &[f64], spacing: f64) -> f64 {

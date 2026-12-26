@@ -4,6 +4,7 @@ use marklab_bayes::{
 };
 
 use super::cli_schema::{Fit, StudentTArgs};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{hierarchical, publish_json, CliError};
@@ -25,6 +26,19 @@ const WORKER: &str = "marklab_pymc_student_t_hierarchy_worker.py";
 
 pub(crate) type PreparedStudentTHierarchy =
     Prepared<StudentTHierarchyWorkerRequest, GaussianHierarchyInputIdentity>;
+
+checked_model_args!(
+    StudentTArgs,
+    StudentTHierarchy,
+    PreparedStudentTHierarchy,
+    |self| prepare(self),
+    {
+        "global_sd" => global_prior_sd,
+        "between_sd" => between_patient_sd_prior,
+        "observation_sd" => observation_sd_prior,
+        "degrees_of_freedom_rate" => degrees_of_freedom_excess_rate,
+    }
+);
 
 pub(crate) fn prepare(model: StudentTArgs) -> Result<PreparedStudentTHierarchy, CliError> {
     let StudentTArgs {
@@ -67,5 +81,6 @@ pub(crate) fn prepare(model: StudentTArgs) -> Result<PreparedStudentTHierarchy, 
 pub(crate) fn execute(
     prepared: &PreparedStudentTHierarchy,
 ) -> Result<StudentTHierarchyWorkerResult, CliError> {
+    prepared.request.check_result_size()?;
     prepared.execute_worker(WORKER, StudentTHierarchyWorkerResult::validate)
 }

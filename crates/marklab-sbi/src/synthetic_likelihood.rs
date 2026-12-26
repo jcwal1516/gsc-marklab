@@ -4,7 +4,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_distr::StandardNormal;
 use serde::Serialize;
 
-use crate::SbiError;
+use crate::{front_controls_are_valid, growth_rate_prior_is_valid, mean_and_sample_sd, SbiError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug)]
@@ -120,17 +120,7 @@ pub fn synthetic_likelihood_growth_front(
         .skip(spec.burn_in as usize)
         .map(|row| row.growth_rate_per_time)
         .collect::<Vec<_>>();
-    let mean = retained.iter().sum::<f64>() / retained.len() as f64;
-    let sd = if retained.len() == 1 {
-        0.0
-    } else {
-        (retained
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / (retained.len() - 1) as f64)
-            .sqrt()
-    };
+    let (mean, sd) = mean_and_sample_sd(&retained);
     Ok(SyntheticLikelihoodGrowthFrontResult {
         format: "marklab.synthetic_likelihood_growth_front",
         version: 1,
@@ -251,16 +241,10 @@ fn validate(spec: &SyntheticLikelihoodGrowthFrontSpec) -> Result<u64, SbiError> 
     ]
     .iter()
     .all(|value| value.is_finite() && *value > 0.0);
-    let controls = spec.diffusion_um2_per_time.is_finite()
-        && spec.diffusion_um2_per_time >= 0.0
-        && spec.observed_final_mass.is_finite()
+    let controls = spec.observed_final_mass.is_finite()
         && spec.observed_maximum_density.is_finite()
-        && spec.growth_rate_prior_min.is_finite()
-        && spec.growth_rate_prior_min >= 0.0
-        && spec.growth_rate_prior_max.is_finite()
-        && spec.growth_rate_prior_max > spec.growth_rate_prior_min
-        && spec.front_threshold_fraction.is_finite()
-        && (0.0..1.0).contains(&spec.front_threshold_fraction)
+        && front_controls_are_valid(spec.diffusion_um2_per_time, spec.front_threshold_fraction)
+        && growth_rate_prior_is_valid(spec.growth_rate_prior_min, spec.growth_rate_prior_max)
         && (8..=10_000).contains(&spec.replicates)
         && spec.covariance_shrinkage.is_finite()
         && (0.0..=1.0).contains(&spec.covariance_shrinkage)

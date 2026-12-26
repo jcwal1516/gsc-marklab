@@ -5,9 +5,9 @@ use std::{collections::HashSet, path::PathBuf};
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{SpatialLatentFactorSpec, SpatialLatentField};
-use super::{check_feature_matrix, position_key, worker_assets};
+use super::{check_feature_matrix, position_key};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 
@@ -17,7 +17,7 @@ pub(super) fn run_spatial_latent_factor(input: PathBuf, out: PathBuf) -> Result<
     spec.rows
         .sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     validate_spatial_latent_factor(&spec)?;
-    let assets = worker_assets::load("marklab_pymc_spatial_latent_factor_worker.py")?;
+    let assets = installed_worker("marklab_pymc_spatial_latent_factor_worker.py")?;
     let mut request = serde_json::json!({
         "format": "marklab.pymc_spatial_latent_factor_request",
         "version": 1,

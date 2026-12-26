@@ -1,40 +1,19 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
         analyze_isotropic_pair_correlation, IsotropicPairCorrelationConfig, IsotropicSpatialError,
         IsotropicSpatialLimits, PairCorrelationPointStatus,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    ObservationWindow2D, Pattern,
 };
 
 fn pattern(x: Vec<f64>, y: Vec<f64>) -> Pattern {
-    Pattern::from_arrays(
-        x.clone(),
-        y,
-        vec![0; x.len()],
-        pattern_meta(
-            "isotropic-g-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("isotropic-g-slide".into()),
-        ),
-    )
-    .expect("pattern")
+    unmarked_pattern("isotropic-g-case", &x, &y)
 }
 
 fn rectangle() -> ObservationWindow2D {
-    window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#)
-}
-
-fn window(geojson: &str) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        geojson,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
+    window(SQUARE)
 }
 
 fn limits() -> IsotropicSpatialLimits {

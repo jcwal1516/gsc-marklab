@@ -1,6 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::{
-    all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
+    all_finite as finite, claim_if_complete, diagnostics_in_range, validate_fit_state,
+    validate_mcse_summary, SummarySupport,
 };
 use marklab_numerics::relative_eq;
 
@@ -10,7 +11,7 @@ use crate::ClaimStatus;
 use crate::{
     build_gridded_lgcp, json_sha256,
     model::{
-        BackendContract, DiagnosticPolicy, PYMC_VERSION, WORKER_REQUEST_FORMAT,
+        pymc_contract, BackendContract, DiagnosticPolicy, WORKER_REQUEST_FORMAT,
         WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, GriddedLgcpCell, GriddedLgcpModelIr, GriddedLgcpSpec, McseScalarSummary,
@@ -119,15 +120,14 @@ impl GriddedLgcpFitWorkerRequest {
             ));
         }
         let maximum_total_iterations = 400_000;
-        let iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let iterations = sampling.total_iterations();
         if iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "gridded LGCP NUTS iterations exceed 400000".into(),
             ));
         }
         let maximum_draw_cell_work = 1_000_000;
-        let completed_draws = u64::from(sampling.chains) * u64::from(sampling.draws_per_chain);
+        let completed_draws = sampling.completed_draws();
         if completed_draws * dimension as u64 > maximum_draw_cell_work {
             return Err(BayesError::InvalidSpec(
                 "gridded LGCP posterior cell work exceeds 1000000".into(),
@@ -137,12 +137,7 @@ impl GriddedLgcpFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: GriddedLgcpFitModelIr {
                 construction: built.model,
                 field_parameterization: "noncentered_fixed_cholesky_times_standard_normal",
@@ -334,13 +329,8 @@ impl GriddedLgcpFitWorkerResult {
         let observed_zeros = request.cells.iter().filter(|cell| cell.count == 0).count() as u64;
         if self.posterior_predictive.observed_total_count != observed_total
             || self.posterior_predictive.observed_zero_cells != observed_zeros
+            || !diagnostics_in_range(&self.diagnostics)
             || !finite(&[
-                self.diagnostics.r_hat,
-                self.diagnostics.ess_bulk,
-                self.diagnostics.ess_tail,
-                self.diagnostics.mcse_mean,
-                self.diagnostics.mcse_sd,
-                self.diagnostics.minimum_ebfmi,
                 self.posterior_predictive.replicated_total_mean,
                 self.posterior_predictive.replicated_total_sd,
                 self.posterior_predictive.replicated_zero_cells_mean,
@@ -354,12 +344,12 @@ impl GriddedLgcpFitWorkerResult {
                 "gridded LGCP diagnostics or predictive summaries are invalid".into(),
             ));
         }
-        let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "gridded LGCP fit state disagrees with diagnostics".into(),
-            ));
-        }
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "gridded LGCP fit state disagrees with diagnostics",
+        )?;
         self.validate_patterns(request)?;
         Ok(())
     }
@@ -376,8 +366,7 @@ impl GriddedLgcpFitWorkerResult {
             ));
         }
         let dimension = request.cells.len();
-        let total_draws =
-            u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain);
+        let total_draws = request.sampling.completed_draws();
         let cell_width =
             (request.window.xmax_um - request.window.xmin_um) / f64::from(request.grid_x);
         let cell_height =
@@ -509,11 +498,7 @@ impl GriddedLgcpFitWorkerResult {
             observed_event_count: request.event_count,
             sampling: self.sampling,
             fit_state: self.fit_state,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::Experimental
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(self.fit_state, ClaimStatus::Experimental),
             posterior: self.posterior,
             cells: self.cells,
             diagnostics: self.diagnostics,

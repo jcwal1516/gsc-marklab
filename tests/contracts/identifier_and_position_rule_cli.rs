@@ -1,8 +1,8 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
+use std::fs;
 
-use assert_cmd::Command;
+use crate::support::command::{command, reject, MARKLAB};
 use predicates::prelude::*;
 use serde_json::{json, Value};
 
@@ -11,27 +11,6 @@ const RULE: &str = "must be a nonempty identifier of at most 255 bytes without s
 
 fn invalid_ids() -> [String; 2] {
     [" padded".to_owned(), "a".repeat(256)]
-}
-
-fn marklab(args: &[&str]) -> assert_cmd::assert::Assert {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args(args)
-        .assert()
-}
-
-fn rejects(command: &[&str], fixture: &Value, message: &str) {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("input.json");
-    let output = directory.path().join("result.json");
-    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
-    let mut args = command.to_vec();
-    args.extend(["--input", input.to_str().unwrap()]);
-    args.extend(["--out", output.to_str().unwrap()]);
-    marklab(&args)
-        .code(1)
-        .stderr(predicate::str::contains(message));
-    assert!(!output.exists());
 }
 
 fn matrix_rows(count: usize, prefix: &str, masked: &[(usize, usize)]) -> Vec<Value> {
@@ -161,9 +140,9 @@ fn matrix_factor_rejects_padded_and_oversized_entity_ids() {
     for id in invalid_ids() {
         let mut fixture = matrix_factor();
         fixture["rows"][0]["entity_id"] = json!(id);
-        rejects(
-            &["multimodal", "matrix-factor"],
-            &fixture,
+        reject(
+            "multimodal matrix-factor",
+            fixture.to_string(),
             &format!("matrix factor row entity_id {RULE}"),
         );
     }
@@ -199,9 +178,9 @@ fn pcca_rejects_blank_padded_and_oversized_modality_ids() {
             "convergence_tolerance": 0.000000001,
             "timeout_seconds": 30
         });
-        rejects(
-            &["multimodal", "pcca"],
-            &fixture,
+        reject(
+            "multimodal pcca",
+            fixture.to_string(),
             &format!("paired design modality_x id {RULE}"),
         );
     }
@@ -230,53 +209,37 @@ fn gmrf_rejects_padded_and_oversized_region_ids() {
             "constraint_id,region_id,coefficient\nsum_bc,b,1\nsum_bc,c,1\n".to_owned(),
         );
         let output = directory.path().join("gmrf.json");
-        marklab(&[
-            "bayes",
-            "gmrf-density",
-            "--regions",
-            regions.to_str().unwrap(),
-            "--precision",
-            precision.to_str().unwrap(),
-            "--field",
-            field.to_str().unwrap(),
-            "--constraints",
-            constraints.to_str().unwrap(),
-            "--constraint-tolerance",
-            "0.000000000001",
-            "--out",
-            output.to_str().unwrap(),
-        ])
+        command(
+            MARKLAB,
+            "bayes gmrf-density --constraint-tolerance 0.000000000001",
+            &[
+                ("--regions", &regions),
+                ("--precision", &precision),
+                ("--field", &field),
+                ("--constraints", &constraints),
+                ("--out", &output),
+            ],
+        )
+        .assert()
         .code(1)
         .stderr(predicate::str::contains(format!("GMRF region_id {RULE}")));
         assert!(!output.exists());
     }
 }
 
-fn json_command(directory: &Path, command: &[&str], fixture: &Value) -> Vec<String> {
-    let input = directory.join("input.json");
-    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
-    let mut args = command
-        .iter()
-        .map(|part| part.to_string())
-        .collect::<Vec<_>>();
-    args.extend(["--input".into(), input.to_str().unwrap().into()]);
-    args
-}
-
-fn persistence_comparison_stratum(directory: &Path, id: &str) -> Vec<String> {
+fn persistence_comparison_stratum(id: &str) -> Value {
     let diagram = |patient: &str, group: &str, stratum: &str| json!({"patient_id": patient, "group": group, "stratum": stratum, "finite_pairs": [{"birth": 0.0, "death": 1.0}]});
-    let fixture = json!({
+    json!({
         "diagrams": [diagram("a1", "A", "all"), diagram("a2", "A", "all"), diagram("b1", "B", id), diagram("b2", "B", "all")],
         "metric": "bottleneck_linf",
         "coefficient": 0.0,
         "maximum_exact_assignments": 100,
         "timeout_seconds": 30
-    });
-    json_command(directory, &["topology", "compare-persistence"], &fixture)
+    })
 }
 
-fn neural_point_process_mark_label(directory: &Path, id: &str) -> Vec<String> {
-    let fixture = json!({
+fn neural_point_process_mark_label(id: &str) -> Value {
+    json!({
         "patterns": [],
         "mark_labels": ["high", id],
         "architecture": {"hidden_units": 6, "activation": "tanh", "intensity_link": "softplus", "mark_link": "softmax"},
@@ -286,12 +249,11 @@ fn neural_point_process_mark_label(directory: &Path, id: &str) -> Vec<String> {
         "maximum_iterations": 1000,
         "seed": 73,
         "timeout_seconds": 60
-    });
-    json_command(directory, &["neural", "point-process"], &fixture)
+    })
 }
 
-fn tensor_factor_mode_name(directory: &Path, id: &str) -> Vec<String> {
-    let fixture = json!({
+fn tensor_factor_mode_name(id: &str) -> Value {
+    json!({
         "tensor_id": "patient_region_marker",
         "mode_names": ["patient", id, "marker"],
         "shape": [2, 2, 2],
@@ -303,82 +265,63 @@ fn tensor_factor_mode_name(directory: &Path, id: &str) -> Vec<String> {
         "maximum_iterations": 100,
         "seed": 5,
         "timeout_seconds": 30
-    });
-    json_command(directory, &["multimodal", "tensor-factor"], &fixture)
+    })
 }
 
-fn cohort_max_t_project_endpoint_name(directory: &Path, id: &str) -> Vec<String> {
-    let input = directory.join("endpoints.csv");
-    let mut rows = String::from("patient_id,group,endpoint,value\n");
-    for (patient, group) in [("a-1", "A"), ("a-2", "A"), ("b-1", "B"), ("b-2", "B")] {
-        rows.push_str(&format!(
-            "{patient},{group},{id},1\n{patient},{group},e2,2\n"
-        ));
-    }
-    fs::write(&input, rows).expect("endpoint fixture");
-    let project = directory.join("project");
-    [
-        "project",
-        "cohort-max-t",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--group-a",
-        "A",
-        "--group-b",
-        "B",
-        "--permutations",
-        "19",
-        "--seed",
-        "41",
-        "--alpha",
-        "0.05",
-        "--maximum-patients",
-        "4",
-        "--maximum-endpoints",
-        "2",
-        "--maximum-patient-endpoint-cells",
-        "8",
-        "--maximum-permutation-endpoint-evaluations",
-        "160",
-        "--memory-budget-mib",
-        "8",
-    ]
-    .map(str::to_owned)
-    .into()
-}
-
-type IdentifierCase = (fn(&Path, &str) -> Vec<String>, &'static str);
+/// The command line, a request with the given identifier, and the label its errors use.
+type IdentifierCase = (&'static str, fn(&str) -> Value, &'static str);
 
 #[test]
 fn identifiers_newly_checked_by_the_rule_reject_padded_and_oversized_values() {
-    let cases: [IdentifierCase; 4] = [
+    let cases: [IdentifierCase; 3] = [
         (
+            "topology compare-persistence",
             persistence_comparison_stratum,
             "persistence comparison stratum",
         ),
         (
+            "neural point-process",
             neural_point_process_mark_label,
             "neural point-process mark label",
         ),
-        (tensor_factor_mode_name, "tensor factor mode name"),
         (
-            cohort_max_t_project_endpoint_name,
-            "cohort Max-T endpoint name",
+            "multimodal tensor-factor",
+            tensor_factor_mode_name,
+            "tensor factor mode name",
         ),
     ];
-    for (request, subject) in cases {
-        for id in invalid_ids() {
-            let directory = tempfile::tempdir().expect("tempdir");
-            let output = directory.path().join("result.json");
-            let mut args = request(directory.path(), &id);
-            args.extend(["--out".into(), output.to_str().unwrap().into()]);
-            marklab(&args.iter().map(String::as_str).collect::<Vec<_>>())
-                .code(1)
-                .stderr(predicate::str::contains(format!("{subject} {RULE}")));
-            assert!(!output.exists());
+    for id in invalid_ids() {
+        for (line, request, subject) in cases {
+            reject(line, request(&id).to_string(), &format!("{subject} {RULE}"));
         }
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let input = directory.path().join("endpoints.csv");
+        let mut rows = String::from("patient_id,group,endpoint,value\n");
+        for (patient, group) in [("a-1", "A"), ("a-2", "A"), ("b-1", "B"), ("b-2", "B")] {
+            rows.push_str(&format!(
+                "{patient},{group},{id},1\n{patient},{group},e2,2\n"
+            ));
+        }
+        fs::write(&input, rows).expect("endpoint fixture");
+        let output = directory.path().join("result.json");
+        command(
+            MARKLAB,
+            "project cohort-max-t --group-a A --group-b B --permutations 19 --seed 41 --alpha 0.05 \
+             --maximum-patients 4 --maximum-endpoints 2 --maximum-patient-endpoint-cells 8 \
+             --maximum-permutation-endpoint-evaluations 160 --memory-budget-mib 8",
+            &[
+                ("--project", &directory.path().join("project")),
+                ("--input", &input),
+                ("--out", &output),
+            ],
+        )
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(format!(
+            "cohort Max-T endpoint name {RULE}"
+        )));
+        assert!(!output.exists());
     }
 }
 
@@ -414,9 +357,9 @@ fn short_matrix_rows_are_validation_errors_not_panics() {
             let row = &mut fixture["rows"][3];
             row[field].as_array_mut().unwrap().pop();
             let entity_id = row["entity_id"].as_str().unwrap().to_owned();
-            rejects(
-                &["multimodal", command],
-                &fixture,
+            reject(
+                &format!("multimodal {command}"),
+                fixture.to_string(),
                 &format!(
                     "{subject} row `{entity_id}` has {} `{field}` entries; expected {features}, \
                      one per feature name",
@@ -432,9 +375,9 @@ fn signed_zero_is_one_coordinate_in_spatial_latent_factor_and_registration_landm
     let mut fixture = spatial_latent_factor();
     fixture["rows"][0]["coordinates_um"] = json!([0.0, 5.0]);
     fixture["rows"][1]["coordinates_um"] = json!([-0.0, 5.0]);
-    rejects(
-        &["multimodal", "spatial-latent-factor"],
-        &fixture,
+    reject(
+        "multimodal spatial-latent-factor",
+        fixture.to_string(),
         "spatial latent factors require unique finite region coordinates",
     );
 
@@ -458,9 +401,9 @@ fn signed_zero_is_one_coordinate_in_spatial_latent_factor_and_registration_landm
         "maximum_iterations": 500,
         "timeout_seconds": 60
     });
-    rejects(
-        &["registration", "lddmm-landmarks"],
-        &lddmm,
+    reject(
+        "registration lddmm-landmarks",
+        lddmm.to_string(),
         "landmark LDDMM requires unique paired physical landmarks/frames",
     );
 
@@ -487,9 +430,9 @@ fn signed_zero_is_one_coordinate_in_spatial_latent_factor_and_registration_landm
         "seed": 67,
         "timeout_seconds": 60
     });
-    rejects(
-        &["registration", "landmark-uncertainty"],
-        &uncertainty,
+    reject(
+        "registration landmark-uncertainty",
+        uncertainty.to_string(),
         "landmark uncertainty requires unique paired landmarks",
     );
 }
@@ -546,20 +489,18 @@ fn feature_tables_reject_padded_and_oversized_ids() {
         )
         .unwrap();
         let model_path = directory.path().join("model.json");
-        marklab(&[
-            "classifier",
-            "fit",
-            "--features",
-            table.to_str().unwrap(),
-            "--labels",
-            directory.path().join("labels.csv").to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--model",
-            model_path.to_str().unwrap(),
-            "--report",
-            directory.path().join("report.json").to_str().unwrap(),
-        ])
+        command(
+            MARKLAB,
+            "classifier fit",
+            &[
+                ("--features", &table),
+                ("--labels", &directory.path().join("labels.csv")),
+                ("--config", &config),
+                ("--model", &model_path),
+                ("--report", &directory.path().join("report.json")),
+            ],
+        )
+        .assert()
         .code(1)
         .stderr(predicate::str::contains(format!(
             "feature table row 2: id {RULE}"

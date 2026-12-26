@@ -1,10 +1,10 @@
 use crate::result_vocabulary::EdgeCorrection;
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
 use crate::{
-    classical::{window_summary, ClassicalNullDesign, SpatialGeometryPlan2D},
+    classical::{has_complete_rows, window_summary, ClassicalNullDesign, SpatialGeometryPlan2D},
     common::seeds::SeedEndpoint,
     edge_corrected::inference::{
         conditional_csr_envelope_on_plans, CsrError, CsrResult, CurveEvaluation,
@@ -16,17 +16,12 @@ use crate::{
 use super::epanechnikov_weight;
 use super::types::*;
 
-/// Estimate Epanechnikov-smoothed homogeneous g with standard-border CSR inference.
 pub fn homogeneous_pair_correlation(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     config: &HomogeneousPairCorrelationConfig,
 ) -> Result<HomogeneousPairCorrelationResult, HomogeneousPairCorrelationError> {
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
+    if !has_complete_rows(pattern) {
         return Err(HomogeneousPairCorrelationError::PatternShapeMismatch);
     }
     let required_bytes = retained_bytes(pattern.len(), config)?;
@@ -81,10 +76,9 @@ pub fn homogeneous_pair_correlation(
     )
     .map_err(|error| match error {
         CsrError::Allocation => HomogeneousPairCorrelationError::AllocationFailed,
-        CsrError::Simulation(reason) | CsrError::Inference(reason) => {
-            HomogeneousPairCorrelationError::Dependency(reason)
-        }
+        CsrError::Simulation(error) => dependency(error),
         CsrError::Evaluation(error) => error,
+        CsrError::Inference(reason) => HomogeneousPairCorrelationError::Dependency(reason),
     })?;
     Ok(HomogeneousPairCorrelationResult {
         case_id: pattern.meta.case_id.clone(),
@@ -192,13 +186,7 @@ fn evaluate(
             return Err(error);
         }
     }
-    let mut points = Vec::new();
-    let mut values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(radii.len())
-        .and_then(|()| values.try_reserve_exact(radii.len()))
-        .and_then(|()| eligible.try_reserve_exact(radii.len()))
+    let mut curve = CurveEvaluation::try_with_capacity(radii.len())
         .map_err(|_| HomogeneousPairCorrelationError::AllocationFailed)?;
     for index in 0..radii.len() {
         let status = if eligible_centers[index] == 0 {
@@ -225,9 +213,9 @@ fn evaluate(
                 "pair-correlation normalization produced a non-finite value".into(),
             ));
         }
-        values.push(g.unwrap_or(0.0));
-        eligible.push(g.is_some());
-        points.push(PairCorrelationPoint {
+        curve.values.push(g.unwrap_or(0.0));
+        curve.eligible.push(g.is_some());
+        curve.points.push(PairCorrelationPoint {
             radius_um: radii[index],
             status,
             eligible_centers: eligible_centers[index],
@@ -240,25 +228,15 @@ fn evaluate(
             upper_g: None,
         });
     }
-    Ok(CurveEvaluation {
-        points,
-        values,
-        eligible,
-    })
+    Ok(curve)
 }
 
 fn retained_bytes(
     point_count: usize,
     config: &HomogeneousPairCorrelationConfig,
 ) -> Result<usize, HomogeneousPairCorrelationError> {
-    let plan =
-        crate::geom::spatial_index::SpatialIndex2D::estimated_storage_bytes_for_len(point_count)
-            .checked_add(
-                point_count
-                    .checked_mul(std::mem::size_of::<f64>())
-                    .ok_or(HomogeneousPairCorrelationError::SizeOverflow)?,
-            )
-            .ok_or(HomogeneousPairCorrelationError::SizeOverflow)?;
+    let plan = SpatialGeometryPlan2D::storage_bytes_for_len(point_count)
+        .ok_or(HomogeneousPairCorrelationError::SizeOverflow)?;
     let generated = point_count
         .checked_mul(2 * std::mem::size_of::<f64>())
         .ok_or(HomogeneousPairCorrelationError::SizeOverflow)?;
@@ -288,30 +266,20 @@ fn retained_bytes(
 }
 
 pub(crate) fn configuration_digest(config: &HomogeneousPairCorrelationConfig) -> ContentDigest {
-    let mut fields = vec![b"marklab-homogeneous-pair-correlation-config-v1".to_vec()];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        config.bandwidth_um.to_bits().to_be_bytes().to_vec(),
-        (config.simulations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_pair_visits as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_csr_draws as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-homogeneous-pair-correlation-config-v1")
+        .floats(&config.radii_um)
+        .float(config.bandwidth_um)
+        .count(config.simulations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_pair_visits,
+            config.limits.maximum_csr_draws,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }
 
 fn dependency(error: impl std::fmt::Display) -> HomogeneousPairCorrelationError {

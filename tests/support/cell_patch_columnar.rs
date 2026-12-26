@@ -3,16 +3,14 @@ use std::str::FromStr;
 use marklab::{
     embeddings::{
         CellPatchAnchor, CellPatchContributor, CellPatchLink, CellPatchLinkBindings,
-        DeclaredCellPatchAssignment, EffectiveReceptiveField, ExpectedCellSet, ExpectedPatchSet,
-        PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
-        PositiveRational,
+        DeclaredCellPatchAssignment, ExpectedCellSet, ExpectedPatchSet, PatchBoundaryPolicy,
+        PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
     },
     workflow::{ArtifactId, ContentDigest},
-    CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatchId, PatientId, ReplicationRole, SlideId, SpatialAxis,
-    TransformId, TransformMatrix,
+    CellId, CohortHierarchy, CoordinateFrameId, HierarchyId, PatchId, SlideId,
 };
+
+use crate::slide_domain::{half_micron_registry, patch_context, slide_hierarchy};
 
 const DOMAIN_BUDGET: usize = 256 * 1024 * 1024;
 
@@ -38,40 +36,14 @@ fn artifact(label: &[u8]) -> ArtifactId {
 }
 
 pub(crate) fn cell_patch_fixture(mode: CellPatchFixtureMode) -> CellPatchFixture {
-    let patient = HierarchyId::from(PatientId::new("physical-patient").expect("patient ID"));
     let slide_id = SlideId::new("physical-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let cells = (0..3)
         .map(|index| CellId::new(format!("cell-{index:08}")).expect("cell ID"))
         .collect::<Vec<_>>();
     let patches = (0..3)
         .map(|index| PatchId::new(format!("patch-{index:08}")).expect("patch ID"))
         .collect::<Vec<_>>();
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(cells.iter().cloned().map(|cell| {
-        HierarchyNode::new(
-            HierarchyId::from(cell),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(patches.iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    let hierarchy = slide_hierarchy("physical-patient", &slide_id, leaves(&cells, &patches));
     let expected_cells =
         ExpectedCellSet::new("all_cells.v1", cells.clone()).expect("expected cells");
     let expected_patches = ExpectedPatchSet::new(
@@ -165,48 +137,14 @@ pub(crate) fn cell_patch_fixture(mode: CellPatchFixtureMode) -> CellPatchFixture
 #[allow(dead_code)]
 pub(crate) fn interpolation_scale_fixture(row_count: usize) -> CellPatchFixture {
     assert!(row_count > 0);
-    let patient = HierarchyId::from(PatientId::new("scale-patient").expect("patient ID"));
     let slide_id = SlideId::new("scale-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let cells = (0..row_count)
         .map(|index| CellId::new(format!("cell-{index:08}")).expect("cell ID"))
         .collect::<Vec<_>>();
     let patches = (0..row_count)
         .map(|index| PatchId::new(format!("patch-{index:08}")).expect("patch ID"))
         .collect::<Vec<_>>();
-    let mut nodes = Vec::with_capacity(
-        row_count
-            .checked_mul(2)
-            .and_then(|value| value.checked_add(2))
-            .expect("node count"),
-    );
-    nodes.push(HierarchyNode::new(
-        patient.clone(),
-        None,
-        ReplicationRole::BiologicalUnit,
-    ));
-    nodes.push(HierarchyNode::new(
-        slide.clone(),
-        None,
-        ReplicationRole::TechnicalReplicate {
-            biological_source: patient,
-        },
-    ));
-    nodes.extend(cells.iter().cloned().map(|cell| {
-        HierarchyNode::new(
-            HierarchyId::from(cell),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(patches.iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    let hierarchy = slide_hierarchy("scale-patient", &slide_id, leaves(&cells, &patches));
     let expected_cells =
         ExpectedCellSet::new("all_scale_cells.v1", cells.clone()).expect("expected cells");
     let expected_patches = ExpectedPatchSet::new(
@@ -283,6 +221,14 @@ pub(crate) fn interpolation_scale_fixture(row_count: usize) -> CellPatchFixture 
     }
 }
 
+fn leaves<'a>(
+    cells: &'a [CellId],
+    patches: &'a [PatchId],
+) -> impl Iterator<Item = HierarchyId> + 'a {
+    let cells = cells.iter().cloned().map(HierarchyId::from);
+    cells.chain(patches.iter().cloned().map(HierarchyId::from))
+}
+
 fn context(hierarchy: &CohortHierarchy, slide_id: SlideId) -> PatchEmbeddingContext {
     context_with_source_width(hierarchy, slide_id, 608)
 }
@@ -292,54 +238,16 @@ fn context_with_source_width(
     slide_id: SlideId,
     source_width: u64,
 ) -> PatchEmbeddingContext {
-    let image_id = CoordinateFrameId::new("physical-image-pixels").expect("image frame ID");
-    let physical_id =
-        CoordinateFrameId::new("physical-slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("physical-pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("coordinate registry");
-    PatchEmbeddingContext::new(
+    patch_context(
         hierarchy,
-        &registry,
         slide_id,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
+        half_micron_registry(
+            "physical-image-pixels",
+            "physical-slide-micrometers",
+            "physical-pixel-to-micrometer",
+        ),
         [source_width, 224],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
         PatchBoundaryPolicy::FullyContainedOnly,
         DOMAIN_BUDGET,
     )
-    .expect("patch context")
 }

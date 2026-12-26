@@ -8,11 +8,9 @@
 //! representatives with `l = field_length_scale_um`; amplitude, length scale and jitter are
 //! inputs, not inferred. Priors are `intercept ~ Normal(intercept_prior_mean,
 //! intercept_prior_sd)` and `coefficient ~ Normal(coefficient_prior_mean, coefficient_prior_sd)`.
-//! The field is not centred, so only the priors separate its level from the intercept. A
-//! complete fit claims `experimental_single_pattern_latent_field`, otherwise
-//! `diagnostic_only_nonconverged`.
+//! The field is not centred, so only the priors separate its level from the intercept.
 
-use super::posterior_validation::{diagnostics_pass, scalar_valid};
+use super::posterior_validation::{equal, fit_state_valid, scalar_valid, spatial_ppc_valid};
 use crate::BackendContract;
 use crate::BayesError;
 use crate::FitState;
@@ -169,13 +167,22 @@ pub struct FitResult {
     claim_status: ClaimStatus,
 }
 
+pub(super) fn replicated_totals_valid(predictive: &GriddedLgcpPosteriorPredictive) -> bool {
+    [
+        predictive.replicated_total_mean,
+        predictive.replicated_total_sd,
+        predictive.replicated_zero_cells_mean,
+    ]
+    .into_iter()
+    .all(|value| value.is_finite() && value >= 0.0)
+}
+
 pub fn validate(
     result: &FitResult,
     request: &WorkerRequest,
     request_sha256: &str,
 ) -> Result<(), BayesError> {
-    let draws = u64::from(request.source_request.sampling.chains)
-        * u64::from(request.source_request.sampling.draws_per_chain);
+    let draws = request.source_request.sampling.completed_draws();
     let nodes_valid = result
         .nodes
         .iter()
@@ -193,35 +200,26 @@ pub fn validate(
                 && scalar_valid(&result.expected_count, true)
                 && scalar_valid(&result.pearson_residual, false)
         });
-    let diagnostics_pass = diagnostics_pass(
-        &result.diagnostics,
-        &request.source_request.diagnostic_policy,
-    );
     let spatial_summary_valid = |summary: &SpatialPpcSummary| {
-        [
+        spatial_ppc_valid([
             summary.observed,
             summary.replicated_mean,
             summary.replicated_sd,
             summary.probability_replicated_at_least_observed,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-            && summary.observed >= 0.0
-            && summary.replicated_mean >= 0.0
-            && summary.replicated_sd >= 0.0
-            && (0.0..=1.0).contains(&summary.probability_replicated_at_least_observed)
+        ])
     };
-    let spatial_ppc_valid = result
-        .spatial_posterior_predictive
-        .as_ref()
-        .is_some_and(|spatial| {
-            spatial.replicate_count == request.source_request.prediction.replicates
-                && spatial.prediction_seed == request.source_request.prediction.seed
-                && equal(spatial.neighbor_radius_um, request.neighbor_radius_um)
-                && spatial.neighbor_pair_count == request.neighbor_pairs.len()
-                && spatial_summary_valid(&spatial.node_density_variance)
-                && spatial_summary_valid(&spatial.neighbor_density_mean_absolute_difference)
-        });
+    let spatial_result_valid =
+        result
+            .spatial_posterior_predictive
+            .as_ref()
+            .is_some_and(|spatial| {
+                spatial.replicate_count == request.source_request.prediction.replicates
+                    && spatial.prediction_seed == request.source_request.prediction.seed
+                    && equal(spatial.neighbor_radius_um, request.neighbor_radius_um)
+                    && spatial.neighbor_pair_count == request.neighbor_pairs.len()
+                    && spatial_summary_valid(&spatial.node_density_variance)
+                    && spatial_summary_valid(&spatial.neighbor_density_mean_absolute_difference)
+            });
     if result.format != "marklab.bayesian_arbitrary_window_lgcp_fit"
         || result.version != 1
         || !result.backend.matches(&request.backend)
@@ -253,21 +251,16 @@ pub fn validate(
             request.nodes.iter().map(|node| node.weight_um2).sum(),
         )
         || !result.sampling.matches(&request.source_request.sampling)
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+        || !fit_state_valid(
+            result.fit_state,
+            &result.diagnostics,
+            &request.source_request.diagnostic_policy,
+        )
         || !scalar_valid(&result.posterior.intercept, false)
         || !scalar_valid(&result.posterior.coefficient, false)
         || !nodes_valid
         || result.posterior_predictive.observed_total_count as usize != result.observed_event_count
-        || ![
-            result.posterior_predictive.replicated_total_mean,
-            result.posterior_predictive.replicated_total_sd,
-            result.posterior_predictive.replicated_zero_cells_mean,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-        || result.posterior_predictive.replicated_total_mean < 0.0
-        || result.posterior_predictive.replicated_total_sd < 0.0
-        || result.posterior_predictive.replicated_zero_cells_mean < 0.0
+        || !replicated_totals_valid(&result.posterior_predictive)
         || result.seed != request.source_request.sampling.seed
         || result.request_sha256 != request_sha256
         || result.source_request_sha256 != request.source_request_sha256
@@ -339,7 +332,7 @@ pub fn validate(
                 .construction
                 .coefficient_prior_sd,
         )
-        || (result.fit_state == FitState::Complete) != spatial_ppc_valid
+        || (result.fit_state == FitState::Complete) != spatial_result_valid
         || (result.fit_state != FitState::Complete && result.spatial_posterior_predictive.is_some())
         || (result.fit_state == FitState::Complete
             && result.claim_status != ClaimStatus::ExperimentalSinglePatternLatentField)
@@ -361,8 +354,4 @@ impl FitResult {
     ) -> Result<(), BayesError> {
         validate(self, request, request_sha256)
     }
-}
-
-fn equal(left: f64, right: f64) -> bool {
-    (left - right).abs() <= 1e-12 * left.abs().max(right.abs()).max(1.0)
 }

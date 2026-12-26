@@ -1,4 +1,5 @@
 use super::support::*;
+use crate::slide_domain::slide_hierarchy;
 
 #[test]
 fn exhaustive_assessment_derives_the_exact_sparse_declared_link() {
@@ -143,27 +144,8 @@ fn assessment_rejects_expected_set_or_slide_binding_drift() {
 
     let other_slide = SlideId::new("other-region-slide").expect("other slide");
     let other_region = region("other-region");
-    let other_patient =
-        HierarchyId::from(PatientId::new("other-region-patient").expect("other patient"));
-    let other_hierarchy = CohortHierarchy::new(
-        vec![
-            HierarchyNode::new(other_patient.clone(), None, ReplicationRole::BiologicalUnit),
-            HierarchyNode::new(
-                HierarchyId::from(other_slide.clone()),
-                None,
-                ReplicationRole::TechnicalReplicate {
-                    biological_source: other_patient,
-                },
-            ),
-            HierarchyNode::new(
-                HierarchyId::from(other_region.clone()),
-                Some(HierarchyId::from(other_slide.clone())),
-                ReplicationRole::Structural,
-            ),
-        ],
-        Vec::new(),
-    )
-    .expect("other hierarchy");
+    let other_hierarchy =
+        slide_hierarchy("other-region-patient", &other_slide, [other_region.clone()]);
     let other_regions = ExpectedRegionSet::new(
         &other_hierarchy,
         other_slide,

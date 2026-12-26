@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use marklab_simulation::{evolve_interface_level_set, LevelSetSpec, SimulationError};
+use marklab_simulation::{evolve_interface_level_set, LevelSetSpec};
 use serde::Deserialize;
 
-use crate::{cli::project_output::write_new_file, MarklabError, Result};
+use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,11 +73,6 @@ pub(crate) fn run(args: EvolveInterfaceArgs) -> Result<()> {
         record_every_steps,
         maximum_cell_steps,
         maximum_reinitialization_distance_visits,
-    })
-    .map_err(map)?;
-    write_new_file(&out, &serde_json::to_vec_pretty(&result)?)
-}
-
-fn map(error: SimulationError) -> MarklabError {
-    MarklabError::Validation(error.to_string())
+    });
+    super::write_result(result, &out)
 }

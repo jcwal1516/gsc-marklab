@@ -7,7 +7,7 @@ use marklab_data::{
 use marklab_embeddings::CellEmbeddingArtifact;
 use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
 
-use crate::data::Pattern;
+use crate::{common::bounded_label_within, data::Pattern};
 
 use super::{
     declaration::{
@@ -21,7 +21,6 @@ use super::{
 
 const DECLARED_INPUT_KIND: &str = "application/vnd.marklab.declared-scalar-pattern;version=1";
 
-/// Borrowed version-one scalar marked-pattern input with exact identity and provenance bindings.
 pub struct DeclaredScalarPatternInput<'a> {
     pattern: &'a Pattern,
     cell_ids: &'a [CellId],
@@ -36,7 +35,6 @@ pub struct DeclaredScalarPatternInput<'a> {
 }
 
 impl<'a> DeclaredScalarPatternInput<'a> {
-    /// Validate exact row, hierarchy, frame, scalar-value, and provenance bindings.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         project: &MarklabProject,
@@ -96,7 +94,6 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         })
     }
 
-    /// Bind a row-aligned mark table to a `Pattern`.
     pub fn from_mark_table(
         project: &MarklabProject,
         pattern: &'a Pattern,
@@ -127,7 +124,6 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         Ok(input)
     }
 
-    /// Unchanged compatibility Pattern borrowed by the declared workflow.
     pub fn pattern(&self) -> &Pattern {
         self.pattern
     }
@@ -137,7 +133,6 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         self.cell_ids
     }
 
-    /// Explicit owning slide shared by every declared cell.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
@@ -147,17 +142,14 @@ impl<'a> DeclaredScalarPatternInput<'a> {
         &self.coordinate_frame_id
     }
 
-    /// Required binary mark declaration.
     pub fn binary_mark(&self) -> &BinaryMarkDeclaration {
         &self.binary_mark
     }
 
-    /// Optional dense probability mark declaration.
     pub fn probability_mark(&self) -> Option<&ProbabilityMarkDeclaration> {
         self.probability_mark.as_ref()
     }
 
-    /// Typed mark table backing this input, when constructed through the table adapter.
     pub fn mark_table(&self) -> Option<&MarkTable> {
         self.mark_table
     }
@@ -372,12 +364,7 @@ fn validate_pattern_columns(pattern: &Pattern) -> Result<(), DeclaredScalarInput
             .ok_or(DeclaredScalarInputError::CategoricalDeclarationMismatch)?;
         if levels.is_empty()
             || levels.iter().collect::<HashSet<_>>().len() != levels.len()
-            || levels.iter().any(|level| {
-                level.is_empty()
-                    || level.len() > 256
-                    || level.trim() != level
-                    || level.chars().any(char::is_control)
-            })
+            || levels.iter().any(|level| !bounded_label_within(level, 256))
             || values.iter().any(|code| *code as usize >= levels.len())
         {
             return Err(DeclaredScalarInputError::CategoricalDeclarationMismatch);

@@ -29,7 +29,6 @@ pub struct MarkedPrePostDagLimits {
 }
 
 impl MarkedPrePostDagLimits {
-    /// Validate positive node, thread, memory, and retained-row ceilings.
     pub fn new(
         maximum_parallel_nodes: usize,
         maximum_parallel_threads: usize,
@@ -55,16 +54,12 @@ impl MarkedPrePostDagLimits {
     }
 }
 
-/// Exact execution target for an incrementally resumable marked DAG.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MarkedPrePostDagTarget {
-    /// Execute or restore only the two independent marked analyses.
     RootAnalyses,
-    /// Execute or restore both roots and their typed pre/post comparison.
     Comparison,
 }
 
-/// Deterministic resource plan for the fixed two-root, one-comparison DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarkedPrePostDagPlan {
     waves: Vec<Vec<NodeId>>,
@@ -75,54 +70,41 @@ pub struct MarkedPrePostDagPlan {
 }
 
 impl MarkedPrePostDagPlan {
-    /// Number of roots executed concurrently in the first wave.
     pub fn root_parallelism(&self) -> usize {
         self.root_parallelism
     }
 
-    /// Number of dependency-ordered waves in the complete plan.
     pub fn wave_count(&self) -> usize {
         self.waves.len()
     }
 
-    /// Canonically ordered node identities in every planned wave.
     pub fn waves(&self) -> &[Vec<NodeId>] {
         &self.waves
     }
 
-    /// Declared analysis threads reserved by each root node.
     pub fn threads_per_root(&self) -> usize {
         self.threads_per_root
     }
 
-    /// Declared analysis memory reserved by each root node.
     pub fn memory_mib_per_root(&self) -> usize {
         self.memory_mib_per_root
     }
 
-    /// Combined pre/post Pattern rows accepted by the plan.
     pub fn total_pattern_rows(&self) -> usize {
         self.total_pattern_rows
     }
 }
 
-/// Typed results and durable dispositions from one incremental DAG invocation.
 pub struct MarkedPrePostDagRun {
-    /// Exact resource plan used by this invocation.
     pub plan: MarkedPrePostDagPlan,
-    /// Pre-analysis result or verified durable replay.
     pub pre: NodeRun<MarkedPatternResult>,
-    /// Post-analysis result or verified durable replay.
     pub post: NodeRun<MarkedPatternResult>,
-    /// Comparison result when [`MarkedPrePostDagTarget::Comparison`] was requested.
     pub comparison: Option<NodeRun<PrePostResult>>,
-    /// Executed or restored plan-wave count for this target.
     pub executed_wave_count: usize,
     /// Durable ledger rows for pre, post, and comparison node shards.
     pub durable_execution_counts: [usize; 3],
 }
 
-/// Plan the smallest current dependency-bearing marked workflow without executing it.
 pub fn plan_marked_prepost_dag(
     pre: &Pattern,
     post: &Pattern,
@@ -340,54 +322,33 @@ fn merge_root_run(
     Ok(())
 }
 
-/// Failure while planning, executing, restoring, or composing the marked DAG.
 #[derive(Debug, Error)]
 pub enum MarkedPrePostDagError {
-    /// One or more DAG-level resource ceilings are zero.
     #[error("marked pre/post DAG resource limits must be positive")]
     InvalidLimits,
     /// Automatic or zero thread selection cannot form a host-bounded resource plan.
     #[error("marked pre/post DAG requires an explicit positive thread count")]
     UnboundedThreadSetting,
-    /// One root exceeds the available thread or memory ceiling by itself.
     #[error("one marked DAG root exceeds the declared host thread or memory ceiling")]
     RootResourceLimitExceeded,
-    /// Combined input rows exceed the caller's retained-row ceiling.
     #[error("marked DAG has {observed} total Pattern rows; maximum is {maximum}")]
-    PatternRowLimitExceeded {
-        /// Combined pre/post rows.
-        observed: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Checked resource arithmetic overflowed.
+    PatternRowLimitExceeded { observed: usize, maximum: usize },
     #[error("marked pre/post DAG resource arithmetic overflow")]
     SizeOverflow,
-    /// One bounded root worker panicked before returning an explicit error.
     #[error("marked pre/post DAG worker {node} panicked")]
-    WorkerPanicked {
-        /// Fixed root-node identity.
-        node: &'static str,
-    },
-    /// The reconstructed dependency artifact differs from the durable root result.
+    WorkerPanicked { node: &'static str },
     #[error("marked pre/post DAG root merge changed the exact output artifact")]
     RootMergeMismatch,
-    /// Node construction or output re-encoding failed.
     #[error(transparent)]
     Node(#[from] NodeError),
-    /// Graph or scheduler construction failed.
     #[error(transparent)]
     Workflow(#[from] WorkflowError),
-    /// Unified node execution or replay failed.
     #[error(transparent)]
     Execute(#[from] ExecuteAlgorithmError),
-    /// Durable project open or recovery failed before node execution.
     #[error(transparent)]
     Durable(#[from] DurableProjectError),
-    /// In-memory dependency reconstruction failed.
     #[error(transparent)]
     Project(#[from] ProjectError),
-    /// Result-schema construction or artifact identity verification failed.
     #[error(transparent)]
     Artifact(#[from] ArtifactRecordError),
 }

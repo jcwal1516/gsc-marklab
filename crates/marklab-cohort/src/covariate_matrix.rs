@@ -1,80 +1,48 @@
-use std::collections::HashSet;
-
 use super::{
-    covariate::{canonical_rows, fit_covariates, validate_spec, Row},
+    covariate::{canonical_rows, fit_covariates, validate_nuisance_names, validate_spec, Row},
+    ols::permuted_fit_work,
     CohortInferenceError, CovariatePermutationSpec, InferenceDesign, PatientExchangeabilityBlock,
     PermutationAlternative, MAXIMUM_PATIENTS,
 };
 
-const MAXIMUM_NUISANCE_COVARIATES: usize = 32;
 // A p-value near 1e-5 needs hundreds of thousands of permutations. Streaming them
 // keeps memory proportional to patients × columns.
 const MAXIMUM_COVARIATE_MATRIX_WORK: usize = 10_000_000_000;
 
-/// One independent patient with an exact ordered nuisance-covariate vector.
 #[derive(Clone, Debug)]
 pub struct CovariateMatrixPatientRecord {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Finite scalar outcome.
     pub outcome: f64,
-    /// Exact ordered nuisance-column names shared by every patient.
     pub covariate_names: Vec<String>,
-    /// Finite nuisance values aligned to `covariate_names`.
     pub covariates: Vec<f64>,
 }
 
-/// Multiple-covariate whole-patient residual-permutation result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CovariateMatrixPermutationResult {
-    /// Exact residual-permutation design.
     pub inference_design: InferenceDesign,
-    /// Whether residuals were restricted within exact patient blocks.
     pub blocked: bool,
-    /// Exact block count, or zero for the unblocked path.
     pub block_count: usize,
-    /// Total independent patient count.
     pub patient_count: usize,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Exact first group label.
     pub group_a: String,
-    /// Exact second group label.
     pub group_b: String,
-    /// Exact ordered nuisance-column names.
     pub covariate_names: Vec<String>,
-    /// Deterministic column centers.
     pub covariate_centers: Vec<f64>,
-    /// Positive deterministic max-absolute-deviation column scales.
     pub covariate_scales: Vec<f64>,
-    /// Reduced-model column count: intercept plus nuisance columns, plus one indicator per block after the
-    /// first when blocked.
     pub reduced_model_columns: usize,
-    /// Full-model column count: reduced columns plus group indicator.
     pub full_model_columns: usize,
-    /// Full-model residual degrees of freedom.
     pub residual_degrees_of_freedom: usize,
-    /// Adjusted group-A-minus-group-B coefficient; within blocks when blocked.
     pub effect_group_a_minus_group_b: f64,
-    /// Standard error of the adjusted group coefficient.
     pub target_standard_error: f64,
-    /// Studentized adjusted group coefficient.
     pub studentized_statistic: f64,
-    /// Inclusive-plus-one residual-permutation p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
-    /// Prespecified alternative.
     pub alternative: PermutationAlternative,
 }
 
-/// Adjust a patient group contrast for an exact fixed nuisance-covariate matrix.
 pub fn patient_covariate_matrix_freedman_lane(
     records: &[CovariateMatrixPatientRecord],
     spec: &CovariatePermutationSpec,
@@ -82,8 +50,6 @@ pub fn patient_covariate_matrix_freedman_lane(
     execute(records, None, spec)
 }
 
-/// Restrict nuisance-matrix residual movement within exact patient-ID-keyed blocks, with block fixed effects
-/// in the model so the effect and the p-value describe the same within-block contrast.
 pub fn patient_blocked_covariate_matrix_freedman_lane(
     records: &[CovariateMatrixPatientRecord],
     assignments: &[PatientExchangeabilityBlock],
@@ -104,19 +70,7 @@ fn execute(
         )));
     }
     let names = &records[0].covariate_names;
-    if names.is_empty() || names.len() > MAXIMUM_NUISANCE_COVARIATES {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "covariate matrix requires 1 to {MAXIMUM_NUISANCE_COVARIATES} nuisance columns"
-        )));
-    }
-    for name in names {
-        crate::require_identifier("covariate name", name)?;
-    }
-    if names.iter().collect::<HashSet<_>>().len() != names.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "covariate names must be unique".into(),
-        ));
-    }
+    validate_nuisance_names("covariate", names)?;
     let (rows, group_a_count) = canonical_rows(
         spec,
         records.iter().map(|record| {
@@ -138,18 +92,12 @@ fn execute(
             })
         }),
     )?;
-    let full_columns = names.len() + 2;
-    let per_fit = rows
-        .len()
-        .checked_mul(full_columns)
-        .and_then(|value| value.checked_mul(full_columns))
-        .and_then(|value| value.checked_add(full_columns.pow(3)))
-        .ok_or_else(work_limit_error)?;
-    let work = per_fit
-        .checked_mul(spec.permutations + 2)
-        .ok_or_else(work_limit_error)?;
-    if work > MAXIMUM_COVARIATE_MATRIX_WORK {
-        return Err(work_limit_error());
+    if permuted_fit_work(rows.len(), names.len() + 2, spec.permutations)
+        .is_none_or(|work| work > MAXIMUM_COVARIATE_MATRIX_WORK)
+    {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "covariate-matrix OLS permutation work exceeds the {MAXIMUM_COVARIATE_MATRIX_WORK}-unit limit"
+        )));
     }
 
     let adjusted = fit_covariates(&rows, Some(names), assignments, spec)?;
@@ -177,10 +125,4 @@ fn execute(
         seed: spec.seed,
         alternative: spec.alternative,
     })
-}
-
-fn work_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "covariate-matrix OLS permutation work exceeds the {MAXIMUM_COVARIATE_MATRIX_WORK}-unit limit"
-    ))
 }

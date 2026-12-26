@@ -27,15 +27,9 @@ use crate::{
 use model::{Availability, ChannelResult, SlideResult};
 use preparation::{PreparedSlide, PreparedStudy};
 
-/// Analyze a version 1 or 2 multiplex study with Moran/Geary and patient Max-T.
-///
-/// The strict JSON recipe freezes physical coordinates, assay metadata, missingness, endpoints,
-/// patient identities/reduction, exchangeability and bounded work. Unknown fields are rejected.
 /// All selected slide endpoints must be available for cohort inference; failures never silently
 /// remove slides or patients. The service reads no files except the cell tables and masks of a
-/// version 2 recipe's file-backed slides, whose paths must be absolute here. Durable execution
-/// consumes the same preparation, slide and reduction owners. Errors identify invalid inputs or
-/// exhausted resources; scientific unavailability is retained in the typed result.
+/// version 2 recipe's file-backed slides, whose paths must be absolute here.
 pub fn analyze_multiplex_study(recipe_json: &[u8]) -> Result<MultiplexStudyResult> {
     let study = PreparedStudy::from_json(recipe_json, None)?;
     let mut slides = Vec::with_capacity(study.slides.len());

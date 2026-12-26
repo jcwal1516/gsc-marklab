@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Pinned SciPy worker for calibrated patient-level late fusion."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,7 +12,7 @@ import numpy as np
 import scipy
 from scipy.special import expit
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.logistic_calibration import (
     apply_platt,
     fit_penalized_logistic,
@@ -25,13 +23,9 @@ from marklab_worker_support.protocol import (
     ContractError,
     exact,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
     validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 100,000 patient rows. Each CSV
@@ -206,17 +200,13 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    request = validate(json.loads(raw), lock_digest, worker_digest)
-    result = {
-        "format": "marklab.scipy_late_fusion_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
-        **run(request),
-    }
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.scipy_late_fusion_worker_result",
+    )
 
 
 if __name__ == "__main__":

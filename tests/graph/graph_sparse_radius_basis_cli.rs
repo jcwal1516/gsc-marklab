@@ -1,14 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn sparse_radius_basis_matches_the_path_laplacian_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("basis.json");
-    let output = directory.path().join("result.json");
     let spec = serde_json::json!({
         "nodes": (0..5).map(|index| serde_json::json!({
             "id": format!("cell-{index}"),
@@ -29,23 +24,8 @@ fn sparse_radius_basis_matches_the_path_laplacian_oracle() {
         "maximum_working_bytes": 64_000,
         "maximum_retained_bytes": 64_000
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "sparse-radius-basis",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("result JSON");
+    let result = run("graph sparse-radius-basis", spec.to_string());
     assert_eq!(result["format"], "marklab.graph_sparse_radius_basis");
     assert_eq!(result["version"], 2);
     assert_eq!(result["graph_rule"], "uniform_cell_exact_physical_radius");

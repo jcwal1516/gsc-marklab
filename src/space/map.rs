@@ -2,14 +2,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::census::check_retained;
+use super::census::{check_retained, check_visits};
 use super::ensembles::{selected_radii, selected_specimens};
 use super::input::read_bounded;
 use super::pattern::{
     ensemble_census, ensemble_variables, SpacePatternResult, SPACE_PATTERN_FORMAT,
 };
 use super::{
-    for_each_chunk, invalid, resource, SpaceError, SpaceInput, SPACE_FORMAT_VERSION,
+    for_each_chunk, invalid, som, SpaceError, SpaceInput, SPACE_FORMAT_VERSION,
     SPACE_REFERENCE_COMMIT,
 };
 
@@ -19,7 +19,6 @@ const MAXIMUM_RESULT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// A region wins an exact tie with the background.
 const BACKGROUND_VOTE: f64 = 0.000_001;
 
-/// Read a map result file.
 pub fn load_space_map_result(path: &Path) -> Result<SpaceMapResult, SpaceError> {
     let bytes = read_bounded(path, MAXIMUM_RESULT_BYTES, "map result")?;
     let result = serde_json::from_slice(&bytes)
@@ -56,7 +55,6 @@ pub(super) fn check_map(result: &SpaceMapResult) -> Result<(), SpaceError> {
     Ok(())
 }
 
-/// Read a pattern result file.
 pub fn load_space_pattern_result(path: &Path) -> Result<SpacePatternResult, SpaceError> {
     let bytes = read_bounded(path, MAXIMUM_RESULT_BYTES, "pattern result")?;
     serde_json::from_slice(&bytes)
@@ -78,7 +76,6 @@ pub struct SpaceMapParameters {
 #[serde(deny_unknown_fields)]
 pub struct SpaceMapRegion {
     pub region: u32,
-    /// The path ranges the region covers.
     pub ranges: Vec<[f64; 2]>,
     /// Whether this is R's catch-all for the gaps between declared regions.
     pub catch_all: bool,
@@ -109,7 +106,6 @@ pub struct SpaceMapResult {
     pub specimens: Vec<SpaceMapSpecimen>,
 }
 
-/// Assign every cell of the mapped specimens to a region of the pattern's path.
 pub fn space_map(
     input: &SpaceInput,
     pattern: &SpacePatternResult,
@@ -137,12 +133,7 @@ pub fn space_map(
             .saturating_add(census.values.len() * 8)
             .saturating_add(census.discs.members.len() * 4);
         visits = visits.saturating_add((census.discs.len() * points * dims) as u64);
-        if visits > input.limits.maximum_entropy_visits {
-            return Err(resource(format!(
-                "{visits} curve visits exceed the maximum of {}",
-                input.limits.maximum_entropy_visits
-            )));
-        }
+        check_visits(input, visits, "curve")?;
         let mut nearest = vec![(0_usize, 0.0_f64); census.discs.len()];
         let chunk = 256;
         for_each_chunk(
@@ -152,7 +143,9 @@ pub fn space_map(
             |(), index, slots| {
                 for (offset, slot) in slots.iter_mut().enumerate() {
                     let disc = index * chunk + offset;
-                    *slot = nearest_point(&curve, &census.values[disc * dims..(disc + 1) * dims]);
+                    let values = &census.values[disc * dims..(disc + 1) * dims];
+                    let (point, squared) = som::nearest(&curve, dims, values);
+                    *slot = (point, squared.sqrt());
                 }
             },
         );
@@ -255,22 +248,6 @@ fn check_pattern(pattern: &SpacePatternResult) -> Result<Vec<f64>, SpaceError> {
         curve.extend(pattern.curves.iter().map(|curve| curve.mean[point]));
     }
     Ok(curve)
-}
-
-/// Equal distances keep the earliest path position.
-fn nearest_point(curve: &[f64], values: &[f64]) -> (usize, f64) {
-    let mut best = (0, f64::INFINITY);
-    for (point, coordinates) in curve.chunks_exact(values.len()).enumerate() {
-        let distance = coordinates
-            .iter()
-            .zip(values)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f64>();
-        if distance < best.1 {
-            best = (point, distance);
-        }
-    }
-    (best.0, best.1.sqrt())
 }
 
 type Partition = (Vec<(f64, u32)>, Vec<SpaceMapRegion>);

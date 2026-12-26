@@ -16,7 +16,6 @@ impl ObservationWindow2D {
             )
     }
 
-    /// Minimum Euclidean distance to an exterior or hole boundary.
     pub fn boundary_distance_um(
         &self,
         x_um: f64,
@@ -54,17 +53,14 @@ impl ObservationWindow2D {
         }
     }
 
-    /// Exact area after subtracting holes.
     pub fn area_um2(&self) -> f64 {
         self.descriptor.area_um2
     }
 
-    /// Total exterior-plus-hole boundary length.
     pub fn perimeter_um(&self) -> f64 {
         self.descriptor.perimeter_um
     }
 
-    /// Canonical bounded descriptor.
     pub fn descriptor(&self) -> &ObservationWindowDescriptor {
         &self.descriptor
     }

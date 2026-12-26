@@ -1,6 +1,6 @@
 use super::cli_schema::FitStraussPseudolikelihoodArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 use marklab_bayes::{
     sha256_hex, RectangularWindow, StraussPoint, StraussPseudolikelihoodInputIdentity,
     StraussPseudolikelihoodSpec, StraussPseudolikelihoodWorkerRequest,
@@ -82,20 +82,16 @@ pub(super) fn run(args: FitStraussPseudolikelihoodArgs) -> Result<(), CliError> 
         identity.worker_sha256,
         timeout,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repo, WORKER, &request_bytes, timeout)?;
-    let result: StraussPseudolikelihoodWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha)?;
-    publish_json(
+    let identity = StraussPseudolikelihoodInputIdentity {
+        path: input.display().to_string(),
+        sha256: sha256_hex(&bytes),
+        point_count,
+    };
+    Prepared::new(request, identity, timeout)?.publish_fit(
+        repo,
+        WORKER,
         &out,
-        &result.into_fit(
-            request,
-            StraussPseudolikelihoodInputIdentity {
-                path: input.display().to_string(),
-                sha256: sha256_hex(&bytes),
-                point_count,
-            },
-        ),
+        StraussPseudolikelihoodWorkerResult::validate,
+        StraussPseudolikelihoodWorkerResult::into_fit,
     )
 }

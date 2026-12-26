@@ -26,7 +26,6 @@ const RESULT_KIND: &str = "application/vnd.marklab.compartment-interface-profile
 const POLICY: &[u8] =
     b"serial;exact-aligned-binary-partition;oriented-shared-interface-distance;typed-cell-rows";
 
-/// Cache-addressed typed per-cell compartment-interface profile.
 pub struct CompartmentInterfaceAnalysisNode<'a> {
     node: TypedNode<CompartmentInterfaceAnalysis<'a>>,
 }
@@ -38,7 +37,6 @@ struct CompartmentInterfaceAnalysis<'a> {
 }
 
 impl<'a> CompartmentInterfaceAnalysisNode<'a> {
-    /// Bind the exact typed marks, partition, orientation, frame, and resource ceilings.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -169,12 +167,13 @@ fn config_artifact(
     limits: &CompartmentInterfaceLimits,
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(input, partition, limits).map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        limits: *limits,
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    crate::workflow_node::json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            limits: *limits,
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(

@@ -1,8 +1,9 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
+use crate::edge_corrected::document::{
+    self, valid_digest, Analysis, DocumentTexts, Limits, Point, Statistic, StoredAnalysis,
+};
 use crate::result_vocabulary::{
     DuplicatePointPolicy, EdgeCorrection, OverlapMeasureOwner, PairTraversal, SpatialExecutionMode,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};
 
@@ -11,110 +12,22 @@ use super::{
     TranslationSpatialStatus,
 };
 
-/// Stable format identifier for translation-corrected spatial results.
 pub const TRANSLATION_SPATIAL_FORMAT: &str = "marklab.translation_spatial";
-/// Current standalone translation result version.
 pub const TRANSLATION_SPATIAL_FORMAT_VERSION: &str = "1";
 
-/// Strict standalone document for one translation-corrected K/L analysis.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TranslationSpatialResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<TranslationWorkflowIdentity>,
-    analysis: TranslationSpatialResult,
-}
+impl StoredAnalysis for TranslationSpatialResult {
+    const FORMAT: &'static str = TRANSLATION_SPATIAL_FORMAT;
+    const FORMAT_VERSION: &'static str = TRANSLATION_SPATIAL_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "translation spatial result",
+        encoded: "translation result",
+        normalized: None,
+        format_error: "translation result format differs",
+        workflow_error: "translation workflow identity is invalid",
+    };
 
-/// Durable cache disposition attached by the project CLI.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TranslationCacheStatus {
-    /// The node executed and committed canonical output.
-    Miss,
-    /// Verified canonical output was replayed.
-    Hit,
-}
-
-/// Exact scheduler/cache identity attached to a standalone result.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TranslationWorkflowIdentity {
-    /// Scheduler cache key.
-    pub cache_key: String,
-    /// Hit or miss disposition.
-    pub cache_status: TranslationCacheStatus,
-    /// Canonical node-output artifact digest.
-    pub output_artifact_digest: String,
-    /// Exact node-output bytes.
-    pub output_artifact_bytes: u64,
-}
-
-impl TranslationSpatialResultDocument {
-    /// Wrap and validate a typed translation result.
-    pub fn new(analysis: TranslationSpatialResult) -> Result<Self> {
-        let document = Self {
-            format: TRANSLATION_SPATIAL_FORMAT.into(),
-            format_version: TRANSLATION_SPATIAL_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Decode and semantically validate strict version-one JSON.
-    pub fn from_json(text: &str) -> Result<Self> {
-        document::decode(text, "translation spatial result", Self::validate)
-    }
-
-    /// Borrow the typed analysis.
-    pub fn analysis(&self) -> &TranslationSpatialResult {
-        &self.analysis
-    }
-
-    /// Consume the wrapper and return the analysis.
-    pub fn into_analysis(self) -> TranslationSpatialResult {
-        self.analysis
-    }
-
-    /// Attach exact durable workflow identity.
-    pub fn with_workflow_identity(mut self, workflow: TranslationWorkflowIdentity) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-
-    /// Borrow durable workflow identity when present.
-    pub fn workflow(&self) -> Option<&TranslationWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-
-    /// Encode deterministic human-readable JSON.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        document::pretty_json(self, "translation result")
-    }
-
-    fn validate(&self) -> Result<()> {
-        document::validate_header(
-            (&self.format, &self.format_version),
-            (
-                TRANSLATION_SPATIAL_FORMAT,
-                TRANSLATION_SPATIAL_FORMAT_VERSION,
-            ),
-            self.workflow.as_ref().map(|workflow| {
-                (
-                    workflow.cache_key.as_str(),
-                    workflow.output_artifact_digest.as_str(),
-                    workflow.output_artifact_bytes,
-                )
-            }),
-            "translation result format differs",
-            "translation workflow identity is invalid",
-        )?;
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 

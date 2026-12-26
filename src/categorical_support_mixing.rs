@@ -13,7 +13,6 @@ use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
 pub(crate) const CATEGORICAL_SUPPORT_SEMANTICS: &str =
     "winner_type_pixel_support_sensitivity_weighting_conditional_on_fixed_hard_labels_not_class_posterior";
 
-/// Fixed work and retained-memory ceilings for support-weighted multiclass mixing.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalSupportMixingLimits {
@@ -23,33 +22,15 @@ pub struct CategoricalSupportMixingLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl CategoricalSupportMixingLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_classes: usize,
-        maximum_pair_visits: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, CategoricalSupportMixingError> {
-        if [
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(CategoricalSupportMixingError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    CategoricalSupportMixingLimits,
+    CategoricalSupportMixingError,
+    maximum_points,
+    maximum_classes,
+    maximum_pair_visits,
+    maximum_retained_bytes,
+);
 
-/// One fixed physical radius and its support-weighted mixing ceilings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CategoricalSupportMixingConfig {
     radius_um: f64,
@@ -76,7 +57,6 @@ impl CategoricalSupportMixingConfig {
     }
 }
 
-/// Hard-label pair count and its continuous support-weighted sensitivity mass.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalSupportMixingCell {
@@ -91,7 +71,6 @@ pub struct CategoricalSupportMixingCell {
     pub mean_pair_support: Option<f64>,
 }
 
-/// Exact hard-label geometry with threshold-free winner-type support sensitivity weights.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalSupportMixingResult {
@@ -117,7 +96,6 @@ pub struct CategoricalSupportMixingResult {
     pub limits: CategoricalSupportMixingLimits,
 }
 
-/// Reweight fixed hard-class adjacency by source and target winner-type pixel support.
 pub fn categorical_support_mixing(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,

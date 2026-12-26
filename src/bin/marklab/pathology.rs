@@ -9,7 +9,7 @@ use marklab::pathology::{analyze_pathology_scan, publish_pathology_scan};
 use marklab::pathology::{analyze_pathology_spatial_study, publish_pathology_spatial_study};
 use marklab_bayes::backend_versions;
 
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerBackend};
 
 #[allow(dead_code)]
 #[path = "../../pathology_architecture/host_memory.rs"]
@@ -129,10 +129,7 @@ const REGIONAL_ASSAY_BACKEND: WorkerBackend = WorkerBackend::jax_cpu("SciPy/Shap
 fn regional_assay(bytes: &[u8], out: &std::path::Path) -> Result<(), super::cli_error::CliError> {
     use super::cli_error::CliError;
     let spec: serde_json::Value = serde_json::from_slice(bytes)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        REGIONAL_ASSAY_WORKER,
-    )?;
+    let assets = installed_worker(REGIONAL_ASSAY_WORKER)?;
     let backend = serde_json::json!({
         "name": "scipy",
         "version": backend_versions::SCIPY_VERSION,

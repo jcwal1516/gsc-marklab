@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for Marklab's axis-aligned anisotropic three-dimensional Matérn GP."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -18,13 +16,12 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
-from marklab_worker_support import gp, pymc_nuts, versions
+from marklab_worker_support import exact_gp, gp, pymc_nuts, versions
 from marklab_worker_support.nuts_contract import (
-    convergence_passes,
+    fit_summary,
     nuts_policy,
     nuts_sampling,
     pymc_nuts_diagnostics,
-    sampling_record,
 )
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
@@ -164,34 +161,17 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     sampling = nuts_sampling(request["sampling"], "sampling")
     chains, tune, draws = sampling["chains"], sampling["tune"], sampling["draws"]
 
-    resources = obj(
-        request["resources"],
-        {
-            "maximum_observations",
-            "maximum_predictions",
-            "maximum_total_iterations",
-            "maximum_conditioning_work",
-            "maximum_output_bytes",
-            "timeout_seconds",
-        },
-        "resources",
+    limits = exact_gp.resource_limits(
+        request["resources"], "resources", observations=(8, 64), maximum_predictions=512
     )
-    max_observations = integer(resources["maximum_observations"], "resources.observations", 8, 64)
-    max_predictions = integer(resources["maximum_predictions"], "resources.predictions", 1, 512)
-    max_iterations = integer(
-        resources["maximum_total_iterations"], "resources.iterations", 1, 800_000
-    )
-    max_work = integer(resources["maximum_conditioning_work"], "resources.work", 1, 2_000_000_000)
-    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, MIB)
-    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     n, m = len(x), len(x_new)
     conditional_work = n**2 + n * m + m**2 + n**3 + n**2 * m + n * m**2 + m**3
     work = chains * (tune + draws) * n**3 + chains * draws * conditional_work
     if (
-        len(x) > max_observations
-        or len(x_new) > max_predictions
-        or chains * (tune + draws) > max_iterations
-        or work > max_work
+        len(x) > limits.observations
+        or len(x_new) > limits.predictions
+        or chains * (tune + draws) > limits.iterations
+        or work > limits.conditioning_work
     ):
         raise ContractError("anisotropic 3-D GP request exceeds resource limits")
 
@@ -215,7 +195,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         "prediction_ids": prediction_ids,
         **sampling,
         **policy,
-        "output_limit": output_limit,
+        "output_limit": limits.output_bytes,
     }
 
 
@@ -267,14 +247,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         name: np.asarray(posterior["posterior"][name].values, dtype=np.float64) for name in names
     }
     predictive_observed = np.asarray(predictive["posterior_predictive"]["observed"].values)
-    prior_finite = bool(
-        all(np.isfinite(prior["prior"][name].values).all() for name in names)
-        and np.isfinite(prior["prior_predictive"]["observed"].values).all()
-    )
-    posterior_finite = bool(
-        all(np.isfinite(value).all() for value in arrays.values())
-        and np.isfinite(predictive_observed).all()
-    )
     diagnostics = pymc_nuts_diagnostics(posterior, names)
 
     flat = {name: value.reshape(-1) for name, value in arrays.items()}
@@ -308,8 +280,10 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         prediction_draws[index] = rng.multivariate_normal(
             mean_value + shift, conditional_covariance, check_valid="raise"
         )
-    posterior_finite = posterior_finite and bool(np.isfinite(prediction_draws).all())
-    complete = prior_finite and posterior_finite and convergence_passes(config, diagnostics)
+    prior_finite, posterior_finite = exact_gp.draws_are_finite(
+        prior, names, "observed", *arrays.values(), predictive_observed, prediction_draws
+    )
+    constraints_valid = bool(all(np.all(arrays[name] >= 0.0) for name in names[1:]))
     predictions = []
     for index, prediction_id in enumerate(config["prediction_ids"]):
         predictions.append(
@@ -324,23 +298,9 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": sampling_record(config),
+        **fit_summary(diagnostics, config, prior_finite, posterior_finite, constraints_valid),
         "posterior": {name: summary(arrays[name]) for name in names},
         "predictions": predictions,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": bool(
-                np.all(arrays["amplitude"] >= 0.0)
-                and np.all(arrays["length_scale_x_um"] >= 0.0)
-                and np.all(arrays["length_scale_y_um"] >= 0.0)
-                and np.all(arrays["length_scale_z_um"] >= 0.0)
-                and np.all(arrays["noise_sd"] >= 0.0)
-            ),
-            "identifiability_checks_passed": True,
-        },
         "posterior_predictive": gp.observed_value_check(config["y"], predictive_observed),
     }
 

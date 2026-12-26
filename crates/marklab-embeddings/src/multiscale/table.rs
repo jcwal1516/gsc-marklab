@@ -8,8 +8,10 @@ use crate::{digest::canonical_positive_zero, EmbeddingStatus};
 #[cfg(feature = "parquet")]
 use super::physical::MatrixPhysicalProfile;
 use super::{
+    allocation::try_vec_capacity,
     entity::{EmbeddingEntityKind, EntitySpec},
     error::MultiscaleEmbeddingError,
+    records::codec::require_retained,
 };
 
 mod scan;
@@ -21,7 +23,6 @@ pub use wrappers::*;
 const MAX_ROWS: usize = 100_000_000;
 const MAX_DIMENSION: u32 = 65_536;
 
-/// Factual integrity summary for one typed multiscale embedding table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingQcSummary {
     entity_kind: EmbeddingEntityKind,
@@ -36,47 +37,38 @@ pub struct MultiscaleEmbeddingQcSummary {
 }
 
 impl MultiscaleEmbeddingQcSummary {
-    /// Typed entity family summarized by these counts.
     pub fn entity_kind(self) -> EmbeddingEntityKind {
         self.entity_kind
     }
 
-    /// Total canonical row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Rows carrying meaningful present vectors.
     pub fn present_count(self) -> u64 {
         self.present_count
     }
 
-    /// Rows explicitly missing a vector.
     pub fn missing_vector_count(self) -> u64 {
         self.missing_vector_count
     }
 
-    /// Rows whose extraction failed.
     pub fn extraction_failed_count(self) -> u64 {
         self.extraction_failed_count
     }
 
-    /// Rows rejected by declared embedding QC.
     pub fn qc_rejected_count(self) -> u64 {
         self.qc_rejected_count
     }
 
-    /// Present vectors whose canonical components are all positive zero.
     pub fn all_zero_present_count(self) -> u64 {
         self.all_zero_present_count
     }
 
-    /// Fixed vector dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
@@ -212,15 +204,10 @@ impl<I: EntitySpec> MatrixCore<I> {
         let required = predicted_final_retained_bytes(dimension, owning_slide_id, expected_ids)?
             .checked_add(extra_capacity)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        if required > maximum_retained_bytes {
-            return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        require_retained(required, maximum_retained_bytes)?;
         let mut accumulator = MatrixSummaryAccumulator::new(
             I::KIND,
-            I::TABLE_DOMAIN,
+            I::KIND.table_digest_domain(),
             owning_slide_id,
             expected_entities_artifact_id,
             expected_entities_logical_digest,
@@ -254,12 +241,7 @@ impl<I: EntitySpec> MatrixCore<I> {
             )?;
         }
         let qc_summary = accumulator.finish()?;
-        let mut ids = Vec::new();
-        ids.try_reserve_exact(expected_ids.len()).map_err(|_| {
-            MultiscaleEmbeddingError::AllocationFailed {
-                requested: expected_ids.len().saturating_mul(size_of::<I>()),
-            }
-        })?;
+        let mut ids = try_vec_capacity::<I>(expected_ids.len())?;
         ids.extend_from_slice(expected_ids);
         Ok(Self {
             owning_slide_id: owning_slide_id.clone(),
@@ -307,43 +289,20 @@ impl<I: EntitySpec> MatrixCore<I> {
             return Err(MultiscaleEmbeddingError::RowSetMismatch);
         }
         let required = retained_bytes(dimension, owning_slide_id, expected_ids, &rows)?;
-        if required > maximum_retained_bytes {
-            return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        require_retained(required, maximum_retained_bytes)?;
         let dimension_usize =
             usize::try_from(dimension).map_err(|_| MultiscaleEmbeddingError::SizeOverflow)?;
         let component_count = rows
             .len()
             .checked_mul(dimension_usize)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        let value_bytes = component_count
-            .checked_mul(size_of::<f32>())
-            .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(component_count).map_err(|_| {
-            MultiscaleEmbeddingError::AllocationFailed {
-                requested: value_bytes,
-            }
-        })?;
-        let mut ids = Vec::new();
-        ids.try_reserve_exact(rows.len()).map_err(|_| {
-            MultiscaleEmbeddingError::AllocationFailed {
-                requested: rows.len().saturating_mul(size_of::<I>()),
-            }
-        })?;
-        let mut statuses = Vec::new();
-        statuses.try_reserve_exact(rows.len()).map_err(|_| {
-            MultiscaleEmbeddingError::AllocationFailed {
-                requested: rows.len().saturating_mul(size_of::<EmbeddingStatus>()),
-            }
-        })?;
+        let mut values = try_vec_capacity::<f32>(component_count)?;
+        let mut ids = try_vec_capacity::<I>(rows.len())?;
+        let mut statuses = try_vec_capacity::<EmbeddingStatus>(rows.len())?;
 
         let mut accumulator = MatrixSummaryAccumulator::new(
             I::KIND,
-            I::TABLE_DOMAIN,
+            I::KIND.table_digest_domain(),
             owning_slide_id,
             expected_entities_artifact_id,
             expected_entities_logical_digest,
@@ -377,15 +336,12 @@ impl<I: EntitySpec> MatrixCore<I> {
                     }
                     accumulator.push(id.as_str(), status, Some(&values[start..]))?;
                 }
-                (EmbeddingStatus::MissingVector, None) => {
-                    values.resize(values.len() + dimension_usize, 0.0);
-                    accumulator.push(id.as_str(), status, None)?;
-                }
-                (EmbeddingStatus::ExtractionFailed, None) => {
-                    values.resize(values.len() + dimension_usize, 0.0);
-                    accumulator.push(id.as_str(), status, None)?;
-                }
-                (EmbeddingStatus::QcRejected, None) => {
+                (
+                    EmbeddingStatus::MissingVector
+                    | EmbeddingStatus::ExtractionFailed
+                    | EmbeddingStatus::QcRejected,
+                    None,
+                ) => {
                     values.resize(values.len() + dimension_usize, 0.0);
                     accumulator.push(id.as_str(), status, None)?;
                 }
@@ -474,7 +430,7 @@ impl<I: EntitySpec> MatrixCore<I> {
         }
         let mut accumulator = MatrixSummaryAccumulator::new(
             I::KIND,
-            I::TABLE_DOMAIN,
+            I::KIND.table_digest_domain(),
             &self.owning_slide_id,
             self.expected_entities_artifact_id,
             self.expected_entities_logical_digest,
@@ -499,42 +455,26 @@ impl<I: EntitySpec> MatrixCore<I> {
     }
 
     fn current_retained_bytes(&self) -> Result<usize, MultiscaleEmbeddingError> {
-        let value_bytes = self
-            .values
-            .capacity()
-            .checked_mul(size_of::<f32>())
-            .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        let row_bytes = self
-            .ids
-            .len()
-            .checked_mul(size_of::<I>() + size_of::<EmbeddingStatus>())
-            .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        self.ids.iter().try_fold(
-            size_of::<Self>()
-                .checked_add(self.owning_slide_id.as_str().len())
-                .and_then(|value| value.checked_add(value_bytes))
-                .and_then(|value| value.checked_add(row_bytes))
-                .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-            |total, id| {
-                total
-                    .checked_add(id.as_str().len())
-                    .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-            },
-        )
+        matrix_bytes(self.values.capacity(), &self.owning_slide_id, &self.ids)
     }
 }
 
-fn predicted_final_retained_bytes<I: EntitySpec>(
-    dimension: u32,
+pub(super) fn squared_distance(left: &[f32], right: &[f32]) -> f64 {
+    let mut total = 0.0_f64;
+    for (&left, &right) in left.iter().zip(right) {
+        let difference = f64::from(left) - f64::from(right);
+        total += difference * difference;
+    }
+    total
+}
+
+fn matrix_bytes<I: EntitySpec>(
+    component_capacity: usize,
     owning_slide_id: &SlideId,
     ids: &[I],
 ) -> Result<usize, MultiscaleEmbeddingError> {
-    let dimension =
-        usize::try_from(dimension).map_err(|_| MultiscaleEmbeddingError::SizeOverflow)?;
-    let value_bytes = ids
-        .len()
-        .checked_mul(dimension)
-        .and_then(|value| value.checked_mul(size_of::<f32>()))
+    let value_bytes = component_capacity
+        .checked_mul(size_of::<f32>())
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
     let row_bytes = ids
         .len()
@@ -552,6 +492,18 @@ fn predicted_final_retained_bytes<I: EntitySpec>(
                 .ok_or(MultiscaleEmbeddingError::SizeOverflow)
         },
     )
+}
+
+fn predicted_final_retained_bytes<I: EntitySpec>(
+    dimension: u32,
+    owning_slide_id: &SlideId,
+    ids: &[I],
+) -> Result<usize, MultiscaleEmbeddingError> {
+    let components = usize::try_from(dimension)
+        .ok()
+        .and_then(|dimension| ids.len().checked_mul(dimension))
+        .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
+    matrix_bytes(components, owning_slide_id, ids)
 }
 
 fn validate_shape(dimension: u32, rows: usize) -> Result<(), MultiscaleEmbeddingError> {
@@ -579,44 +531,17 @@ fn retained_bytes<I: EntitySpec, R: OwnedRow<I>>(
     ids: &[I],
     rows: &Vec<R>,
 ) -> Result<usize, MultiscaleEmbeddingError> {
-    let dimension =
-        usize::try_from(dimension).map_err(|_| MultiscaleEmbeddingError::SizeOverflow)?;
-    let component_count = ids
-        .len()
-        .checked_mul(dimension)
-        .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-    let values = component_count
-        .checked_mul(size_of::<f32>())
-        .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-    let result_rows = ids
-        .len()
-        .checked_mul(size_of::<I>() + size_of::<EmbeddingStatus>())
-        .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
     let construction_rows = rows
         .capacity()
         .checked_mul(size_of::<R>())
+        .and_then(|rows| {
+            rows.checked_add(predicted_final_retained_bytes(dimension, owning_slide_id, ids).ok()?)
+        })
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-    let construction_vectors = rows.iter().try_fold(0_usize, |total, row| {
-        let bytes = row
-            .vector_capacity()
+    rows.iter().try_fold(construction_rows, |total, row| {
+        row.vector_capacity()
             .checked_mul(size_of::<f32>())
-            .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        total
-            .checked_add(bytes)
+            .and_then(|bytes| total.checked_add(bytes))
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-    })?;
-    ids.iter().try_fold(
-        size_of::<MatrixCore<I>>()
-            .checked_add(owning_slide_id.as_str().len())
-            .and_then(|value| value.checked_add(values))
-            .and_then(|value| value.checked_add(result_rows))
-            .and_then(|value| value.checked_add(construction_rows))
-            .and_then(|value| value.checked_add(construction_vectors))
-            .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        |total, id| {
-            total
-                .checked_add(id.as_str().len())
-                .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-        },
-    )
+    })
 }

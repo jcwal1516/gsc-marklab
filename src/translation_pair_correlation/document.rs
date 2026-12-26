@@ -1,99 +1,35 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
+use crate::edge_corrected::document::{
+    self, valid_digest, Analysis, DocumentTexts, Limits, Point, Statistic, StoredAnalysis,
+};
 use crate::result_vocabulary::{
     DuplicatePointPolicy, EdgeCorrection, OverlapMeasureOwner, PairTraversal, SpatialExecutionMode,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::{MarklabError, Result},
     spatial::{
         PairCorrelationKernel, TranslationPairCorrelationConfig, TranslationPairCorrelationResult,
-        TranslationWorkflowIdentity,
     },
 };
 
 use super::analysis::translation_pair_correlation_configuration_digest;
 
-/// Stable format identifier for exact translation-corrected pair correlation.
 pub const TRANSLATION_PAIR_CORRELATION_FORMAT: &str = "marklab.translation_pair_correlation";
-/// Current standalone translation pair-correlation result version.
 pub const TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION: &str = "1";
 
-/// Strict standalone document for one translation-corrected g analysis.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TranslationPairCorrelationResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<TranslationWorkflowIdentity>,
-    analysis: TranslationPairCorrelationResult,
-}
+impl StoredAnalysis for TranslationPairCorrelationResult {
+    const FORMAT: &'static str = TRANSLATION_PAIR_CORRELATION_FORMAT;
+    const FORMAT_VERSION: &'static str = TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "translation pair-correlation result",
+        encoded: "translation pair-correlation result",
+        normalized: None,
+        format_error: "translation pair-correlation format differs",
+        workflow_error: "translation pair-correlation workflow identity is invalid",
+    };
 
-impl TranslationPairCorrelationResultDocument {
-    /// Wrap and semantically validate a typed result.
-    pub fn new(analysis: TranslationPairCorrelationResult) -> Result<Self> {
-        let document = Self {
-            format: TRANSLATION_PAIR_CORRELATION_FORMAT.into(),
-            format_version: TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Decode and semantically validate strict version-one JSON.
-    pub fn from_json(text: &str) -> Result<Self> {
-        document::decode(text, "translation pair-correlation result", Self::validate)
-    }
-
-    /// Borrow the typed analysis.
-    pub fn analysis(&self) -> &TranslationPairCorrelationResult {
-        &self.analysis
-    }
-
-    /// Consume the document and return its typed analysis.
-    pub fn into_analysis(self) -> TranslationPairCorrelationResult {
-        self.analysis
-    }
-
-    /// Attach exact durable workflow identity.
-    pub fn with_workflow_identity(mut self, workflow: TranslationWorkflowIdentity) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-
-    /// Borrow durable workflow identity when present.
-    pub fn workflow(&self) -> Option<&TranslationWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-
-    /// Encode deterministic human-readable JSON.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        document::pretty_json(self, "translation pair-correlation result")
-    }
-
-    fn validate(&self) -> Result<()> {
-        document::validate_header(
-            (&self.format, &self.format_version),
-            (
-                TRANSLATION_PAIR_CORRELATION_FORMAT,
-                TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION,
-            ),
-            self.workflow.as_ref().map(|workflow| {
-                (
-                    workflow.cache_key.as_str(),
-                    workflow.output_artifact_digest.as_str(),
-                    workflow.output_artifact_bytes,
-                )
-            }),
-            "translation pair-correlation format differs",
-            "translation pair-correlation workflow identity is invalid",
-        )?;
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 

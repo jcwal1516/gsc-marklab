@@ -15,7 +15,6 @@ pub struct PatchDependencyWeight {
 }
 
 impl PatchDependencyWeight {
-    /// Construct one finite positive patch weight.
     pub fn new(patch_id: PatchId, weight: f64) -> Result<Self, PatchDependencyWeightingError> {
         if !weight.is_finite() || weight <= 0.0 {
             return Err(PatchDependencyWeightingError::InvalidWeight);
@@ -23,7 +22,6 @@ impl PatchDependencyWeight {
         Ok(Self { patch_id, weight })
     }
 
-    /// Exact patch identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
@@ -34,7 +32,6 @@ impl PatchDependencyWeight {
     }
 }
 
-/// Overlap-component weighting and descriptive effective patch count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchDependencyWeighting {
     patch_count: u32,
@@ -45,12 +42,10 @@ pub struct PatchDependencyWeighting {
 }
 
 impl PatchDependencyWeighting {
-    /// Number of uniquely weighted patches.
     pub fn patch_count(&self) -> u32 {
         self.patch_count
     }
 
-    /// Number of positive-area overlap components represented.
     pub fn dependency_group_count(&self) -> u32 {
         self.dependency_group_count
     }
@@ -60,33 +55,25 @@ impl PatchDependencyWeighting {
         self.effective_independent_patch_count
     }
 
-    /// Exact overlap-graph identity.
     pub fn overlap_logical_digest(&self) -> ContentDigest {
         self.overlap_logical_digest
     }
 
-    /// Required inferential-unit policy; patch weights remain descriptive within specimens.
     pub fn inferential_unit(&self) -> &'static str {
         self.inferential_unit
     }
 }
 
-/// Invalid patch weighting or overlap binding.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum PatchDependencyWeightingError {
-    /// A weight is zero, negative, NaN, or infinite.
     #[error("patch dependency weight must be finite and positive")]
     InvalidWeight,
-    /// A patch appears more than once.
     #[error("patch dependency weights contain a duplicate patch")]
     DuplicatePatch,
-    /// A weighted patch is absent from the overlap graph.
     #[error("patch dependency weight references an unknown overlap-graph patch")]
     UnknownPatch,
-    /// No patches were supplied.
     #[error("patch dependency weighting requires at least one patch")]
     Empty,
-    /// Count or numeric accumulation overflowed.
     #[error("patch dependency weighting overflowed")]
     NumericOverflow,
 }

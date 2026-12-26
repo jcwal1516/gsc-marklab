@@ -1,10 +1,11 @@
-//! PyMC–NumPyro posterior agreement for arbitrary-window log-Gaussian Cox processes.
-
 use super::arbitrary_window_lgcp_fit;
+use super::arbitrary_window_lgcp_fit::replicated_totals_valid;
 use super::arbitrary_window_lgcp_fit::FitResult;
 use super::arbitrary_window_lgcp_fit::InputIdentity;
 use super::arbitrary_window_lgcp_fit::ResultNode;
-use super::posterior_validation::{diagnostics_pass, scalar_valid};
+use super::posterior_validation::{fit_state_valid, scalar_valid};
+use super::replay_agreement::FieldThresholds;
+use crate::agreement_metric::AgreementVerdict;
 use crate::backend_versions::JAX_VERSION;
 use crate::compare_elements;
 use crate::compare_parameter;
@@ -98,7 +99,6 @@ pub fn validate_numpyro(
     pymc: &FitResult,
 ) -> Result<(), BayesError> {
     let policy = &request.source_request.source_request.diagnostic_policy;
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, policy);
     let nodes_valid = result.nodes.len() == pymc.nodes.len()
         && result
             .nodes
@@ -132,17 +132,8 @@ pub fn validate_numpyro(
                 .iter()
                 .map(|node| node.count)
                 .sum::<u64>()
-        || ![
-            predictive.replicated_total_mean,
-            predictive.replicated_total_sd,
-            predictive.replicated_zero_cells_mean,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-        || predictive.replicated_total_mean < 0.0
-        || predictive.replicated_total_sd < 0.0
-        || predictive.replicated_zero_cells_mean < 0.0
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+        || !replicated_totals_valid(predictive)
+        || !fit_state_valid(result.fit_state, &result.diagnostics, policy)
     {
         return Err(BayesError::WorkerContract(
             "NumPyro arbitrary-window LGCP result identity or diagnostics differ".into(),
@@ -151,13 +142,45 @@ pub fn validate_numpyro(
     Ok(())
 }
 
-pub fn compare(
-    pymc: &FitResult,
-    numpyro: &NumpyroResult,
-    maximum_standardized_difference: f64,
-    minimum_parameter_tolerance: f64,
-    minimum_field_tolerance: f64,
-) -> Comparison {
+pub fn agreement(
+    pymc: FitResult,
+    numpyro: NumpyroResult,
+    request: &NumpyroRequest<'_>,
+    request_sha256: &str,
+    thresholds: &FieldThresholds,
+) -> Result<AgreementResult, BayesError> {
+    validate_numpyro(&numpyro, request, request_sha256, &pymc)?;
+    let comparison = compare(&pymc, &numpyro, thresholds);
+    let agrees = comparison.intercept.passes
+        && comparison.coefficient.passes
+        && comparison.latent_effect.passes
+        && comparison.expected_count.passes;
+    let verdict = AgreementVerdict::new(pymc.fit_state, numpyro.fit_state, agrees);
+    Ok(AgreementResult {
+        format: "marklab.arbitrary_window_lgcp_backend_agreement".into(),
+        version: 1,
+        input: pymc.input.clone(),
+        covariance_sha256: request.source_request.covariance_sha256.clone(),
+        fit_state: verdict.fit_state,
+        agreement_status: verdict.agreement_status,
+        pymc,
+        numpyro,
+        comparison,
+        statistical_unit: StatisticalUnit::OneObservedPointPattern,
+        claim_status: verdict.claim_status,
+    })
+}
+
+fn compare(pymc: &FitResult, numpyro: &NumpyroResult, thresholds: &FieldThresholds) -> Comparison {
+    let maximum_standardized_difference = thresholds.maximum_standardized_difference;
+    let parameter = |pymc, numpyro| {
+        compare_parameter(
+            pymc,
+            numpyro,
+            maximum_standardized_difference,
+            thresholds.minimum_parameter_tolerance,
+        )
+    };
     let field = |select: fn(&ResultNode) -> McseScalarSummary,
                  numpyro_select: fn(&NumpyroNode) -> McseScalarSummary| {
         compare_elements(
@@ -166,27 +189,17 @@ pub fn compare(
                 .map(select)
                 .zip(numpyro.nodes.iter().map(numpyro_select)),
             maximum_standardized_difference,
-            minimum_field_tolerance,
+            thresholds.minimum_field_tolerance,
         )
     };
     Comparison {
-        intercept: compare_parameter(
-            &pymc.posterior.intercept,
-            &numpyro.posterior.intercept,
-            maximum_standardized_difference,
-            minimum_parameter_tolerance,
-        ),
-        coefficient: compare_parameter(
-            &pymc.posterior.coefficient,
-            &numpyro.posterior.coefficient,
-            maximum_standardized_difference,
-            minimum_parameter_tolerance,
-        ),
+        intercept: parameter(&pymc.posterior.intercept, &numpyro.posterior.intercept),
+        coefficient: parameter(&pymc.posterior.coefficient, &numpyro.posterior.coefficient),
         latent_effect: field(|node| node.latent_effect, |node| node.latent_effect),
         expected_count: field(|node| node.expected_count, |node| node.expected_count),
         node_count: pymc.nodes.len(),
         maximum_standardized_difference,
-        minimum_parameter_tolerance,
-        minimum_field_tolerance,
+        minimum_parameter_tolerance: thresholds.minimum_parameter_tolerance,
+        minimum_field_tolerance: thresholds.minimum_field_tolerance,
     }
 }

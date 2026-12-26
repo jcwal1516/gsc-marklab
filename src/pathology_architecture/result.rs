@@ -2,10 +2,8 @@ use serde::Serialize;
 
 use super::input::{Architecture, Design, Layer, Limits};
 
-/// Research-tier epithelial architecture relative to a derived invasive front.
-///
-/// Serialize to inspect the version-one application result. Region and front geometry
-/// are caller-declared or derived from caller-declared polygons; nothing is segmented here.
+/// Region and front geometry are caller-declared or derived from caller-declared polygons;
+/// nothing is segmented here.
 #[derive(Clone, Debug, Serialize)]
 pub struct PathologyArchitectureResult {
     pub(super) format: &'static str,

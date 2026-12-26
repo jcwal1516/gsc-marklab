@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""SciPy worker for finite entropic partial optimal transport."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,18 +12,14 @@ from scipy.optimize import minimize
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
     validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # Rust re-serializes a source and a target CSV file of at most 16 MiB each (at most 64 rows each)
@@ -81,7 +75,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     return request
 
 
-def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
+def run(request: dict[str, Any]) -> dict[str, Any]:
     """Solve the entropic partial transport problem by SLSQP and report the plan.
 
     The plan ``P`` minimizes ``<C, P> + epsilon * sum(P log P - P)`` subject to ``sum(P) = m``,
@@ -89,7 +83,6 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     ``0 <= P_ij <= min(a_i, b_j, m)``, starting from the scaled product of the normalized
     marginals.
     """
-    request = validate(json.loads(raw), lock_digest, worker_digest)
     source = np.asarray([row["mass"] for row in request["source"]], dtype=np.float64)
     target = np.asarray([row["mass"] for row in request["target"]], dtype=np.float64)
     rows = len(source)
@@ -161,10 +154,6 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     entropy_terms = plan[positive] * (np.log(plan[positive]) - 1.0)
     regularized = transport_cost + epsilon * float(np.sum(entropy_terms))
     return {
-        "format": "marklab.scipy_partial_transport_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
         "optimizer": {
             "method": "SLSQP",
             "success": True,
@@ -195,10 +184,13 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    result = run(raw, lock_digest, worker_digest)
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.scipy_partial_transport_worker_result",
+    )
 
 
 if __name__ == "__main__":

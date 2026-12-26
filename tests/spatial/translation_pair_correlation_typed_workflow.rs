@@ -1,41 +1,22 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
-        analyze_translation_pair_correlation, PairCorrelationPointStatus,
-        TranslationPairCorrelationConfig, TranslationPairCorrelationResultDocument,
+        analyze_translation_pair_correlation, PairCorrelationPointStatus, SpatialResultDocument,
+        TranslationPairCorrelationConfig, TranslationPairCorrelationResult,
         TranslationSpatialError, TranslationSpatialLimits,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    ObservationWindow2D, Pattern,
 };
 
+type Document = SpatialResultDocument<TranslationPairCorrelationResult>;
+
 fn pattern(x: Vec<f64>, y: Vec<f64>) -> Pattern {
-    Pattern::from_arrays(
-        x.clone(),
-        y,
-        vec![0; x.len()],
-        pattern_meta(
-            "translation-g-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("translation-g-slide".into()),
-        ),
-    )
-    .expect("pattern")
+    unmarked_pattern("translation-g-case", &x, &y)
 }
 
 fn rectangle() -> ObservationWindow2D {
-    window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#)
-}
-
-fn window(geojson: &str) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        geojson,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
+    window(SQUARE)
 }
 
 fn limits() -> TranslationSpatialLimits {
@@ -98,10 +79,10 @@ fn rectangle_translation_g_matches_the_exact_overlap_hand_oracle() {
         epsilon = 1e-12
     );
     assert_eq!(point.theoretical_g, 1.0);
-    let document = TranslationPairCorrelationResultDocument::new(result.clone()).expect("document");
+    let document = Document::new(result.clone()).expect("document");
     let encoded = document.to_json_pretty().expect("JSON");
     assert_eq!(
-        TranslationPairCorrelationResultDocument::from_json(&encoded)
+        Document::from_json(&encoded)
             .expect("translation g result must survive JSON")
             .analysis(),
         &result
@@ -170,9 +151,9 @@ fn compact_support_and_exact_work_memory_boundaries_are_explicit() {
     assert!(endpoint.curve[0].inference_eligible);
     assert!(endpoint.inference.is_some());
     assert_eq!(endpoint.geometry.observed_overlap_evaluations, 0);
-    let document = TranslationPairCorrelationResultDocument::new(endpoint.clone()).unwrap();
+    let document = Document::new(endpoint.clone()).unwrap();
     assert_eq!(
-        TranslationPairCorrelationResultDocument::from_json(&document.to_json_pretty().unwrap())
+        Document::from_json(&document.to_json_pretty().unwrap())
             .unwrap()
             .analysis(),
         &endpoint
@@ -183,8 +164,7 @@ fn compact_support_and_exact_work_memory_boundaries_are_explicit() {
     legacy.curve[0].lower_g = None;
     legacy.curve[0].upper_g = None;
     legacy.inference = None;
-    TranslationPairCorrelationResultDocument::new(legacy)
-        .expect("legacy unavailable zero remains readable");
+    Document::new(legacy).expect("legacy unavailable zero remains readable");
 
     let all_support =
         config_with_limits(vec![20.0], 19.999, bounded_limits(20, 20, 320, 24, 1 << 20));

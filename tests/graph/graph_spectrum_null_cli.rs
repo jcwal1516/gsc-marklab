@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn constant_signal_matches_the_complete_tie_erl_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("null.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph spectrum-null",
         r#"{
   "graph": {
     "nodes": [
@@ -37,25 +33,7 @@ fn constant_signal_matches_the_complete_tie_erl_oracle() {
   "alpha":0.05,
   "seed":123
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "spectrum-null",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.graph_spectrum_null");
     assert_eq!(result["p_global"], 1.0);
     assert_eq!(result["low_frequency_p_value"], 1.0);

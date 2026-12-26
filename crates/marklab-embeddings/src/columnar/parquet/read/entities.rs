@@ -1,7 +1,8 @@
 use super::*;
 
 use crate::columnar::multiscale::{
-    cell_patch_metadata, matrix_metadata, patch_region_metadata, validate_spatial_record,
+    cell_patch_metadata, matrix_metadata, patch_region_metadata, validate_matrix_record,
+    validate_spatial_record, CellPatchTable,
 };
 use crate::columnar::read_context::{
     map_embedding_error, map_multiscale_error, overlap_retained_bytes, try_capacity,
@@ -229,10 +230,10 @@ pub(crate) fn read_cell_patch_assignment_table_parquet_reader<R: Read + Seek + ?
     let link = with_retained_bytes(prepared.metadata.memory_size(), budgets, |remaining| {
         context.rebuild(rows, remaining)
     })?;
-    cell_patch::reader::validate_record(
+    CellPatchTable::Assignment.validate_record(
         record,
         record.content().byte_len(),
-        cell_patch::profile::CellPatchParquetProfile::Assignment,
+        SpatialPhysicalEncoding::Parquet,
         &link,
     )?;
     match_metadata(
@@ -283,10 +284,10 @@ pub(crate) fn read_cell_patch_edge_table_parquet_reader<R: Read + Seek + ?Sized>
     let link = with_retained_bytes(prepared.metadata.memory_size(), budgets, |remaining| {
         context.rebuild(rows, remaining)
     })?;
-    cell_patch::reader::validate_record(
+    CellPatchTable::Edge.validate_record(
         record,
         record.content().byte_len(),
-        cell_patch::profile::CellPatchParquetProfile::Edge,
+        SpatialPhysicalEncoding::Parquet,
         &link,
     )?;
     match_metadata(
@@ -433,7 +434,12 @@ macro_rules! matrix_reader {
                     )
                     .map_err(map_multiscale_error)
                 })?;
-            matrix::reader::validate_record(record, record.content().byte_len(), &table)?;
+            validate_matrix_record(
+                record,
+                record.content().byte_len(),
+                SpatialPhysicalEncoding::Parquet,
+                &table,
+            )?;
             match_metadata(
                 &prepared.metadata,
                 matrix_metadata(SpatialPhysicalEncoding::Parquet, &table)?,

@@ -3,12 +3,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    common::finite::canonical_zero,
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     ObservationWindow2D,
 };
 
-/// Fixed work and retained-memory ceilings for one multiclass radius graph.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalNeighborhoodMixingLimits {
@@ -18,33 +18,15 @@ pub struct CategoricalNeighborhoodMixingLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl CategoricalNeighborhoodMixingLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_classes: usize,
-        maximum_pair_visits: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, CategoricalNeighborhoodMixingError> {
-        if [
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(CategoricalNeighborhoodMixingError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    CategoricalNeighborhoodMixingLimits,
+    CategoricalNeighborhoodMixingError,
+    maximum_points,
+    maximum_classes,
+    maximum_pair_visits,
+    maximum_retained_bytes,
+);
 
-/// One fixed physical adjacency scale and its resource ceilings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CategoricalNeighborhoodMixingConfig {
     radius_um: f64,
@@ -71,7 +53,6 @@ impl CategoricalNeighborhoodMixingConfig {
     }
 }
 
-/// One source class's neighborhood-label distribution.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalNeighborhoodClassSummary {
@@ -84,7 +65,6 @@ pub struct CategoricalNeighborhoodClassSummary {
     pub normalized_neighbor_label_entropy: Option<f64>,
 }
 
-/// Exact multiclass categorical mixing matrix on one physical-radius graph.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalNeighborhoodMixingResult {
@@ -377,16 +357,13 @@ pub(crate) fn configuration_digest(
 }
 
 pub(crate) fn entropy_nats(probabilities: &[f64]) -> f64 {
-    let value = probabilities
-        .iter()
-        .filter(|probability| **probability > 0.0)
-        .map(|probability| -probability * probability.ln())
-        .sum::<f64>();
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
+    canonical_zero(
+        probabilities
+            .iter()
+            .filter(|probability| **probability > 0.0)
+            .map(|probability| -probability * probability.ln())
+            .sum::<f64>(),
+    )
 }
 
 fn allocated_zeros<T: Default + Clone>(

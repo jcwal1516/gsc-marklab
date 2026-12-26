@@ -33,7 +33,6 @@ pub use types::{
     DeclaredCellPatchAssignment,
 };
 
-/// Immutable grouped cell assignments plus vector-free canonical patch edges.
 #[derive(Clone, PartialEq)]
 pub struct CellPatchLink {
     mode: CellPatchAssignmentMode,
@@ -156,7 +155,6 @@ impl CellPatchLink {
         )
     }
 
-    /// Validate and preserve exact producer-declared weighted interpolation groups.
     #[allow(clippy::too_many_arguments)]
     pub fn from_declared_weighted_interpolation(
         hierarchy: &CohortHierarchy,
@@ -222,17 +220,14 @@ impl CellPatchLink {
         )
     }
 
-    /// Closed table-wide assignment mode.
     pub fn mode(&self) -> CellPatchAssignmentMode {
         self.mode
     }
 
-    /// Owning slide shared by cells, patches, context, and footprints.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
 
-    /// Number of expected-cell assignment groups.
     pub fn assignment_count(&self) -> usize {
         self.assignments.len()
     }
@@ -242,7 +237,6 @@ impl CellPatchLink {
         &self.assignments
     }
 
-    /// Number of vector-free cell-to-patch edges.
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
@@ -252,7 +246,6 @@ impl CellPatchLink {
         &self.edges
     }
 
-    /// Borrow one assignment's exact contiguous edge slice.
     pub fn edges_for_assignment(
         &self,
         assignment_row: usize,
@@ -275,57 +268,46 @@ impl CellPatchLink {
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)
     }
 
-    /// Expected-cell artifact identity.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Exact expected-cell logical identity.
     pub fn expected_cells_logical_digest(&self) -> ContentDigest {
         self.expected_cells_logical_digest
     }
 
-    /// Expected-patch artifact identity.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Exact expected-patch logical identity.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.expected_patches_logical_digest
     }
 
-    /// Patch-context artifact identity.
     pub fn patch_context_artifact_id(&self) -> ArtifactId {
         self.patch_context_artifact_id
     }
 
-    /// Exact patch-context logical identity.
     pub fn patch_context_logical_digest(&self) -> ContentDigest {
         self.patch_context_logical_digest
     }
 
-    /// Patch-footprint artifact identity.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 
-    /// Exact patch-footprint logical identity.
     pub fn patch_footprints_logical_digest(&self) -> ContentDigest {
         self.patch_footprints_logical_digest
     }
 
-    /// Producer artifact identity.
     pub fn producer_artifact_id(&self) -> ArtifactId {
         self.producer_artifact_id
     }
 
-    /// Producer exact content digest.
     pub fn producer_content_digest(&self) -> ContentDigest {
         self.producer_content_digest
     }
 
-    /// Domain-separated logical identity over bindings, groups, anchors, and edges.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }

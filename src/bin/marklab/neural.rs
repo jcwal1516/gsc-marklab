@@ -2,13 +2,13 @@ use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
 use clap::Subcommand;
-use marklab_topology::sha256_hex;
+use marklab_core::backend::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
 use crate::spec_files::SpecFiles;
-use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -208,10 +208,7 @@ fn run_validate_generative(
                 .into(),
         ));
     }
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_generative_validation_worker.py",
-    )?;
+    let assets = installed_worker("marklab_generative_validation_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.generative_validation_request",
         "version": 1,
@@ -250,10 +247,7 @@ fn run_neural_sbi(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let bytes = read_input(&input)?;
     let spec: NeuralSbiSpec = serde_json::from_slice(&bytes)?;
     validate_neural_sbi(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_sbi_neural_estimators_worker.py",
-    )?;
+    let assets = installed_worker("marklab_sbi_neural_estimators_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.sbi_neural_estimators_request",
         "version": 1,
@@ -330,10 +324,7 @@ fn run_point_set_generators(input: PathBuf, out: PathBuf) -> Result<(), CliError
     spec.patterns
         .sort_by(|left, right| left.pattern_id.cmp(&right.pattern_id));
     validate_point_set_generators(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_point_set_generators_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_point_set_generators_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.scipy_point_set_generators_request",
         "version": 1,
@@ -447,10 +438,7 @@ fn run_point_process(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.patterns
         .sort_by(|left, right| left.pattern_id.cmp(&right.pattern_id));
     validate_point_process(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_jax_neural_point_process_worker.py",
-    )?;
+    let assets = installed_worker("marklab_jax_neural_point_process_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_neural_point_process_request",
         "version": 1,

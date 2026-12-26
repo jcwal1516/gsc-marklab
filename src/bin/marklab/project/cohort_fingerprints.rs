@@ -1,17 +1,16 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    io,
     path::{Path, PathBuf},
 };
 
-use marklab_cohort::MmdKernel;
+use marklab_cohort::{MmdKernel, PatientExchangeabilityBlock};
 use marklab_workflow::NodeError;
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     cli_schema::{CohortEnergyLimits, CohortMmdLimits},
     durable::{self, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::{
     cli_error::require_identifier,
@@ -104,11 +103,7 @@ impl Method {
             }
             Self::Mmd(..) => super::cohort_mmd::retained_bytes(bytes.len(), &requirements)?,
         };
-        if retained > memory_bytes {
-            return Err(CliError::Input(format!(
-                "{name} retained-memory estimate {retained} exceeds budget {memory_bytes}"
-            )));
-        }
+        super::require_within_budget(name, retained, memory_bytes)?;
         source.ensure_unchanged(self.source_label())?;
         let input_path_json = match path_json {
             Some(json) => json,
@@ -313,53 +308,59 @@ impl Method {
                 "blocked fingerprint design requires exactly one assignment per patient".into(),
             ));
         }
-        let by_patient = assignments
+        let patients = input
+            .fingerprints
             .iter()
-            .map(|assignment| (assignment.patient_id(), assignment.block()))
-            .collect::<BTreeMap<_, _>>();
+            .map(|row| (row.patient_id.as_str(), row.group == group_a));
         const MISMATCH: &str = "blocked fingerprint assignments do not match exact patients";
-        if by_patient.len() != input.fingerprints.len() {
-            return Err(CliError::Input(
-                match self {
-                    Self::Energy(_) => "blocked energy requires exactly one block per patient",
-                    Self::Mmd(..) => MISMATCH,
-                }
-                .into(),
-            ));
+        match self {
+            Self::Energy(_) => count_blocks(
+                assignments,
+                patients,
+                "fingerprint",
+                "blocked energy requires exactly one block per patient",
+                |patient_id| format!("missing fingerprint block for patient {patient_id}"),
+            ),
+            Self::Mmd(..) => count_blocks(assignments, patients, "fingerprint", MISMATCH, |_| {
+                MISMATCH.into()
+            }),
         }
-        let mut groups = BTreeMap::<&str, (bool, bool)>::new();
-        for row in &input.fingerprints {
-            let block = by_patient.get(row.patient_id.as_str()).ok_or_else(|| {
-                CliError::Input(match self {
-                    Self::Energy(_) => {
-                        format!("missing fingerprint block for patient {}", row.patient_id)
-                    }
-                    Self::Mmd(..) => MISMATCH.into(),
-                })
-            })?;
-            let entry = groups.entry(*block).or_default();
-            if row.group == group_a {
-                entry.0 = true;
-            } else {
-                entry.1 = true;
-            }
-        }
-        if !groups.values().any(|(a, b)| *a && *b) {
-            return Err(CliError::Input(
-                "fingerprint blocks are fully confounded with group".into(),
-            ));
-        }
-        Ok(Some(groups.len()))
+        .map(Some)
     }
 }
 
-pub(super) fn memory_budget(mib: usize) -> Result<usize, CliError> {
-    mib.checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))
-}
-
-pub(super) fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
+pub(super) fn count_blocks<'a>(
+    assignments: &[PatientExchangeabilityBlock],
+    patients: impl ExactSizeIterator<Item = (&'a str, bool)>,
+    subject: &str,
+    wrong_patient_count: &str,
+    missing_patient: impl Fn(&str) -> String,
+) -> Result<usize, CliError> {
+    let by_patient = assignments
+        .iter()
+        .map(|assignment| (assignment.patient_id(), assignment.block()))
+        .collect::<BTreeMap<_, _>>();
+    if by_patient.len() != patients.len() {
+        return Err(CliError::Input(wrong_patient_count.into()));
+    }
+    let mut groups = BTreeMap::<&str, (bool, bool)>::new();
+    for (patient_id, in_group_a) in patients {
+        let block = by_patient
+            .get(patient_id)
+            .ok_or_else(|| CliError::Input(missing_patient(patient_id)))?;
+        let entry = groups.entry(*block).or_default();
+        if in_group_a {
+            entry.0 = true;
+        } else {
+            entry.1 = true;
+        }
+    }
+    if !groups.values().any(|(a, b)| *a && *b) {
+        return Err(CliError::Input(format!(
+            "{subject} blocks are fully confounded with group"
+        )));
+    }
+    Ok(groups.len())
 }
 
 pub(super) struct PreparedInput {
@@ -400,7 +401,6 @@ impl PreparedInput {
             execute,
             validate,
         )?;
-        let run = durable::execute_node(project, &node, (schema, 1), MAXIMUM_RESULT_BYTES)?;
-        durable::publish(name, out, &run.output, run.cache_status)
+        durable::run_node(name, project, &node, (schema, 1), out)
     }
 }

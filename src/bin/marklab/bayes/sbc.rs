@@ -1,10 +1,8 @@
-use marklab_bayes::{
-    sha256_hex, NormalMeanSbcSpec, NormalMeanSbcWorkerRequest, NormalMeanSbcWorkerResult,
-};
+use marklab_bayes::{NormalMeanSbcSpec, NormalMeanSbcWorkerRequest, NormalMeanSbcWorkerResult};
 
 use super::cli_schema::NormalMeanSbcArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_numpy_scipy_sbc_worker.py";
 
@@ -37,10 +35,11 @@ pub(super) fn run(args: NormalMeanSbcArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: NormalMeanSbcWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_result(request))
+    Prepared::new(request, (), timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &output_path,
+        NormalMeanSbcWorkerResult::validate,
+        |result, request, ()| result.into_result(request),
+    )
 }

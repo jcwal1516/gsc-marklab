@@ -1,23 +1,20 @@
 use marklab_data::MeasurementStatus;
+use marklab_numerics::canonical_zero;
 use marklab_project::{ArtifactId, ContentDigest};
 use thiserror::Error;
 
 use super::{
-    DerivedRegionEmbeddingTableCandidate, MultiscaleEmbeddingProvenance,
-    MultiscaleEmbeddingProvenanceVariant, PatchEmbeddingTable, PatchRegionDeclaration,
-    PatchRegionLink, VerifiedDerivedRegionEmbeddingArtifactGraph,
+    table::squared_distance, DerivedRegionEmbeddingTableCandidate, MultiscaleEmbeddingProvenance,
+    MultiscaleEmbeddingProvenanceVariant, PatchEmbeddingTable, PatchRegionLink,
+    VerifiedDerivedRegionEmbeddingArtifactGraph,
 };
 
-/// Availability of the descriptive patch-to-derived-region dispersion value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchRegionEmbeddingDispersionStatus {
-    /// At least one declared relation had present source and derived vectors.
     Available,
-    /// No declared relation had positive eligible weight.
     InsufficientContributors,
 }
 
-/// Descriptive declared-fraction-weighted patch dispersion around derived region means.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatchRegionEmbeddingDispersion {
     status: PatchRegionEmbeddingDispersionStatus,
@@ -40,129 +37,97 @@ pub struct PatchRegionEmbeddingDispersion {
 }
 
 impl PatchRegionEmbeddingDispersion {
-    /// Availability of the numeric value.
     pub fn status(self) -> PatchRegionEmbeddingDispersionStatus {
         self.status
     }
 
-    /// Measurement origin of the source patch vectors.
     pub fn source_measurement_status(self) -> MeasurementStatus {
         self.source_measurement_status
     }
 
-    /// Measurement origin of the deterministically derived region vectors.
     pub fn region_measurement_status(self) -> MeasurementStatus {
         self.region_measurement_status
     }
 
-    /// Total canonical nonzero patch-region relations.
     pub fn total_relation_count(self) -> u64 {
         self.total_relation_count
     }
 
-    /// Relations whose source patch and finalized region vectors were present.
     pub fn eligible_relation_count(self) -> u64 {
         self.eligible_relation_count
     }
 
-    /// Relations excluded because a required vector was non-present.
     pub fn excluded_relation_count(self) -> u64 {
         self.excluded_relation_count
     }
 
-    /// Fixed source and derived embedding dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Fraction-weighted mean squared Euclidean distance, when available.
     pub fn mean_squared_euclidean_distance(self) -> Option<f64> {
         self.mean_squared_euclidean_distance
     }
 
-    /// Exact verified source patch-table artifact identity.
     pub fn source_table_artifact_id(self) -> ArtifactId {
         self.source_table_artifact_id
     }
 
-    /// Format-independent source patch-table identity.
     pub fn source_table_logical_digest(self) -> ContentDigest {
         self.source_table_logical_digest
     }
 
-    /// Exact direct-patch provenance artifact identity bound by the source table.
     pub fn source_provenance_artifact_id(self) -> ArtifactId {
         self.source_provenance_artifact_id
     }
 
-    /// Format-independent direct-patch provenance identity.
     pub fn source_provenance_logical_digest(self) -> ContentDigest {
         self.source_provenance_logical_digest
     }
 
-    /// Exact verified patch-region link artifact identity.
     pub fn link_artifact_id(self) -> ArtifactId {
         self.link_artifact_id
     }
 
-    /// Format-independent patch-region link identity.
     pub fn link_logical_digest(self) -> ContentDigest {
         self.link_logical_digest
     }
 
-    /// Format-independent deterministic region-candidate table identity.
     pub fn region_table_logical_digest(self) -> ContentDigest {
         self.region_table_logical_digest
     }
 
-    /// Exact derived-region provenance artifact identity bound by the candidate.
     pub fn region_provenance_artifact_id(self) -> ArtifactId {
         self.region_provenance_artifact_id
     }
 
-    /// Format-independent derived-region provenance identity.
     pub fn region_provenance_logical_digest(self) -> ContentDigest {
         self.region_provenance_logical_digest
     }
 }
 
-/// Invalid provenance variant, exact binding, or bounded work request.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum PatchRegionEmbeddingDispersionError {
-    /// Source provenance is not direct patch extraction.
     #[error(
         "patch-region dispersion requires direct-patch source provenance, observed {observed:?}"
     )]
     UnsupportedSourceProvenanceVariant {
-        /// Supplied closed source provenance variant.
         observed: MultiscaleEmbeddingProvenanceVariant,
     },
-    /// Output provenance is not deterministic region derivation.
     #[error(
         "patch-region dispersion requires derived-region output provenance, observed {observed:?}"
     )]
     UnsupportedRegionProvenanceVariant {
-        /// Supplied closed output provenance variant.
         observed: MultiscaleEmbeddingProvenanceVariant,
     },
-    /// Source table, direct provenance, and verified graph disagree.
     #[error("patch-region dispersion source bindings disagree")]
     SourceBindingMismatch,
-    /// Patch-region link and verified graph disagree.
     #[error("patch-region dispersion link bindings disagree")]
     LinkBindingMismatch,
-    /// Derived candidate, provenance, and verified graph disagree.
     #[error("patch-region dispersion region candidate bindings disagree")]
     RegionCandidateBindingMismatch,
-    /// The checked upper bound exceeds the caller's explicit work limit.
     #[error("patch-region component operations {required} exceed caller maximum {maximum}")]
-    ComponentOperationBudgetExceeded {
-        /// Checked `nonzero_relation_count * dimension` upper bound.
-        required: u64,
-        /// Caller-provided maximum component operations.
-        maximum: u64,
-    },
-    /// A count or work-bound calculation overflowed.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error("patch-region dispersion count calculation overflowed")]
     SizeOverflow,
 }
@@ -173,11 +138,6 @@ pub enum PatchRegionEmbeddingDispersionError {
 /// components are then accumulated sequentially in canonical link order using `f64`. Runtime is
 /// `O(R(log P + log G) + R*D)` with fixed-size additional retained state. This operation proves no
 /// region geometry, tissue window, spatial dependence, inference, or biological interpretation.
-///
-/// # Errors
-///
-/// Returns a typed error when a provenance variant or exact artifact binding disagrees, a count
-/// overflows, or the conservative component-operation bound exceeds the caller's maximum.
 pub fn patch_region_embedding_dispersion(
     source_table: &PatchEmbeddingTable,
     link: &PatchRegionLink,
@@ -221,7 +181,7 @@ pub fn patch_region_embedding_dispersion(
         let mean = total_weighted_distance / total_weight;
         (
             PatchRegionEmbeddingDispersionStatus::Available,
-            Some(if mean == 0.0 { 0.0 } else { mean }),
+            Some(canonical_zero(mean)),
         )
     };
 
@@ -345,12 +305,8 @@ fn accumulate_present_relations(
             continue;
         };
 
-        let mut distance = 0.0_f64;
-        for (&source, &region) in source.iter().zip(region) {
-            let difference = f64::from(source) - f64::from(region);
-            distance += difference * difference;
-        }
-        let weight = declared_weight(relation);
+        let distance = squared_distance(source, region);
+        let weight = relation.weight();
         total_weighted_distance += weight * distance;
         total_weight += weight;
         eligible_relation_count = eligible_relation_count
@@ -362,8 +318,4 @@ fn accumulate_present_relations(
         total_weight,
         total_weighted_distance,
     ))
-}
-
-fn declared_weight(relation: &PatchRegionDeclaration) -> f64 {
-    (relation.numerator() as f64) / (relation.denominator() as f64)
 }

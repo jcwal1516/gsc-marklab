@@ -1,22 +1,23 @@
-pub(crate) use marklab_bayes::protocol::arbitrary_window_lgcp_sensitivity::{
-    rms_difference, Scenario, SensitivityResult,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::FitState;
+use marklab_bayes::cross_check::POSITIVE;
+use marklab_bayes::protocol::arbitrary_window_lgcp_sensitivity::{Scenario, SensitivityResult};
+use marklab_bayes::protocol::scenario_shift::{mean_shift, rms_shift, GridSummary};
+use marklab_core::backend::ClaimStatus;
+use marklab_core::vocabulary::StatisticalUnit;
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
 };
-use super::arbitrary_window_lgcp_fit;
-use super::arbitrary_window_lgcp_fit::{LgcpFieldArgs, LgcpPredictionArgs};
-use super::cross_backend;
+use super::arbitrary_window_lgcp_fit::{
+    execute, prepare, Arguments as FitArguments, LgcpFieldArgs, LgcpPredictionArgs,
+};
+use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
 use super::CliError;
 use super::PosteriorSamplingArgs;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
+
+const LABEL: &str = "arbitrary-window LGCP";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -47,161 +48,118 @@ pub(crate) struct Arguments {
 }
 
 pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
-    if !arguments.material_standardized_shift.is_finite()
-        || arguments.material_standardized_shift <= 0.0
-        || arguments.maximum_total_draw_node_work == 0
-        || arguments.maximum_total_draw_node_work > 100_000_000
+    let material_standardized_shift = arguments.material_standardized_shift;
+    if !POSITIVE.contains(&material_standardized_shift)
+        || !(1..=100_000_000).contains(&arguments.maximum_total_draw_node_work)
     {
         return Err(CliError::Input(
             "arbitrary-window LGCP sensitivity threshold or work ceiling is invalid".into(),
         ));
     }
-    let definitions = cross_backend::scale_scenarios(
-        ["field_amplitude", "field_length_scale"],
-        [
-            arguments.field.field_amplitude,
-            arguments.field.field_length_scale_um,
-        ],
-        0.5,
-        2.0,
+    let model = FitArguments {
+        maximum_draw_node_work: arguments
+            .nuts
+            .completed_draws()
+            .saturating_mul(arguments.limits.maximum_quadrature_nodes as u64),
+        inputs: arguments.inputs,
+        priors: arguments.priors,
+        field: arguments.field,
+        nuts: arguments.nuts,
+        limits: arguments.limits,
+        prediction: arguments.prediction,
+        timeout_seconds: arguments.timeout_seconds,
+        out: PathBuf::new(),
+    };
+    let scenarios = scale_scenarios(
+        &model,
+        &["field_amplitude", "field_length_scale"],
+        HALF_TO_DOUBLE,
+        |model| {
+            vec![
+                &mut model.field.field_amplitude,
+                &mut model.field.field_length_scale_um,
+            ]
+        },
     );
-    let per_fit_work = u64::from(arguments.nuts.chains)
-        .checked_mul(u64::from(arguments.nuts.draws))
-        .and_then(|draws| draws.checked_mul(arguments.limits.maximum_quadrature_nodes as u64))
-        .ok_or_else(|| CliError::Input("LGCP sensitivity work overflows".into()))?;
-    let total_draw_node_work = per_fit_work
-        .checked_mul(definitions.len() as u64)
-        .ok_or_else(|| CliError::Input("LGCP sensitivity total work overflows".into()))?;
-    if total_draw_node_work > arguments.maximum_total_draw_node_work {
-        return Err(CliError::Input(format!(
-            "LGCP sensitivity draw-node work exceeds maximum: {total_draw_node_work} > {}",
-            arguments.maximum_total_draw_node_work
-        )));
-    }
-    let mut fits = Vec::with_capacity(definitions.len());
-    for (name, [amplitude, length_scale]) in definitions {
-        let prepared =
-            arbitrary_window_lgcp_fit::prepare(crate::bayes::ArbitraryWindowLgcpFitArgs {
-                inputs: arguments.inputs.clone(),
-                priors: arguments.priors.clone(),
-                field: LgcpFieldArgs {
-                    field_amplitude: amplitude,
-                    field_length_scale_um: length_scale,
-                    jitter: arguments.field.jitter,
-                },
-                nuts: arguments.nuts.clone(),
-                limits: arguments.limits.clone(),
-                maximum_draw_node_work: per_fit_work,
-                prediction: arguments.prediction.clone(),
-                timeout_seconds: arguments.timeout_seconds,
-                out: std::path::PathBuf::new(),
-            })?;
-        fits.push((
-            name,
-            amplitude,
-            length_scale,
-            arbitrary_window_lgcp_fit::execute(&prepared)?,
-        ));
-    }
-    let baseline = &fits[0].3;
-    if fits
+    let total_draw_node_work = total_work(
+        LABEL,
+        model.maximum_draw_node_work,
+        scenarios.len(),
+        arguments.maximum_total_draw_node_work,
+    )?;
+    let fits = fit_scenarios(
+        LABEL,
+        &scenarios,
+        1,
+        |model| prepare(model.clone()),
+        |prepared| prepared.request.input.clone(),
+        |prepared| execute(&prepared),
+    )?;
+    let baseline = &fits[0];
+    let shifts = fits
         .iter()
-        .any(|(_, _, _, fit)| fit.input != baseline.input)
-    {
-        return Err(CliError::Input(
-            "arbitrary-window LGCP inputs changed across sensitivity scenarios".into(),
-        ));
-    }
-    let baseline_intercept = baseline.posterior.intercept.mean;
-    let baseline_intercept_sd = baseline.posterior.intercept.sd.max(f64::EPSILON);
-    let baseline_coefficient = baseline.posterior.coefficient.mean;
-    let baseline_coefficient_sd = baseline.posterior.coefficient.sd.max(f64::EPSILON);
-    let baseline_latent = baseline
-        .nodes
-        .iter()
-        .map(|node| node.latent_effect.mean)
-        .collect::<Vec<_>>();
-    let baseline_latent_scale = (baseline
-        .nodes
-        .iter()
-        .map(|node| node.latent_effect.sd.powi(2))
-        .sum::<f64>()
-        / baseline.nodes.len() as f64)
-        .sqrt()
-        .max(f64::EPSILON);
-    let baseline_expected = baseline
-        .nodes
-        .iter()
-        .map(|node| node.expected_count.mean)
-        .collect::<Vec<_>>();
-    let baseline_expected_scale = (baseline_expected
-        .iter()
-        .map(|value| value.powi(2))
-        .sum::<f64>()
-        / baseline_expected.len() as f64)
-        .sqrt()
-        .max(f64::EPSILON);
-    let scenarios = fits
-        .into_iter()
-        .map(|(name, amplitude, length_scale, fit)| {
-            let intercept_shift =
-                (fit.posterior.intercept.mean - baseline_intercept).abs() / baseline_intercept_sd;
-            let coefficient_shift = (fit.posterior.coefficient.mean - baseline_coefficient).abs()
-                / baseline_coefficient_sd;
-            let latent_shift = rms_difference(
-                fit.nodes.iter().map(|node| node.latent_effect.mean),
-                baseline_latent.iter().copied(),
-            ) / baseline_latent_scale;
-            let expected_shift = rms_difference(
-                fit.nodes.iter().map(|node| node.expected_count.mean),
-                baseline_expected.iter().copied(),
-            ) / baseline_expected_scale;
-            let maximum_shift = intercept_shift.max(coefficient_shift).max(latent_shift);
-            let material_change =
-                name != "baseline" && maximum_shift >= arguments.material_standardized_shift;
-            Scenario {
-                name,
-                field_amplitude: amplitude,
-                field_length_scale_um: length_scale,
-                backend: fit.backend,
-                source_backend: fit.source_backend,
-                input: fit.input,
-                request_sha256: fit.request_sha256,
-                fit_state: fit.fit_state,
-                posterior: fit.posterior,
-                diagnostics: fit.diagnostics,
-                spatial_posterior_predictive: fit.spatial_posterior_predictive,
-                intercept_standardized_shift: intercept_shift,
-                coefficient_standardized_shift: coefficient_shift,
-                latent_field_rms_standardized_shift: latent_shift,
-                expected_count_rms_relative_shift: expected_shift,
-                maximum_standardized_shift: maximum_shift,
-                material_change,
-            }
+        .map(|fit| {
+            let (before, after) = (&baseline.posterior, &fit.posterior);
+            [
+                mean_shift(&before.intercept, &after.intercept, f64::EPSILON),
+                mean_shift(&before.coefficient, &after.coefficient, f64::EPSILON),
+                rms_shift(
+                    &baseline.nodes,
+                    &fit.nodes,
+                    |node| &node.latent_effect,
+                    |effect| effect.sd,
+                ),
+                rms_shift(
+                    &baseline.nodes,
+                    &fit.nodes,
+                    |node| &node.expected_count,
+                    |count| count.mean,
+                ),
+            ]
         })
         .collect::<Vec<_>>();
-    let all_fits_complete = scenarios
-        .iter()
-        .all(|scenario| scenario.fit_state == FitState::Complete);
-    let maximum_standardized_shift = scenarios
-        .iter()
-        .map(|scenario| scenario.maximum_standardized_shift)
-        .fold(0.0_f64, f64::max);
-    let material_scenarios = scenarios
-        .iter()
-        .filter(|scenario| scenario.material_change)
-        .map(|scenario| scenario.name.clone())
-        .collect();
+    let scenarios = scenarios
+        .into_iter()
+        .zip(fits)
+        .zip(shifts)
+        .map(
+            |(((name, model), fit), [intercept, coefficient, latent, expected])| {
+                let maximum_standardized_shift = intercept.max(coefficient).max(latent);
+                Scenario {
+                    name,
+                    field_amplitude: model.field.field_amplitude,
+                    field_length_scale_um: model.field.field_length_scale_um,
+                    backend: fit.backend,
+                    source_backend: fit.source_backend,
+                    input: fit.input,
+                    request_sha256: fit.request_sha256,
+                    fit_state: fit.fit_state,
+                    posterior: fit.posterior,
+                    diagnostics: fit.diagnostics,
+                    spatial_posterior_predictive: fit.spatial_posterior_predictive,
+                    intercept_standardized_shift: intercept,
+                    coefficient_standardized_shift: coefficient,
+                    latent_field_rms_standardized_shift: latent,
+                    expected_count_rms_relative_shift: expected,
+                    maximum_standardized_shift,
+                    material_change: maximum_standardized_shift >= material_standardized_shift,
+                }
+            },
+        )
+        .collect::<Vec<_>>();
+    let summary = GridSummary::new(
+        material_standardized_shift,
+        scenarios
+            .iter()
+            .map(|row| (&*row.name, row.fit_state, row.maximum_standardized_shift)),
+    );
     publish_json(
         &arguments.out,
         &SensitivityResult {
-            format: "marklab.arbitrary_window_lgcp_sensitivity".into(),
+            format: "marklab.arbitrary_window_lgcp_sensitivity",
             version: 1,
             scenarios,
-            all_fits_complete,
-            maximum_standardized_shift,
-            material_standardized_shift: arguments.material_standardized_shift,
-            material_scenarios,
+            summary,
             total_draw_node_work,
             statistical_unit: StatisticalUnit::OneObservedPointPattern,
             claim_status: ClaimStatus::ExperimentalFixedKernelSensitivity,

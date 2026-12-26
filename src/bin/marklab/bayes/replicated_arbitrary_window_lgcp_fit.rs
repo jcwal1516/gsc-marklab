@@ -14,8 +14,8 @@ use marklab_bayes::FitState;
 use serde::Deserialize;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
+use super::call_worker;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -81,7 +81,7 @@ pub(crate) struct ReplicatedLgcpLimitArgs {
     pub(crate) maximum_total_events: u64,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Arguments {
     #[command(flatten)]
     pub(crate) inputs: ReplicatedLgcpInputArgs,
@@ -139,14 +139,8 @@ pub(crate) fn execute(
     prepared: &PreparedReplicatedArbitraryWindowLgcpFit,
 ) -> Result<ResultDocument, CliError> {
     let request = &prepared.request;
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let worker: WorkerResult = serde_json::from_slice(&bytes)?;
+    let worker: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_result(&worker, request, &prepared.request_sha256).map_err(super::protocol_error)?;
     let cohort_count = request
         .patterns
@@ -248,20 +242,11 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         (&left.pattern_id, &left.node_id).cmp(&(&right.pattern_id, &right.node_id))
     });
     validate_controls(&arguments, &rows)?;
-    let mut patient_groups = BTreeMap::new();
-    for row in &rows {
-        match patient_groups.entry(row.patient_id.clone()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(row.group.clone());
-            }
-            std::collections::btree_map::Entry::Occupied(entry) if entry.get() != &row.group => {
-                return Err(CliError::Input(
-                    "replicated LGCP patient group changes across rows".into(),
-                ));
-            }
-            _ => {}
-        }
-    }
+    let patient_groups = patient_groups(
+        rows.iter()
+            .map(|row| (row.patient_id.as_str(), row.group.as_str())),
+        "replicated LGCP patient group changes across rows",
+    )?;
     if patient_groups.len() > arguments.limits.maximum_patients {
         return Err(CliError::Input(
             "replicated LGCP patient ceiling exceeded".into(),
@@ -325,7 +310,10 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
                 "replicated LGCP pattern identity changes".into(),
             ));
         }
-        let event_count = pattern_rows.iter().map(|row| row.count).sum();
+        let event_count = pattern_rows
+            .iter()
+            .try_fold(0_u64, |total, row| total.checked_add(row.count))
+            .ok_or_else(|| CliError::Input("replicated LGCP event count overflows".into()))?;
         let weight_sum = pattern_rows.iter().map(|row| row.weight_um2).sum::<f64>();
         if (weight_sum - first.window_area_um2).abs() > 1e-10 * first.window_area_um2.abs().max(1.0)
         {
@@ -344,11 +332,14 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             event_count,
             node_count: pattern_rows.len(),
         });
+        let coordinates = pattern_rows
+            .iter()
+            .map(|row| (row.x_um, row.y_um))
+            .collect::<Vec<_>>();
         let block = cholesky_block(
-            &pattern_rows,
-            arguments.field.field_amplitude,
-            arguments.field.field_length_scale_um,
-            arguments.field.jitter,
+            &coordinates,
+            &arguments.field,
+            "replicated LGCP covariance is invalid",
         )?;
         cholesky.push((nodes.len(), pattern_rows.len(), block));
         for row in pattern_rows {
@@ -382,13 +373,16 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             "replicated LGCP requires four patients per group and two to four patterns each".into(),
         ));
     }
-    let total_events = nodes.iter().map(|node| node.count).sum::<u64>();
-    if total_events > arguments.limits.maximum_total_events {
+    let total_events = nodes
+        .iter()
+        .try_fold(0_u64, |total, node| total.checked_add(node.count));
+    if total_events.is_none_or(|total| total > arguments.limits.maximum_total_events) {
         return Err(CliError::Input(
             "replicated LGCP event ceiling exceeded".into(),
         ));
     }
     let sampling = arguments.nuts.spec();
+    sampling.validate()?;
     let work = u64::from(arguments.nuts.chains)
         .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|value| value.checked_mul(nodes.len() as u64))
@@ -398,15 +392,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             "replicated LGCP draw-node ceiling exceeded".into(),
         ));
     }
-    let mut full = vec![0.0; nodes.len() * nodes.len()];
-    for (start, dimension, block) in cholesky {
-        for row in 0..dimension {
-            for column in 0..dimension {
-                full[(start + row) * nodes.len() + start + column] =
-                    block[row * dimension + column];
-            }
-        }
-    }
+    let cholesky = block_diagonal(nodes.len(), &cholesky);
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     Ok(WorkerRequest {
@@ -419,7 +405,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         patients,
         patterns,
         nodes,
-        cholesky: full,
+        cholesky,
         priors: Priors {
             intercept_mean: arguments.priors.intercept_prior_mean,
             intercept_sd: arguments.priors.intercept_prior_sd,
@@ -469,8 +455,7 @@ fn validate_controls(arguments: &Arguments, rows: &[CsvRow]) -> Result<(), CliEr
         || !(64..=512).contains(&arguments.limits.maximum_total_nodes)
         || arguments.limits.maximum_total_events == 0
         || arguments.maximum_draw_node_work == 0
-        || arguments.timeout_seconds == 0
-        || arguments.timeout_seconds > 3600
+        || !marklab_bayes::is_worker_timeout(arguments.timeout_seconds)
     {
         return Err(CliError::Input(
             "replicated LGCP controls are invalid".into(),
@@ -505,24 +490,51 @@ fn validate_controls(arguments: &Arguments, rows: &[CsvRow]) -> Result<(), CliEr
     Ok(())
 }
 
-fn cholesky_block(
-    rows: &[CsvRow],
-    amplitude: f64,
-    length: f64,
-    jitter: f64,
+pub(super) fn cholesky_block(
+    coordinates: &[(f64, f64)],
+    field: &LgcpFieldArgs,
+    invalid_message: &str,
 ) -> Result<Vec<f64>, CliError> {
-    let n = rows.len();
-    let mut covariance = vec![0.0; n * n];
-    for row in 0..n {
-        for column in 0..n {
-            let distance =
-                (rows[row].x_um - rows[column].x_um).hypot(rows[row].y_um - rows[column].y_um);
-            covariance[row * n + column] =
-                matern32(distance, amplitude, length) + if row == column { jitter } else { 0.0 };
+    let dimension = coordinates.len();
+    let mut covariance = vec![0.0; dimension * dimension];
+    for row in 0..dimension {
+        for column in 0..dimension {
+            let distance = (coordinates[row].0 - coordinates[column].0)
+                .hypot(coordinates[row].1 - coordinates[column].1);
+            covariance[row * dimension + column] =
+                matern32(distance, field.field_amplitude, field.field_length_scale_um)
+                    + if row == column { field.jitter } else { 0.0 };
         }
     }
-    dense::cholesky(&covariance, n)
-        .ok_or_else(|| CliError::Input("replicated LGCP covariance is invalid".into()))
+    dense::cholesky(&covariance, dimension).ok_or_else(|| CliError::Input(invalid_message.into()))
+}
+
+pub(super) fn block_diagonal(size: usize, blocks: &[(usize, usize, Vec<f64>)]) -> Vec<f64> {
+    let mut full = vec![0.0; size * size];
+    for (start, dimension, block) in blocks {
+        for row in 0..*dimension {
+            for column in 0..*dimension {
+                full[(start + row) * size + start + column] = block[row * dimension + column];
+            }
+        }
+    }
+    full
+}
+
+pub(super) fn patient_groups<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a str)>,
+    changed_message: &str,
+) -> Result<BTreeMap<String, String>, CliError> {
+    let mut groups = BTreeMap::new();
+    for (patient_id, group) in rows {
+        let known: &mut String = groups
+            .entry(patient_id.to_owned())
+            .or_insert_with(|| group.to_owned());
+        if known != group {
+            return Err(CliError::Input(changed_message.into()));
+        }
+    }
+    Ok(groups)
 }
 
 impl PreparedReplicatedArbitraryWindowLgcpFit {

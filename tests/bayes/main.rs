@@ -2,7 +2,15 @@
 #[path = "../support"]
 mod support {
     pub mod adaptive_window_spde_fixture;
+    #[allow(dead_code)]
+    pub mod bayes_inputs;
+    #[allow(dead_code)]
+    pub mod command;
+    #[allow(dead_code)]
+    pub mod input_files;
     pub mod joint_location_embedding_fixture;
+    #[allow(dead_code)]
+    pub mod project_cli;
     pub mod worker_sources;
 }
 

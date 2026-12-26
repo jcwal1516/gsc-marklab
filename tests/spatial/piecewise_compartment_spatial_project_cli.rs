@@ -1,17 +1,24 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
+use crate::support::{
+    command::{command, MARKLAB},
+    project_cli::{assert_rejected, assert_replays},
+};
 use assert_cmd::Command;
 
 struct Inputs {
-    cells: std::path::PathBuf,
-    observation: std::path::PathBuf,
-    negative: std::path::PathBuf,
-    positive: std::path::PathBuf,
+    cells: PathBuf,
+    observation: PathBuf,
+    negative: PathBuf,
+    positive: PathBuf,
 }
 
-fn write_inputs(root: &std::path::Path) -> Inputs {
+fn write_inputs(root: &Path) -> Inputs {
     let inputs = Inputs {
         cells: root.join("cells.csv"),
         observation: root.join("observation.geojson"),
@@ -46,68 +53,39 @@ slide-1:000000004,9,5,0,case-1,baseline,unmarked,true,true,slide-1\n",
     inputs
 }
 
-#[test]
-fn piecewise_compartment_kl_runs_durably_across_fresh_cli_processes() {
+const KL: &str = "piecewise-compartment-spatial --radii-um 1.1,2.1 --simulations 19 \
+     --seed 20260829 --alpha 0.05 --memory-budget-mib 16 --max-boundary-segments 64 \
+     --max-compartment-queries 16 --max-pair-visits 1000000 --max-null-draws 1000000";
+
+fn on_inputs(line: &str, inputs: &Inputs, project: &Path, output: &Path) -> Command {
+    command(
+        MARKLAB,
+        &format!("project {line} --negative-compartment-id stroma --positive-compartment-id tumor"),
+        &[
+            ("--project", project),
+            ("--cells", &inputs.cells),
+            ("--observation-mask", &inputs.observation),
+            ("--negative-mask", &inputs.negative),
+            ("--positive-mask", &inputs.positive),
+            ("--out", output),
+        ],
+    )
+}
+
+#[track_caller]
+fn replay(line: &str) -> Vec<u8> {
     let directory = tempfile::tempdir().expect("tempdir");
     let inputs = write_inputs(directory.path());
     let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let run = |output: &std::path::Path| {
-        let mut command = Command::cargo_bin("marklab").expect("binary");
-        command.args([
-            "project",
-            "piecewise-compartment-spatial",
-            "--project",
-            project.to_str().unwrap(),
-            "--cells",
-            inputs.cells.to_str().unwrap(),
-            "--observation-mask",
-            inputs.observation.to_str().unwrap(),
-            "--negative-mask",
-            inputs.negative.to_str().unwrap(),
-            "--positive-mask",
-            inputs.positive.to_str().unwrap(),
-            "--negative-compartment-id",
-            "stroma",
-            "--positive-compartment-id",
-            "tumor",
-            "--out",
-            output.to_str().unwrap(),
-            "--radii-um",
-            "1.1,2.1",
-            "--simulations",
-            "19",
-            "--seed",
-            "20260829",
-            "--alpha",
-            "0.05",
-            "--memory-budget-mib",
-            "16",
-            "--max-boundary-segments",
-            "64",
-            "--max-compartment-queries",
-            "16",
-            "--max-pair-visits",
-            "1000000",
-            "--max-null-draws",
-            "1000000",
-        ]);
-        command
-    };
-    run(&first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    let mut replay = run(&second);
-    replay.env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1");
-    replay
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(first).unwrap()).expect("result JSON");
+    assert_replays(directory.path(), &project, |output| {
+        on_inputs(line, &inputs, &project, output)
+    })
+}
+
+#[test]
+fn piecewise_compartment_kl_runs_durably_across_fresh_cli_processes() {
+    let bytes = replay(KL);
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("result JSON");
     assert_eq!(result["case_id"], "case-1");
     assert_eq!(
         result["intensity"]["estimator"],
@@ -116,79 +94,18 @@ fn piecewise_compartment_kl_runs_durably_across_fresh_cli_processes() {
     assert_eq!(result["intensity"]["negative"]["event_count"], 2);
     assert_eq!(result["intensity"]["positive"]["event_count"], 3);
     assert_eq!(result["curve"].as_array().expect("curve").len(), 2);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }
 
 #[test]
 fn piecewise_compartment_g_runs_durably_across_fresh_cli_processes() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let inputs = write_inputs(directory.path());
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let run = |output: &std::path::Path| {
-        let mut command = Command::cargo_bin("marklab").expect("binary");
-        command.args([
-            "project",
-            "piecewise-compartment-pair-correlation",
-            "--project",
-            project.to_str().unwrap(),
-            "--cells",
-            inputs.cells.to_str().unwrap(),
-            "--observation-mask",
-            inputs.observation.to_str().unwrap(),
-            "--negative-mask",
-            inputs.negative.to_str().unwrap(),
-            "--positive-mask",
-            inputs.positive.to_str().unwrap(),
-            "--negative-compartment-id",
-            "stroma",
-            "--positive-compartment-id",
-            "tumor",
-            "--out",
-            output.to_str().unwrap(),
-            "--radii-um",
-            "2",
-            "--pair-bandwidth-um",
-            "0.5",
-            "--simulations",
-            "19",
-            "--seed",
-            "20260829",
-            "--alpha",
-            "0.05",
-            "--memory-budget-mib",
-            "16",
-            "--max-boundary-segments",
-            "64",
-            "--max-compartment-queries",
-            "16",
-            "--max-pair-visits",
-            "1000000",
-            "--max-null-draws",
-            "1000000",
-        ]);
-        command
-    };
-    run(&first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    let mut replay = run(&second);
-    replay.env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1");
-    replay
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let bytes = replay(
+        "piecewise-compartment-pair-correlation --radii-um 2 --pair-bandwidth-um 0.5 \
+         --simulations 19 --seed 20260829 --alpha 0.05 --memory-budget-mib 16 \
+         --max-boundary-segments 64 --max-compartment-queries 16 --max-pair-visits 1000000 \
+         --max-null-draws 1000000",
+    );
     let result: marklab::spatial::PiecewiseCompartmentPairCorrelationResult =
-        marklab::exact_float_json::decode(&fs::read(first).unwrap()).expect("typed result");
+        marklab::exact_float_json::decode(&bytes).expect("typed result");
     assert_eq!(
         result.intensity.estimator,
         marklab::spatial::IntensityEstimator::PiecewiseConstantBinaryCompartment
@@ -199,11 +116,16 @@ fn piecewise_compartment_g_runs_durably_across_fresh_cli_processes() {
     );
     assert_eq!(result.pair_bandwidth_um, 0.5);
     assert_eq!(result.curve.len(), 1);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
+}
+
+#[test]
+fn an_invalid_observation_mask_is_reported_with_one_prefix() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let inputs = write_inputs(directory.path());
+    fs::write(&inputs.observation, "{}").expect("invalid mask");
+    assert_rejected(
+        directory.path(),
+        |project, output| on_inputs(KL, &inputs, project, output),
+        "Error: geometry error: invalid observation-window GeoJSON",
     );
 }

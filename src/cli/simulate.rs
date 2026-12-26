@@ -34,6 +34,14 @@ pub(super) fn read_input(path: &Path, label: &str) -> Result<Vec<u8>> {
     })
 }
 
+fn write_result<T: serde::Serialize>(
+    result: std::result::Result<T, marklab_simulation::SimulationError>,
+    out: &Path,
+) -> Result<()> {
+    let result = result.map_err(|error| MarklabError::Validation(error.to_string()))?;
+    write_new_file(out, &serde_json::to_vec_pretty(&result)?)
+}
+
 pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
     if !(0.0..=1.0).contains(&p) || !p.is_finite() {
         bail!("--p must be a finite probability in [0, 1]");

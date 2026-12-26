@@ -12,8 +12,9 @@ use super::{
     cli_schema::{GraphDirichletEnergyProjectArgs, GraphSignalLimits},
     durable::{Codec, NodeContract},
     graph_signal::{
-        check_degrees, check_variation, invalid, laplacian_name, Analysis, GraphProject, Prepared,
+        check_degrees, check_variation, laplacian_name, Analysis, GraphProject, Prepared,
     },
+    result_check::invalid,
     CliError,
 };
 use crate::codecs::graph_signal::{map_error, GraphInput};

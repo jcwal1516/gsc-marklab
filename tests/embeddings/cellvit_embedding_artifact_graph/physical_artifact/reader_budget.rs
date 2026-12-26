@@ -8,16 +8,7 @@ fn arrow_materialization_charges_the_decoded_batch_alongside_the_final_table() {
         &fixture,
         CellEmbeddingRow::present(cell("cell-a"), vec![0.25; 1_280]),
     );
-    let expected_record = record_with_schema(&fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(&fixture, "marklab.cell_embedding_row_link");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("physical bindings");
+    let bindings = physical_bindings(&fixture, &table);
 
     let mut retained_preflight_bytes = 0_usize;
     loop {
@@ -103,24 +94,11 @@ fn verified_graph_gates_full_arrow_table_materialization() {
         .expect("verified artifact graph");
     let expected_record = record_with_schema(&fixture, "marklab.cell_embedding_expected_cells");
     let row_link_record = record_with_schema(&fixture, "marklab.cell_embedding_row_link");
-    let table = CellEmbeddingTable::from_rows(
-        1_280,
-        &fixture.expected,
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        fixture.row_link.logical_digest(),
+    let (table, bindings) = bound_embedding_table(
+        &fixture,
         vec![CellEmbeddingRow::present(cell("cell-a"), vec![0.25; 1_280])],
         1_000_000,
-    )
-    .expect("embedding table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("physical bindings");
+    );
     let budgets = EmbeddingColumnarBudgets::new(
         8 * 1024 * 1024,
         8 * 1024 * 1024,

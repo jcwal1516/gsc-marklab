@@ -8,24 +8,10 @@ use crate::{output::OutputTransaction, MarklabError, Result};
 
 use super::{render, PathologyMapsResult};
 
-/// Atomically publish one complete map result, SVG figures and spatial GeoJSON overlays.
-///
 /// Geometry is in the explicitly declared micrometre frame, not geographic longitude/latitude.
-/// The output transaction rejects nonempty destinations.
 pub fn publish_pathology_maps(result: &PathologyMapsResult, output: &Path) -> Result<()> {
     let transaction = OutputTransaction::new(output)?;
-    let write = |name: &str, bytes: &[u8]| -> Result<()> {
-        let path = transaction.staging_path().join(name);
-        fs::write(&path, bytes).map_err(|error| MarklabError::io(path, error))
-    };
-    let result_path = transaction.staging_path().join("result.json");
-    let result_file =
-        fs::File::create(&result_path).map_err(|error| MarklabError::io(&result_path, error))?;
-    let mut result_writer = BufWriter::new(result_file);
-    serde_json::to_writer_pretty(&mut result_writer, result)?;
-    result_writer
-        .flush()
-        .map_err(|error| MarklabError::io(&result_path, error))?;
+    transaction.write_pretty_json("result.json", result)?;
     for (index, slide) in result.slides.iter().enumerate() {
         let path = transaction
             .staging_path()
@@ -68,18 +54,18 @@ pub fn publish_pathology_maps(result: &PathologyMapsResult, output: &Path) -> Re
             .write_all(b"]}\n")
             .and_then(|()| writer.flush())
             .map_err(|error| MarklabError::io(&path, error))?;
-        write(
+        transaction.write(
             &format!("slide-{index:03}-local.svg"),
-            render::local_svg(slide).as_bytes(),
+            render::local_svg(slide),
         )?;
         for (map_index, map) in slide.neighborhood_maps.iter().enumerate() {
-            write(
+            transaction.write(
                 &format!("slide-{index:03}-neighborhood-{map_index:02}.svg"),
-                render::neighborhood_svg(slide, map, &result.phenotypes.names).as_bytes(),
+                render::neighborhood_svg(slide, map, &result.phenotypes.names),
             )?;
         }
     }
-    write("report.md", format!(
+    transaction.write("report.md", format!(
         "# H&E/IHC spatial characterization\n\n{} slides. Experimental within-slide maps; cells are not independent patients.\n\n\
          Slides without supplied structure annotations have an empty profiles array; structure-relative analysis is unavailable. \
          When annotations are supplied, profiles use signed distances (negative inside) and tissue-clipped round-buffer areas. \
@@ -97,6 +83,6 @@ pub fn publish_pathology_maps(result: &PathologyMapsResult, output: &Path) -> Re
          `slide-NNN-maps.geojson` contains per-cell overlays in the declared micrometre frame; these are not geographic coordinates. \
          The SVG files show corrected local classifications and phenotype-composition maps with their legends.\n",
         result.slides.len(),
-    ).as_bytes())?;
+    ))?;
     transaction.commit()
 }

@@ -271,17 +271,23 @@ fn he_csv_requires_cell_type_and_accepts_probability() {
     assert_eq!(cells[0].cell_type_probability, Some(0.91));
 }
 
+fn load_csv<T>(
+    load: impl FnOnce(std::path::PathBuf) -> crate::Result<T>,
+    csv: &str,
+) -> crate::Result<T> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cells.csv");
+    std::fs::write(&path, csv).expect("write");
+    load(path)
+}
+
 #[test]
 fn he_csv_rejects_blank_cell_id() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("he_blank_id.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_he_cell_table_csv,
         "cell_id,x_um,y_um,cell_type,cell_type_probability\n,1.0,2.0,lymphocyte,0.91\n",
     )
-    .expect("write");
-
-    let err = load_he_cell_table_csv(&path).expect_err("blank cell_id should fail");
+    .expect_err("blank cell_id should fail");
     assert!(err.to_string().contains(
         "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
          whitespace or control characters"
@@ -290,15 +296,11 @@ fn he_csv_rejects_blank_cell_id() {
 
 #[test]
 fn he_csv_rejects_whitespace_only_cell_type() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("he_blank_type.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_he_cell_table_csv,
         "cell_id,x_um,y_um,cell_type,cell_type_probability\nh1,1.0,2.0,   ,0.91\n",
     )
-    .expect("write");
-
-    let err = load_he_cell_table_csv(&path).expect_err("blank cell_type should fail");
+    .expect_err("blank cell_type should fail");
     assert!(err.to_string().contains("H&E cell_type is required"));
 }
 
@@ -322,15 +324,11 @@ fn library_input_rejects_a_padded_cell_type_instead_of_trimming_it() {
 
 #[test]
 fn he_csv_rejects_invalid_probability() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("he_bad_probability.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_he_cell_table_csv,
         "cell_id,x_um,y_um,cell_type,cell_type_probability\nh1,1.0,2.0,lymphocyte,1.2\n",
     )
-    .expect("write");
-
-    let err = load_he_cell_table_csv(&path).expect_err("invalid probability should fail");
+    .expect_err("invalid probability should fail");
     assert!(err
         .to_string()
         .contains("cell_type_probability must be in [0, 1]"));
@@ -338,15 +336,11 @@ fn he_csv_rejects_invalid_probability() {
 
 #[test]
 fn he_csv_rejects_missing_cell_type_probability() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("he.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_he_cell_table_csv,
         "cell_id,x_um,y_um,cell_type,cell_type_probability\nh1,1.0,2.0,lymphocyte,\n",
     )
-    .expect("write");
-
-    let err = load_he_cell_table_csv(&path).expect_err("missing probability should fail");
+    .expect_err("missing probability should fail");
 
     assert!(err
         .to_string()
@@ -372,29 +366,21 @@ fn ihc_csv_accepts_binary_mark_or_probability() {
 
 #[test]
 fn ihc_csv_rejects_invalid_mmr_mark() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("ihc_bad_mark.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_ihc_cell_table_csv,
         "cell_id,x_um,y_um,mmr_mark,mmr_probability\nm1,5.0,8.0,2,0.97\n",
     )
-    .expect("write");
-
-    let err = load_ihc_cell_table_csv(&path).expect_err("invalid mmr_mark should fail");
+    .expect_err("invalid mmr_mark should fail");
     assert!(err.to_string().contains("mmr_mark must be 0 or 1"));
 }
 
 #[test]
 fn ihc_csv_rejects_blank_cell_id() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("ihc_blank_id.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_ihc_cell_table_csv,
         "cell_id,x_um,y_um,mmr_mark,mmr_probability\n,5.0,8.0,1,0.97\n",
     )
-    .expect("write");
-
-    let err = load_ihc_cell_table_csv(&path).expect_err("blank cell_id should fail");
+    .expect_err("blank cell_id should fail");
     assert!(err.to_string().contains(
         "cell_id must be a nonempty identifier of at most 255 bytes without surrounding \
          whitespace or control characters"
@@ -403,15 +389,11 @@ fn ihc_csv_rejects_blank_cell_id() {
 
 #[test]
 fn ihc_csv_rejects_row_without_mark_or_probability() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("ihc_missing_mark_probability.csv");
-    std::fs::write(
-        &path,
+    let err = load_csv(
+        load_ihc_cell_table_csv,
         "cell_id,x_um,y_um,mmr_mark,mmr_probability\nm1,5.0,8.0,,\n",
     )
-    .expect("write");
-
-    let err = load_ihc_cell_table_csv(&path).expect_err("missing IHC markers should fail");
+    .expect_err("missing IHC markers should fail");
     assert!(err
         .to_string()
         .contains("IHC row requires mmr_mark or mmr_probability"));

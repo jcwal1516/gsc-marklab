@@ -1,65 +1,15 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use super::cohort_cluster_covariate_project_cli::TABLE;
+use crate::support::command::run;
 
 #[test]
 fn cluster_covariate_cli_adjusts_equal_weight_cluster_summaries() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("cluster_covariates.csv");
-    fs::write(
-        &input,
-        "patient_id,cluster_id,group,outcome,covariate,value\n\
-a1-1,a1,A,4.0,age,-3\n\
-a1-1,a1,A,4.0,batch,-1\n\
-a1-2,a1,A,6.0,age,-1\n\
-a1-2,a1,A,6.0,batch,1\n\
-a2,a2,A,5.0,age,-1\n\
-a2,a2,A,5.0,batch,-1\n\
-a3,a3,A,7.0,age,1\n\
-a3,a3,A,7.0,batch,1\n\
-a4,a4,A,7.0,age,3\n\
-a4,a4,A,7.0,batch,-1\n\
-b1,b1,B,0.0,age,-3\n\
-b1,b1,B,0.0,batch,1\n\
-b2,b2,B,2.0,age,-1\n\
-b2,b2,B,2.0,batch,-1\n\
-b3,b3,B,2.0,age,1\n\
-b3,b3,B,2.0,batch,1\n\
-b4-1,b4,B,3.0,age,2\n\
-b4-1,b4,B,3.0,batch,-1\n\
-b4-2,b4,B,5.0,age,4\n\
-b4-2,b4,B,5.0,batch,1\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "cluster-covariate-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "99",
-            "--seed",
-            "71",
-            "--alternative",
-            "two-sided",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(
+        "cohort cluster-covariate-permutation --group-a A --group-b B --permutations 99 \
+         --seed 71 --alternative two-sided",
+        TABLE,
+    );
     assert_eq!(
         result["format"],
         "marklab.cohort_cluster_covariate_permutation"

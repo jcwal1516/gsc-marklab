@@ -180,8 +180,6 @@ pub struct MixtureGateModel {
     pub coefficient_columns: u32,
     pub l2_penalty: f64,
     pub entropy_regularization: f64,
-    /// Context features constant on `gate_train`, in declared order. They standardize to zero
-    /// for every patient and their gate coefficients are zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inactive_features: Vec<String>,
 }
@@ -448,21 +446,12 @@ fn inactive_context(
 }
 
 fn standardized_context(model: &MixtureGateModel, inactive: &[bool], context: &[f64]) -> Vec<f64> {
-    context
-        .iter()
-        .zip(&model.context_training_mean)
-        .zip(&model.context_training_population_sd)
-        .zip(inactive)
-        .map(
-            |(((value, mean), sd), inactive)| {
-                if *inactive {
-                    0.0
-                } else {
-                    (value - mean) / sd
-                }
-            },
-        )
-        .collect()
+    crate::standardization::standardize(
+        context,
+        &model.context_training_mean,
+        &model.context_training_population_sd,
+        inactive,
+    )
 }
 
 fn gate_weights(

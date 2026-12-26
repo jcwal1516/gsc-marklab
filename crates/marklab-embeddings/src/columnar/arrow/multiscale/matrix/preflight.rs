@@ -11,7 +11,7 @@ use marklab_project::ContentDigest;
 use crate::{
     columnar::{
         multiscale::{
-            enforce_decoded_budget, enforce_file_budget, matrix_decoded_bytes,
+            enforce_decoded_budget, enforce_file_budget, matrix_table_decoded_bytes,
             validate_matrix_domain, MatrixPhysicalAccumulator, MultiscaleMatrixTable,
         },
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
@@ -32,7 +32,6 @@ use crate::columnar::arrow::profile::{
     ALIGNMENT, EOS_BYTES, MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS,
 };
 
-/// Raw bounded declaration and factual QC for one canonical multiscale Arrow matrix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MultiscaleMatrixArrowPreflight {
     entity_kind: EmbeddingEntityKind,
@@ -47,37 +46,30 @@ pub struct MultiscaleMatrixArrowPreflight {
 }
 
 impl MultiscaleMatrixArrowPreflight {
-    /// Exact matrix entity kind.
     pub fn entity_kind(self) -> EmbeddingEntityKind {
         self.entity_kind
     }
 
-    /// Factual QC and format-independent logical identity proven by raw rows.
     pub fn qc_summary(self) -> MultiscaleEmbeddingQcSummary {
         self.qc_summary
     }
 
-    /// Exact canonical row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Exact fixed vector dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Number of canonical 8,192-row record batches.
     pub fn record_batch_count(self) -> u32 {
         self.record_batch_count
     }
 
-    /// Exact encoded Arrow file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -158,7 +150,7 @@ pub(super) fn preflight_reader<R: std::io::Read + std::io::Seek + ?Sized>(
     if blocks.len() != table.row_count().div_ceil(RECORD_BATCH_ROWS) {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
-    let expected_decoded = aggregate_decoded(table)?;
+    let expected_decoded = matrix_table_decoded_bytes(table, RECORD_BATCH_ROWS)?;
     enforce_decoded_budget(expected_decoded, budgets)?;
     let mut accumulator = MatrixPhysicalAccumulator::new(table)?;
     let traversal = traverse_record_batches(
@@ -202,25 +194,6 @@ pub(super) fn preflight_reader<R: std::io::Read + std::io::Seek + ?Sized>(
         maximum_batch_decoded_bytes: usize::try_from(traversal.maximum_batch_decoded_bytes)
             .map_err(|_| ColumnarError::SizeOverflow)?,
     })
-}
-
-fn aggregate_decoded(table: &dyn MultiscaleMatrixTable) -> Result<u64, ColumnarError> {
-    let mut total = 0_u64;
-    let mut start = 0_usize;
-    while start < table.row_count() {
-        let end = start
-            .checked_add(RECORD_BATCH_ROWS)
-            .map(|value| value.min(table.row_count()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        total = total
-            .checked_add(
-                u64::try_from(matrix_decoded_bytes(table, start, end)?)
-                    .map_err(|_| ColumnarError::SizeOverflow)?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-        start = end;
-    }
-    Ok(total)
 }
 
 #[allow(clippy::too_many_arguments)]

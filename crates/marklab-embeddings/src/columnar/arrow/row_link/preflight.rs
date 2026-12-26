@@ -23,7 +23,6 @@ use super::{
 };
 use crate::columnar::arrow::columns::{validate_optional_bitmap, validate_u64, BitmapPadding};
 
-/// Validated structural and logical declaration for one canonical Arrow row-link table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingRowLinkArrowPreflight {
     row_count: u64,
@@ -35,22 +34,18 @@ pub struct CellEmbeddingRowLinkArrowPreflight {
 }
 
 impl CellEmbeddingRowLinkArrowPreflight {
-    /// Declared canonical row-link rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Number of canonical record batches.
     pub fn record_batch_count(self) -> u32 {
         self.record_batch_count
     }
 
-    /// Exact encoded Arrow file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }

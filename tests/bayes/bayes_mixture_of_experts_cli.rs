@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 #[test]
 fn mixture_gate_learns_context_and_masks_unavailable_experts() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("experts.csv");
     let mut fixture =
         "patient_id,split,expert_prediction_source,label,context_signal,expert_a,expert_b\n"
             .to_owned();
@@ -42,32 +38,7 @@ fn mixture_gate_learns_context_and_masks_unavailable_experts() {
             "p{index:02},{split},patient_level_out_of_fold,{label},{context},{a},{b}\n"
         ));
     }
-    fs::write(&input, fixture).expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "mixture-of-experts-fusion",
-            "--input",
-            input.to_str().expect("input path"),
-            "--l2-penalty",
-            "0.1",
-            "--entropy-regularization",
-            "0.01",
-            "--ood-validation-quantile",
-            "0.9",
-            "--timeout-seconds",
-            "30",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(FUSION, fixture);
     assert_eq!(result["format"], "marklab.mixture_of_experts_fusion");
     assert_eq!(
         result["expert_prediction_source"],
@@ -151,41 +122,14 @@ fn experts_csv(extra: bool, constant_signal: bool) -> String {
     csv
 }
 
-fn run_experts(directory: &std::path::Path, csv: &str) -> assert_cmd::assert::Assert {
-    let input = directory.join("experts.csv");
-    fs::write(&input, csv).expect("fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "mixture-of-experts-fusion",
-            "--input",
-            input.to_str().expect("input path"),
-            "--l2-penalty",
-            "0.1",
-            "--entropy-regularization",
-            "0.01",
-            "--ood-validation-quantile",
-            "0.9",
-            "--timeout-seconds",
-            "30",
-            "--out",
-            directory.join("result.json").to_str().expect("output path"),
-        ])
-        .assert()
-}
-
-fn experts_result(csv: &str) -> serde_json::Value {
-    let directory = tempfile::tempdir().expect("tempdir");
-    run_experts(directory.path(), csv).success();
-    serde_json::from_slice(&fs::read(directory.path().join("result.json")).expect("result"))
-        .expect("JSON")
-}
+const FUSION: &str =
+    "bayes mixture-of-experts-fusion --l2-penalty 0.1 --entropy-regularization 0.01 \
+     --ood-validation-quantile 0.9 --timeout-seconds 30";
 
 #[test]
 fn a_context_feature_constant_on_gate_train_is_left_out_of_the_gate() {
-    let mut with_extra = experts_result(&experts_csv(true, false));
-    let without = experts_result(&experts_csv(false, false));
+    let mut with_extra = run(FUSION, experts_csv(true, false));
+    let without = run(FUSION, experts_csv(false, false));
     let model = &with_extra["model"];
     assert_eq!(
         model["inactive_features"],
@@ -216,10 +160,9 @@ fn a_context_feature_constant_on_gate_train_is_left_out_of_the_gate() {
 
 #[test]
 fn a_gate_without_an_active_context_feature_is_rejected() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    run_experts(directory.path(), &experts_csv(false, true))
-        .failure()
-        .stderr(predicates::str::contains(
-            "every gating context feature must vary on gate_train",
-        ));
+    reject(
+        FUSION,
+        experts_csv(false, true),
+        "every gating context feature must vary on gate_train",
+    );
 }

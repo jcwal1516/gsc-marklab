@@ -98,3 +98,31 @@ fn joint_location_embedding_fit_predicts_heldout_embeddings_from_observed_locati
         "complete" | "nonconverged"
     ));
 }
+
+#[test]
+fn joint_location_embedding_fit_rejects_a_single_chain_and_timeouts_outside_the_worker_range() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let location = directory.path().join("location.csv");
+    let embedding = directory.path().join("embedding.csv");
+    let output = directory.path().join("fit.json");
+    fixture::write_inputs(&location, &embedding);
+
+    const CONTROLS: &str = "joint location-embedding controls or resources differ";
+    for (option, invalid, message) in [
+        ("--chains", "1", "NUTS requires between 2 and 8 chains"),
+        ("--timeout-seconds", "0", CONTROLS),
+        ("--timeout-seconds", "3601", CONTROLS),
+    ] {
+        let mut arguments = fixture::arguments(&location, &embedding, &output);
+        let position = arguments.iter().position(|argument| argument == option);
+        arguments[position.expect("option") + 1] = invalid.into();
+        assert_cmd::Command::cargo_bin("marklab")
+            .expect("binary")
+            .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
+            .args(arguments)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(message));
+        assert!(!output.exists());
+    }
+}

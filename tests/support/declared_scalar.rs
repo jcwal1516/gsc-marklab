@@ -53,6 +53,16 @@ pub(crate) fn fixture() -> Fixture {
 }
 
 pub(crate) fn fixture_with_frame(profile: Option<FrameProfile>) -> Fixture {
+    build_fixture(profile, 4)
+}
+
+/// `fixture` with `cells` cells on the same line, 1 um apart.
+#[allow(dead_code)]
+pub(crate) fn fixture_with_cells(cells: usize) -> Fixture {
+    build_fixture(Some(FrameProfile::PhysicalXyMicrometer), cells)
+}
+
+fn build_fixture(profile: Option<FrameProfile>, cells: usize) -> Fixture {
     let root = TempDir::new().expect("temporary scalar store");
     let store = LocalArtifactStore::open(
         root.path(),
@@ -65,7 +75,7 @@ pub(crate) fn fixture_with_frame(profile: Option<FrameProfile>) -> Fixture {
         HierarchyId::from(marklab::PatientId::new("declared-patient").expect("patient ID"));
     let slide = HierarchyId::from(slide_id.clone());
     let foreign_slide = HierarchyId::from(foreign_slide_id.clone());
-    let cell_ids = (0..4)
+    let cell_ids = (0..cells)
         .map(|index| CellId::new(format!("cell-{index:04}")).expect("cell ID"))
         .collect::<Vec<_>>();
     let alternate_cell_ids = (0..4)
@@ -173,9 +183,9 @@ pub(crate) fn fixture_with_frame(profile: Option<FrameProfile>) -> Fixture {
     }
 
     let mut pattern = Pattern::from_arrays(
-        vec![0.0, 1.0, 2.0, 3.0],
-        vec![0.0, 0.0, 0.0, 0.0],
-        vec![0, 1, 1, 0],
+        (0..cells).map(|index| index as f64).collect(),
+        vec![0.0; cells],
+        (0..cells).map(|index| [0, 1, 1, 0][index % 4]).collect(),
         pattern_meta(
             "declared-case".into(),
             "post".into(),

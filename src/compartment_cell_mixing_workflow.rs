@@ -1,4 +1,5 @@
-use crate::workflow_codec::{invalid, invalid_owned};
+use crate::common::level_code;
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
@@ -131,13 +132,14 @@ fn config_artifact(
     config: &CompartmentCellMixingConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(input, partition, config).map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radius_um: config.radius_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    crate::workflow_node::json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radius_um: config.radius_um(),
+            limits: config.limits(),
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(
@@ -161,8 +163,11 @@ fn validate(
     if codes.len() < 2 {
         return Err(invalid("cell mixing requires both compartment rows"));
     }
-    let negative_code = level_code(levels, &descriptor.negative_compartment_id)?;
-    let positive_code = level_code(levels, &descriptor.positive_compartment_id)?;
+    let absent_level = || invalid("partition level is absent");
+    let negative_code =
+        level_code(levels, &descriptor.negative_compartment_id).ok_or_else(absent_level)?;
+    let positive_code =
+        level_code(levels, &descriptor.positive_compartment_id).ok_or_else(absent_level)?;
     let negative_count = codes.iter().filter(|code| **code == negative_code).count();
     let positive_count = codes.iter().filter(|code| **code == positive_code).count();
     let expected_random = 2.0 * negative_count as f64 * positive_count as f64
@@ -201,7 +206,7 @@ fn validate(
         || result.estimated_storage_bytes > config.limits().maximum_retained_bytes
         || result.limits != config.limits()
         || !marklab_core::backend::is_sha256(&result.graph_digest)
-        || !finite_unit(result.cross_compartment_edge_fraction)
+        || !unit_interval(result.cross_compartment_edge_fraction)
         || result.edge_type_entropy_nats.to_bits() != expected_edge_entropy.to_bits()
         || result.normalized_edge_type_entropy.to_bits()
             != (expected_edge_entropy / 2.0_f64.ln()).to_bits()
@@ -238,20 +243,8 @@ fn validate(
     Ok(())
 }
 
-fn level_code(levels: &[String], expected: &str) -> io::Result<u32> {
-    levels
-        .iter()
-        .position(|level| level == expected)
-        .and_then(|index| u32::try_from(index).ok())
-        .ok_or_else(|| invalid("partition level is absent"))
-}
-
-fn finite_unit(value: f64) -> bool {
-    value.is_finite() && (0.0..=1.0).contains(&value)
-}
-
 fn finite_entropy(value: f64, normalized: f64) -> bool {
-    value.is_finite() && value >= 0.0 && normalized.is_finite() && (0.0..=1.0).contains(&normalized)
+    value.is_finite() && value >= 0.0 && unit_interval(normalized)
 }
 
 fn valid_summary(value: &crate::compartments::CompartmentCellMixingSummary) -> bool {
@@ -268,11 +261,11 @@ fn valid_summary(value: &crate::compartments::CompartmentCellMixingSummary) -> b
     };
     let expected_entropy = binary_entropy(cross_fraction);
     value.cell_count > 0
-        && value.neighbor_label_entropy_nats.is_finite()
-        && value.neighbor_label_entropy_nats >= 0.0
+        && finite_entropy(
+            value.neighbor_label_entropy_nats,
+            value.normalized_neighbor_label_entropy,
+        )
         && value.neighbor_label_entropy_nats.to_bits() == expected_entropy.to_bits()
-        && value.normalized_neighbor_label_entropy.is_finite()
-        && (0.0..=1.0).contains(&value.normalized_neighbor_label_entropy)
         && value.normalized_neighbor_label_entropy.to_bits()
             == (expected_entropy / 2.0_f64.ln()).to_bits()
 }

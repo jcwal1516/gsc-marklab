@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro coregionalized replicated multitype LGCP on exact quadrature windows."""
 
 from __future__ import annotations
 
@@ -21,27 +20,24 @@ import numpyro
 import numpyro.distributions as dist
 
 from marklab_worker_support import multitype_lgcp as lgcp
-from marklab_worker_support import versions
 from marklab_worker_support.multitype_lgcp_numpyro import (
-    diagnostic_report,
-    fit_disposition,
     hierarchical_model,
     prior_is_finite,
-    result_header,
     sample_posterior,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header
+from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    envelope,
-    exact,
     integer,
+    numpyro_envelope,
     obj,
     read_request,
     require_versions,
     run_worker,
     seeder,
+    sha256_digest,
     sha256_hex,
     worker_digests,
     write_result,
@@ -74,13 +70,9 @@ def validate(
     pymc_inferred_sha: str,
     pymc_fixed_sha: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
         {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
             "source_request_sha256",
             "source_request",
             "correlation_prior",
@@ -88,10 +80,10 @@ def validate(
             "maximum_tree_depth",
         },
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
-    source_sha = lgcp.source_request_digest(request["source_request_sha256"])
+    source_sha = sha256_digest(request["source_request_sha256"], "source request digest")
     _, config = lgcp.validate_inferred_kernel_request(
         request["source_request"], lock_sha, pymc_inferred_sha, pymc_fixed_sha
     )
@@ -125,6 +117,7 @@ def validate(
     for name, value in resources.items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ContractError(f"resources.{name} must be a positive integer")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     if resources["coregionalization_work"] > resources["maximum_coregionalization_work"]:
         raise ContractError("coregionalization work exceeds its maximum")
     depth = integer(request["maximum_tree_depth"], "maximum tree depth", 10, 14)
@@ -141,14 +134,6 @@ seed_for = seeder("marklab-numpyro-correlated-multitype-lgcp-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:
-    """Coregionalized NumPyro model; see ``multitype_lgcp_numpyro.hierarchical_model``.
-
-    Kernel priors: per-type ``field_scale ~ HalfNormal(marginal_field_scale)``, a cross-type
-    correlation Cholesky factor ``C ~ LKJCholesky(types, lkj_concentration)``, and a shared
-    ``field_length_scale_um ~ HalfNormal(length_scale)``. Each pattern's latent block is
-    ``field_scale * (C @ Z)``, where ``Z = field_raw @ chol(K + jitter I).T`` is centred within
-    the pattern and ``K`` is a unit-variance Matern-3/2 kernel.
-    """
     types = len(config["types"])
     correlation_prior = config["correlation_prior"]
     blocks = [
@@ -209,7 +194,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     types = config["types"]
     model = make_model(config)
     prior_finite = prior_is_finite(
-        model, int(config["policy"]["prior_predictive_draws"]), seed_for(config["seed"], "prior")
+        model, config["policy"]["prior_draws"], seed_for(config["seed"], "prior")
     )
     if not prior_finite:
         raise ContractError("prior predictive counts are non-finite or outside the Poisson range")
@@ -252,22 +237,27 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     constraints = bool(
         lgcp.centering_constraints_hold(config, pattern_effect, latent) and correlations_valid
     )
-    finite, complete = fit_disposition(
-        config,
-        diagnostics,
-        constraints,
-        (patient_effect, pattern_effect, latent, expected, correlations, replicated),
+    finite = all(
+        np.isfinite(value).all()
+        for value in (patient_effect, pattern_effect, latent, expected, correlations, replicated)
     )
     return {
         **result_header(
             RESULT_FORMAT,
-            config,
-            request_sha,
-            config["source_request_sha256"],
             lock_sha,
             worker_sha,
-            complete,
-            report_maximum_tree_depth=False,
+            request_sha,
+            config["source_request_sha256"],
+            input_sha256=config["input_sha"],
+        ),
+        **fit_summary(
+            diagnostics,
+            config,
+            prior_finite,
+            finite,
+            constraints,
+            policy=config["policy"],
+            identifiable=constraints,
         ),
         "field_length_scale_um": lgcp.summarize(flat["field_length_scale_um"], config["chains"]),
         "type_field_scales": [
@@ -282,7 +272,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "type_posteriors": lgcp.type_rows(config, flat),
         "group_effect_differences": lgcp.group_effect_differences(config, flat["group_effect"]),
         "pattern_type_posterior_predictive": lgcp.pattern_type_predictive(config, replicated),
-        "diagnostics": diagnostic_report(prior_finite, finite, diagnostics, constraints),
         "coregionalization_oracle": coregionalization_oracle(),
         "coregionalization_work": config["correlation_resources"]["coregionalization_work"],
     }

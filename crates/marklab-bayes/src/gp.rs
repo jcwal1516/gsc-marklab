@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::validation::{
-    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+    diagnostics_in_range, differs_from_observed, experimental_claim, mean_and_sample_sd,
+    position_key, validate_fit_state, validate_scalar_summary, SummarySupport,
 };
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION,
         WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
@@ -155,8 +156,7 @@ impl ExactGpWorkerRequest {
             ));
         }
         let maximum_total_iterations = 800_000;
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         if total_iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "requested NUTS iterations exceed 800000".into(),
@@ -164,7 +164,7 @@ impl ExactGpWorkerRequest {
         }
         let n = spec.observations.len() as u128;
         let m = spec.predictions.len() as u128;
-        let posterior_draws = u128::from(sampling.chains) * u128::from(sampling.draws_per_chain);
+        let posterior_draws = u128::from(sampling.completed_draws());
         let work = u128::from(total_iterations) * n.pow(3) + posterior_draws * n.pow(2) * m;
         let maximum_conditioning_work = 2_000_000_000_u64;
         if work > u128::from(maximum_conditioning_work) {
@@ -175,12 +175,7 @@ impl ExactGpWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: ExactGpModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -330,58 +325,37 @@ impl ExactGpWorkerResult {
             }
         }
         if !finite(&[
-            self.diagnostics.r_hat,
-            self.diagnostics.ess_bulk,
-            self.diagnostics.ess_tail,
-            self.diagnostics.mcse_mean,
-            self.diagnostics.mcse_sd,
-            self.diagnostics.minimum_ebfmi,
             self.posterior_predictive.observed_mean,
             self.posterior_predictive.replicated_mean,
             self.posterior_predictive.replicated_mean_sd,
             self.posterior_predictive.observed_sd,
             self.posterior_predictive.replicated_sd_mean,
-        ]) || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+        ]) || !diagnostics_in_range(&self.diagnostics)
             || self.posterior_predictive.replicated_mean_sd < 0.0
             || self.posterior_predictive.observed_sd < 0.0
             || self.posterior_predictive.replicated_sd_mean < 0.0
         {
             return Err(BayesError::WorkerContract("invalid GP diagnostics".into()));
         }
-        let observed_mean = request
-            .observations
-            .iter()
-            .map(|observation| observation.value)
-            .sum::<f64>()
-            / request.observations.len() as f64;
-        let observed_sd = (request
-            .observations
-            .iter()
-            .map(|observation| (observation.value - observed_mean).powi(2))
-            .sum::<f64>()
-            / (request.observations.len() - 1) as f64)
-            .sqrt();
-        if (self.posterior_predictive.observed_mean - observed_mean).abs()
-            > 1e-12 * observed_mean.abs().max(1.0)
-            || (self.posterior_predictive.observed_sd - observed_sd).abs()
-                > 1e-12 * observed_sd.abs().max(1.0)
+        let (observed_mean, observed_sd) = mean_and_sample_sd(
+            request
+                .observations
+                .iter()
+                .map(|observation| observation.value),
+        );
+        if differs_from_observed(self.posterior_predictive.observed_mean, observed_mean)
+            || differs_from_observed(self.posterior_predictive.observed_sd, observed_sd)
         {
             return Err(BayesError::WorkerContract(
                 "GP posterior predictive changed observed summaries".into(),
             ));
         }
-        let complete = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != complete {
-            return Err(BayesError::WorkerContract(
-                "GP fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "GP fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -396,11 +370,7 @@ impl ExactGpWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             predictions: self.predictions,

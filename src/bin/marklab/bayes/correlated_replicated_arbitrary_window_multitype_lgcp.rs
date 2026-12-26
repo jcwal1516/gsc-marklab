@@ -8,6 +8,7 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
+use super::call_worker;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
@@ -16,7 +17,6 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
 };
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel as inferred_kernel;
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as SourceArgs;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -190,13 +190,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 }
 
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
-    let bytes = run_worker(
-        &marklab::backend::python_backend_assets_root()?,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: WorkerResult = serde_json::from_slice(&bytes)?;
+    let result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_worker(&result, &prepared.validation_context()).map_err(super::protocol_error)?;
     let fixed = &prepared.source_value["source_request"];
     let patients = fixed["patients"].as_array().unwrap();

@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, require_cell_ids};
+use crate::errors::Result;
 
-/// Result format of [`mapper_graph_from_json`].
 pub const MAPPER_GRAPH_FORMAT: &str = "marklab.mapper_graph";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +27,6 @@ struct Cell {
     features: Vec<f64>,
 }
 
-/// Declared interval cover of the lens.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cover {
@@ -43,7 +41,6 @@ struct Limits {
     maximum_distance_evaluations: u64,
 }
 
-/// One lens interval.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LensInterval {
@@ -54,7 +51,6 @@ pub struct LensInterval {
     pub clusters: usize,
 }
 
-/// One Mapper node: a cluster of cells within one interval.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapperNode {
@@ -63,7 +59,6 @@ pub struct MapperNode {
     pub members: Vec<String>,
 }
 
-/// Two nodes sharing cells.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapperEdge {
@@ -72,7 +67,6 @@ pub struct MapperEdge {
     pub shared_cells: usize,
 }
 
-/// Mapper graph of one cell table.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapperGraphResult {
@@ -87,21 +81,12 @@ pub struct MapperGraphResult {
     pub intervals: Vec<LensInterval>,
     pub nodes: Vec<MapperNode>,
     pub edges: Vec<MapperEdge>,
-    /// Connected components of the Mapper graph.
     pub components: usize,
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.mapper_graph_request` version 1 and build the graph.
 pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("Mapper input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "Mapper")?;
     let dimensions = request.feature_names.len();
     let cover = request.cover;
     if request.format != "marklab.mapper_graph_request"
@@ -125,12 +110,7 @@ pub fn mapper_graph_from_json(input: &[u8]) -> Result<MapperGraphResult> {
             .iter()
             .map(|name| ("feature name", name.as_str())),
     )?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
     let mut ids = std::collections::HashSet::new();
     if !request.cells.iter().all(|cell| {
         ids.insert(cell.id.as_str())

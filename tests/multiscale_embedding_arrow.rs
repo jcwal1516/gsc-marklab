@@ -1,9 +1,15 @@
 #![cfg(feature = "parquet")]
 
+#[path = "support/arrow_ipc.rs"]
+mod arrow_ipc;
+#[path = "support/columnar_budgets.rs"]
+mod columnar_budgets;
+#[path = "support/parquet_file.rs"]
+mod parquet_file;
 #[path = "support/multiscale_columnar.rs"]
 mod support;
 
-use std::{fs, process::Command};
+use std::fs;
 
 use marklab::{
     embeddings::{
@@ -18,7 +24,17 @@ use marklab::{
 };
 use tempfile::TempDir;
 
-use support::{fixture, reflecting_fixture, FragmentingWriter};
+use arrow_ipc::{
+    footer_block_location, footer_bounds, message_buffer_location, message_node_location,
+    record_block,
+};
+use columnar_budgets::{
+    arrow_reader_requirements, assert_budget_edges, discovered_requirements, Requirements,
+};
+use support::{
+    columnar_writers::{fresh_process_output, FragmentingWriter},
+    fixture, reflecting_fixture,
+};
 
 fn budgets(file_bytes: u64) -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(
@@ -26,109 +42,6 @@ fn budgets(file_bytes: u64) -> EmbeddingColumnarBudgets {
         64 * 1024 * 1024,
         32 * 1024 * 1024,
         32 * 1024 * 1024,
-    )
-}
-
-fn arrow_footer_bounds(bytes: &[u8]) -> (usize, usize) {
-    let length_offset = bytes.len() - 10;
-    let length = i32::from_le_bytes(
-        bytes[length_offset..length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    );
-    assert!(length > 0);
-    (bytes.len() - 10 - length as usize, length as usize)
-}
-
-fn first_arrow_block_bytes(bytes: &[u8]) -> (usize, usize) {
-    let (footer_start, footer_length) = arrow_footer_bounds(bytes);
-    let footer = arrow::ipc::root_as_footer(&bytes[footer_start..footer_start + footer_length])
-        .expect("Arrow footer");
-    let block = footer.recordBatches().expect("record batches").get(0);
-    (
-        usize::try_from(block.metaDataLength()).expect("metadata length"),
-        usize::try_from(block.bodyLength()).expect("body length"),
-    )
-}
-
-fn arrow_reader_requirements(bytes: &[u8]) -> (usize, usize, u64) {
-    const READER_WORKSPACE: usize = 64 * 1024;
-
-    let (footer_start, footer_length) = arrow_footer_bounds(bytes);
-    let footer = arrow::ipc::root_as_footer(&bytes[footer_start..footer_start + footer_length])
-        .expect("Arrow footer");
-    let blocks = footer.recordBatches().expect("record batches");
-    let mut maximum_group = 0_usize;
-    let mut maximum_batch_decoded = 0_usize;
-    let mut aggregate_decoded = 0_u64;
-    for block in blocks.iter() {
-        let offset = usize::try_from(block.offset()).expect("block offset");
-        let metadata = usize::try_from(block.metaDataLength()).expect("metadata length");
-        let body = usize::try_from(block.bodyLength()).expect("body length");
-        maximum_group = maximum_group.max(metadata + body);
-        let message = arrow::ipc::root_as_message(&bytes[offset + 8..offset + metadata])
-            .expect("record message");
-        let batch = message.header_as_record_batch().expect("record batch");
-        let decoded = batch
-            .buffers()
-            .expect("buffers")
-            .iter()
-            .map(|buffer| usize::try_from(buffer.length()).expect("buffer length"))
-            .sum::<usize>()
-            // Decoded budgets include the all-valid bitmap Arrow 60 omits.
-            + batch
-                .nodes()
-                .expect("nodes")
-                .iter()
-                .filter(|node| node.null_count() == 0)
-                .map(|node| usize::try_from(node.length()).expect("node length").div_ceil(8))
-                .sum::<usize>();
-        maximum_batch_decoded = maximum_batch_decoded.max(decoded);
-        aggregate_decoded += u64::try_from(decoded).expect("decoded bytes");
-    }
-    let retained_preflight = footer_length * 2 + maximum_group + READER_WORKSPACE;
-    let retained_full = retained_preflight + maximum_batch_decoded + READER_WORKSPACE;
-    (maximum_group, retained_full, aggregate_decoded)
-}
-
-fn first_arrow_block_raw(bytes: &[u8]) -> (usize, [u8; 24]) {
-    let (footer_start, footer_length) = arrow_footer_bounds(bytes);
-    let footer_bytes = &bytes[footer_start..footer_start + footer_length];
-    let footer = arrow::ipc::root_as_footer(footer_bytes).expect("Arrow footer");
-    let blocks = footer.recordBatches().expect("record batches");
-    let block = blocks.get(0);
-    let relative = (block as *const arrow::ipc::Block as usize)
-        .checked_sub(footer_bytes.as_ptr() as usize)
-        .expect("block inside footer");
-    (footer_start + relative, block.0)
-}
-
-fn first_arrow_node_and_buffer(bytes: &[u8]) -> (usize, [u8; 16], usize, [u8; 16]) {
-    let (footer_start, footer_length) = arrow_footer_bounds(bytes);
-    let footer = arrow::ipc::root_as_footer(&bytes[footer_start..footer_start + footer_length])
-        .expect("Arrow footer");
-    let block = footer.recordBatches().expect("record batches").get(0);
-    let offset = usize::try_from(block.offset()).expect("block offset");
-    let metadata = usize::try_from(block.metaDataLength()).expect("metadata length");
-    let message_bytes = &bytes[offset + 8..offset + metadata];
-    let message = arrow::ipc::root_as_message(message_bytes).expect("record message");
-    let batch = message.header_as_record_batch().expect("record batch");
-    let nodes = batch.nodes().expect("nodes");
-    let node = nodes.get(0);
-    let buffers = batch.buffers().expect("buffers");
-    let buffer = buffers.get(0);
-    let message_base = message_bytes.as_ptr() as usize;
-    let node_relative = (node as *const arrow::ipc::FieldNode as usize)
-        .checked_sub(message_base)
-        .expect("node inside message");
-    let buffer_relative = (buffer as *const arrow::ipc::Buffer as usize)
-        .checked_sub(message_base)
-        .expect("buffer inside message");
-    (
-        offset + 8 + node_relative,
-        node.0,
-        offset + 8 + buffer_relative,
-        buffer.0,
     )
 }
 
@@ -601,7 +514,7 @@ fn spatial_arrow_raw_preflight_rejects_header_and_canonical_row_drift() {
 
     // Arrow 60 leaves the validity buffer of a column without nulls empty; declare one byte.
     let mut wrong_validity = canonical.clone();
-    let (_, _, buffer_at, buffer_raw) = first_arrow_node_and_buffer(&canonical);
+    let (buffer_at, buffer_raw) = message_buffer_location(&canonical, 0, 0);
     assert_eq!(buffer_raw[8..], 0_i64.to_le_bytes());
     wrong_validity[buffer_at + 8..buffer_at + 16].copy_from_slice(&1_i64.to_le_bytes());
     assert!(matches!(
@@ -617,7 +530,7 @@ fn spatial_arrow_raw_preflight_rejects_header_and_canonical_row_drift() {
         })
     ));
 
-    let (block_at, block_raw) = first_arrow_block_raw(&canonical);
+    let (block_at, block_raw) = footer_block_location(&canonical, 0);
     let mut negative_block = canonical.clone();
     negative_block[block_at..block_at + 8].copy_from_slice(&(-1_i64).to_le_bytes());
     assert!(matches!(
@@ -648,7 +561,8 @@ fn spatial_arrow_raw_preflight_rejects_header_and_canonical_row_drift() {
         })
     ));
 
-    let (node_at, node_raw, buffer_at, _) = first_arrow_node_and_buffer(&canonical);
+    let (node_at, node_raw) = message_node_location(&canonical, 0, 0);
+    let (buffer_at, _) = message_buffer_location(&canonical, 0, 0);
     let mut wrong_node = canonical.clone();
     wrong_node[node_at + 8..node_at + 16].copy_from_slice(&1_i64.to_le_bytes());
     assert_ne!(&wrong_node[node_at..node_at + 16], &node_raw);
@@ -734,279 +648,104 @@ fn spatial_arrow_raw_preflight_rejects_header_and_canonical_row_drift() {
 
 #[test]
 fn spatial_arrow_decoded_row_group_and_retained_budgets_have_exact_edges() {
+    const FILE_BYTES: usize = 8 * 1024 * 1024;
     let fixture = fixture(3);
-    let generous = budgets(8 * 1024 * 1024);
-    let discover = EmbeddingColumnarBudgets::new(8 * 1024 * 1024, 0, 0, 0);
-    let decoded_required = match write_patch_footprint_set_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        discover,
-    ) {
-        Err(ColumnarError::DecodedByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected decoded budget failure, got {observed:?}"),
+    let generous = budgets(FILE_BYTES as u64);
+    let ample = Requirements {
+        decoded: generous.maximum_decoded_bytes(),
+        group: generous.maximum_row_group_bytes(),
+        retained: generous.maximum_retained_bytes(),
     };
-    assert_eq!(decoded_required, 109, "independent footprint buffer oracle");
-    let decoded_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        decoded_required,
-    );
-    write_patch_footprint_set_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        decoded_exact,
-    )
-    .expect("exact decoded budget");
-    let decoded_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        decoded_required - 1,
-    );
-    assert!(matches!(
+    let write_footprints = |bytes: &mut Vec<u8>, limits| {
         write_patch_footprint_set_arrow(
-            &mut Vec::new(),
+            bytes,
             &fixture.expected,
             &fixture.context,
             &fixture.footprints,
-            decoded_short,
-        ),
-        Err(ColumnarError::DecodedByteBudgetExceeded { .. })
-    ));
+            limits,
+        )
+    };
+    let write_overlap = |bytes: &mut Vec<u8>, limits| {
+        write_patch_overlap_graph_arrow(
+            bytes,
+            &fixture.expected,
+            &fixture.context,
+            &fixture.footprints,
+            &fixture.overlap,
+            limits,
+        )
+    };
 
-    let no_group = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        0,
-        generous.maximum_decoded_bytes(),
+    let footprints = discovered_requirements(FILE_BYTES, |limits| {
+        write_footprints(&mut Vec::new(), limits)
+    });
+    assert_eq!(
+        footprints.decoded, 109,
+        "independent footprint buffer oracle"
     );
-    let group_required = match write_patch_footprint_set_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        no_group,
-    ) {
-        Err(ColumnarError::RowGroupByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected row-group budget failure, got {observed:?}"),
-    };
-    let no_retained = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        0,
-        group_required,
-        generous.maximum_decoded_bytes(),
+    assert_budget_edges(
+        FILE_BYTES,
+        footprints,
+        &["decoded", "group", "retained"],
+        |limits| write_footprints(&mut Vec::new(), limits),
     );
-    let retained_required = match write_patch_footprint_set_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        no_retained,
-    ) {
-        Err(ColumnarError::RetainedByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected retained budget failure, got {observed:?}"),
-    };
-    let exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required,
-        group_required,
-        generous.maximum_decoded_bytes(),
-    );
-    write_patch_footprint_set_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        exact,
-    )
-    .expect("exact physical budgets");
-    let group_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required,
-        group_required - 1,
-        generous.maximum_decoded_bytes(),
-    );
-    assert!(matches!(
-        write_patch_footprint_set_arrow(
-            &mut Vec::new(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            group_short,
-        ),
-        Err(ColumnarError::RowGroupByteBudgetExceeded { .. })
-    ));
-    let retained_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required - 1,
-        group_required,
-        generous.maximum_decoded_bytes(),
-    );
-    assert!(matches!(
-        write_patch_footprint_set_arrow(
-            &mut Vec::new(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            retained_short,
-        ),
-        Err(ColumnarError::RetainedByteBudgetExceeded { .. })
-    ));
 
-    let mut overlap_bytes = Vec::new();
-    write_patch_overlap_graph_arrow(
-        &mut overlap_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        generous,
-    )
-    .expect("write overlap budget fixture");
     // Six body buffers (two Utf8 columns), each padded by at most 63 bytes.
     let overlap_group = 82 + 6 * 63 + 64 * 1024;
-    let overlap_group_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        overlap_group,
-        generous.maximum_decoded_bytes(),
+    assert_budget_edges(
+        FILE_BYTES,
+        Requirements {
+            group: overlap_group,
+            ..ample
+        },
+        &["group"],
+        |limits| write_overlap(&mut Vec::new(), limits),
     );
-    write_patch_overlap_graph_arrow(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        overlap_group_exact,
-    )
-    .expect("exact overlap writer row-group budget");
-    let overlap_group_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        overlap_group - 1,
-        generous.maximum_decoded_bytes(),
+
+    let mut overlap_bytes = Vec::new();
+    write_overlap(&mut overlap_bytes, generous).expect("write overlap budget fixture");
+    assert_budget_edges(
+        FILE_BYTES,
+        Requirements {
+            decoded: 82,
+            ..ample
+        },
+        &["decoded"],
+        |limits| {
+            preflight_patch_overlap_graph_arrow_bytes(
+                &overlap_bytes,
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                &fixture.overlap,
+                limits,
+            )
+        },
     );
-    assert!(matches!(
-        write_patch_overlap_graph_arrow(
-            &mut Vec::new(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &fixture.overlap,
-            overlap_group_short,
-        ),
-        Err(ColumnarError::RowGroupByteBudgetExceeded {
-            required: 65996,
-            ..
-        })
-    ));
-    let overlap_decoded = 82_u64;
-    let overlap_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        overlap_decoded,
-    );
-    preflight_patch_overlap_graph_arrow_bytes(
-        &overlap_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        overlap_exact,
-    )
-    .expect("exact overlap decoded budget");
-    let overlap_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        overlap_decoded - 1,
-    );
-    assert!(matches!(
-        preflight_patch_overlap_graph_arrow_bytes(
-            &overlap_bytes,
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &fixture.overlap,
-            overlap_short,
-        ),
-        Err(ColumnarError::DecodedByteBudgetExceeded { .. })
-    ));
 
     let mut footprint_bytes = Vec::new();
-    write_patch_footprint_set_arrow(
-        &mut footprint_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        generous,
-    )
-    .expect("write reader budget fixture");
-    let (message_bytes, body_bytes) = first_arrow_block_bytes(&footprint_bytes);
-    let reader_group = message_bytes + body_bytes;
-    let (_, footer_bytes) = arrow_footer_bounds(&footprint_bytes);
-    let reader_retained = footer_bytes * 2 + reader_group + 64 * 1024;
-    let reader_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        reader_retained,
-        reader_group,
-        decoded_required,
+    write_footprints(&mut footprint_bytes, generous).expect("write reader budget fixture");
+    let (_, message_bytes, body_bytes) = record_block(&footprint_bytes, 0);
+    let (_, footer_bytes) = footer_bounds(&footprint_bytes);
+    let group = message_bytes + body_bytes;
+    assert_budget_edges(
+        FILE_BYTES,
+        Requirements {
+            decoded: footprints.decoded,
+            group,
+            retained: footer_bytes * 2 + group + 64 * 1024,
+        },
+        &["group", "retained"],
+        |limits| {
+            preflight_patch_footprint_set_arrow_bytes(
+                &footprint_bytes,
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                limits,
+            )
+        },
     );
-    preflight_patch_footprint_set_arrow_bytes(
-        &footprint_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        reader_exact,
-    )
-    .expect("exact reader budgets");
-    let reader_group_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        reader_retained,
-        reader_group - 1,
-        decoded_required,
-    );
-    assert!(matches!(
-        preflight_patch_footprint_set_arrow_bytes(
-            &footprint_bytes,
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            reader_group_short,
-        ),
-        Err(ColumnarError::RowGroupByteBudgetExceeded { .. })
-    ));
-    let reader_retained_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        reader_retained - 1,
-        reader_group,
-        decoded_required,
-    );
-    assert!(matches!(
-        preflight_patch_footprint_set_arrow_bytes(
-            &footprint_bytes,
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            reader_retained_short,
-        ),
-        Err(ColumnarError::RetainedByteBudgetExceeded { .. })
-    ));
 }
 
 #[test]
@@ -1037,61 +776,21 @@ fn spatial_arrow_full_readers_have_exact_group_and_retained_edges() {
         generous,
     )
     .expect("write footprint budget fixture");
-    let (footprint_group, footprint_retained, footprint_decoded) =
-        arrow_reader_requirements(&footprint_bytes);
-    let footprint_exact = EmbeddingColumnarBudgets::new(
-        footprint_bytes.len() as u64,
-        footprint_retained,
-        footprint_group,
-        footprint_decoded,
+    assert_budget_edges(
+        footprint_bytes.len(),
+        arrow_reader_requirements(&footprint_bytes),
+        &["group", "retained"],
+        |limits| {
+            validate_patch_footprint_set_arrow_bytes(
+                &footprint_bytes,
+                footprint_publication.record(),
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                limits,
+            )
+        },
     );
-    validate_patch_footprint_set_arrow_bytes(
-        &footprint_bytes,
-        footprint_publication.record(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        footprint_exact,
-    )
-    .expect("exact footprint full-reader budgets");
-    for (budgets, expected_error) in [
-        (
-            EmbeddingColumnarBudgets::new(
-                footprint_bytes.len() as u64,
-                footprint_retained,
-                footprint_group - 1,
-                footprint_decoded,
-            ),
-            "group",
-        ),
-        (
-            EmbeddingColumnarBudgets::new(
-                footprint_bytes.len() as u64,
-                footprint_retained - 1,
-                footprint_group,
-                footprint_decoded,
-            ),
-            "retained",
-        ),
-    ] {
-        let error = validate_patch_footprint_set_arrow_bytes(
-            &footprint_bytes,
-            footprint_publication.record(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            budgets,
-        )
-        .expect_err("one-short footprint reader budget");
-        assert!(
-            matches!(
-                (&error, expected_error),
-                (ColumnarError::RowGroupByteBudgetExceeded { .. }, "group")
-                    | (ColumnarError::RetainedByteBudgetExceeded { .. }, "retained")
-            ),
-            "unexpected {expected_error} error: {error:?}"
-        );
-    }
 
     let overlap = PatchOverlapGraph::derive(
         &fixture.expected,
@@ -1121,100 +820,28 @@ fn spatial_arrow_full_readers_have_exact_group_and_retained_edges() {
         generous,
     )
     .expect("write overlap budget fixture");
-    let (overlap_group, overlap_retained, overlap_decoded) =
-        arrow_reader_requirements(&overlap_bytes);
-    let overlap_exact = EmbeddingColumnarBudgets::new(
-        overlap_bytes.len() as u64,
-        overlap_retained,
-        overlap_group,
-        overlap_decoded,
+    assert_budget_edges(
+        overlap_bytes.len(),
+        arrow_reader_requirements(&overlap_bytes),
+        &["group", "retained"],
+        |limits| {
+            validate_patch_overlap_graph_arrow_bytes(
+                &overlap_bytes,
+                overlap_publication.record(),
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                &overlap,
+                limits,
+            )
+        },
     );
-    validate_patch_overlap_graph_arrow_bytes(
-        &overlap_bytes,
-        overlap_publication.record(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &overlap,
-        overlap_exact,
-    )
-    .expect("exact overlap full-reader budgets");
-    for (budgets, expected_error) in [
-        (
-            EmbeddingColumnarBudgets::new(
-                overlap_bytes.len() as u64,
-                overlap_retained,
-                overlap_group - 1,
-                overlap_decoded,
-            ),
-            "group",
-        ),
-        (
-            EmbeddingColumnarBudgets::new(
-                overlap_bytes.len() as u64,
-                overlap_retained - 1,
-                overlap_group,
-                overlap_decoded,
-            ),
-            "retained",
-        ),
-    ] {
-        let error = validate_patch_overlap_graph_arrow_bytes(
-            &overlap_bytes,
-            overlap_publication.record(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &overlap,
-            budgets,
-        )
-        .expect_err("one-short overlap reader budget");
-        assert!(
-            matches!(
-                (&error, expected_error),
-                (ColumnarError::RowGroupByteBudgetExceeded { .. }, "group")
-                    | (ColumnarError::RetainedByteBudgetExceeded { .. }, "retained")
-            ),
-            "unexpected {expected_error} error: {error:?}"
-        );
-    }
 }
 
 #[test]
 fn spatial_arrow_is_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("test executable");
-    let first = temporary.path().join("first.arrow");
-    let second = temporary.path().join("second.arrow");
-    for path in [&first, &second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("spatial_arrow_child")
-            .env("MARKLAB_SPATIAL_ARROW_CHILD", path)
-            .status()
-            .expect("fresh child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(first).expect("first"),
-        fs::read(second).expect("second")
-    );
-
-    let overlap_first = temporary.path().join("first-overlap.arrow");
-    let overlap_second = temporary.path().join("second-overlap.arrow");
-    for path in [&overlap_first, &overlap_second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("spatial_arrow_child")
-            .env("MARKLAB_SPATIAL_ARROW_OVERLAP_CHILD", path)
-            .status()
-            .expect("fresh overlap child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(overlap_first).expect("first overlap"),
-        fs::read(overlap_second).expect("second overlap")
-    );
+    fresh_process_output("spatial_arrow_child", "MARKLAB_SPATIAL_ARROW_CHILD");
+    fresh_process_output("spatial_arrow_child", "MARKLAB_SPATIAL_ARROW_OVERLAP_CHILD");
 }
 
 #[test]

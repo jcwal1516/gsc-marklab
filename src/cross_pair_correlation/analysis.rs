@@ -1,7 +1,7 @@
 use crate::result_vocabulary::{EdgeCorrection, MarkNullModel, MarkPermutationUnit};
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero, level_code};
 
 use crate::{
     classical::window_summary,
@@ -445,32 +445,22 @@ fn retained_bytes(
 pub(crate) fn configuration_digest(
     config: &CategoricalCrossPairCorrelationConfig,
 ) -> ContentDigest {
-    let mut fields = vec![b"marklab-categorical-cross-g-config-v1".to_vec()];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        config.bandwidth_um.to_bits().to_be_bytes().to_vec(),
-        config.source_level.as_bytes().to_vec(),
-        config.target_level.as_bytes().to_vec(),
-        (config.permutations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_directed_pairs as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_permutation_pair_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-categorical-cross-g-config-v1")
+        .floats(&config.radii_um)
+        .float(config.bandwidth_um)
+        .bytes(config.source_level.as_bytes())
+        .bytes(config.target_level.as_bytes())
+        .count(config.permutations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_directed_pairs,
+            config.limits.maximum_permutation_pair_evaluations,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }
 
 fn zeroed_vec<T: Default + Clone>(
@@ -484,10 +474,7 @@ fn resolve(
     levels: &[String],
     requested: &str,
 ) -> Result<u32, CategoricalCrossPairCorrelationError> {
-    levels
-        .iter()
-        .position(|level| level == requested)
-        .and_then(|index| u32::try_from(index).ok())
+    level_code(levels, requested)
         .ok_or_else(|| CategoricalCrossPairCorrelationError::MissingLevel(requested.into()))
 }
 

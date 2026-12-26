@@ -1,17 +1,15 @@
 use super::{
     isotropic::{configuration_digest, IsotropicCategoricalCrossPairCorrelationConfig},
     isotropic_categorical_cross_pair_correlation,
-    workflow::window_artifact,
+    workflow::{input_artifacts, validate_shared, SharedFields, SharedPoint},
     IsotropicCategoricalCrossPairCorrelationResult,
 };
 use crate::result_vocabulary::EdgeCorrection;
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
-use crate::{
-    marked_workflow::pattern_artifact,
-    marks::DeclaredScalarPatternInput,
-    spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
-    ObservationWindow2D,
+use crate::workflow_codec::invalid;
+use crate::workflow_node::{
+    adapter_identity, json_artifact, nonnegative_finite, NodeAnalysis, NodeKind, TypedNode,
 };
+use crate::{marks::DeclaredScalarPatternInput, ObservationWindow2D};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
@@ -23,7 +21,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.isotropic-categorical-cross-g-result+json;version=1";
 const POLICY: &[u8] = b"serial;retained-directed-pairs;exact-visible-arcs;epanechnikov;complete-row-random-labeling;erl";
 
-/// Cache-addressed exact isotropic directed categorical cross-g node.
 pub struct IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
     node: TypedNode<IsotropicCategoricalCrossPairCorrelationAnalysis<'a>>,
 }
@@ -65,14 +62,8 @@ impl<'a> IsotropicCategoricalCrossPairCorrelationAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let mut inputs = vec![
-            pattern_artifact(input.pattern())?,
-            input.declared_artifact_ref().map_err(NodeError::input)?,
-            window_artifact(window)?,
-            config_ref,
-        ];
+        let mut inputs = input_artifacts(input, window, config_artifact(config)?)?.to_vec();
+        let configuration_digest = inputs[3].digest();
         inputs.extend(source_artifacts);
         let analysis = IsotropicCategoricalCrossPairCorrelationAnalysis {
             input,
@@ -102,14 +93,7 @@ impl NodeAnalysis for IsotropicCategoricalCrossPairCorrelationAnalysis<'_> {
         self.input.semantic_artifact_ids()
     }
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(self.config)?,
-        ];
+        let current = input_artifacts(self.input, self.window, config_artifact(self.config)?)?;
         crate::workflow_node::verify_inputs(&inputs[..4], current)
     }
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -117,11 +101,11 @@ impl NodeAnalysis for IsotropicCategoricalCrossPairCorrelationAnalysis<'_> {
             .map_err(NodeError::execution)
     }
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        encode_result(output, self.config).map_err(NodeError::encoding)
+        encode_result(output, self.input, self.window, self.config).map_err(NodeError::encoding)
     }
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
         let output = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        validate(&output, self.config).map_err(NodeError::decode)?;
+        validate(&output, self.input, self.window, self.config).map_err(NodeError::decode)?;
         Ok(output)
     }
     fn output_kind(&self) -> &'static str {
@@ -133,9 +117,11 @@ crate::workflow_node::impl_workflow_node!(IsotropicCategoricalCrossPairCorrelati
 
 pub(crate) fn encode_result(
     output: &IsotropicCategoricalCrossPairCorrelationResult,
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
     config: &IsotropicCategoricalCrossPairCorrelationConfig,
 ) -> io::Result<Box<[u8]>> {
-    validate(output, config)?;
+    validate(output, input, window, config)?;
     serde_json::to_vec_pretty(output)
         .map(Vec::into_boxed_slice)
         .map_err(io::Error::other)
@@ -160,69 +146,78 @@ fn config_artifact(
 ) -> Result<ArtifactRef, NodeError> {
     let base = config.base();
     let limits = base.limits();
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: base.radii_um(),
-        bandwidth_um: base.bandwidth_um(),
-        source_level: base.source_level(),
-        target_level: base.target_level(),
-        permutations: base.permutations(),
-        seed: base.seed(),
-        alpha: base.alpha(),
-        categorical_limits: [
-            limits.maximum_points,
-            limits.maximum_radii,
-            limits.maximum_directed_pairs,
-            limits.maximum_permutation_pair_evaluations,
-            limits.maximum_retained_bytes,
-        ],
-        isotropic_limits: config.isotropic_limits(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: base.radii_um(),
+            bandwidth_um: base.bandwidth_um(),
+            source_level: base.source_level(),
+            target_level: base.target_level(),
+            permutations: base.permutations(),
+            seed: base.seed(),
+            alpha: base.alpha(),
+            categorical_limits: [
+                limits.maximum_points,
+                limits.maximum_radii,
+                limits.maximum_directed_pairs,
+                limits.maximum_permutation_pair_evaluations,
+                limits.maximum_retained_bytes,
+            ],
+            isotropic_limits: config.isotropic_limits(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(
     result: &IsotropicCategoricalCrossPairCorrelationResult,
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
     config: &IsotropicCategoricalCrossPairCorrelationConfig,
 ) -> io::Result<()> {
-    let base = config.base();
+    let messages = [
+        "isotropic cross-g identity differs",
+        "isotropic cross-g curve differs",
+    ];
+    validate_shared(
+        SharedFields {
+            mark_id: &result.mark_id,
+            measurement_status: result.measurement_status,
+            coordinate_frame_id: &result.coordinate_frame_id,
+            window: &result.window,
+            source_level: &result.source_level,
+            target_level: &result.target_level,
+            source_count: result.source_count,
+            target_count: result.target_count,
+            kernel: result.kernel,
+            bandwidth_um: result.bandwidth_um,
+            directed_pair_count: result.retained_directed_pair_count,
+            inference: &result.inference,
+        },
+        result.curve.iter().map(|point| SharedPoint {
+            radius_um: point.radius_um,
+            status: point.status,
+            directed_pairs: point.directed_source_target_pairs_in_support,
+            weighted_sum: point.inverse_visible_arc_weighted_kernel_sum,
+            cross_g: point.cross_g,
+            theoretical_cross_g: point.theoretical_cross_g,
+            inference_eligible: point.inference_eligible,
+            bounds: [point.lower_cross_g, point.upper_cross_g],
+        }),
+        (input, window, config.base()),
+        messages,
+    )?;
     if result.edge_correction != EdgeCorrection::Isotropic
-        || result.kernel != PairCorrelationKernel::Epanechnikov
-        || result.bandwidth_um.to_bits() != base.bandwidth_um().to_bits()
-        || result.source_level != base.source_level()
-        || result.target_level != base.target_level()
         || result.configuration_digest != configuration_digest(config).to_string()
         || result.estimated_storage_bytes > config.isotropic_limits().maximum_retained_bytes
-        || result.curve.len() != base.radii_um().len()
-        || result.inference.permutations_completed != base.permutations()
-        || result.inference.seed != base.seed()
-        || result.inference.alpha.to_bits() != base.alpha().to_bits()
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "isotropic cross-g identity differs",
-        ));
+        return Err(invalid(messages[0]));
     }
-    for (point, radius) in result.curve.iter().zip(base.radii_um()) {
-        let available = point.status == PairCorrelationPointStatus::Available
-            || (point.status == PairCorrelationPointStatus::NoPairsInKernelSupport
-                && point.directed_source_target_pairs_in_support == 0
-                && point.inverse_visible_arc_weighted_kernel_sum == 0.0
-                && point.cross_g == Some(0.0));
-        if point.radius_um.to_bits() != radius.to_bits()
-            || point.visible_arc_evaluations != point.directed_source_target_pairs_in_support
-            || point.cross_g.is_some() != available
-            || !point.visible_arc_fraction_sum.is_finite()
-            || !point.inverse_visible_arc_weighted_kernel_sum.is_finite()
-            || point.cross_g.is_some_and(|value| !value.is_finite())
-            || point.theoretical_cross_g != 1.0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "isotropic cross-g curve differs",
-            ));
-        }
+    if result.curve.iter().any(|point| {
+        point.visible_arc_evaluations != point.directed_source_target_pairs_in_support
+            || !nonnegative_finite(point.visible_arc_fraction_sum)
+    }) {
+        return Err(invalid(messages[1]));
     }
     Ok(())
 }

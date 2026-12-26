@@ -134,7 +134,6 @@ struct MergeRule {
     into: String,
 }
 
-/// Where and how often discs are drawn; shared by every specimen.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceCensusDesign {
@@ -152,11 +151,9 @@ pub struct SpaceCensusDesign {
     /// Explicit disc centres by specimen, one list of cell IDs per radius.
     #[serde(default)]
     pub seed_cell_ids: Option<BTreeMap<String, Vec<Vec<String>>>>,
-    /// Base seed for disc sampling and randomized censuses.
     pub seed: u64,
 }
 
-/// Declared ceilings; each must be positive and within its fixed hard maximum.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpaceLimits {
@@ -198,7 +195,6 @@ const HARD_LIMITS: SpaceLimits = SpaceLimits {
     maximum_retained_bytes: 64 * 1024 * 1024 * 1024,
 };
 
-/// Validated specimens, census variables and census design.
 pub struct SpaceInput {
     pub(crate) source_kind: &'static str,
     pub(crate) object_channels: Vec<ObjectChannel>,

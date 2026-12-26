@@ -100,16 +100,12 @@ fn execute_algorithm_inner<N: WorkflowNode>(
     Ok(run)
 }
 
-/// Failure from the unified typed durable algorithm boundary.
 #[derive(Debug, Error)]
 pub enum ExecuteAlgorithmError {
-    /// Graph, node, scheduler, codec, or in-memory commit failure.
     #[error(transparent)]
     Workflow(#[from] WorkflowError),
-    /// Durable restore, verification, publication, ledger, head, or recovery failure.
     #[error(transparent)]
     Durable(#[from] DurableProjectError),
-    /// Verified inline scheduler output could not be read for durable publication.
     #[error(transparent)]
     Project(#[from] ProjectError),
 }

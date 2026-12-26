@@ -6,14 +6,13 @@ use serde::Serialize;
 
 use crate::{
     spatial::{
-        ClassicalCacheStatus, ClassicalNullModel, ClassicalRandomizationUnit,
-        ClassicalSpatialResult, ClassicalSpatialResultDocument, ClassicalSpatialStatus,
-        ClassicalWorkflowIdentity,
+        ClassicalNullModel, ClassicalRandomizationUnit, ClassicalSpatialResult,
+        ClassicalSpatialStatus, SpatialResultDocument, SpatialWorkflowIdentity,
     },
     Result,
 };
 
-use super::transaction::OutputTransaction;
+use super::transaction::write_run_files;
 
 #[derive(Debug)]
 pub(crate) struct ClassicalOutputContext {
@@ -39,27 +38,17 @@ impl ClassicalOutputWriter {
         out: &Path,
         context: ClassicalOutputContext,
     ) -> Result<()> {
-        let document = ClassicalSpatialResultDocument::new(result.clone())?
-            .with_workflow_identity(ClassicalWorkflowIdentity {
-                cache_key: context.cache_key.to_string(),
-                cache_status: match context.cache_status {
-                    CacheStatus::Hit => ClassicalCacheStatus::Hit,
-                    CacheStatus::Miss => ClassicalCacheStatus::Miss,
-                },
-                output_artifact_digest: context.output_artifact.digest().to_string(),
-                output_artifact_bytes: context.output_artifact.byte_len(),
-            })?;
+        let document = SpatialResultDocument::new(result.clone())?.with_workflow_identity(
+            SpatialWorkflowIdentity::new(
+                context.cache_key,
+                context.cache_status,
+                &context.output_artifact,
+            ),
+        )?;
         let result_json = document.to_json_pretty()?;
         let manifest_json =
             serde_json::to_string_pretty(&ClassicalRunManifest::new(result, &context))?;
-        let report = render_report(result);
-
-        let transaction = OutputTransaction::new(out)?;
-        let staging = transaction.staging_path();
-        write_text(&staging.join("result.json"), &result_json)?;
-        write_text(&staging.join("run_manifest.json"), &manifest_json)?;
-        write_text(&staging.join("report.md"), &report)?;
-        transaction.commit()
+        write_run_files(out, &result_json, &manifest_json, &render_report(result))
     }
 }
 
@@ -224,8 +213,4 @@ Departure from conditional CSR does not establish a biological mechanism. This w
         result.geometry.observed_pair_visits,
         inference,
     )
-}
-
-fn write_text(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).map_err(|source| crate::MarklabError::io(path, source))
 }

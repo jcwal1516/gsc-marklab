@@ -1,10 +1,11 @@
-use marklab_data::{CohortHierarchy, HierarchyId, HierarchyKind, SlideId};
+use marklab_data::{CohortHierarchy, HierarchyId, SlideId};
 use marklab_project::{ArtifactId, ContentDigest};
 
 use super::types::{CellPatchAnchor, CellPatchLinkBindings, DeclaredCellPatchAssignment};
 use crate::{
+    digest::sort_distinct,
     multiscale::{
-        context::PatchEmbeddingContext, error::MultiscaleEmbeddingError,
+        context::PatchEmbeddingContext, entity::belongs_to_slide, error::MultiscaleEmbeddingError,
         expected::ExpectedPatchSet, footprint::PatchFootprintSet,
     },
     ExpectedCellSet,
@@ -41,29 +42,18 @@ pub(super) fn validate_common(
     if bindings.anchor_frame_id() != context.image_frame_id() {
         return Err(MultiscaleEmbeddingError::CellPatchFrameMismatch);
     }
-    if expected_patches.owning_slide_id() != context.owning_slide_id()
-        || expected_patches.logical_digest() != footprints.expected_patches_logical_digest()
-        || context.logical_digest() != footprints.patch_context_logical_digest()
-        || expected_patches.ids().len() != footprints.footprints().len()
-        || expected_patches
-            .ids()
-            .iter()
-            .zip(footprints.footprints())
-            .any(|(expected, footprint)| expected != footprint.patch_id())
-    {
+    if !footprints.describe(expected_patches, context) {
         return Err(MultiscaleEmbeddingError::CellPatchInputMismatch);
     }
     validate_cell_hierarchy(hierarchy, expected_cells, context.owning_slide_id())?;
-    let dependencies = [
+    let mut dependencies = [
         bindings.expected_cells_artifact_id,
         footprints.expected_patches_artifact_id(),
         footprints.patch_context_artifact_id(),
         bindings.patch_footprints_artifact_id,
         bindings.producer_artifact_id,
     ];
-    let mut sorted = dependencies;
-    sorted.sort_unstable();
-    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(&mut dependencies) {
         return Err(MultiscaleEmbeddingError::DuplicateCellPatchArtifactDependency);
     }
     Ok(CommonBindings {
@@ -133,21 +123,9 @@ fn validate_cell_hierarchy(
 ) -> Result<(), MultiscaleEmbeddingError> {
     let owning = HierarchyId::from(owning_slide.clone());
     for (row, cell_id) in expected.cells().iter().enumerate() {
-        let mut current = HierarchyId::from(cell_id.clone());
-        if !hierarchy.contains(&current) {
+        let cell = HierarchyId::from(cell_id.clone());
+        if !belongs_to_slide(hierarchy, cell, &owning) {
             return Err(MultiscaleEmbeddingError::CellPatchHierarchyMismatch { row });
-        }
-        loop {
-            if current.kind() == HierarchyKind::Slide {
-                if current != owning {
-                    return Err(MultiscaleEmbeddingError::CellPatchHierarchyMismatch { row });
-                }
-                break;
-            }
-            current = hierarchy
-                .parent(&current)
-                .cloned()
-                .ok_or(MultiscaleEmbeddingError::CellPatchHierarchyMismatch { row })?;
         }
     }
     Ok(())

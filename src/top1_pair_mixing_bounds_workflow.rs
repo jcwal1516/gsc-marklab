@@ -23,7 +23,6 @@ const CONFIG_KIND: &str = "application/vnd.marklab.top1-pair-mixing-bounds-confi
 const RESULT_KIND: &str = "application/vnd.marklab.top1-pair-mixing-bounds+json;version=1";
 const POLICY: &[u8] = b"serial;exact-physical-radius-graph;top1-winner-probability;coordinatewise-conservative-pair-bounds;no-simplex-imputation";
 
-/// Cache-addressed top-1 multiclass uncertainty-bounds node.
 pub struct Top1PairMixingBoundsAnalysisNode<'a> {
     node: TypedNode<Top1PairMixingBoundsAnalysis<'a>>,
 }
@@ -180,16 +179,17 @@ fn config_artifact(
         config,
     )
     .map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        categorical_mark_id: categorical_mark_id.as_str(),
-        confidence_mark_id: confidence_mark_id.as_str(),
-        radius_um: config.radius_um(),
-        source_class_count: config.source_class_count(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    crate::workflow_node::json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            categorical_mark_id: categorical_mark_id.as_str(),
+            confidence_mark_id: confidence_mark_id.as_str(),
+            radius_um: config.radius_um(),
+            source_class_count: config.source_class_count(),
+            limits: config.limits(),
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(

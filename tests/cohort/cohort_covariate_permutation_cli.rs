@@ -1,15 +1,12 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn covariate_permutation_cli_adjusts_one_prespecified_patient_covariate() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patients.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort covariate-permutation --group-a A --group-b B --permutations 199 --seed 47 \
+         --alternative two-sided",
         "patient_id,group,outcome,covariate\n\
 a-1,A,2.0,0\n\
 a-2,A,5.5,1\n\
@@ -23,35 +20,7 @@ b-3,B,3.0,2\n\
 b-4,B,7.0,3\n\
 b-5,B,7.5,4\n\
 b-6,B,11.0,5\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "covariate-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "199",
-            "--seed",
-            "47",
-            "--alternative",
-            "two-sided",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_covariate_permutation");
     assert_eq!(result["version"], 2);
     assert_eq!(result["design"]["randomization_unit"], "patient_residual");
@@ -85,10 +54,9 @@ b-6,B,11.0,5\n",
 
 #[test]
 fn covariate_permutation_cli_restricts_residuals_to_exact_patient_blocks() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("blocked-patients.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort covariate-permutation --group-a A --group-b B --permutations 199 --seed 47 \
+         --alternative two-sided",
         "patient_id,group,outcome,covariate,block\n\
 a-1,A,2.0,0,north\n\
 a-2,A,5.5,1,north\n\
@@ -102,35 +70,7 @@ a-6,A,14.0,5,south\n\
 b-4,B,7.0,3,south\n\
 b-5,B,7.5,4,south\n\
 b-6,B,11.0,5,south\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "covariate-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "199",
-            "--seed",
-            "47",
-            "--alternative",
-            "two-sided",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["design"]["blocked"], true);
     assert_eq!(result["design"]["block_count"], 2);
     assert_eq!(result["design"]["block_indicator_columns"], 1);

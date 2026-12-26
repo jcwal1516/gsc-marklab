@@ -34,16 +34,7 @@ fn centered_mark_raster_for_marks(
 }
 
 fn meta() -> PatternMeta {
-    PatternMeta {
-        case_id: "field".into(),
-        timepoint: "post".into(),
-        protein: "MSH6".into(),
-        slide_id: None,
-        section_id: None,
-        stain_batch: None,
-        block_id: None,
-        region_id: None,
-    }
+    crate::common::test_pattern_meta("field")
 }
 
 #[test]

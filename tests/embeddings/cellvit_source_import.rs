@@ -1,10 +1,5 @@
 #![cfg(feature = "csv")]
 
-use std::{
-    collections::BTreeMap,
-    io::{Cursor, Read, Seek, SeekFrom},
-};
-
 use marklab::{
     embeddings::{
         import_cellvit_he_bundle_bytes, import_cellvit_he_bundle_from_store,
@@ -12,99 +7,26 @@ use marklab::{
         CellVitHeArtifactBindings, CellVitHeImportRequest, EmbeddingStatus, ExpectedCellSet,
         ImportFailure, SourceBundleBudgets, SourceBundleError,
     },
-    workflow::{
-        ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef, ArtifactSchema,
-        LocalArtifactStore, StoreId,
-    },
-    CellId, CohortHierarchy, HierarchyId, HierarchyNode, PatientId, ReplicationRole, SlideId,
+    workflow::{ArtifactRecord, LocalArtifactStore, StoreId},
+    CellId,
 };
 
-const HEADER: &str = "cell_id,case_id,specimen_id,timepoint,fragment_id,roi_id,native_row,embedding_row,x_px,y_px,x_um,y_um,cell_type_id,cell_type_label,type_probability,nucleus_area_um2,nucleus_perimeter_um,eccentricity,solidity,circularity,qc_pass,block_500_id,split\r\n";
-
-fn record(schema: &str, kind: &str, bytes: &[u8], dependencies: Vec<ArtifactId>) -> ArtifactRecord {
-    ArtifactRecord::new(
-        ArtifactRef::from_bytes(kind, bytes).expect("content"),
-        ArtifactSchema::new(schema, 1).expect("schema"),
-        None,
-        dependencies,
-        BTreeMap::new(),
-        vec![ArtifactLocator::new(
-            StoreId::new("source").expect("store"),
-            ArtifactKey::new(format!("fixtures/{schema}")).expect("key"),
-            None,
-        )
-        .expect("locator")],
-    )
-    .expect("record")
-}
+use crate::{
+    cellvit_source_support::{bundle_csv, bundle_npy, ChunkedCursor},
+    slide_domain::cell_hierarchy,
+    source_records::draft_source_record,
+};
 
 fn cell(value: &str) -> CellId {
     CellId::new(value).expect("cell ID")
 }
 
 fn csv() -> Vec<u8> {
-    let mut bytes = HEADER.as_bytes().to_vec();
-    for (row, source) in [(0, "local-alpha"), (1, "local-beta")] {
-        bytes.extend_from_slice(
-            format!(
-                "{source},case,synthetic,time,fragment,roi,{row},{row},1,2,3,4,1,label,0.5,10,5,0.2,0.8,0.7,True,block,train\r\n"
-            )
-            .as_bytes(),
-        );
-    }
-    bytes
-}
-
-fn npy(rows: &[Vec<f32>]) -> Vec<u8> {
-    let dictionary = format!(
-        "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 1280), }}",
-        rows.len()
-    );
-    let prefix_length = 10;
-    let padding = (16 - ((prefix_length + dictionary.len() + 1) % 16)) % 16;
-    let mut header = dictionary.into_bytes();
-    header.resize(header.len() + padding, b' ');
-    header.push(b'\n');
-    let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
-    bytes.extend_from_slice(
-        &u16::try_from(header.len())
-            .expect("small header")
-            .to_le_bytes(),
-    );
-    bytes.extend_from_slice(&header);
-    for row in rows {
-        for value in row {
-            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
-        }
-    }
-    bytes
+    bundle_csv(["local-alpha", "local-beta"])
 }
 
 fn expected() -> ExpectedCellSet {
     ExpectedCellSet::new("all.v1", vec![cell("cell-a"), cell("cell-b")]).expect("expected")
-}
-
-fn hierarchy(expected: &ExpectedCellSet) -> CohortHierarchy {
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient"));
-    let slide = HierarchyId::from(SlideId::new("slide").expect("slide"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy")
 }
 
 fn bound_domain(
@@ -112,13 +34,13 @@ fn bound_domain(
     csv: &[u8],
     expected: &ExpectedCellSet,
 ) -> (CellVitHeArtifactBindings, CellIdentityMap) {
-    let source_cells = record(
+    let source_cells = draft_source_record(
         "marklab.cell_embedding_source_cells",
         "text/csv;profile=marklab-cellvit-he-bundle-v1",
         csv,
         Vec::new(),
     );
-    let source_vectors = record(
+    let source_vectors = draft_source_record(
         "marklab.cell_embedding_source_npy",
         "application/x-npy;profile=marklab-cellvit-he-f4-v1",
         npy,
@@ -132,7 +54,7 @@ fn bound_domain_with_source_records(
     source_cells: ArtifactRecord,
     source_vectors: ArtifactRecord,
 ) -> (CellVitHeArtifactBindings, CellIdentityMap) {
-    let expected_record = record(
+    let expected_record = draft_source_record(
         "marklab.cell_embedding_expected_cells",
         "application/vnd.marklab.embedding-expected-cells.v1",
         &expected.to_bytes().expect("expected bytes"),
@@ -148,13 +70,13 @@ fn bound_domain_with_source_records(
         ],
     )
     .expect("identity map");
-    let identity_record = record(
+    let identity_record = draft_source_record(
         "marklab.cell_embedding_identity_map",
         "application/vnd.marklab.embedding-identity-map.v1",
         &identity_map.to_bytes().expect("identity bytes"),
         vec![source_cells.id(), expected_record.id()],
     );
-    let converter = record(
+    let converter = draft_source_record(
         "marklab.converter_manifest",
         "application/vnd.marklab.converter-manifest.v1+json",
         b"synthetic-converter",
@@ -181,33 +103,6 @@ fn budgets(npy: usize, csv: usize, retained: usize) -> SourceBundleBudgets {
     )
 }
 
-struct ChunkedCursor {
-    inner: Cursor<Vec<u8>>,
-    maximum_chunk: usize,
-}
-
-impl ChunkedCursor {
-    fn new(bytes: Vec<u8>, maximum_chunk: usize) -> Self {
-        Self {
-            inner: Cursor::new(bytes),
-            maximum_chunk,
-        }
-    }
-}
-
-impl Read for ChunkedCursor {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let length = buffer.len().min(self.maximum_chunk);
-        self.inner.read(&mut buffer[..length])
-    }
-}
-
-impl Seek for ChunkedCursor {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(position)
-    }
-}
-
 #[test]
 fn source_import_maps_explicit_ids_into_one_canonical_present_matrix() {
     let csv = csv();
@@ -224,10 +119,10 @@ fn source_import_maps_explicit_ids_into_one_canonical_present_matrix() {
         .chain(&source_zero)
         .map(|value| if *value == 0.0 { 0.0 } else { *value })
         .collect::<Vec<_>>();
-    let npy = npy(&[source_zero, source_one]);
+    let npy = bundle_npy(&[source_zero, source_one]);
     let expected = expected();
     let (bindings, identity_map) = bound_domain(&npy, &csv, &expected);
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let request = CellVitHeImportRequest::new(
         &expected,
         &identity_map,
@@ -269,10 +164,10 @@ fn source_import_maps_explicit_ids_into_one_canonical_present_matrix() {
 #[test]
 fn source_import_rejects_count_identity_binding_and_peak_budget_mismatches() {
     let csv = csv();
-    let short_npy = npy(&[vec![0.0; 1_280]]);
+    let short_npy = bundle_npy(&[vec![0.0; 1_280]]);
     let expected = expected();
     let (short_bindings, short_map) = bound_domain(&short_npy, &csv, &expected);
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let request = CellVitHeImportRequest::new(
         &expected,
         &short_map,
@@ -285,7 +180,7 @@ fn source_import_rejects_count_identity_binding_and_peak_budget_mismatches() {
         Err(SourceBundleError::RowCountMismatch { npy: 1, csv: 2 })
     ));
 
-    let full_npy = npy(&[vec![0.0; 1_280], vec![0.0; 1_280]]);
+    let full_npy = bundle_npy(&[vec![0.0; 1_280], vec![0.0; 1_280]]);
     let (bindings, map) = bound_domain(&full_npy, &csv, &expected);
     let wrong_map = CellIdentityMap::new(
         bindings.source_cells_artifact_id(),
@@ -327,21 +222,21 @@ fn source_import_rejects_count_identity_binding_and_peak_budget_mismatches() {
 #[test]
 fn source_import_rejects_same_length_bytes_that_do_not_match_bound_artifact_records() {
     let csv = csv();
-    let npy = npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
+    let npy = bundle_npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
     let expected = expected();
-    let source_cells = record(
+    let source_cells = draft_source_record(
         "marklab.cell_embedding_source_cells",
         "text/csv;profile=marklab-cellvit-he-bundle-v1",
         &csv,
         Vec::new(),
     );
-    let source_vectors = record(
+    let source_vectors = draft_source_record(
         "marklab.cell_embedding_source_npy",
         "application/x-npy;profile=marklab-cellvit-he-f4-v1",
         &npy,
         Vec::new(),
     );
-    let expected_record = record(
+    let expected_record = draft_source_record(
         "marklab.cell_embedding_expected_cells",
         "application/vnd.marklab.embedding-expected-cells.v1",
         &expected.to_bytes().expect("expected bytes"),
@@ -357,13 +252,13 @@ fn source_import_rejects_same_length_bytes_that_do_not_match_bound_artifact_reco
         ],
     )
     .expect("identity map");
-    let identity_record = record(
+    let identity_record = draft_source_record(
         "marklab.cell_embedding_identity_map",
         "application/vnd.marklab.embedding-identity-map.v1",
         &identity_map.to_bytes().expect("identity bytes"),
         vec![source_cells.id(), expected_record.id()],
     );
-    let converter = record(
+    let converter = draft_source_record(
         "marklab.converter_manifest",
         "application/vnd.marklab.converter-manifest.v1+json",
         b"synthetic-converter",
@@ -377,7 +272,7 @@ fn source_import_rejects_same_length_bytes_that_do_not_match_bound_artifact_reco
         converter,
     )
     .expect("record bindings");
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let request = CellVitHeImportRequest::new(
         &expected,
         &identity_map,
@@ -399,9 +294,9 @@ fn source_import_rejects_same_length_bytes_that_do_not_match_bound_artifact_reco
 #[test]
 fn source_import_precharges_csv_metadata_with_npy_header_before_shape_read() {
     let csv = csv();
-    let npy = npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
+    let npy = bundle_npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
     let expected = expected();
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let (bindings, identity_map) = bound_domain(&npy, &csv, &expected);
     let mut csv_retained = 64 * 1024;
     loop {
@@ -435,16 +330,16 @@ fn source_import_precharges_csv_metadata_with_npy_header_before_shape_read() {
 #[test]
 fn managed_store_import_verifies_both_sources_and_rejects_unmanaged_bindings() {
     let csv = csv();
-    let npy = npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
+    let npy = bundle_npy(&[vec![0.0; 1_280], vec![1.0; 1_280]]);
     let expected = expected();
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let root = tempfile::tempdir().expect("store root");
     let store = LocalArtifactStore::open(
         root.path(),
         StoreId::new("managed-import").expect("store ID"),
     )
     .expect("store");
-    let source_cells = record(
+    let source_cells = draft_source_record(
         "marklab.cell_embedding_source_cells",
         "text/csv;profile=marklab-cellvit-he-bundle-v1",
         &csv,
@@ -454,7 +349,7 @@ fn managed_store_import_verifies_both_sources_and_rejects_unmanaged_bindings() {
         .publish(&source_cells, |writer| writer.write_all(&csv))
         .expect("publish CSV")
         .into_record();
-    let source_vectors = record(
+    let source_vectors = draft_source_record(
         "marklab.cell_embedding_source_npy",
         "application/x-npy;profile=marklab-cellvit-he-f4-v1",
         &npy,

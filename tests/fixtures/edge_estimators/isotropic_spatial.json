@@ -34,7 +34,7 @@
       "total_arc_segment_tests": 24,
       "total_arc_membership_queries": 7,
       "maximum_boundary_intersection_angles": 2,
-      "estimated_storage_bytes": 2048,
+      "estimated_storage_bytes": 3504,
       "logical_digest": "96c975bf77af2b5470bf8fcf19f3432c2634e9589f9d239590956593d8db81d1",
       "execution_mode": "exact",
       "duplicate_policy": "reject",

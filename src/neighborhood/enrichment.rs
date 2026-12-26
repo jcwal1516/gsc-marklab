@@ -18,7 +18,10 @@ use crate::{
     output::{EnrichmentStatisticUnavailableReason, NeighborhoodEnrichmentResult},
 };
 
-use super::{graph::SpatialGraph, label_permutation::LabelPermutationPlan};
+use super::{
+    graph::{normalized_pair, SpatialGraph},
+    label_permutation::LabelPermutationPlan,
+};
 
 struct EnrichmentExecution<'a> {
     cells: &'a [FusedCell],
@@ -39,8 +42,6 @@ struct PermutationExecution<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Label pair requested for undirected edge enrichment.
-///
 /// `LabelPair::new` canonicalizes label order, so output labels may use the
 /// canonical undirected order rather than the caller's argument order.
 pub struct LabelPair {
@@ -49,7 +50,6 @@ pub struct LabelPair {
 }
 
 impl LabelPair {
-    /// Build a label pair in canonical order for undirected edge enrichment.
     pub fn new(a: impl Into<String>, b: impl Into<String>) -> Self {
         let a = a.into();
         let b = b.into();
@@ -248,7 +248,7 @@ fn validate_graph(cells: &[FusedCell], graph: &SpatialGraph) -> Result<()> {
                 "spatial graph edge {index} is a self-edge"
             )));
         }
-        let normalized = normalized_edge(edge.source, edge.target);
+        let normalized = normalized_pair(edge.source, edge.target);
         if !seen_edges.insert(normalized) {
             return Err(MarklabError::Validation(format!(
                 "spatial graph edge {index} is duplicate or mirrored"
@@ -262,14 +262,6 @@ fn validate_graph(cells: &[FusedCell], graph: &SpatialGraph) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn normalized_edge(source: usize, target: usize) -> (usize, usize) {
-    if source < target {
-        (source, target)
-    } else {
-        (target, source)
-    }
 }
 
 fn permuted_counts(

@@ -12,8 +12,10 @@ use super::cli_schema::EmbeddingCrossCovarianceByDistanceProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::invalid,
+    CliError,
 };
+use crate::cli_error::memory_budget;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.embedding-points-csv;version=1";
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
@@ -35,9 +37,7 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
         memory_budget_mib,
     } = args;
     const LABEL: &str = "embedding cross-covariance sources";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if maximum_points < 2
         || maximum_dimension < 2
         || maximum_pair_visits == 0
@@ -75,11 +75,7 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
         maximum_matrix_elements,
     )?;
     let retained = retained_bytes(source_bytes, points.len(), feature_names.len(), bins.len())?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "embedding cross-covariance retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("embedding cross-covariance", retained, memory_bytes)?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
 
     let input_sha256 = sources[0].artifact().digest().to_string();
@@ -108,17 +104,12 @@ pub(super) fn run(args: EmbeddingCrossCovarianceByDistanceProjectArgs) -> Result
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "embedding-cross-covariance-by-distance",
         &project_path,
         &node,
         ("marklab.embedding_cross_covariance", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "embedding-cross-covariance-by-distance",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -491,8 +482,4 @@ fn retained_bytes(
         .ok_or_else(|| {
             CliError::Input("embedding cross-covariance memory estimate overflowed".into())
         })
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

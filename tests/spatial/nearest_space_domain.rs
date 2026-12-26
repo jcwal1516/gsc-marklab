@@ -5,7 +5,7 @@ use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
         analyze_nearest_space_pattern, DistributionPointStatus, JPointStatus, NearestSpaceConfig,
-        NearestSpaceLimits, NearestSpaceStatus,
+        NearestSpaceLimits, NearestSpaceResult, NearestSpaceStatus, SpatialResultDocument,
     },
     ObservationWindow2D, ObservationWindowLimits, Pattern,
 };
@@ -201,11 +201,11 @@ fn empty_and_singleton_patterns_round_trip_as_typed_insufficient_event_results()
             .curve
             .iter()
             .all(|point| point.g.is_none() && point.j.is_none()));
-        let encoded = marklab::spatial::NearestSpaceResultDocument::new(result)
+        let encoded = SpatialResultDocument::new(result)
             .expect("document")
             .to_json_pretty()
             .expect("encode");
-        marklab::spatial::NearestSpaceResultDocument::from_json(&encoded).expect("decode");
+        SpatialResultDocument::<NearestSpaceResult>::from_json(&encoded).expect("decode");
     }
 }
 

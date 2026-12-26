@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request};
+use crate::errors::Result;
 
-/// Result format of [`ordinary_kriging_from_json`].
 pub const ORDINARY_KRIGING_FORMAT: &str = "marklab.ordinary_kriging";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const Z_975: f64 = 1.959_963_984_540_054;
 
 #[derive(Deserialize)]
@@ -40,7 +39,6 @@ struct Target {
     y_um: f64,
 }
 
-/// Declared semivariogram model.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Variogram {
@@ -74,7 +72,6 @@ impl Variogram {
     }
 }
 
-/// Declared neighbor search.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Neighborhood {
@@ -83,7 +80,6 @@ pub struct Neighborhood {
     pub maximum_neighbors: usize,
 }
 
-/// Declared held-out blocks.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockDesign {
@@ -99,7 +95,6 @@ struct Limits {
     maximum_distance_evaluations: u64,
 }
 
-/// One kriging prediction.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KrigingPrediction {
@@ -112,7 +107,6 @@ pub struct KrigingPrediction {
     pub unavailable: Option<String>,
 }
 
-/// One held-out observation.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldOutPrediction {
@@ -145,7 +139,6 @@ pub struct BlockCrossValidation {
     pub summary: HeldOutSummary,
 }
 
-/// Ordinary kriging predictions and the leave-one-block-out check.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrdinaryKrigingResult {
@@ -161,10 +154,6 @@ pub struct OrdinaryKrigingResult {
     pub cross_validation: BlockCrossValidation,
     pub distance_evaluations: u64,
     pub claim_scope: String,
-}
-
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
 }
 
 struct Kriging {
@@ -275,12 +264,8 @@ impl Kriging {
     }
 }
 
-/// Parse a `marklab.ordinary_kriging_request` version 1 and krige it.
 pub fn ordinary_kriging_from_json(input: &[u8]) -> Result<OrdinaryKrigingResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("ordinary kriging input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "ordinary kriging")?;
     let (variogram, neighborhood, design, limits) = (
         request.variogram,
         request.neighborhood,

@@ -1,16 +1,14 @@
 use super::{
-    validation::{validate_graph, validate_record_dependencies},
+    validation::{validate_dependencies, validate_graph},
     *,
 };
 
-/// Validated in-memory artifact catalog with deterministic immutable snapshots.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ArtifactCatalog {
     pub(super) artifacts: BTreeMap<ArtifactId, ArtifactRecord>,
 }
 
 impl ArtifactCatalog {
-    /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
     }
@@ -57,32 +55,27 @@ impl ArtifactCatalog {
                 maximum: MAX_CATALOG_ARTIFACTS,
             });
         }
-        validate_record_dependencies(&self.artifacts, &record)?;
+        validate_dependencies(&self.artifacts, record.id(), record.dependencies())?;
         self.artifacts.insert(id, record);
         Ok(())
     }
 
-    /// Find a record by its exact schema-bound ID.
     pub fn get(&self, id: ArtifactId) -> Option<&ArtifactRecord> {
         self.artifacts.get(&id)
     }
 
-    /// Whether a schema-bound ID is declared in this catalog.
     pub fn contains(&self, id: ArtifactId) -> bool {
         self.artifacts.contains_key(&id)
     }
 
-    /// Number of unique schema-bound artifacts.
     pub fn len(&self) -> usize {
         self.artifacts.len()
     }
 
-    /// Whether no schema-bound artifacts are present.
     pub fn is_empty(&self) -> bool {
         self.artifacts.is_empty()
     }
 
-    /// Iterate in canonical artifact-ID order.
     pub fn iter(&self) -> impl Iterator<Item = (&ArtifactId, &ArtifactRecord)> {
         self.artifacts.iter()
     }

@@ -2,76 +2,21 @@
 
 use std::{fs, path::Path};
 
-use assert_cmd::Command;
 use marklab_project::ContentDigest;
 
-use crate::support::worker_sources;
-
-fn project_normal_mean_command(project: &Path, input: &Path, output: &Path) -> Command {
-    project_normal_mean_command_with_seed(project, input, output, "20260824")
-}
-
-fn project_normal_mean_command_with_seed(
-    project: &Path,
-    input: &Path,
-    output: &Path,
-    seed: &str,
-) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "normal-mean",
-        "--project",
-        project.to_str().expect("project path"),
-        "--input",
-        input.to_str().expect("input path"),
-        "--prior-mean",
-        "0",
-        "--prior-sd",
-        "1",
-        "--known-sigma",
-        "1",
-        "--chains",
-        "2",
-        "--tune",
-        "500",
-        "--draws",
-        "1000",
-        "--target-accept",
-        "0.9",
-        "--seed",
-        seed,
-        "--timeout-seconds",
-        "180",
-        "--out",
-        output.to_str().expect("output path"),
-    ]);
-    command
-}
+use crate::support::{input_files::InputFiles, worker_sources};
 
 #[test]
 fn normal_mean_runs_once_then_replays_exact_typed_pymc_result_across_processes() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("observations.csv");
-    fs::write(&input, "observation\n1\n2\n3\n4\n").expect("fixture");
-    let input_digest = ContentDigest::from_bytes(&fs::read(&input).expect("input bytes"));
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    project_normal_mean_command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_normal_mean_command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    let first_bytes = fs::read(&first).expect("first result");
-    assert_eq!(first_bytes, fs::read(&second).expect("second result"));
-    let result: serde_json::Value = serde_json::from_slice(&first_bytes).expect("result JSON");
+    let observations = "observation\n1\n2\n3\n4\n";
+    let mut inputs = InputFiles::new(&[("--input", observations)]);
+    let fit = |seed| {
+        format!(
+            "normal-mean --prior-mean 0 --prior-sd 1 --known-sigma 1 --chains 2 --tune 500 \
+             --draws 1000 --target-accept 0.9 --seed {seed} --timeout-seconds 180"
+        )
+    };
+    let result = inputs.assert_replays(&fit(20260824));
     assert_eq!(result["format"], "marklab.bayesian_fit");
     assert_eq!(result["fit_state"], "complete");
     assert_eq!(result["backend"]["name"], "pymc");
@@ -92,42 +37,13 @@ fn normal_mean_runs_once_then_replays_exact_typed_pymc_result_across_processes()
         worker_sources::worker_source_sha256(&worker)
     );
 
-    project_normal_mean_command_with_seed(
-        &project,
-        &input,
-        &directory.path().join("changed-seed.json"),
-        "20260825",
-    )
-    .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-    .assert()
-    .failure()
-    .stderr(predicates::str::contains(
-        "external backend execution is disabled",
-    ));
-    fs::write(&input, "observation\n1\n2\n3\n4\n\n").expect("changed source bytes");
-    project_normal_mean_command(
-        &project,
-        &input,
-        &directory.path().join("changed-input.json"),
-    )
-    .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-    .assert()
-    .failure()
-    .stderr(predicates::str::contains(
-        "external backend execution is disabled",
-    ));
+    inputs.assert_needs_backend(&fit(20260825));
+    inputs.write("--input", format!("{observations}\n"));
+    inputs.assert_needs_backend(&fit(20260824));
 
-    let ledger = fs::read_to_string(project.join("executions.jsonl")).expect("ledger");
-    let records = ledger.lines().collect::<Vec<_>>();
-    assert_eq!(records.len(), 1, "a replay must not append an execution");
-    let record: serde_json::Value = serde_json::from_str(records[0]).expect("ledger JSON");
-    assert_eq!(record["identity"]["node"]["id"], "pymc-normal-mean");
+    let identity = inputs.assert_execution("pymc-normal-mean", "marklab.pymc_worker_result");
     assert_eq!(
-        record["identity"]["inputs"][0]["digest"],
-        input_digest.to_string()
-    );
-    assert_eq!(
-        record["identity"]["result_schema"]["id"],
-        "marklab.pymc_worker_result"
+        identity["inputs"][0]["digest"],
+        ContentDigest::from_bytes(observations.as_bytes()).to_string()
     );
 }

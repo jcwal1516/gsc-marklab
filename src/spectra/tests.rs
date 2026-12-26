@@ -1,4 +1,5 @@
 use crate::{
+    common::test_pattern_meta,
     data::PatternMeta,
     geom::spatial_index::SpatialIndex2D,
     spectra::{
@@ -13,16 +14,7 @@ use crate::{
 use approx::assert_abs_diff_eq;
 
 fn meta() -> PatternMeta {
-    PatternMeta {
-        case_id: "case_001".into(),
-        timepoint: "post".into(),
-        protein: "MSH6".into(),
-        slide_id: None,
-        section_id: None,
-        stain_batch: None,
-        block_id: None,
-        region_id: None,
-    }
+    test_pattern_meta("case_001")
 }
 
 #[test]

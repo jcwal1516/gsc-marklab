@@ -2,78 +2,25 @@
 
 use std::fs;
 
-use assert_cmd::Command;
+use crate::support::{
+    command::{command, MARKLAB},
+    project_cli::{assert_cells_replay, assert_rejected},
+};
 
 #[test]
 fn categorical_pair_csv_runs_durably_across_fresh_cli_processes() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let cells = directory.path().join("cells.csv");
-    let window = directory.path().join("window.geojson");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    fs::write(
-        &cells,
+    let bytes = assert_cells_replay(
+        "categorical-pair --source-level Neoplastic --target-level Inflammatory \
+         --radii-um 1.5,4.0 --permutations 19 --seed 20260829 --alpha 0.05 \
+         --memory-budget-mib 16 --max-pair-visits 64 --max-null-pair-evaluations 1280",
         "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id,histologic_compartment\n\
 slide-1:000000000,0,0,1,case-1,baseline,cellvit,true,true,slide-1,Neoplastic\n\
 slide-1:000000001,1,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory\n\
 slide-1:000000002,3,0,0,case-1,baseline,cellvit,true,true,slide-1,Connective\n\
 slide-1:000000003,10,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory\n",
-    )
-    .expect("cells");
-    fs::write(
-        &window,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[11,-1],[11,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("window");
-
-    let run = |output: &std::path::Path| {
-        let mut command = Command::cargo_bin("marklab").expect("binary");
-        command.args([
-            "project",
-            "categorical-pair",
-            "--project",
-            project.to_str().unwrap(),
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            window.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-            "--source-level",
-            "Neoplastic",
-            "--target-level",
-            "Inflammatory",
-            "--radii-um",
-            "1.5,4.0",
-            "--permutations",
-            "19",
-            "--seed",
-            "20260829",
-            "--alpha",
-            "0.05",
-            "--memory-budget-mib",
-            "16",
-            "--max-pair-visits",
-            "64",
-            "--max-null-pair-evaluations",
-            "1280",
-        ]);
-        command
-    };
-    run(&first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    let mut replay = run(&second);
-    replay.env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1");
-    replay
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(first).unwrap()).expect("result JSON");
+    );
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("result JSON");
     assert_eq!(result["format"], "marklab.categorical-pair/2");
     assert_eq!(result["source_level"], "Neoplastic");
     assert_eq!(result["target_level"], "Inflammatory");
@@ -87,13 +34,6 @@ slide-1:000000003,10,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory\
             _ => panic!("cross K/L availability differs"),
         }
     }
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -101,7 +41,6 @@ fn categorical_pair_reopens_high_precision_window_summary_without_bitwise_float_
     let directory = tempfile::tempdir().expect("tempdir");
     let cells = directory.path().join("cells.csv");
     let window = directory.path().join("window.geojson");
-    let output = directory.path().join("result.json");
     fs::write(
         &cells,
         "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id,histologic_compartment\n\
@@ -117,36 +56,67 @@ slide-1:000000003,3460,300,0,case-1,baseline,cellvit,true,true,slide-1,Inflammat
     )
     .expect("window");
 
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "categorical-pair",
-        "--project",
-        directory.path().join("project").to_str().unwrap(),
-        "--cells",
-        cells.to_str().unwrap(),
-        "--mask",
-        window.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-        "--source-level",
-        "Neoplastic",
-        "--target-level",
-        "Inflammatory",
-        "--radii-um",
-        "20,50",
-        "--permutations",
-        "19",
-        "--seed",
-        "20260829",
-        "--alpha",
-        "0.05",
-        "--memory-budget-mib",
-        "16",
-        "--max-pair-visits",
-        "64",
-        "--max-null-pair-evaluations",
-        "1280",
-    ]);
-    command.assert().success();
+    command(
+        MARKLAB,
+        "project categorical-pair --source-level Neoplastic --target-level Inflammatory \
+         --radii-um 20,50 --permutations 19 --seed 20260829 --alpha 0.05 --memory-budget-mib 16 \
+         --max-pair-visits 64 --max-null-pair-evaluations 1280",
+        &[
+            ("--project", &directory.path().join("project")),
+            ("--cells", &cells),
+            ("--mask", &window),
+            ("--out", &directory.path().join("result.json")),
+        ],
+    )
+    .assert()
+    .success();
+}
+
+#[test]
+fn unused_measurement_columns_leave_the_result_unchanged() {
+    let run = |columns: &str, values: &str| {
+        assert_cells_replay(
+            "categorical-pair --source-level Neoplastic --target-level Inflammatory \
+             --radii-um 1.5,4.0 --permutations 19 --seed 20260829 --alpha 0.05 \
+             --memory-budget-mib 16 --max-pair-visits 64 --max-null-pair-evaluations 1280",
+            &format!(
+                "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id,histologic_compartment{columns}\n\
+c-0,0,0,1,case-1,baseline,cellvit,true,true,slide-1,Neoplastic{values}\n\
+c-1,1,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory{values}\n\
+c-2,3,0,0,case-1,baseline,cellvit,true,true,slide-1,Connective{values}\n\
+c-3,10,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory{values}\n"
+            ),
+            r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[11,-1],[11,1],[-1,1],[-1,-1]]]]}"#,
+        )
+    };
+    let plain = run("", "");
+    assert_eq!(run(",nucleus_area_um2", ",42.5"), plain);
+    assert_eq!(run(",mark_probability", ",0.25"), plain);
+}
+
+#[test]
+fn an_invalid_mask_is_reported_with_one_prefix() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let cells = directory.path().join("cells.csv");
+    let mask = directory.path().join("mask.geojson");
+    fs::write(&cells, "").expect("cells");
+    fs::write(&mask, "{}").expect("mask");
+    assert_rejected(
+        directory.path(),
+        |project, output| {
+            command(
+                MARKLAB,
+                "project categorical-pair --source-level a --target-level b --radii-um 1 \
+                 --permutations 19 --seed 1 --alpha 0.05 --memory-budget-mib 16 \
+                 --max-pair-visits 64 --max-null-pair-evaluations 1280",
+                &[
+                    ("--project", project),
+                    ("--cells", &cells),
+                    ("--mask", &mask),
+                    ("--out", output),
+                ],
+            )
+        },
+        "Error: geometry error: invalid observation-window GeoJSON",
+    );
 }

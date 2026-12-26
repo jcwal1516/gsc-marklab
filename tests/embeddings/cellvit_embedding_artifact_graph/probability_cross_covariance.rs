@@ -51,12 +51,7 @@ fn alternating(even: f32, odd: f32) -> Vec<f32> {
 }
 
 fn oracle_rows() -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
-    vec![
-        (EmbeddingStatus::Present, Some(alternating(0.0, 0.0))),
-        (EmbeddingStatus::Present, Some(alternating(2.0, 0.0))),
-        (EmbeddingStatus::Present, Some(alternating(4.0, 2.0))),
-        (EmbeddingStatus::Present, Some(alternating(6.0, 2.0))),
-    ]
+    embedding_support::cross_covariance_rows(DIMENSION)
 }
 
 #[test]

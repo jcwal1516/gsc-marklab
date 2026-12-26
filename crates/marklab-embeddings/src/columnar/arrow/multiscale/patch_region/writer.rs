@@ -11,7 +11,6 @@ use crate::columnar::{
     SpatialColumnarWriteSummary,
 };
 
-/// Write the exact deterministic Arrow IPC patch-region-link profile.
 pub fn write_patch_region_link_arrow(
     output: &mut dyn Write,
     link: &PatchRegionLink,

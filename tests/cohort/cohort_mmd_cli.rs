@@ -1,15 +1,12 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 #[test]
 fn linear_mmd_cli_matches_the_hand_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("fingerprints.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort mmd --group-a A --group-b B --kernel linear --estimator unbiased \
+         --permutations 99 --seed 47",
         "patient_id,group,feature,value\n\
 a-1,A,x,3\n\
 a-1,A,y,0\n\
@@ -19,37 +16,7 @@ b-1,B,x,0\n\
 b-1,B,y,0\n\
 b-2,B,x,1\n\
 b-2,B,y,0\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "mmd",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--kernel",
-            "linear",
-            "--estimator",
-            "unbiased",
-            "--permutations",
-            "99",
-            "--seed",
-            "47",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_mmd");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");
@@ -64,10 +31,9 @@ b-2,B,y,0\n",
 
 #[test]
 fn mmd_cli_rejects_conflicting_blocks_within_one_patient() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("conflicting-blocks.csv");
-    fs::write(
-        &input,
+    reject(
+        "cohort mmd --group-a A --group-b B --kernel linear --estimator unbiased \
+         --permutations 19 --seed 47",
         "patient_id,group,feature,value,block\n\
 a-1,A,x,3,north\n\
 a-1,A,y,1,south\n\
@@ -77,45 +43,15 @@ b-1,B,x,0,north\n\
 b-1,B,y,0,north\n\
 b-2,B,x,1,north\n\
 b-2,B,y,1,north\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "mmd",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--kernel",
-            "linear",
-            "--estimator",
-            "unbiased",
-            "--permutations",
-            "19",
-            "--seed",
-            "47",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "patient a-1 has conflicting fingerprint blocks",
-        ));
+        "patient a-1 has conflicting fingerprint blocks",
+    );
 }
 
 #[test]
 fn linear_mmd_cli_accepts_complete_patient_blocks_and_reports_the_design() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("blocked-fingerprints.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort mmd --group-a A --group-b B --kernel linear --estimator unbiased \
+         --permutations 99 --seed 47",
         "patient_id,group,feature,value,block\n\
 a-1,A,x,3,north\n\
 a-2,A,x,5,north\n\
@@ -125,37 +61,7 @@ a-3,A,x,4,south\n\
 a-4,A,x,6,south\n\
 b-3,B,x,1,south\n\
 b-4,B,x,2,south\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("blocked-result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "mmd",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--kernel",
-            "linear",
-            "--estimator",
-            "unbiased",
-            "--permutations",
-            "99",
-            "--seed",
-            "47",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_mmd");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");

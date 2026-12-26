@@ -20,27 +20,21 @@ use super::{
         validate_physical_footprints,
     },
     record::{
-        self, require_dependencies, require_distinct_roles, require_footprint_dependencies,
-        require_record_profile, required_record, Profile,
+        self, require_dependencies_for, require_distinct_roles, require_record_profile,
+        require_roots, required_record, Profile,
     },
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactRole as Shared,
 };
 
-/// Artifact roles accepted by vector-independent patch-region input validation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum PatchRegionInputArtifactRole {
-    /// The exact expected-patch set.
     ExpectedPatches,
-    /// The exact expected-region set.
     ExpectedRegions,
-    /// The calibrated patch context.
     PatchContext,
-    /// The fully decoded patch-footprint artifact.
     PatchFootprints,
-    /// The converter manifest that produced the exhaustive assessment.
     Converter,
-    /// The canonical producer-declared exhaustive assessment.
     Assessment,
 }
 
@@ -57,78 +51,36 @@ impl fmt::Display for PatchRegionInputArtifactRole {
     }
 }
 
-/// Exact patch-region input record, payload, physical, binding, or availability failure.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum PatchRegionInputArtifactGraphError {
-    /// A required record is absent from the catalog.
     #[error("required {role} artifact is absent from the catalog")]
-    MissingRecord {
-        /// Missing role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// A required record has the wrong schema ID or version.
+    MissingRecord { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact has the wrong schema or version")]
-    SchemaMismatch {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// A required record has the wrong exact media kind.
+    SchemaMismatch { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact has the wrong content kind")]
-    ContentKindMismatch {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// A non-table role unexpectedly declares a table manifest.
+    ContentKindMismatch { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact has an unexpected table manifest")]
-    UnexpectedTableManifest {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// The footprint table manifest differs from its exact physical profile.
+    UnexpectedTableManifest { role: PatchRegionInputArtifactRole },
     #[error("required patch footprints artifact has the wrong table manifest")]
     TableManifestMismatch,
-    /// A required artifact carries forbidden semantic metadata.
     #[error("required {role} artifact semantic metadata must be empty")]
-    SemanticMetadataMismatch {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// Direct dependencies differ from the exact frozen role set.
+    SemanticMetadataMismatch { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact has the wrong direct dependencies")]
-    DependencyMismatch {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// Two distinct patch-region roles unexpectedly name one artifact.
+    DependencyMismatch { role: PatchRegionInputArtifactRole },
     #[error("patch-region input artifact roles must be distinct")]
     RoleAlias,
-    /// Decoded domain values disagree about one exact role binding.
     #[error("decoded patch-region values disagree about the {role} binding")]
-    DomainBindingMismatch {
-        /// Inconsistent role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// Canonical domain bytes differ from the referenced artifact content.
+    DomainBindingMismatch { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact does not match the canonical domain payload")]
-    PayloadIdentityMismatch {
-        /// Mismatched role.
-        role: PatchRegionInputArtifactRole,
-    },
-    /// A catalog record cannot be verified through the managed store.
+    PayloadIdentityMismatch { role: PatchRegionInputArtifactRole },
     #[error("required {role} artifact is unavailable from the managed store: {reason:?}")]
     Unavailable {
-        /// Unavailable role.
         role: PatchRegionInputArtifactRole,
-        /// Redacted failure category.
         reason: ArtifactAvailabilityFailure,
     },
-    /// The footprint artifact failed its exact physical decode.
     #[error("patch footprint physical validation failed: {reason}")]
-    FootprintPhysical {
-        /// Redacted physical failure.
-        reason: ColumnarError,
-    },
+    FootprintPhysical { reason: ColumnarError },
 }
 
 /// Runtime-only proof of the exact vector-independent patch-region input graph.
@@ -162,22 +114,18 @@ impl fmt::Debug for VerifiedPatchRegionInputArtifactGraph {
 }
 
 impl VerifiedPatchRegionInputArtifactGraph {
-    /// Exact producer-declared Cartesian pair count.
     pub fn assessed_pair_count(self) -> u64 {
         self.assessed_pair_count
     }
 
-    /// Exact stored nonzero relation count.
     pub fn nonzero_relation_count(self) -> u64 {
         self.nonzero_relation_count
     }
 
-    /// Format-independent patch-region link identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.link_logical_digest
     }
 
-    /// Exact exhaustive-assessment artifact identity.
     pub fn assessment_artifact_id(self) -> ArtifactId {
         self.assessment_artifact_id
     }
@@ -239,7 +187,7 @@ impl PatchRegionAssessment {
         if assessment_record.content().digest() != link.assessment_content_digest() {
             return binding_mismatch(PatchRegionInputArtifactRole::Assessment);
         }
-        validate_dependencies(link, catalog)?;
+        validate_dependencies(link, &ids, catalog)?;
         require_canonical_payload_for(
             store,
             catalog,
@@ -401,58 +349,40 @@ pub(super) fn profile(role: PatchRegionInputArtifactRole) -> Profile {
 
 fn validate_dependencies(
     link: &PatchRegionLink,
+    role_ids: &[(PatchRegionInputArtifactRole, ArtifactId)],
     catalog: &ArtifactCatalog,
 ) -> Result<(), PatchRegionInputArtifactGraphError> {
-    for (role, id) in [
-        (
+    require_roots(
+        catalog,
+        role_ids,
+        &[
             PatchRegionInputArtifactRole::ExpectedPatches,
-            link.expected_patches_artifact_id(),
-        ),
-        (
             PatchRegionInputArtifactRole::ExpectedRegions,
-            link.expected_regions_artifact_id(),
-        ),
-        (
             PatchRegionInputArtifactRole::PatchContext,
-            link.patch_context_artifact_id(),
-        ),
-        (
             PatchRegionInputArtifactRole::Converter,
-            link.converter_artifact_id(),
-        ),
-    ] {
-        require_dependencies(required_record(catalog, role, id)?, role, &[])?;
-    }
-    require_footprint_dependencies(
+        ],
+    )?;
+    require_dependencies_for(
         catalog,
         PatchRegionInputArtifactRole::PatchFootprints,
         link.patch_footprints_artifact_id(),
-        link.expected_patches_artifact_id(),
-        link.patch_context_artifact_id(),
+        [
+            link.expected_patches_artifact_id(),
+            link.patch_context_artifact_id(),
+        ],
     )?;
-    let mut expected = [
-        link.expected_patches_artifact_id(),
-        link.expected_regions_artifact_id(),
-        link.patch_context_artifact_id(),
-        link.patch_footprints_artifact_id(),
-        link.converter_artifact_id(),
-    ];
-    expected.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            PatchRegionInputArtifactRole::Assessment,
-            link.assessment_artifact_id(),
-        )?,
+    require_dependencies_for(
+        catalog,
         PatchRegionInputArtifactRole::Assessment,
-        &expected,
+        link.assessment_artifact_id(),
+        [
+            link.expected_patches_artifact_id(),
+            link.expected_regions_artifact_id(),
+            link.patch_context_artifact_id(),
+            link.patch_footprints_artifact_id(),
+            link.converter_artifact_id(),
+        ],
     )
-}
-
-fn binding_mismatch<T>(
-    role: PatchRegionInputArtifactRole,
-) -> Result<T, PatchRegionInputArtifactGraphError> {
-    Err(PatchRegionInputArtifactGraphError::DomainBindingMismatch { role })
 }
 
 #[cfg(test)]

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Joint latent-factor model of region morphology, IHC, omics, clone, and patient outcome."""
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -11,22 +9,21 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 
 from marklab_worker_support.factor_models import (
     delta_method_variance,
+    fit_diagnostics,
     inverse_hessian_covariance,
     jax_objective,
     minimize_lbfgs,
+    unpack,
 )
+from marklab_worker_support.jax_request import start_model
 from marklab_worker_support.posterior import sigmoid
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
     ContractError,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     sha256_hex,
     write_result,
@@ -41,25 +38,13 @@ def standardize(matrix):
     return (matrix - means) / scales, means, scales
 
 
-def unpack(parameters, shapes):
-    offset = 0
-    parts = []
-    for shape in shapes:
-        size = int(np.prod(shape))
-        parts.append(parameters[offset : offset + size].reshape(shape))
-        offset += size
-    return parts
-
-
 def gaussian_regression(latent, target):
-    """Least-squares intercept and slope of ``target`` (columns) on ``latent``."""
     design = np.column_stack([np.ones(len(latent)), latent])
     coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
     return coefficients[0], coefficients[1]
 
 
 def observation_blocks(request, patient_index, region_index):
-    """Region observation blocks ordered by region and outcomes ordered by patient."""
     observations = sorted(
         request["region_observations"],
         key=lambda observation: region_index[observation["region_id"]],
@@ -83,9 +68,7 @@ def observation_blocks(request, patient_index, region_index):
 
 
 def initial_parameters(data, parent, patient_count):
-    """Initialize factors from the leading principal component and blocks by regression.
-
-    The factor sign is chosen so that patient factors correlate positively with the
+    """The factor sign is chosen so that patient factors correlate positively with the
     observed standardized outcome.
     """
     morphology = data["morphology"]
@@ -195,12 +178,7 @@ def joint_negative_log_posterior(data, parent, shapes, latent_count, request):
 
 
 def main() -> None:
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(16 * MIB)
-    request = json.loads(request_bytes)
-    exact(request["format"], "marklab.jax_joint_pathology_request", "request.format")
-    exact(request["version"], 1, "request.version")
+    request, request_bytes = start_model(16 * MIB, "marklab.jax_joint_pathology_request")
     patient_ids = request["patients"]
     patient_index = {patient_id: index for index, patient_id in enumerate(patient_ids)}
     region_ids = [region["region_id"] for region in request["regions"]]
@@ -352,10 +330,7 @@ def main() -> None:
         },
         "diagnostics": {
             "inference": "laplace_map_inverse_hessian",
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+            **fit_diagnostics(initial_objective, fit),
         },
         "fit_state": "approximate_only",
         "claim_status": "experimental_synthetic_joint_pathology_model",

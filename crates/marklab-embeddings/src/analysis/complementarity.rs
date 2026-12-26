@@ -11,113 +11,68 @@ use marklab_core::backend::{BackendContract, WorkerBackend, WorkerError};
 
 const RELATIVE_TOLERANCE: f64 = 1e-9;
 
-/// One patient response, fold assignment, and ordered predictor blocks.
 #[derive(Clone, Debug, Serialize)]
 pub struct ComplementarityPatientRow {
-    /// Stable patient identity.
     pub patient_id: String,
-    /// Prespecified held-out outer-fold assignment.
     pub outer_fold: u32,
-    /// Prespecified inner validation-fold assignment.
     pub inner_fold: u32,
-    /// Observed patient-level response.
     pub target: f64,
-    /// Technical predictor block in declared feature order.
     pub technical: Vec<f64>,
-    /// Clinical predictor block in declared feature order.
     pub clinical: Vec<f64>,
-    /// Compartment predictor block in declared feature order.
     pub compartment: Vec<f64>,
-    /// Acquisition predictor block in declared feature order.
     pub acquisition: Vec<f64>,
-    /// Cell predictor block in declared feature order.
     pub cell: Vec<f64>,
-    /// Patch predictor block in declared feature order.
     pub patch: Vec<f64>,
-    /// Neighbor predictor block in declared feature order.
     pub neighbor: Vec<f64>,
-    /// Measured predictor block in declared feature order.
     pub measured: Vec<f64>,
 }
 
-/// Ordered feature names for each complementarity predictor block.
 #[derive(Clone, Debug, Serialize)]
 pub struct ComplementarityFeatureNames {
-    /// Technical predictor names in declared feature order.
     pub technical: Vec<String>,
-    /// Clinical predictor names in declared feature order.
     pub clinical: Vec<String>,
-    /// Compartment predictor names in declared feature order.
     pub compartment: Vec<String>,
-    /// Acquisition predictor names in declared feature order.
     pub acquisition: Vec<String>,
-    /// Cell predictor names in declared feature order.
     pub cell: Vec<String>,
-    /// Patch predictor names in declared feature order.
     pub patch: Vec<String>,
-    /// Neighbor predictor names in declared feature order.
     pub neighbor: Vec<String>,
-    /// Measured predictor names in declared feature order.
     pub measured: Vec<String>,
 }
 
-/// Patient-level nested cross-validation design for comparing cell and patch feature blocks.
 #[derive(Clone, Debug)]
 pub struct CellPatchComplementaritySpec {
-    /// One response and predictor row per patient.
     pub patients: Vec<ComplementarityPatientRow>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: ComplementarityFeatureNames,
-    /// Number of held-out outer folds.
     pub outer_folds: u32,
-    /// Number of inner validation folds.
     pub inner_folds: u32,
-    /// Candidate ridge regularization strengths for inner validation.
     pub ridge_alphas: Vec<f64>,
-    /// Maximum wall-clock execution time of the worker, in seconds.
     pub timeout_seconds: u64,
 }
 
-/// Declared bounds on complementarity data, computation, and worker execution.
 #[derive(Clone, Debug, Serialize)]
 pub struct ComplementarityResourceLimits {
-    /// Maximum number of patient rows.
     pub maximum_patients: u32,
-    /// Maximum number of predictor features.
     pub maximum_features: u32,
     /// Ceiling on patients × outer folds × inner folds × ridge penalties × features × 6.
     pub maximum_work_units: u64,
-    /// Maximum permitted worker response size, in bytes.
     pub maximum_output_bytes: u64,
-    /// Maximum wall-clock execution time of the worker, in seconds.
     pub timeout_seconds: u64,
 }
 
-/// Validated request for the pinned cell/patch complementarity worker.
 #[derive(Clone, Debug, Serialize)]
 pub struct CellPatchComplementarityWorkerRequest {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Pinned worker implementation and asset identity.
     pub backend: BackendContract,
-    /// One response and predictor row per patient.
     pub patients: Vec<ComplementarityPatientRow>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: ComplementarityFeatureNames,
-    /// Number of held-out outer folds.
     pub outer_folds: u32,
-    /// Number of inner validation folds.
     pub inner_folds: u32,
-    /// Candidate ridge regularization strengths for inner validation.
     pub ridge_alphas: Vec<f64>,
-    /// Declared data, computation, and execution limits.
     pub resources: ComplementarityResourceLimits,
 }
 
 impl CellPatchComplementarityWorkerRequest {
-    /// Validate the specification and bind the request to the supplied worker assets.
     pub fn new(
         mut spec: CellPatchComplementaritySpec,
         environment_lock_sha256: String,
@@ -193,25 +148,18 @@ impl CellPatchComplementarityWorkerRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComplementarityPrediction {
-    /// Stable patient identity.
     pub patient_id: String,
-    /// Prespecified held-out outer-fold assignment.
     pub outer_fold: u32,
     /// Patient target from the request, matched bit for bit.
     pub observed: f64,
-    /// Held-out prediction for the observed response.
     pub predicted: f64,
 }
 
-/// Regularization selected within one held-out outer fold.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComplementarityFoldSelection {
-    /// Prespecified held-out outer-fold assignment.
     pub outer_fold: u32,
-    /// Selected ridge regularization strength.
     pub ridge_alpha: f64,
-    /// Inner-validation root mean squared prediction error.
     pub inner_rmse: f64,
     /// Model features constant on this fold's outer-training patients, in declared order. They
     /// standardize to zero for every patient and are left out of the ridge fit.
@@ -219,44 +167,32 @@ pub struct ComplementarityFoldSelection {
     pub inactive_features: Vec<String>,
 }
 
-/// Held-out predictions and prediction-error summaries for one feature-block model.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComplementarityModelResult {
-    /// Identity of the fitted feature-block model.
     pub model_id: String,
-    /// Predictor names in this model's feature order.
     pub feature_names: Vec<String>,
-    /// Regularization selected separately for each outer fold.
     pub fold_selections: Vec<ComplementarityFoldSelection>,
-    /// Root mean squared held-out prediction error.
     pub rmse: f64,
-    /// Mean absolute held-out prediction error.
     pub mae: f64,
     /// Intercept from regressing observed held-out responses on predictions.
     pub calibration_intercept: f64,
     /// Slope from regressing observed held-out responses on predictions.
     pub calibration_slope: f64,
-    /// Patient predictions assembled from held-out outer folds.
     pub predictions: Vec<ComplementarityPrediction>,
 }
 
-/// Worker predictions and diagnostics for the declared complementarity model family.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellPatchComplementarityWorkerResult {
     format: String,
     version: u32,
-    /// Pinned worker implementation and asset identity.
     pub backend: WorkerBackend,
-    /// SHA-256 of the exact request bytes accepted by the worker.
     pub request_sha256: String,
-    /// Held-out results for the declared feature-block model family.
     pub models: Vec<ComplementarityModelResult>,
 }
 
 impl CellPatchComplementarityWorkerResult {
-    /// Check the worker identity, dimensions, and numerical summaries against the exact request.
     pub fn validate(
         &self,
         request: &CellPatchComplementarityWorkerRequest,
@@ -482,7 +418,6 @@ fn all_feature_names(names: &ComplementarityFeatureNames) -> Vec<String> {
     .concat()
 }
 
-/// Return the ordered predictor names required by one complementarity model.
 pub fn expected_model_features(
     names: &ComplementarityFeatureNames,
 ) -> Vec<(&'static str, Vec<String>)> {

@@ -1,16 +1,13 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, process::Command};
-
-use tempfile::tempdir;
+use crate::support::command::run;
 
 #[test]
 fn exhaustive_max_t_calibration_controls_the_complete_global_null() {
-    let directory = tempdir().expect("temporary directory");
-    let input = directory.path().join("patients.csv");
-    let output = directory.path().join("calibration.json");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort max-t-calibration --group-a-count 4 --family-sizes 1,2 --alpha 0.1 \
+         --maximum-assignments 70 --maximum-assignment-endpoint-evaluations 63910 \
+         --memory-budget-mib 8",
         concat!(
             "patient_id,e1,e2,e3\n",
             "p1,0,0,0\n",
@@ -22,36 +19,7 @@ fn exhaustive_max_t_calibration_controls_the_complete_global_null() {
             "p7,6,5,8\n",
             "p8,7,6,5\n",
         ),
-    )
-    .expect("input");
-
-    let status = Command::new(env!("CARGO_BIN_EXE_marklab"))
-        .args([
-            "cohort",
-            "max-t-calibration",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a-count",
-            "4",
-            "--family-sizes",
-            "1,2",
-            "--alpha",
-            "0.1",
-            "--maximum-assignments",
-            "70",
-            "--maximum-assignment-endpoint-evaluations",
-            "63910",
-            "--memory-budget-mib",
-            "8",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .status()
-        .expect("run max-t calibration");
-    assert!(status.success());
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("result JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_max_t_calibration");
     assert_eq!(result["version"], 1);
     assert_eq!(

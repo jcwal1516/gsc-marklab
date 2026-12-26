@@ -3,11 +3,11 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    boundary_distance,
-    metric::{distance, metric_ball_scale, validate_spd},
-    validate_and_normalize, CompiledCuboid3D, CoordinateUnit, CuboidWindowInput,
-    HomogeneousK3dSpec, K3dCorrection, NormalizedPoint3D, Point3DInput, Spatial3dError,
-    MAXIMUM_PAIR_RADIUS_EVALUATIONS,
+    border_references,
+    metric::{distance, l3_um, metric_ball_scale, metric_name, subtract, validated_metric},
+    translation_overlap_um3, validate_and_normalize, CompiledCuboid3D, CoordinateUnit,
+    CuboidWindowInput, HomogeneousK3dSpec, K3dCorrection, NormalizedPoint3D, Point3DInput,
+    Spatial3dError, MAXIMUM_PAIR_RADIUS_EVALUATIONS,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -117,7 +117,7 @@ pub fn inhomogeneous_k3d(
     };
     let scale = base.coordinate_unit.micrometer_scale();
     let (normalized, window, pair_count, work) = validate_and_normalize(&base, scale)?;
-    let metric = metric(&base)?;
+    let metric = validated_metric(base.anisotropy_matrix)?;
     let metric_ball_scale = metric_ball_scale(metric)?;
     let weighted = bind(normalized, &spec.points);
     let mut curve = Vec::with_capacity(base.radii_um.len());
@@ -128,10 +128,7 @@ pub fn inhomogeneous_k3d(
         curve.push(WeightedK3dCurvePoint {
             radius_um: radius,
             k_um3: finite(k, "inhomogeneous K")?,
-            l3_um: finite(
-                (3.0 * metric_ball_scale * k / (4.0 * std::f64::consts::PI)).cbrt(),
-                "inhomogeneous L3",
-            )?,
+            l3_um: finite(l3_um(k, metric_ball_scale), "inhomogeneous L3")?,
             eligible_directed_pairs: eligible,
             border_reference_points: references,
         });
@@ -180,7 +177,7 @@ pub fn directed_cross_k3d(
     };
     let scale = base.coordinate_unit.micrometer_scale();
     let (normalized, window, _, _) = validate_and_normalize(&base, scale)?;
-    let metric = metric(&base)?;
+    let metric = validated_metric(base.anisotropy_matrix)?;
     let metric_ball_scale = metric_ball_scale(metric)?;
     let split = spec.type_a_points.len();
     let weighted = bind(normalized, &combined);
@@ -255,7 +252,7 @@ fn inhomogeneous_sum(
     radius: f64,
     correction: K3dCorrection,
 ) -> Result<(f64, u64, Option<usize>, f64), Spatial3dError> {
-    let references = border_references(points, window, radius, correction)?;
+    let references = border_references_if_corrected(points, window, radius, correction)?;
     let mut sum = 0.0;
     let mut eligible = 0;
     for left in 0..points.len() {
@@ -298,7 +295,7 @@ fn cross_sum(
     radius: f64,
     correction: K3dCorrection,
 ) -> Result<(f64, u64, Option<usize>, f64), Spatial3dError> {
-    let references = border_references(type_a, window, radius, correction)?;
+    let references = border_references_if_corrected(type_a, window, radius, correction)?;
     let mut sum = 0.0;
     let mut eligible = 0;
     for (left_index, left) in type_a.iter().enumerate() {
@@ -331,7 +328,7 @@ fn cross_sum(
     ))
 }
 
-fn border_references(
+fn border_references_if_corrected(
     points: &[NormalizedWeightedPoint3D],
     window: &CompiledCuboid3D,
     radius: f64,
@@ -340,19 +337,12 @@ fn border_references(
     if !matches!(correction, K3dCorrection::Border) {
         return Ok(None);
     }
-    let references = points
-        .iter()
-        .enumerate()
-        .filter_map(|(index, point)| {
-            (boundary_distance(point.coordinates_um, window) >= radius).then_some(index)
-        })
-        .collect::<HashSet<_>>();
-    if references.is_empty() {
-        return Err(Spatial3dError::Invalid(format!(
-            "border correction has no reference point at radius {radius}"
-        )));
-    }
-    Ok(Some(references))
+    border_references(
+        points.iter().map(|point| point.coordinates_um),
+        window,
+        radius,
+    )
+    .map(Some)
 }
 
 fn border_normalizer(
@@ -384,23 +374,7 @@ fn edge_weight(
     if !matches!(correction, K3dCorrection::Translation) {
         return Ok(1.0);
     }
-    let overlap = (0..3)
-        .map(|axis| window.side_lengths_um[axis] - displacement[axis].abs())
-        .product::<f64>();
-    if !overlap.is_finite() || overlap <= 0.0 {
-        return Err(Spatial3dError::Numerical(
-            "translation overlap is zero for an eligible pair".into(),
-        ));
-    }
-    Ok(window.volume_um3 / overlap)
-}
-
-fn metric(spec: &HomogeneousK3dSpec) -> Result<[[f64; 3]; 3], Spatial3dError> {
-    let matrix =
-        spec.anisotropy_matrix
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    validate_spd(matrix)?;
-    Ok(matrix)
+    Ok(window.volume_um3 / translation_overlap_um3(displacement, window)?)
 }
 
 fn validate_intensities(points: &[WeightedPoint3DInput], name: &str) -> Result<(), Spatial3dError> {
@@ -440,23 +414,11 @@ fn bind(
         .collect()
 }
 
-fn subtract(right: [f64; 3], left: [f64; 3]) -> [f64; 3] {
-    [right[0] - left[0], right[1] - left[1], right[2] - left[2]]
-}
-
 fn finite(value: f64, name: &str) -> Result<f64, Spatial3dError> {
     if !value.is_finite() {
         return Err(Spatial3dError::Numerical(format!("{name} is not finite")));
     }
     Ok(value)
-}
-
-fn metric_name(anisotropy: Option<[[f64; 3]; 3]>) -> &'static str {
-    if anisotropy.is_some() {
-        "anisotropic_mahalanobis_physical_um"
-    } else {
-        "euclidean_physical_um"
-    }
 }
 
 #[cfg(test)]

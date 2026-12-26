@@ -1,22 +1,20 @@
 use crate::result_vocabulary::EdgeCorrection;
-use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::invalid;
+use crate::workflow_node::{
+    adapter_identity, json_artifact, nonnegative_finite, NodeAnalysis, NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::{
-    marked_workflow::pattern_artifact,
-    marks::DeclaredScalarPatternInput,
-    spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
-    ObservationWindow2D,
-};
+use crate::{marks::DeclaredScalarPatternInput, ObservationWindow2D};
 
 use super::{
     translation::{configuration_digest, TranslationCategoricalCrossPairCorrelationConfig},
     translation_categorical_cross_pair_correlation,
-    workflow::window_artifact,
+    workflow::{input_artifacts, validate_shared, SharedFields, SharedPoint},
     TranslationCategoricalCrossPairCorrelationResult,
 };
 
@@ -26,7 +24,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.translation-categorical-cross-g-result+json;version=1";
 const POLICY: &[u8] = b"serial;retained-directed-pairs;exact-polygon-translation-overlap;epanechnikov;complete-row-random-labeling;erl";
 
-/// Cache-addressed exact translation-corrected directed categorical cross-g node.
 pub struct TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
     node: TypedNode<TranslationCategoricalCrossPairCorrelationAnalysis<'a>>,
 }
@@ -38,7 +35,6 @@ struct TranslationCategoricalCrossPairCorrelationAnalysis<'a> {
 }
 
 impl<'a> TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
-    /// Bind exact typed mark, window, correction, bandwidth, null, and resource identities.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -52,11 +48,10 @@ impl<'a> TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
             input,
             window,
             config,
-            format!(
-                "marklab/{};adapter=translation-categorical-cross-g-node-v4;{}",
-                env!("CARGO_PKG_VERSION"),
+            adapter_identity(&format!(
+                "translation-categorical-cross-g-node-v4;{}",
                 crate::common::GEO_IDENTITY
-            ),
+            )),
             Vec::new(),
         )
     }
@@ -73,12 +68,8 @@ impl<'a> TranslationCategoricalCrossPairCorrelationAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
-        let mut inputs = vec![pattern, declared, window_ref, config_ref];
+        let mut inputs = input_artifacts(input, window, config_artifact(config)?)?.to_vec();
+        let configuration_digest = inputs[3].digest();
         inputs.extend(source_artifacts);
         let analysis = TranslationCategoricalCrossPairCorrelationAnalysis {
             input,
@@ -110,14 +101,7 @@ impl NodeAnalysis for TranslationCategoricalCrossPairCorrelationAnalysis<'_> {
         self.input.semantic_artifact_ids()
     }
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(self.config)?,
-        ];
+        let current = input_artifacts(self.input, self.window, config_artifact(self.config)?)?;
         crate::workflow_node::verify_inputs(&inputs[..4], current)
     }
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -125,11 +109,11 @@ impl NodeAnalysis for TranslationCategoricalCrossPairCorrelationAnalysis<'_> {
             .map_err(NodeError::execution)
     }
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        encode_result(output, self.config).map_err(NodeError::encoding)
+        encode_result(output, self.input, self.window, self.config).map_err(NodeError::encoding)
     }
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
         let output = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        validate(&output, self.config).map_err(NodeError::decode)?;
+        validate(&output, self.input, self.window, self.config).map_err(NodeError::decode)?;
         Ok(output)
     }
     fn output_kind(&self) -> &'static str {
@@ -141,9 +125,11 @@ crate::workflow_node::impl_workflow_node!(TranslationCategoricalCrossPairCorrela
 
 pub(crate) fn encode_result(
     output: &TranslationCategoricalCrossPairCorrelationResult,
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
     config: &TranslationCategoricalCrossPairCorrelationConfig,
 ) -> io::Result<Box<[u8]>> {
-    validate(output, config)?;
+    validate(output, input, window, config)?;
     serde_json::to_vec_pretty(output)
         .map(Vec::into_boxed_slice)
         .map_err(io::Error::other)
@@ -167,69 +153,78 @@ fn config_artifact(
     config: &TranslationCategoricalCrossPairCorrelationConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let base = config.base();
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: base.radii_um(),
-        bandwidth_um: base.bandwidth_um(),
-        source_level: base.source_level(),
-        target_level: base.target_level(),
-        permutations: base.permutations(),
-        seed: base.seed(),
-        alpha: base.alpha(),
-        categorical_limits: [
-            base.limits().maximum_points,
-            base.limits().maximum_radii,
-            base.limits().maximum_directed_pairs,
-            base.limits().maximum_permutation_pair_evaluations,
-            base.limits().maximum_retained_bytes,
-        ],
-        translation_limits: config.translation_limits(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: base.radii_um(),
+            bandwidth_um: base.bandwidth_um(),
+            source_level: base.source_level(),
+            target_level: base.target_level(),
+            permutations: base.permutations(),
+            seed: base.seed(),
+            alpha: base.alpha(),
+            categorical_limits: [
+                base.limits().maximum_points,
+                base.limits().maximum_radii,
+                base.limits().maximum_directed_pairs,
+                base.limits().maximum_permutation_pair_evaluations,
+                base.limits().maximum_retained_bytes,
+            ],
+            translation_limits: config.translation_limits(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(
     result: &TranslationCategoricalCrossPairCorrelationResult,
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
     config: &TranslationCategoricalCrossPairCorrelationConfig,
 ) -> io::Result<()> {
-    let base = config.base();
+    let messages = [
+        "translation cross-g identity differs",
+        "translation cross-g curve differs",
+    ];
+    validate_shared(
+        SharedFields {
+            mark_id: &result.mark_id,
+            measurement_status: result.measurement_status,
+            coordinate_frame_id: &result.coordinate_frame_id,
+            window: &result.window,
+            source_level: &result.source_level,
+            target_level: &result.target_level,
+            source_count: result.source_count,
+            target_count: result.target_count,
+            kernel: result.kernel,
+            bandwidth_um: result.bandwidth_um,
+            directed_pair_count: result.retained_directed_pair_count,
+            inference: &result.inference,
+        },
+        result.curve.iter().map(|point| SharedPoint {
+            radius_um: point.radius_um,
+            status: point.status,
+            directed_pairs: point.directed_source_target_pairs_in_support,
+            weighted_sum: point.translation_weighted_kernel_sum,
+            cross_g: point.cross_g,
+            theoretical_cross_g: point.theoretical_cross_g,
+            inference_eligible: point.inference_eligible,
+            bounds: [point.lower_cross_g, point.upper_cross_g],
+        }),
+        (input, window, config.base()),
+        messages,
+    )?;
     if result.edge_correction != EdgeCorrection::Translation
-        || result.kernel != PairCorrelationKernel::Epanechnikov
-        || result.bandwidth_um.to_bits() != base.bandwidth_um().to_bits()
-        || result.source_level != base.source_level()
-        || result.target_level != base.target_level()
         || result.configuration_digest != configuration_digest(config).to_string()
         || result.estimated_storage_bytes > config.translation_limits().maximum_retained_bytes
-        || result.curve.len() != base.radii_um().len()
-        || result.inference.permutations_completed != base.permutations()
-        || result.inference.seed != base.seed()
-        || result.inference.alpha.to_bits() != base.alpha().to_bits()
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "translation cross-g identity differs",
-        ));
+        return Err(invalid(messages[0]));
     }
-    for (point, radius) in result.curve.iter().zip(base.radii_um()) {
-        let available = point.status == PairCorrelationPointStatus::Available
-            || (point.status == PairCorrelationPointStatus::NoPairsInKernelSupport
-                && point.directed_source_target_pairs_in_support == 0
-                && point.translation_weighted_kernel_sum == 0.0
-                && point.cross_g == Some(0.0));
-        if point.radius_um.to_bits() != radius.to_bits()
-            || point.overlap_evaluations != point.directed_source_target_pairs_in_support
-            || point.cross_g.is_some() != available
-            || !point.translation_overlap_area_sum_um2.is_finite()
-            || !point.translation_weighted_kernel_sum.is_finite()
-            || point.cross_g.is_some_and(|value| !value.is_finite())
-            || point.theoretical_cross_g != 1.0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "translation cross-g curve differs",
-            ));
-        }
+    if result.curve.iter().any(|point| {
+        point.overlap_evaluations != point.directed_source_target_pairs_in_support
+            || !nonnegative_finite(point.translation_overlap_area_sum_um2)
+    }) {
+        return Err(invalid(messages[1]));
     }
     Ok(())
 }

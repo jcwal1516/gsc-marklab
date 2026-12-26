@@ -1,8 +1,12 @@
 use marklab_cohort::{
     patient_level_blocked_mmd, patient_level_mmd, Fingerprint, InferenceAnalysisLevel,
     InferenceNullFamily, InferencePermutationUnit, MmdEstimator, MmdKernel, MmdPermutationSpec,
-    PatientExchangeabilityBlock,
+    PatientExchangeabilityBlock, PermutationAlternative,
 };
+
+mod support;
+
+use support::{north_south_assignments, north_south_blocks, one_block, Shuffles, Tails};
 
 const NAMESPACE: u64 = 0x6d6d_645f_7065_726d;
 
@@ -32,7 +36,8 @@ fn linear_and_rbf_mmd_match_a_slow_reference() {
             seed: 47,
         };
         let result = patient_level_mmd(&fingerprints, &spec).expect("MMD result");
-        let (observed, p_value) = slow_reference(&fingerprints, &spec);
+        let (observed, p_value) =
+            slow_reference(&fingerprints, &spec, &one_block(fingerprints.len()));
         assert!((result.mmd_squared - observed).abs() < 1e-14);
         assert_eq!(result.p_value, p_value);
     }
@@ -41,7 +46,7 @@ fn linear_and_rbf_mmd_match_a_slow_reference() {
 #[test]
 fn blocked_mmd_matches_a_patient_id_keyed_slow_reference() {
     let fingerprints = blocked_fingerprints();
-    let assignments = blocked_assignments();
+    let assignments = north_south_assignments();
     let spec = MmdPermutationSpec {
         group_a: "A".into(),
         group_b: "B".into(),
@@ -52,24 +57,24 @@ fn blocked_mmd_matches_a_patient_id_keyed_slow_reference() {
     };
     let blocked =
         patient_level_blocked_mmd(&fingerprints, &assignments, &spec).expect("blocked MMD result");
-    let (observed, p_value) = slow_blocked_reference(&fingerprints, &spec);
+    let (observed, p_value) = slow_reference(&fingerprints, &spec, &north_south_blocks());
 
-    assert!((blocked.result().mmd_squared - observed).abs() < 1e-14);
-    assert_eq!(blocked.result().p_value, p_value);
+    assert!((blocked.result.mmd_squared - observed).abs() < 1e-14);
+    assert_eq!(blocked.result.p_value, p_value);
     assert_eq!(
-        blocked.design().analysis_level(),
+        blocked.design.analysis_level(),
         InferenceAnalysisLevel::Patient
     );
     assert_eq!(
-        blocked.design().null_family(),
+        blocked.design.null_family(),
         InferenceNullFamily::PopulationIndependence
     );
     assert_eq!(
-        blocked.design().permutation_unit(),
+        blocked.design.permutation_unit(),
         InferencePermutationUnit::PatientLabel
     );
-    assert_eq!(blocked.design().block_count(), 2);
-    assert_eq!(blocked.design().unit_count(), 8);
+    assert_eq!(blocked.design.block_count(), 2);
+    assert_eq!(blocked.design.unit_count(), 8);
 }
 
 #[test]
@@ -83,14 +88,14 @@ fn blocked_mmd_rejects_incomplete_duplicate_foreign_and_confounded_assignments()
         permutations: 19,
         seed: 47,
     };
-    let incomplete = &blocked_assignments()[1..];
+    let incomplete = &north_south_assignments()[1..];
     assert!(patient_level_blocked_mmd(&fingerprints, incomplete, &spec).is_err());
 
-    let mut duplicate = blocked_assignments();
+    let mut duplicate = north_south_assignments();
     duplicate[0] = duplicate[1].clone();
     assert!(patient_level_blocked_mmd(&fingerprints, &duplicate, &spec).is_err());
 
-    let mut foreign = blocked_assignments();
+    let mut foreign = north_south_assignments();
     foreign[0] = PatientExchangeabilityBlock::new("foreign", "north").expect("assignment");
     assert!(patient_level_blocked_mmd(&fingerprints, &foreign, &spec).is_err());
 
@@ -125,65 +130,11 @@ fn blocked_fingerprints() -> Vec<Fingerprint> {
     .collect()
 }
 
-fn blocked_assignments() -> Vec<PatientExchangeabilityBlock> {
-    [
-        ("b-4", "south"),
-        ("b-3", "south"),
-        ("a-4", "south"),
-        ("a-3", "south"),
-        ("b-2", "north"),
-        ("b-1", "north"),
-        ("a-2", "north"),
-        ("a-1", "north"),
-    ]
-    .into_iter()
-    .map(|(patient_id, block)| {
-        PatientExchangeabilityBlock::new(patient_id, block).expect("assignment")
-    })
-    .collect()
-}
-
-fn slow_blocked_reference(fingerprints: &[Fingerprint], spec: &MmdPermutationSpec) -> (f64, f64) {
-    let n = fingerprints.len();
-    let kernel = (0..n)
-        .flat_map(|left| {
-            (0..n).map(move |right| fingerprints[left].values[0] * fingerprints[right].values[0])
-        })
-        .collect::<Vec<_>>();
-    let observed_labels = fingerprints
-        .iter()
-        .map(|fingerprint| fingerprint.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = mmd(&kernel, n, &observed_labels);
-    let mut exceedances = 0usize;
-    for replicate in 0..spec.permutations {
-        let labels = blocked_labels(&observed_labels, spec.seed, replicate);
-        exceedances += usize::from(mmd(&kernel, n, &labels) >= observed);
-    }
-    (
-        observed,
-        (exceedances as f64 + 1.0) / (spec.permutations + 1) as f64,
-    )
-}
-
-fn blocked_labels(observed: &[bool], seed: u64, replicate: usize) -> Vec<bool> {
-    let mut labels = observed.to_vec();
-    let mut state = derive_seed(seed, replicate);
-    for block in [[0, 1, 2, 3], [4, 5, 6, 7]] {
-        let mut sources = block;
-        for index in (1..sources.len()).rev() {
-            state = splitmix64(state ^ index as u64);
-            let other = (state % (index as u64 + 1)) as usize;
-            sources.swap(index, other);
-        }
-        for (position, source) in block.into_iter().zip(sources) {
-            labels[position] = observed[source];
-        }
-    }
-    labels
-}
-
-fn slow_reference(fingerprints: &[Fingerprint], spec: &MmdPermutationSpec) -> (f64, f64) {
+fn slow_reference(
+    fingerprints: &[Fingerprint],
+    spec: &MmdPermutationSpec,
+    blocks: &[Vec<usize>],
+) -> (f64, f64) {
     let n = fingerprints.len();
     let kernel = (0..n)
         .flat_map(|left| {
@@ -211,21 +162,17 @@ fn slow_reference(fingerprints: &[Fingerprint], spec: &MmdPermutationSpec) -> (f
         .map(|fingerprint| fingerprint.group == spec.group_a)
         .collect::<Vec<_>>();
     let observed = mmd(&kernel, n, &observed_labels);
-    let mut exceedances = 0usize;
-    for replicate in 0..spec.permutations {
-        let mut labels = observed_labels.clone();
-        let mut state = derive_seed(spec.seed, replicate);
-        for index in (1..labels.len()).rev() {
-            state = splitmix64(state ^ index as u64);
-            let other = (state % (index as u64 + 1)) as usize;
-            labels.swap(index, other);
-        }
-        exceedances += usize::from(mmd(&kernel, n, &labels) >= observed);
-    }
-    (
-        observed,
-        (exceedances as f64 + 1.0) / (spec.permutations + 1) as f64,
-    )
+    let shuffles = Shuffles {
+        namespace: NAMESPACE,
+        seed: spec.seed,
+        permutations: spec.permutations,
+        blocks,
+    };
+    let null = shuffles
+        .labels(&observed_labels)
+        .map(|labels| mmd(&kernel, n, &labels));
+    let p_value = Tails::count(observed, null).p_value(PermutationAlternative::Greater);
+    (observed, p_value)
 }
 
 fn mmd(kernel: &[f64], n: usize, labels: &[bool]) -> f64 {
@@ -256,16 +203,4 @@ fn mmd(kernel: &[f64], n: usize, labels: &[bool]) -> f64 {
         .sum::<f64>()
         / (a.len() * b.len()) as f64;
     within(&a) + within(&b) - 2.0 * cross
-}
-
-fn derive_seed(base_seed: u64, replicate: usize) -> u64 {
-    splitmix64(splitmix64(base_seed ^ NAMESPACE) ^ replicate as u64)
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
 }

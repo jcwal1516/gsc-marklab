@@ -2,12 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::census::eligible_seeds;
+use super::census::{check_visits, eligible_seeds};
 use super::ensembles::{selected_radii, selected_specimens};
 use super::input::{Specimen, VariableSpec, NO_CLASS};
 use super::{
-    for_each_chunk, invalid, resource, SpaceError, SpaceInput, SPACE_FORMAT_VERSION,
-    SPACE_REFERENCE_COMMIT,
+    for_each_chunk, invalid, SpaceError, SpaceInput, SPACE_FORMAT_VERSION, SPACE_REFERENCE_COMMIT,
 };
 
 pub const SPACE_SUGGEST_FORMAT: &str = "marklab.space_suggest_result";
@@ -61,7 +60,6 @@ pub struct SpaceSuggestResult {
     pub specimens: Vec<SpaceSuggestSpecimen>,
 }
 
-/// Suggest each selected specimen's sample size at each selected radius.
 pub fn space_suggest(
     input: &SpaceInput,
     parameters: &SpaceSuggestParameters,
@@ -69,11 +67,7 @@ pub fn space_suggest(
     if !(parameters.coverage.is_finite() && parameters.coverage > 0.0) {
         return Err(invalid("coverage must be positive"));
     }
-    let radius_positions = if parameters.radii_um.is_empty() {
-        (0..input.census.radii_um.len()).collect()
-    } else {
-        selected_radii(input, &parameters.radii_um)?
-    };
+    let radius_positions = selected_radii(input, &parameters.radii_um)?;
     let mut visits = 0_u64;
     let specimens = selected_specimens(input, &parameters.specimens)?
         .into_iter()
@@ -181,12 +175,7 @@ fn disc_cells(
             total += members;
             *visits = visits.saturating_add(visited);
         }
-        if *visits > input.limits.maximum_entropy_visits {
-            return Err(resource(format!(
-                "{} disc member visits exceed the maximum of {}",
-                *visits, input.limits.maximum_entropy_visits
-            )));
-        }
+        check_visits(input, *visits, "disc member")?;
     }
     Ok(total)
 }

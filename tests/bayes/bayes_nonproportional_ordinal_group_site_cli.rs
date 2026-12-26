@@ -1,18 +1,16 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write, fs};
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
 use marklab_bayes::{
     BayesError, NonproportionalOrdinalGroupSiteSpec, NonproportionalOrdinalGroupSiteWorkerRequest,
     NonproportionalOrdinalGroupSiteWorkerResult, NutsSamplingSpec, OrdinalGroupSitePatientData,
 };
 
+use crate::support::{bayes_inputs::patient_models::NONPROPORTIONAL_ORDINAL, command::run};
+
 #[test]
 fn nonproportional_ordinal_recovers_threshold_specific_group_shifts() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patient_stage_sites.csv");
-    let output = directory.path().join("fit.json");
     let mut csv = String::from("patient_id,site_id,group,outcome\n");
     let levels = ["I", "II", "III", "IV"];
     let mut patients = Vec::new();
@@ -33,44 +31,13 @@ fn nonproportional_ordinal_recovers_threshold_specific_group_shifts() {
             }
         }
     }
-    fs::write(&input, csv).expect("fixture");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "nonproportional-ordinal-group-site",
-            "--input",
-            input.to_str().unwrap(),
-            "--reference-group",
-            "MSS",
-            "--comparison-group",
-            "MSI",
-            "--ordered-levels",
-            "I,II,III,IV",
-            "--cutpoint-prior-sd",
-            "2",
-            "--site-intercept-sd-prior-sd",
-            "1",
-            "--chains",
-            "4",
-            "--tune",
-            "800",
-            "--draws",
-            "800",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "20260831",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("result JSON");
+    let result = run(
+        &format!(
+            "bayes nonproportional-ordinal-group-site {NONPROPORTIONAL_ORDINAL} --seed 20260831"
+        ),
+        csv,
+    );
     assert_eq!(
         result["format"],
         "marklab.bayesian_nonproportional_ordinal_group_site"

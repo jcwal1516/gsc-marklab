@@ -1,18 +1,22 @@
-use std::{cmp::Ordering, fmt, mem::size_of};
+use std::{fmt, mem::size_of};
 
 use marklab_data::PatchId;
 use marklab_project::{ArtifactId, ContentDigest};
 
 use super::{
-    allocation::try_vec_capacity, context::PatchEmbeddingContext, digest::LogicalDigest,
-    error::MultiscaleEmbeddingError, expected::ExpectedPatchSet, footprint::PatchFootprintSet,
-    records::codec::require_working,
+    allocation::try_vec_capacity,
+    context::PatchEmbeddingContext,
+    digest::LogicalDigest,
+    error::MultiscaleEmbeddingError,
+    expected::ExpectedPatchSet,
+    footprint::PatchFootprintSet,
+    patch_buckets::PatchBuckets,
+    records::codec::{require_retained, require_working},
 };
 
 const OVERLAP_DOMAIN: &[u8] = b"marklab-patch-overlap-graph-logical-v1";
 const MAX_OVERLAP_EDGES: usize = 400_000_000;
 
-/// One canonical positive-area overlap between two distinct sampled patches.
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub struct PatchOverlapEdge {
     left_patch_id: PatchId,
@@ -39,7 +43,6 @@ impl PatchOverlapEdge {
     }
 }
 
-/// Deterministic graph of actual positive-area intersections among sampled patches.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchOverlapGraph {
     patch_ids: Box<[PatchId]>,
@@ -66,7 +69,6 @@ impl fmt::Debug for PatchOverlapGraph {
 }
 
 impl PatchOverlapGraph {
-    /// Derive the exact graph with two identical indexed passes and explicit allocation budgets.
     pub fn derive(
         expected: &ExpectedPatchSet,
         context: &PatchEmbeddingContext,
@@ -83,12 +85,7 @@ impl PatchOverlapGraph {
 
         let counted = overlap_pass(expected, footprints, patch_extent, None)?;
         let retained_bytes = retained_bytes(expected, &counted)?;
-        if retained_bytes > maximum_retained_bytes {
-            return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-                required: retained_bytes,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        require_retained(retained_bytes, maximum_retained_bytes)?;
         let materialized_peak = materialized_peak_bytes(scratch_bytes, patch_count, &counted)?;
         require_working(retained_bytes.max(materialized_peak), maximum_working_bytes)?;
 
@@ -135,7 +132,6 @@ impl PatchOverlapGraph {
         self.patch_ids.len()
     }
 
-    /// Number of canonical positive-area overlap edges.
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
@@ -158,27 +154,22 @@ impl PatchOverlapGraph {
             .map(|index| &self.patch_ids[self.component_indices[index]])
     }
 
-    /// Expected-patch artifact identity transitively bound through the footprint set.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Expected-patch logical identity transitively bound through the footprint set.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.expected_patches_logical_digest
     }
 
-    /// Exact footprint artifact identity used to derive this graph.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 
-    /// Exact footprint logical identity used to derive this graph.
     pub fn patch_footprints_logical_digest(&self) -> ContentDigest {
         self.patch_footprints_logical_digest
     }
 
-    /// Domain-separated logical identity over bindings and canonical edges.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
@@ -189,39 +180,10 @@ fn validate_bindings(
     context: &PatchEmbeddingContext,
     footprints: &PatchFootprintSet,
 ) -> Result<(), MultiscaleEmbeddingError> {
-    if expected.logical_digest() != footprints.expected_patches_logical_digest()
-        || expected.owning_slide_id() != context.owning_slide_id()
-        || context.logical_digest() != footprints.patch_context_logical_digest()
-        || expected.ids().len() != footprints.footprints().len()
-        || expected
-            .ids()
-            .iter()
-            .zip(footprints.footprints())
-            .any(|(expected_id, footprint)| expected_id != footprint.patch_id())
-    {
+    if !footprints.describe(expected, context) {
         return Err(MultiscaleEmbeddingError::OverlapInputMismatch);
     }
     Ok(())
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct BucketEntry {
-    key: [i64; 2],
-    patch_index: usize,
-}
-
-impl Ord for BucketEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key
-            .cmp(&other.key)
-            .then_with(|| self.patch_index.cmp(&other.patch_index))
-    }
-}
-
-impl PartialOrd for BucketEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 struct PassOutput {
@@ -239,18 +201,7 @@ fn overlap_pass(
     materialize_edges: Option<usize>,
 ) -> Result<PassOutput, MultiscaleEmbeddingError> {
     let patch_count = footprints.footprints().len();
-    let mut bucket_entries = try_vec_capacity::<BucketEntry>(patch_count)?;
-    for (patch_index, footprint) in footprints.footprints().iter().enumerate() {
-        let origin = footprint.origin_px();
-        bucket_entries.push(BucketEntry {
-            key: [
-                origin[1].div_euclid(patch_extent[1]),
-                origin[0].div_euclid(patch_extent[0]),
-            ],
-            patch_index,
-        });
-    }
-    bucket_entries.sort_unstable();
+    let buckets = PatchBuckets::new(footprints.footprints(), patch_extent)?;
     let mut parents = try_vec_capacity::<usize>(patch_count)?;
     parents.extend(0..patch_count);
     let mut edges = match materialize_edges {
@@ -262,10 +213,7 @@ fn overlap_pass(
 
     for current in 0..patch_count {
         let origin = footprints.footprints()[current].origin_px();
-        let bucket = [
-            origin[1].div_euclid(patch_extent[1]),
-            origin[0].div_euclid(patch_extent[0]),
-        ];
+        let bucket = buckets.key(origin);
         for dy in -1_i64..=1 {
             for dx in -1_i64..=1 {
                 let key = [
@@ -276,27 +224,25 @@ fn overlap_pass(
                         .checked_add(dx)
                         .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
                 ];
-                let start = bucket_entries.partition_point(|entry| entry.key < key);
-                let end = bucket_entries.partition_point(|entry| entry.key <= key);
-                for entry in &bucket_entries[start..end] {
-                    if entry.patch_index >= current {
+                for patch_index in buckets.patches_in(key) {
+                    if patch_index >= current {
                         break;
                     }
                     if !positive_area_intersection(
-                        footprints.footprints()[entry.patch_index].origin_px(),
+                        footprints.footprints()[patch_index].origin_px(),
                         origin,
                         patch_extent,
                     )? {
                         continue;
                     }
                     edge_count = increment_edge_count(edge_count)?;
-                    let left = &expected.ids()[entry.patch_index];
+                    let left = &expected.ids()[patch_index];
                     let right = &expected.ids()[current];
                     edge_text_bytes = edge_text_bytes
                         .checked_add(left.as_str().len())
                         .and_then(|total| total.checked_add(right.as_str().len()))
                         .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-                    union_minimum(&mut parents, entry.patch_index, current);
+                    union_minimum(&mut parents, patch_index, current);
                     if let Some(edges) = &mut edges {
                         edges.push(PatchOverlapEdge {
                             left_patch_id: left.clone(),
@@ -403,7 +349,7 @@ fn clone_patch_ids(ids: &[PatchId]) -> Result<Box<[PatchId]>, MultiscaleEmbeddin
 
 fn pass_scratch_bytes(patch_count: usize) -> Result<usize, MultiscaleEmbeddingError> {
     patch_count
-        .checked_mul(size_of::<BucketEntry>() + size_of::<usize>())
+        .checked_mul(PatchBuckets::ENTRY_BYTES + size_of::<usize>())
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
 }
 

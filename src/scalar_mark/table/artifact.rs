@@ -1,7 +1,6 @@
 use super::{identity, *};
 
 impl MarkTable {
-    /// Return the compact verified embedding artifact for one exact vector mark.
     pub fn vector_artifact_ref(&self, mark_id: &ScalarMarkId) -> Option<CellEmbeddingArtifact> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::VectorArtifactRef {
@@ -26,7 +25,6 @@ impl MarkTable {
         })
     }
 
-    /// Column-wide measurement status for one exact typed mark.
     pub fn measurement_status(&self, mark_id: &ScalarMarkId) -> Option<MeasurementStatus> {
         self.columns
             .iter()

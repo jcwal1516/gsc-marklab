@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
 use crate::spec_files::SpecFiles;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
@@ -83,7 +83,7 @@ fn run_model(mode: &str, SpecFiles { input, out }: SpecFiles) -> Result<(), CliE
     let timeout = spec
         .timeout_seconds()
         .map_err(|message| CliError::Input(message.into()))?;
-    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
+    let assets = installed_worker(WORKER)?;
     let request = ModelRequest {
         format: "marklab.scipy_causal_active_request",
         version: 1,
@@ -101,7 +101,7 @@ fn run_validation(seed: u64, timeout_seconds: u64, out: PathBuf) -> Result<(), C
             "causal validation timeout must be between 1 and 3600 seconds".into(),
         ));
     }
-    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
+    let assets = installed_worker(WORKER)?;
     let request = ValidationRequest {
         format: "marklab.scipy_causal_active_request",
         version: 1,

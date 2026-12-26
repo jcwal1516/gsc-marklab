@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn whole_patient_bottleneck_energy_comparison_matches_exact_enumeration() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("compare.json");
-    fs::write(
-        &input,
+    let result = run(
+        "topology compare-persistence",
         r#"{
   "diagrams":[
     {"patient_id":"a1","group":"A","stratum":"all","finite_pairs":[{"birth":0.0,"death":1.0}]},
@@ -22,25 +18,7 @@ fn whole_patient_bottleneck_energy_comparison_matches_exact_enumeration() {
   "maximum_exact_assignments":100,
   "timeout_seconds":30
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "compare-persistence",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(
         result["format"],
         "marklab.persistence_distribution_comparison"

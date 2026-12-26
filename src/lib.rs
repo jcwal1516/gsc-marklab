@@ -108,6 +108,7 @@ mod soft_neighborhood_composition;
 mod soft_neighborhood_composition_workflow;
 mod soft_pair_mixing;
 mod soft_pair_mixing_workflow;
+mod soft_simplex_workflow;
 pub mod space;
 mod spatial_autocorrelation;
 mod spatial_autocorrelation_workflow;
@@ -199,12 +200,11 @@ pub mod spatial {
         ArbitraryWindowIppQuadratureNode, ArbitraryWindowIppSpec, ArbitraryWindowIppWindowSummary,
     };
     pub use crate::classical::{
-        analyze_classical_spatial_pattern, ClassicalCacheStatus, ClassicalConfigurationSummary,
-        ClassicalGeometrySummary, ClassicalInferenceSummary, ClassicalNullDesign,
-        ClassicalNullModel, ClassicalRandomizationUnit, ClassicalSpatialConfig,
-        ClassicalSpatialError, ClassicalSpatialLimits, ClassicalSpatialResult,
-        ClassicalSpatialResultDocument, ClassicalSpatialStatus, ClassicalWindowSummary,
-        ClassicalWorkflowIdentity, HomogeneousKlPoint, KlPointStatus, CLASSICAL_SPATIAL_FORMAT,
+        analyze_classical_spatial_pattern, ClassicalConfigurationSummary, ClassicalGeometrySummary,
+        ClassicalInferenceSummary, ClassicalNullDesign, ClassicalNullModel,
+        ClassicalRandomizationUnit, ClassicalSpatialConfig, ClassicalSpatialError,
+        ClassicalSpatialLimits, ClassicalSpatialResult, ClassicalSpatialStatus,
+        ClassicalWindowSummary, HomogeneousKlPoint, KlPointStatus, CLASSICAL_SPATIAL_FORMAT,
         CLASSICAL_SPATIAL_FORMAT_VERSION,
     };
     pub use crate::classical_workflow::ClassicalSpatialAnalysisNode;
@@ -222,6 +222,9 @@ pub mod spatial {
         TranslationCategoricalCrossPairCorrelationConfig,
         TranslationCategoricalCrossPairCorrelationPoint,
         TranslationCategoricalCrossPairCorrelationResult,
+    };
+    pub use crate::edge_corrected::document::{
+        SpatialCacheStatus, SpatialResultDocument, SpatialWorkflowIdentity,
     };
     pub use crate::inhomogeneous_spatial::{
         analyze_inhomogeneous_pair_correlation, analyze_inhomogeneous_spatial_pattern,
@@ -254,26 +257,22 @@ pub mod spatial {
         analyze_isotropic_pair_correlation, IsotropicPairCorrelationConfig,
         IsotropicPairCorrelationConfigurationSummary, IsotropicPairCorrelationGeometrySummary,
         IsotropicPairCorrelationPoint, IsotropicPairCorrelationResult,
-        IsotropicPairCorrelationResultDocument, ISOTROPIC_PAIR_CORRELATION_FORMAT,
-        ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION,
+        ISOTROPIC_PAIR_CORRELATION_FORMAT, ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION,
     };
     pub use crate::isotropic_pair_correlation_workflow::IsotropicPairCorrelationAnalysisNode;
     pub use crate::isotropic_spatial::{
-        analyze_isotropic_spatial_pattern, IsotropicCacheStatus, IsotropicConfigurationSummary,
-        IsotropicGeometrySummary, IsotropicKlPoint, IsotropicSpatialConfig, IsotropicSpatialError,
-        IsotropicSpatialLimits, IsotropicSpatialResult, IsotropicSpatialResultDocument,
-        IsotropicSpatialStatus, IsotropicWorkflowIdentity, ISOTROPIC_SPATIAL_FORMAT,
+        analyze_isotropic_spatial_pattern, IsotropicConfigurationSummary, IsotropicGeometrySummary,
+        IsotropicKlPoint, IsotropicSpatialConfig, IsotropicSpatialError, IsotropicSpatialLimits,
+        IsotropicSpatialResult, IsotropicSpatialStatus, ISOTROPIC_SPATIAL_FORMAT,
         ISOTROPIC_SPATIAL_FORMAT_VERSION,
     };
     pub use crate::isotropic_spatial_workflow::IsotropicSpatialAnalysisNode;
     pub use crate::nearest_space::{
         analyze_nearest_space_pattern, DistributionPointStatus, JPointStatus,
-        NearestSpaceCacheStatus, NearestSpaceComponentInference, NearestSpaceConfig,
-        NearestSpaceConfigurationSummary, NearestSpaceError, NearestSpaceGeometrySummary,
-        NearestSpaceInferenceSummary, NearestSpaceLimits, NearestSpacePoint,
-        NearestSpaceProbeSummary, NearestSpaceResult, NearestSpaceResultDocument,
-        NearestSpaceStatus, NearestSpaceWorkflowIdentity, NEAREST_SPACE_FORMAT,
-        NEAREST_SPACE_FORMAT_VERSION,
+        NearestSpaceComponentInference, NearestSpaceConfig, NearestSpaceConfigurationSummary,
+        NearestSpaceError, NearestSpaceGeometrySummary, NearestSpaceInferenceSummary,
+        NearestSpaceLimits, NearestSpacePoint, NearestSpaceProbeSummary, NearestSpaceResult,
+        NearestSpaceStatus, NEAREST_SPACE_FORMAT, NEAREST_SPACE_FORMAT_VERSION,
     };
     pub use crate::nearest_space_workflow::NearestSpaceAnalysisNode;
     pub use crate::pair_correlation::{
@@ -296,17 +295,14 @@ pub mod spatial {
         analyze_translation_pair_correlation, TranslationPairCorrelationConfig,
         TranslationPairCorrelationConfigurationSummary, TranslationPairCorrelationGeometrySummary,
         TranslationPairCorrelationPoint, TranslationPairCorrelationResult,
-        TranslationPairCorrelationResultDocument, TRANSLATION_PAIR_CORRELATION_FORMAT,
-        TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION,
+        TRANSLATION_PAIR_CORRELATION_FORMAT, TRANSLATION_PAIR_CORRELATION_FORMAT_VERSION,
     };
     pub use crate::translation_pair_correlation_workflow::TranslationPairCorrelationAnalysisNode;
     pub use crate::translation_spatial::{
-        analyze_translation_spatial_pattern, TranslationCacheStatus,
-        TranslationConfigurationSummary, TranslationGeometrySummary, TranslationKlPoint,
-        TranslationSpatialConfig, TranslationSpatialError, TranslationSpatialLimits,
-        TranslationSpatialResult, TranslationSpatialResultDocument, TranslationSpatialStatus,
-        TranslationWorkflowIdentity, TRANSLATION_SPATIAL_FORMAT,
-        TRANSLATION_SPATIAL_FORMAT_VERSION,
+        analyze_translation_spatial_pattern, TranslationConfigurationSummary,
+        TranslationGeometrySummary, TranslationKlPoint, TranslationSpatialConfig,
+        TranslationSpatialError, TranslationSpatialLimits, TranslationSpatialResult,
+        TranslationSpatialStatus, TRANSLATION_SPATIAL_FORMAT, TRANSLATION_SPATIAL_FORMAT_VERSION,
     };
     pub use crate::translation_spatial_workflow::TranslationSpatialAnalysisNode;
 }

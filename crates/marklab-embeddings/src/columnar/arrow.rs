@@ -8,6 +8,8 @@ mod profile;
 mod publication;
 mod reader;
 mod row_link;
+#[cfg(test)]
+mod test_footer;
 mod writer;
 
 pub(crate) use load::*;

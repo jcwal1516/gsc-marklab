@@ -11,89 +11,59 @@ use super::marked::compare_marked_prepost;
 /// Runtime-only declarations for a marked pre/post comparison.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredMarkedPrePostResult<'a> {
-    /// Pre/post comparison result.
     pub result: PrePostResult,
-    /// Pre-analysis scalar declarations, provenance identities, and endpoint routing.
     pub pre_mark_use: DeclaredMarkUse,
-    /// Post-analysis scalar declarations, provenance identities, and endpoint routing.
     pub post_mark_use: DeclaredMarkUse,
-    /// Exact pre-analysis row, slide, frame, and declaration identity.
     pub pre_scalar_identity: DeclaredScalarIdentity,
-    /// Exact post-analysis row, slide, frame, and declaration identity.
     pub post_scalar_identity: DeclaredScalarIdentity,
-    /// Exact pre-analysis timepoint metadata retained only in this runtime wrapper.
     pub pre_timepoint: &'a str,
-    /// Exact post-analysis timepoint metadata retained only in this runtime wrapper.
     pub post_timepoint: &'a str,
 }
 
-/// Availability of a descriptive binary marked-row prevalence change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredMarkedPrevalenceStatus {
-    /// Both supplied outputs contain at least one row.
     Available,
-    /// At least one supplied output contains no rows.
     InsufficientCells,
 }
 
 /// Runtime-only binary prevalence change across two declared marked outputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeclaredMarkedPrevalenceChange<'a> {
-    /// Whether a signed prevalence change is available.
     pub status: DeclaredMarkedPrevalenceStatus,
-    /// Number of rows in the pre output.
     pub pre_n_cells: usize,
-    /// Number of binary-marked rows in the pre output.
     pub pre_n_marked: usize,
     /// Pre-treatment binary prevalence. The stored zero for an empty sample is not an estimate.
     pub pre_prevalence: f64,
-    /// Number of rows in the post output.
     pub post_n_cells: usize,
-    /// Number of binary-marked rows in the post output.
     pub post_n_marked: usize,
     /// Post-treatment binary prevalence, also stored as zero for an empty sample.
     pub post_prevalence: f64,
     /// Post minus pre binary prevalence, absent when either side has no rows.
     pub delta_prevalence: Option<f64>,
-    /// Exact pre-analysis declarations, evidence identities, and endpoint routing.
     pub pre_mark_use: &'a DeclaredMarkUse,
-    /// Exact post-analysis declarations, evidence identities, and endpoint routing.
     pub post_mark_use: &'a DeclaredMarkUse,
-    /// Exact pre-analysis row, slide, frame, and declaration identity.
     pub pre_scalar_identity: &'a DeclaredScalarIdentity,
-    /// Exact post-analysis row, slide, frame, and declaration identity.
     pub post_scalar_identity: &'a DeclaredScalarIdentity,
-    /// Exact pre-analysis timepoint metadata.
     pub pre_timepoint: &'a str,
-    /// Exact post-analysis timepoint metadata.
     pub post_timepoint: &'a str,
 }
 
-/// Semantically incompatible declared marked-analysis outputs.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum DeclaredMarkedPrePostError {
-    /// The pre runtime wrapper's available result/declaration bindings disagree.
     #[error("declared pre/post pre-analysis runtime bindings disagree")]
     InvalidPreRuntimeBinding,
-    /// The post runtime wrapper's available result/declaration bindings disagree.
     #[error("declared pre/post post-analysis runtime bindings disagree")]
     InvalidPostRuntimeBinding,
-    /// The stable binary mark IDs differ.
     #[error("declared pre/post binary mark IDs differ")]
     BinaryMarkIdMismatch,
-    /// The binary display labels differ.
     #[error("declared pre/post binary mark labels differ")]
     BinaryMarkLabelMismatch,
-    /// A binary or probability measurement status differs.
     #[error("declared pre/post measurement statuses differ")]
     MeasurementStatusMismatch,
-    /// Structure-factor or other-endpoint value routing differs.
     #[error("declared pre/post endpoint routing differs")]
     EndpointRoutingMismatch,
-    /// The stable probability mark IDs differ.
     #[error("declared pre/post probability mark IDs differ")]
     ProbabilityMarkIdMismatch,
-    /// Independent/thresholded semantics, comparator, source ID, or threshold bits differ.
     #[error("declared pre/post binary mark origins differ")]
     BinaryOriginMismatch,
 }
@@ -108,12 +78,6 @@ pub enum DeclaredMarkedPrePostError {
 /// After the semantic mark gate, the function delegates to [`compare_marked_prepost`].
 /// It infers no row correspondence or biological unit and makes no population, equivalence,
 /// noninferiority, causal, or biological claim.
-///
-/// # Errors
-///
-/// Returns a category-only error before comparison when an available runtime binding disagrees or
-/// when mark identity, label, measurement status, endpoint routing, optional probability identity,
-/// or threshold semantics differ.
 pub fn compare_declared_marked_prepost<'a>(
     pre: &'a DeclaredMarkedAnalysisResult,
     post: &'a DeclaredMarkedAnalysisResult,
@@ -137,11 +101,6 @@ pub fn compare_declared_marked_prepost<'a>(
 /// timepoints, and evidence identities are retained without implying correspondence or selecting a
 /// biological unit. The result has no serializer and makes no paired-cell, patient/specimen,
 /// treatment, population, calibration, equivalence, noninferiority, causal, or biological claim.
-///
-/// # Errors
-///
-/// Returns the same category-only binding and semantic mismatch errors as
-/// [`compare_declared_marked_prepost`].
 pub fn compare_declared_marked_prevalence<'a>(
     pre: &'a DeclaredMarkedAnalysisResult,
     post: &'a DeclaredMarkedAnalysisResult,

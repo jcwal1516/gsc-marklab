@@ -19,7 +19,6 @@ const DECLARED_ADAPTER_REVISION: &str = "declared-marked-analysis-v7";
 const PREPOST_ADAPTER_REVISION: &str = "marked-prepost-v1";
 const PREPOST_CONFIGURATION: &[u8] = b"marklab-marked-prepost-configuration-v1";
 
-/// Marked analysis as one typed workflow node.
 pub struct MarkedAnalysisNode<'a> {
     node: TypedNode<MarkedAnalysis<'a>>,
 }
@@ -30,8 +29,6 @@ struct MarkedAnalysis<'a> {
 }
 
 impl<'a> MarkedAnalysisNode<'a> {
-    /// Catalog immutable input references and construct the compatibility node.
-    ///
     /// Cache keys use the declared thread setting. `auto` stays literal across hosts.
     pub fn new(
         project: &mut MarklabProject,
@@ -69,7 +66,6 @@ impl<'a> MarkedAnalysisNode<'a> {
         })
     }
 
-    /// Return the versioned dependency-free specification registered in the graph.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -93,18 +89,11 @@ impl NodeAnalysis for MarkedAnalysis<'_> {
     }
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        ResultDocument::marked(output.clone())
-            .to_json_pretty()
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        encode_result_document(&ResultDocument::marked(output.clone()))
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let json = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
-        ResultDocument::from_json(json)
-            .and_then(ResultDocument::into_marked_pattern)
-            .map_err(NodeError::decode)
+        decode_result_document(bytes, ResultDocument::into_marked_pattern)
     }
 
     fn output_kind(&self) -> &'static str {
@@ -114,10 +103,8 @@ impl NodeAnalysis for MarkedAnalysis<'_> {
 
 crate::workflow_node::impl_workflow_node!(MarkedAnalysisNode<'_> => MarkedPatternResult);
 
-/// Runtime output of a declared scalar-pattern workflow execution or replay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredMarkedAnalysisResult {
-    /// Exact marked-pattern result decoded from the current result format.
     pub result: MarkedPatternResult,
     /// Runtime-only routing summary reattached from the cache-bound node input.
     pub mark_use: DeclaredMarkUse,
@@ -125,7 +112,6 @@ pub struct DeclaredMarkedAnalysisResult {
     pub scalar_identity: DeclaredScalarIdentity,
 }
 
-/// Declared scalar-pattern analysis exposed as a provenance-aware workflow node.
 pub struct DeclaredMarkedAnalysisNode<'input, 'pattern> {
     node: TypedNode<DeclaredMarkedAnalysis<'input, 'pattern>>,
 }
@@ -137,7 +123,6 @@ struct DeclaredMarkedAnalysis<'input, 'pattern> {
 }
 
 impl<'input, 'pattern> DeclaredMarkedAnalysisNode<'input, 'pattern> {
-    /// Catalog the compatibility pattern, declared identity, and configuration references.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -188,7 +173,6 @@ impl<'input, 'pattern> DeclaredMarkedAnalysisNode<'input, 'pattern> {
         })
     }
 
-    /// Return the versioned dependency-free specification registered in the graph.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -227,23 +211,15 @@ impl NodeAnalysis for DeclaredMarkedAnalysis<'_, '_> {
     }
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        ResultDocument::marked(output.result.clone())
-            .to_json_pretty()
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        encode_result_document(&ResultDocument::marked(output.result.clone()))
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let json = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
-        ResultDocument::from_json(json)
-            .and_then(ResultDocument::into_marked_pattern)
-            .map(|result| DeclaredMarkedAnalysisResult {
-                result,
-                mark_use: self.mark_use.clone(),
-                scalar_identity: self.input.scalar_identity().clone(),
-            })
-            .map_err(NodeError::decode)
+        Ok(DeclaredMarkedAnalysisResult {
+            result: decode_result_document(bytes, ResultDocument::into_marked_pattern)?,
+            mark_use: self.mark_use.clone(),
+            scalar_identity: self.input.scalar_identity().clone(),
+        })
     }
 
     fn output_kind(&self) -> &'static str {
@@ -253,7 +229,6 @@ impl NodeAnalysis for DeclaredMarkedAnalysis<'_, '_> {
 
 crate::workflow_node::impl_workflow_node!(DeclaredMarkedAnalysisNode<'_, '_> => DeclaredMarkedAnalysisResult);
 
-/// Marked pre/post comparison as a typed two-input workflow node.
 pub struct MarkedPrePostNode<'a> {
     node: TypedNode<MarkedPrePostAnalysis<'a>>,
 }
@@ -265,7 +240,6 @@ struct MarkedPrePostAnalysis<'a> {
 }
 
 impl<'a> MarkedPrePostNode<'a> {
-    /// Bind two exact upstream marked-analysis runs as the pre/post comparison inputs.
     pub fn new(
         id: NodeId,
         pre_dependency: NodeId,
@@ -340,7 +314,6 @@ impl<'a> MarkedPrePostNode<'a> {
         self
     }
 
-    /// Return the versioned dependency-bearing specification registered in the graph.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -365,18 +338,11 @@ impl NodeAnalysis for MarkedPrePostAnalysis<'_> {
     }
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        ResultDocument::marked_prepost(output.clone())
-            .to_json_pretty()
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        encode_result_document(&ResultDocument::marked_prepost(output.clone()))
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let json = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
-        ResultDocument::from_json(json)
-            .and_then(ResultDocument::into_marked_prepost)
-            .map_err(NodeError::decode)
+        decode_result_document(bytes, ResultDocument::into_marked_prepost)
     }
 
     fn output_kind(&self) -> &'static str {
@@ -385,6 +351,23 @@ impl NodeAnalysis for MarkedPrePostAnalysis<'_> {
 }
 
 crate::workflow_node::impl_workflow_node!(MarkedPrePostNode<'_> => PrePostResult);
+
+pub fn encode_result_document(document: &ResultDocument) -> Result<Box<[u8]>, NodeError> {
+    document
+        .to_json_pretty()
+        .map(|json| json.into_bytes().into_boxed_slice())
+        .map_err(NodeError::encoding)
+}
+
+pub fn decode_result_document<T>(
+    bytes: &[u8],
+    into_result: fn(ResultDocument) -> crate::Result<T>,
+) -> Result<T, NodeError> {
+    let json = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
+    ResultDocument::from_json(json)
+        .and_then(into_result)
+        .map_err(NodeError::decode)
+}
 
 pub(crate) fn pattern_artifact(pattern: &Pattern) -> Result<ArtifactRef, NodeError> {
     let mut writer = ContentDigest::builder();

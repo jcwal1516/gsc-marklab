@@ -11,7 +11,7 @@ use marklab_core::backend::sha256_hex;
 use super::topology::{publish_json, read_input, read_required};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
 use crate::spec_files::SpecFiles;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
 use marklab_core::backend::versions::SCIPY_VERSION;
@@ -111,10 +111,7 @@ pub(crate) fn prepare(
     let timeout = spec
         .timeout_seconds()
         .map_err(|message| CliError::Input(message.into()))?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_advanced_bayes_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_advanced_bayes_worker.py")?;
     let lock = read_required(&assets.repository.join("workers/python/uv.lock"))?;
     let worker = read_required(&assets.worker_path)?;
     let adaptive_window = if let Some(geometry) = spec.window() {

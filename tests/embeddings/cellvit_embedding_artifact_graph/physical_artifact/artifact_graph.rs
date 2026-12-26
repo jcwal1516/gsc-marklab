@@ -100,7 +100,7 @@ fn artifact_graph_rejects_row_link_values_from_a_different_expected_set() {
         fixture.row_link.identity_map_artifact_id(),
         fixture.row_link.converter_artifact_id(),
         &other_expected,
-        &hierarchy(&other_expected),
+        &cell_hierarchy(&other_expected),
         vec![CellEmbeddingRowLinkEntry::present(cell("cell-b"), 0, 0)],
         4_096,
     )

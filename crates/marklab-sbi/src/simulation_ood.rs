@@ -61,7 +61,6 @@ pub struct SimulationOodResult {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether the observation lies within the simulator's support.
     pub enum SupportStatus {
         InSupport => "in_support",
         OutOfSupport => "out_of_support",

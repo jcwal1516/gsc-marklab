@@ -12,13 +12,14 @@ use crate::backend_versions::NUMPY_SCIPY_BACKEND;
 use crate::ClaimStatus;
 use crate::{
     model::{
-        numpyro_contract, BackendContract, DiagnosticPolicy, NutsSamplingSpec,
-        WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        BackendContract, DiagnosticPolicy, NutsSamplingSpec, WORKER_REQUEST_FORMAT,
+        WORKER_REQUEST_VERSION,
     },
-    BayesError, FitState, HierarchicalSbcFailure, WorkerBackend,
+    BayesError, FitState, WorkerBackend,
 };
 use marklab_core::backend::BackendCapability;
 use marklab_core::backend::ModelMaturity;
+use marklab_core::splitmix64;
 
 const RELATIVE_TOLERANCE: f64 = 1e-10;
 const Z_975: f64 = 1.959_963_984_540_054;
@@ -116,7 +117,8 @@ fn deterministic_multinomial_tail(
         simulated.clear();
         for _ in 0..count {
             let rank = loop {
-                let candidate = splitmix64(&mut state);
+                let candidate = splitmix64(state);
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
                 if candidate >= rejection_threshold {
                     break candidate % support;
                 }
@@ -159,14 +161,6 @@ fn gcd(mut left: u64, mut right: u64) -> u64 {
         (left, right) = (right, left % right);
     }
     left
-}
-
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
 }
 
 /// Simulation-based calibration of the conjugate normal-mean model.
@@ -347,6 +341,56 @@ pub struct SbcDiagnostics {
     pub autocorrelation_correction: String,
 }
 
+/// The ranks and coverage flags of one quantity, summarized as the workers summarize them. Every
+/// statistic is zero when no replicate completed.
+pub(crate) struct RankSummary {
+    pub(crate) histogram: Vec<u32>,
+    coverage: f64,
+    mean_normalized_rank: f64,
+}
+
+impl RankSummary {
+    /// `None` without a rank bin or when a rank exceeds `posterior_draws`.
+    pub(crate) fn new(
+        rows: impl IntoIterator<Item = (u32, bool)>,
+        posterior_draws: u32,
+        rank_bins: u32,
+    ) -> Option<Self> {
+        let mut histogram = vec![0_u32; rank_bins as usize];
+        let (mut covered, mut rank_sum) = (0_u32, 0_u64);
+        for (rank, is_covered) in rows {
+            if rank > posterior_draws {
+                return None;
+            }
+            let bin = u64::from(rank) * u64::from(rank_bins) / (u64::from(posterior_draws) + 1);
+            *histogram.get_mut(bin as usize)? += 1;
+            covered += u32::from(is_covered);
+            rank_sum += u64::from(rank);
+        }
+        let count = f64::from(histogram.iter().sum::<u32>().max(1));
+        Some(Self {
+            histogram,
+            coverage: f64::from(covered) / count,
+            mean_normalized_rank: rank_sum as f64 / count / f64::from(posterior_draws),
+        })
+    }
+
+    pub(crate) fn matches(&self, coverage: f64, mean_normalized_rank: f64) -> bool {
+        self.agrees(coverage, self.coverage)
+            && self.agrees(mean_normalized_rank, self.mean_normalized_rank)
+    }
+
+    /// Reported statistics may differ by rounding, except the zeros of an empty summary.
+    fn agrees(&self, reported: f64, recomputed: f64) -> bool {
+        let tolerance = if self.is_empty() { 0.0 } else { 1e-9 };
+        relative_eq(reported, recomputed, tolerance)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.histogram.iter().all(|count| *count == 0)
+    }
+}
+
 /// Rank-histogram, coverage and mean-rank summaries for one parameter across SBC replicates.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -366,36 +410,22 @@ impl SbcParameterDiagnostics {
         posterior_draws: u32,
         rank_bins: u32,
     ) -> bool {
-        const TOLERANCE: f64 = 1e-9;
-        let bins = rank_bins as usize;
-        if bins < 2 || posterior_draws == 0 {
+        if rank_bins < 2 || posterior_draws == 0 {
             return false;
         }
-        let mut histogram = vec![0_u32; bins];
-        let (mut count, mut covered, mut rank_sum) = (0_u32, 0_u32, 0_u64);
-        for (rank, is_covered) in rows {
-            let bin = (rank as usize * bins / (posterior_draws as usize + 1)).min(bins - 1);
-            histogram[bin] += 1;
-            count += 1;
-            covered += u32::from(is_covered);
-            rank_sum += u64::from(rank);
-        }
-        if self.rank_histogram != histogram {
-            return false;
-        }
-        if count == 0 {
-            return self.rank_uniformity_p_value == 0.0
-                && self.coverage_90 == 0.0
-                && self.mean_normalized_rank == 0.0;
-        }
-        let Some((_, p_value)) = rank_uniformity(&histogram, posterior_draws) else {
+        let Some(expected) = RankSummary::new(rows, posterior_draws, rank_bins) else {
             return false;
         };
-        let coverage = f64::from(covered) / f64::from(count);
-        let mean_normalized_rank = rank_sum as f64 / f64::from(count) / f64::from(posterior_draws);
-        relative_eq(self.rank_uniformity_p_value, p_value, TOLERANCE)
-            && relative_eq(self.coverage_90, coverage, TOLERANCE)
-            && relative_eq(self.mean_normalized_rank, mean_normalized_rank, TOLERANCE)
+        let p_value = || {
+            if expected.is_empty() {
+                return Some(0.0);
+            }
+            rank_uniformity(&expected.histogram, posterior_draws).map(|(_, p_value)| p_value)
+        };
+        self.rank_histogram == expected.histogram
+            && expected.matches(self.coverage_90, self.mean_normalized_rank)
+            && p_value()
+                .is_some_and(|p_value| expected.agrees(self.rank_uniformity_p_value, p_value))
     }
 }
 
@@ -407,6 +437,61 @@ pub struct SbcControls {
     pub minimum_coverage: f64,
     pub maximum_coverage: f64,
 }
+
+impl SbcControls {
+    /// Whether the run has 20 to 100 replicates and every threshold is a probability, with the
+    /// coverage bounds in order.
+    pub fn are_valid(&self) -> bool {
+        (20..=100).contains(&self.replicates)
+            && (0.0..=1.0).contains(&self.minimum_rank_uniformity_p_value)
+            && (0.0..=self.maximum_coverage).contains(&self.minimum_coverage)
+            && self.maximum_coverage <= 1.0
+    }
+}
+
+pub trait SbcCalibration {
+    fn replicates(&self) -> u32;
+    fn rank_bins(&self) -> u32;
+    fn passes(&self, diagnostic: &SbcParameterDiagnostics) -> bool;
+}
+
+/// Reads the calibration record of a request, whose other fields differ by model. Given those
+/// fields, also builds the record from `SbcControls` with 10 rank bins and 90% intervals.
+macro_rules! sbc_calibration {
+    ($calibration:ident) => {
+        impl $crate::sbc::SbcCalibration for $calibration {
+            fn replicates(&self) -> u32 {
+                self.replicates
+            }
+            fn rank_bins(&self) -> u32 {
+                self.rank_bins
+            }
+            fn passes(&self, diagnostic: &$crate::SbcParameterDiagnostics) -> bool {
+                diagnostic.rank_uniformity_p_value >= self.minimum_rank_uniformity_p_value
+                    && (self.minimum_coverage..=self.maximum_coverage)
+                        .contains(&diagnostic.coverage_90)
+            }
+        }
+    };
+    ($calibration:ident { $($field:ident: $value:expr),* }) => {
+        $crate::sbc::sbc_calibration!($calibration);
+
+        impl From<$crate::SbcControls> for $calibration {
+            fn from(controls: $crate::SbcControls) -> Self {
+                Self {
+                    replicates: controls.replicates,
+                    rank_bins: 10,
+                    interval_probability: 0.9,
+                    $($field: $value,)*
+                    minimum_rank_uniformity_p_value: controls.minimum_rank_uniformity_p_value,
+                    minimum_coverage: controls.minimum_coverage,
+                    maximum_coverage: controls.maximum_coverage,
+                }
+            }
+        }
+    };
+}
+pub(crate) use sbc_calibration;
 
 /// Calibration policy recorded in a NumPyro SBC request and its result.
 #[derive(Clone, Debug, Serialize)]
@@ -420,54 +505,11 @@ pub struct SbcCalibrationPolicy {
     pub maximum_coverage: f64,
 }
 
-impl SbcCalibrationPolicy {
-    /// The policy for `controls`, with 10 rank bins, 90% intervals and a NUTS tree depth of
-    /// 12, or `None` when a control is out of range.
-    pub fn new(controls: SbcControls) -> Option<Self> {
-        let SbcControls {
-            replicates,
-            minimum_rank_uniformity_p_value,
-            minimum_coverage,
-            maximum_coverage,
-        } = controls;
-        let valid = (20..=100).contains(&replicates)
-            && minimum_rank_uniformity_p_value.is_finite()
-            && (0.0..0.1).contains(&minimum_rank_uniformity_p_value)
-            && (0.0..=1.0).contains(&minimum_coverage)
-            && (0.0..=1.0).contains(&maximum_coverage)
-            && minimum_coverage <= maximum_coverage;
-        valid.then_some(Self {
-            replicates,
-            rank_bins: 10,
-            interval_probability: 0.9,
-            maximum_tree_depth: 12,
-            minimum_rank_uniformity_p_value,
-            minimum_coverage,
-            maximum_coverage,
-        })
-    }
-}
+sbc_calibration!(SbcCalibrationPolicy {
+    maximum_tree_depth: 12
+});
 
-pub(crate) trait SbcCalibration {
-    fn replicates(&self) -> u32;
-    fn rank_bins(&self) -> u32;
-    fn passes(&self, diagnostic: &SbcParameterDiagnostics) -> bool;
-}
-
-impl SbcCalibration for SbcCalibrationPolicy {
-    fn replicates(&self) -> u32 {
-        self.replicates
-    }
-    fn rank_bins(&self) -> u32 {
-        self.rank_bins
-    }
-    fn passes(&self, diagnostic: &SbcParameterDiagnostics) -> bool {
-        diagnostic.rank_uniformity_p_value >= self.minimum_rank_uniformity_p_value
-            && (self.minimum_coverage..=self.maximum_coverage).contains(&diagnostic.coverage_90)
-    }
-}
-
-pub(crate) struct SbcSamplerRow {
+pub struct SbcSamplerRow {
     pub(crate) r_hat: f64,
     pub(crate) ess_bulk: f64,
     pub(crate) ess_tail: f64,
@@ -478,7 +520,7 @@ pub(crate) struct SbcSamplerRow {
     pub(crate) max_tree_depth_hits: u64,
 }
 
-pub(crate) trait SbcReplicateRow {
+pub trait SbcReplicateRow {
     fn replicate(&self) -> u32;
     /// `(rank, covered)` for each calibrated quantity, in the order of the result's diagnostics.
     fn ranks(&self) -> Vec<(u32, bool)>;
@@ -491,7 +533,7 @@ pub(crate) trait SbcFailureRow {
     fn reason(&self) -> &str;
 }
 
-impl SbcFailureRow for HierarchicalSbcFailure {
+impl SbcFailureRow for SbcFailure {
     fn replicate(&self) -> u32 {
         self.replicate
     }
@@ -560,7 +602,7 @@ pub(crate) fn validate_sbc_replicates<R: SbcReplicateRow>(
         if failure.replicate() >= calibration.replicates()
             || !dispositions.insert(failure.replicate())
             || failure.reason().is_empty()
-            || failure.reason().len() > 512
+            || failure.reason().chars().count() > 512
         {
             return Err(SbcViolation::Failure);
         }
@@ -587,23 +629,13 @@ pub(crate) fn validate_sbc_replicates<R: SbcReplicateRow>(
 }
 
 /// Includes every replicate and chain in a NumPyro SBC run.
-const MAXIMUM_SBC_ITERATIONS: u64 = 1_000_000;
+pub(crate) const MAXIMUM_SBC_ITERATIONS: u64 = 1_000_000;
 
 pub(crate) struct NumpyroSbc {
+    /// Names the model in error messages.
     pub(crate) label: &'static str,
     pub(crate) request_format: &'static str,
     pub(crate) result_format: &'static str,
-    pub(crate) maximum_simulated: u64,
-    pub(crate) work_overflow: &'static str,
-    pub(crate) iterations_overflow: &'static str,
-    pub(crate) over_limit: &'static str,
-}
-
-pub(crate) struct NumpyroSbcRequest {
-    pub(crate) backend: BackendContract,
-    pub(crate) source_request_sha256: String,
-    pub(crate) calibration: SbcCalibrationPolicy,
-    pub(crate) maximum_total_iterations: u64,
 }
 
 pub(crate) struct NumpyroSbcReply<'a, Row, Failure> {
@@ -649,13 +681,82 @@ macro_rules! nuts_sampler_row {
 }
 pub(crate) use nuts_sampler_row;
 
+/// A replicate row in which every calibrated quantity is one number. The format lists all truths,
+/// then all ranks, then all coverage flags; `by quantity`, it lists one count and then the three
+/// fields of each quantity together. `valid` adds bounds to the finite-truth check.
+macro_rules! scalar_sbc_replicate {
+    ($name:ident { $($truth:ident, $rank:ident, $covered:ident;)+ }
+     $(valid: |$row:ident| $valid:expr $(,)?)?) => {
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            pub replicate: u32,
+            $(pub $truth: f64,)+
+            $(pub $rank: u32,)+
+            $(pub $covered: bool,)+
+            pub r_hat: f64,
+            pub ess_bulk: f64,
+            pub ess_tail: f64,
+            pub minimum_ebfmi: f64,
+            pub divergences: u64,
+            pub max_tree_depth_hits: u64,
+        }
+
+        $crate::sbc::scalar_sbc_replicate! {
+            @row $name { $($truth, $rank, $covered;)+ } $(valid: |$row| $valid)?
+        }
+    };
+    ($name:ident by quantity, after $count:ident {
+        $($truth:ident, $rank:ident, $covered:ident;)+
+    }) => {
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            pub replicate: u32,
+            pub $count: u64,
+            $(pub $truth: f64, pub $rank: u32, pub $covered: bool,)+
+            pub r_hat: f64,
+            pub ess_bulk: f64,
+            pub ess_tail: f64,
+            pub minimum_ebfmi: f64,
+            pub divergences: u64,
+            pub max_tree_depth_hits: u64,
+        }
+
+        $crate::sbc::scalar_sbc_replicate! { @row $name { $($truth, $rank, $covered;)+ } }
+    };
+    (@row $name:ident { $($truth:ident, $rank:ident, $covered:ident;)+ }
+     $(valid: |$row:ident| $valid:expr)?) => {
+        impl $crate::sbc::SbcReplicateRow for $name {
+            fn replicate(&self) -> u32 {
+                self.replicate
+            }
+
+            fn ranks(&self) -> Vec<(u32, bool)> {
+                vec![$((self.$rank, self.$covered)),+]
+            }
+
+            fn truths_valid(&self) -> bool {
+                $(self.$truth.is_finite())&&+ $(&& {
+                    let $row = self;
+                    $valid
+                })?
+            }
+
+            $crate::sbc::nuts_sampler_row!();
+        }
+    };
+}
+pub(crate) use scalar_sbc_replicate;
+
 macro_rules! source_sbc_request {
     (
         spec: $spec:ident,
         request: $request:ident,
         source: $source:ty,
+        calibration: $calibration:ty,
         resources: $resources:ident,
-        $ceiling:ident: |$input:ident| $units:expr $(,)?
+        $ceiling:ident: $maximum:literal, |$input:ident| $units:expr $(,)?
     ) => {
         #[derive(Clone, Debug, serde::Serialize)]
         pub struct $resources {
@@ -674,7 +775,7 @@ macro_rules! source_sbc_request {
             pub jax_version: &'static str,
             pub source_request_sha256: String,
             pub source_request: $source,
-            pub calibration: $crate::SbcCalibrationPolicy,
+            pub calibration: $calibration,
             pub resources: $resources,
         }
 
@@ -686,30 +787,34 @@ macro_rules! source_sbc_request {
                 worker_sha256: String,
                 timeout_seconds: u64,
             ) -> Result<Self, $crate::BayesError> {
-                let parts = $spec.request(
-                    &source_request,
-                    &source_request.sampling,
+                let units: u64 = {
+                    let $input = &source_request;
+                    $units
+                };
+                $spec.check_request(
                     controls,
-                    environment_lock_sha256,
-                    worker_sha256,
+                    &source_request.sampling,
+                    &environment_lock_sha256,
+                    &worker_sha256,
                     timeout_seconds,
-                    || {
-                        let $input = &source_request;
-                        $units
-                    },
+                    units,
+                    $maximum,
                 )?;
                 Ok(Self {
                     format: $spec.request_format,
                     version: 1,
-                    backend: parts.backend,
+                    backend: $crate::model::numpyro_contract(
+                        environment_lock_sha256,
+                        worker_sha256,
+                    ),
                     jax_version: $crate::backend_versions::JAX_VERSION,
-                    source_request_sha256: parts.source_request_sha256,
+                    source_request_sha256: $crate::json_sha256(&source_request)?,
                     source_request,
-                    calibration: parts.calibration,
+                    calibration: controls.into(),
                     resources: $resources {
                         maximum_replicates: 100,
-                        $ceiling: $spec.maximum_simulated,
-                        maximum_total_iterations: parts.maximum_total_iterations,
+                        $ceiling: $maximum,
+                        maximum_total_iterations: $crate::sbc::MAXIMUM_SBC_ITERATIONS,
                         maximum_output_bytes: 2 * 1_048_576,
                         timeout_seconds,
                     },
@@ -720,19 +825,34 @@ macro_rules! source_sbc_request {
 }
 pub(crate) use source_sbc_request;
 
-/// Field order must match `SbcReplicateRow::ranks`.
+/// The diagnostics of a result, in the order of `SbcReplicateRow::ranks`.
+pub trait SbcDiagnosticSet {
+    fn summaries(&self) -> Vec<&SbcParameterDiagnostics>;
+}
+
+/// Field order must match `SbcReplicateRow::ranks`. With `reply`, also checks replies to requests
+/// that embed their fit request.
 macro_rules! scalar_sbc_diagnostics {
+    ($diagnostics:ident { $($field:ident,)+ }) => {
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $diagnostics {
+            $(pub $field: $crate::SbcParameterDiagnostics,)+
+        }
+
+        impl $crate::sbc::SbcDiagnosticSet for $diagnostics {
+            fn summaries(&self) -> Vec<&$crate::SbcParameterDiagnostics> {
+                vec![$(&self.$field),+]
+            }
+        }
+    };
     (
         spec: $spec:ident,
         request: $request:ty,
         reply: $reply:ident,
         diagnostics: $diagnostics:ident { $($field:ident,)+ }
     ) => {
-        #[derive(Debug, serde::Deserialize, serde::Serialize)]
-        #[serde(deny_unknown_fields)]
-        pub struct $diagnostics {
-            $(pub $field: $crate::SbcParameterDiagnostics,)+
-        }
+        $crate::sbc::scalar_sbc_diagnostics! { $diagnostics { $($field,)+ } }
 
         impl $reply {
             pub fn validate(
@@ -749,7 +869,7 @@ macro_rules! scalar_sbc_diagnostics {
                 )?;
                 $spec.check_rows(
                     &reply,
-                    &[$(&self.diagnostics.$field,)+],
+                    &$crate::sbc::SbcDiagnosticSet::summaries(&self.diagnostics),
                     &request.calibration,
                     &request.source_request.sampling,
                     &request.source_request.diagnostic_policy,
@@ -760,14 +880,16 @@ macro_rules! scalar_sbc_diagnostics {
 }
 pub(crate) use scalar_sbc_diagnostics;
 
-/// Preserve each model's public types and serialized field order.
+/// Preserve each model's public types and serialized field order. `source` lists what the result
+/// repeats from the fit request, besides its sampling settings.
 macro_rules! source_sbc_result {
     (
         request: $request:ty,
         reply: $reply:ident,
         result: $result:ident,
         format: $format:literal,
-        model: $model:ty,
+        source: { $($source:ident: $source_type:ty),+ },
+        calibration: $calibration:ty,
         resources: $resources:ty,
         replicate: $row:ty,
         diagnostics: $diagnostics:ty $(,)?
@@ -782,7 +904,7 @@ macro_rules! source_sbc_result {
             pub request_sha256: String,
             pub fit_state: $crate::FitState,
             pub replicates: Vec<$row>,
-            pub failures: Vec<$crate::HierarchicalSbcFailure>,
+            pub failures: Vec<$crate::SbcFailure>,
             pub diagnostics: $diagnostics,
         }
 
@@ -792,13 +914,13 @@ macro_rules! source_sbc_result {
             pub version: u32,
             pub backend: $crate::WorkerBackend,
             pub jax_version: String,
-            pub model: $model,
+            $(pub $source: $source_type,)+
             pub sampling: $crate::NutsSamplingSpec,
-            pub calibration: $crate::SbcCalibrationPolicy,
+            pub calibration: $calibration,
             pub resources: $resources,
             pub fit_state: $crate::FitState,
             pub replicates: Vec<$row>,
-            pub failures: Vec<$crate::HierarchicalSbcFailure>,
+            pub failures: Vec<$crate::SbcFailure>,
             pub diagnostics: $diagnostics,
             pub claim_status: $crate::ClaimStatus,
             pub request_sha256: String,
@@ -811,7 +933,7 @@ macro_rules! source_sbc_result {
                     version: 1,
                     backend: self.backend,
                     jax_version: self.jax_version,
-                    model: request.source_request.model,
+                    $($source: request.source_request.$source,)+
                     sampling: request.source_request.sampling,
                     calibration: request.calibration,
                     resources: request.resources,
@@ -839,48 +961,37 @@ pub(crate) fn sbc_claim_status(fit_state: FitState) -> ClaimStatus {
 impl NumpyroSbc {
     /// `units` counts trials, cells or observations per replicate.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn request(
+    pub(crate) fn check_request(
         &self,
-        source_request: &impl Serialize,
-        sampling: &NutsSamplingSpec,
         controls: SbcControls,
-        environment_lock_sha256: String,
-        worker_sha256: String,
+        sampling: &NutsSamplingSpec,
+        environment_lock_sha256: &str,
+        worker_sha256: &str,
         timeout_seconds: u64,
-        units: impl FnOnce() -> Result<u64, BayesError>,
-    ) -> Result<NumpyroSbcRequest, BayesError> {
-        let calibration = SbcCalibrationPolicy::new(controls)
-            .filter(|_| {
-                is_sha256(&environment_lock_sha256)
-                    && is_sha256(&worker_sha256)
-                    && is_worker_timeout(timeout_seconds)
-            })
-            .ok_or_else(|| {
-                BayesError::InvalidSpec(format!(
-                    "{} SBC controls or identities are invalid",
-                    self.label
-                ))
-            })?;
-        let simulated = u64::from(calibration.replicates)
-            .checked_mul(units()?)
-            .ok_or_else(|| BayesError::InvalidSpec(self.work_overflow.into()))?;
-        let total_iterations = u64::from(calibration.replicates)
-            .checked_mul(u64::from(sampling.chains))
-            .and_then(|value| {
-                value.checked_mul(
-                    u64::from(sampling.tune_per_chain) + u64::from(sampling.draws_per_chain),
-                )
-            })
-            .ok_or_else(|| BayesError::InvalidSpec(self.iterations_overflow.into()))?;
-        if simulated > self.maximum_simulated || total_iterations > MAXIMUM_SBC_ITERATIONS {
-            return Err(BayesError::InvalidSpec(self.over_limit.into()));
+        units: u64,
+        maximum_simulated: u64,
+    ) -> Result<(), BayesError> {
+        if !controls.are_valid()
+            || controls.minimum_rank_uniformity_p_value >= 0.1
+            || !is_sha256(environment_lock_sha256)
+            || !is_sha256(worker_sha256)
+            || !is_worker_timeout(timeout_seconds)
+        {
+            return Err(BayesError::InvalidSpec(format!(
+                "{} SBC controls or identities are invalid",
+                self.label
+            )));
         }
-        Ok(NumpyroSbcRequest {
-            source_request_sha256: crate::json_sha256(source_request)?,
-            backend: numpyro_contract(environment_lock_sha256, worker_sha256),
-            calibration,
-            maximum_total_iterations: MAXIMUM_SBC_ITERATIONS,
-        })
+        let replicates = u64::from(controls.replicates);
+        if replicates.saturating_mul(units) > maximum_simulated
+            || replicates.saturating_mul(sampling.total_iterations()) > MAXIMUM_SBC_ITERATIONS
+        {
+            return Err(BayesError::InvalidSpec(format!(
+                "{} SBC exceeds its simulation or iteration limit",
+                self.label
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_identity<Row, Failure>(
@@ -903,6 +1014,11 @@ impl NumpyroSbc {
             )));
         }
         Ok(())
+    }
+
+    /// The reply names another input or fit request.
+    pub(crate) fn source_differs(&self) -> BayesError {
+        BayesError::WorkerContract(format!("{} SBC source identity differs", self.label))
     }
 
     pub(crate) fn check_rows<Row: SbcReplicateRow>(

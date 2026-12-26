@@ -1,6 +1,5 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array};
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
@@ -13,16 +12,16 @@ use crate::{
 };
 
 use super::{
-    super::string_column,
     preflight::{preflight_reader, MultiscaleMatrixArrowPreflight},
-    profile::{arrow_failure, schema, COLUMN_COUNT},
+    profile::{arrow_failure, schema},
 };
 use crate::columnar::{
     admission::validate_identity,
     multiscale::{
-        enforce_file_budget, enforce_retained_budget, matrix_dependencies,
+        enforce_file_budget, enforce_retained_budget, validate_matrix_record,
         MatrixPhysicalAccumulator, MultiscaleMatrixTable,
     },
+    stock::EmbeddingBatch,
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
@@ -57,7 +56,6 @@ typed_reader!(
     PatchEmbeddingTable
 );
 
-/// Materialize fully verified canonical patch-matrix Arrow bytes.
 pub fn read_patch_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -73,7 +71,6 @@ pub fn read_patch_embedding_table_arrow_bytes(
     )
 }
 
-/// Materialize a managed canonical patch-matrix Arrow artifact through one integrity envelope.
 pub fn read_patch_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -88,7 +85,6 @@ pub fn read_patch_embedding_table_arrow_from_store(
     })
 }
 
-/// Fully decode borrowed patch-matrix Arrow bytes and mint an exact direct-patch receipt.
 pub fn verify_patch_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -111,7 +107,6 @@ pub fn verify_patch_embedding_table_arrow_bytes(
     )
 }
 
-/// Fully decode a managed patch-matrix Arrow artifact and mint an exact direct-patch receipt.
 pub fn verify_patch_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -138,7 +133,6 @@ typed_reader!(
     RegionEmbeddingTable
 );
 
-/// Fully decode borrowed derived-region Arrow bytes and mint an exact finalization receipt.
 pub fn verify_region_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -153,7 +147,6 @@ pub fn verify_region_embedding_table_arrow_bytes(
     )
 }
 
-/// Fully decode a managed derived-region Arrow artifact and mint an exact finalization receipt.
 pub fn verify_region_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -172,7 +165,6 @@ typed_reader!(
     SlideEmbeddingTable
 );
 
-/// Fully decode borrowed derived-slide Arrow bytes and mint an exact finalization receipt.
 pub fn verify_slide_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -187,7 +179,6 @@ pub fn verify_slide_embedding_table_arrow_bytes(
     )
 }
 
-/// Fully decode a managed derived-slide Arrow artifact and mint an exact finalization receipt.
 pub fn verify_slide_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -209,7 +200,7 @@ fn validate_bytes(
 ) -> Result<MultiscaleMatrixArrowPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, table)?;
+    validate_matrix_record(record, encoded_len, SpatialPhysicalEncoding::Arrow, table)?;
     let mut source = Cursor::new(bytes);
     let preflight = preflight_reader(
         &mut source,
@@ -247,7 +238,7 @@ pub(crate) fn validate_reader<R: Read + Seek + ?Sized>(
         .seek(SeekFrom::End(0))
         .map_err(|_| arrow_failure(ArrowIpcFailure::ArtifactRead))?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, table)?;
+    validate_matrix_record(record, encoded_len, SpatialPhysicalEncoding::Arrow, table)?;
     let preflight = preflight_reader(reader, record.content().digest(), table, budgets)?;
     validate_identity(
         preflight.content_digest(),
@@ -283,55 +274,20 @@ fn decode_arrow<R: Read + Seek>(
     let mut global_row = 0_usize;
     for decoded in &mut reader {
         let batch = decoded.map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        if batch.num_columns() != COLUMN_COUNT {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        for column in batch.columns() {
-            column
-                .to_data()
-                .validate_full()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        }
-        let ids = string_column(&batch, 0)?;
-        let embeddings = batch
-            .column(1)
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        let values = embeddings
-            .values()
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        let statuses = string_column(&batch, 2)?;
-        let expected_dimension =
-            i32::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
-        if ids.null_count() != 0
-            || embeddings.null_count() != 0
-            || values.null_count() != 0
-            || statuses.null_count() != 0
-            || embeddings.value_length() != expected_dimension
-        {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        let dimension =
-            usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
+        let rows = EmbeddingBatch::new(
+            &batch,
+            table.dimension(),
+            arrow_failure(ArrowIpcFailure::StockDecode),
+        )?;
         for local in 0..batch.num_rows() {
             let expected = table
                 .row(global_row)
                 .map_err(|_| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-            let value_start = local
-                .checked_mul(dimension)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let value_end = value_start
-                .checked_add(dimension)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let vector = values
-                .values()
-                .get(value_start..value_end)
+            let vector = rows
+                .vector(local)?
                 .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidCanonicalRows))?;
-            if ids.value(local) != expected.id()
-                || statuses.value(local) != expected.status().wire_name()
+            if rows.ids.value(local) != expected.id()
+                || rows.statuses.value(local) != expected.status().wire_name()
                 || vector.iter().copied().enumerate().any(|(column, value)| {
                     value.to_bits()
                         != expected
@@ -354,26 +310,6 @@ fn decode_arrow<R: Read + Seek>(
         || preflight.qc_summary() != table.qc_summary()
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
-    }
-    Ok(())
-}
-
-fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<(), ColumnarError> {
-    let profile = table.profile();
-    let row_count = u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?;
-    if !profile.record_matches_encoding(
-        record,
-        SpatialPhysicalEncoding::Arrow,
-        row_count,
-        table.dimension(),
-    ) || record.content().byte_len() != encoded_len
-        || record.dependencies() != matrix_dependencies(table)?
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
 }

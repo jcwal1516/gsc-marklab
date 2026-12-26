@@ -1,99 +1,11 @@
 use approx::assert_abs_diff_eq;
-use marklab::{
-    marks::{
-        continuous_mark_weighted_k, BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable,
-        MarkWeightedKConfig, MarkWeightedKError, MarkWeightedKLimits, MarkWeightedKPointStatus,
-        MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ScalarMarkColumn, ScalarMarkId,
-        ScalarMarkModality, ScalarMarkUnit,
-    },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+use marklab::marks::{
+    continuous_mark_weighted_k, MarkWeightedKConfig, MarkWeightedKError, MarkWeightedKLimits,
+    MarkWeightedKPointStatus, ScalarMarkId,
 };
 
-use crate::support::declared_scalar as support;
-use support::*;
-
-fn input_fixture(
-    areas: [f32; 4],
-) -> (
-    Fixture,
-    marklab::Pattern,
-    MarkTable,
-    ObservationWindow2D,
-    ScalarMarkId,
-) {
-    let mut fixture = fixture();
-    let mut pattern = fixture.pattern.clone();
-    pattern.nucleus_area_um2 = Some(Vec::from(areas).into_boxed_slice());
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"weighted-k-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let continuous_provenance = publish_record(
-        &mut fixture,
-        b"weighted-k-area-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        nucleus_area_um2_metadata(MeasurementStatus::Measured),
-    );
-    let mark_id = ScalarMarkId::new("nucleus_area_um2").expect("continuous ID");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::continuous(
-                NucleusAreaUm2MarkDeclaration::new(
-                    MeasurementStatus::Measured,
-                    continuous_provenance,
-                )
-                .expect("continuous declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::SquareMicrometer,
-                MissingnessPolicy::NotPermitted,
-                areas,
-            )
-            .expect("continuous column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-2,-2],[5,-2],[5,2],[-2,2],[-2,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    (fixture, pattern, table, window, mark_id)
-}
+use super::pair_fixtures::nucleus_area_fixture;
+use crate::support::mark_columns::declared_input;
 
 fn config(mark_id: ScalarMarkId, seed: u64) -> MarkWeightedKConfig {
     MarkWeightedKConfig::new(
@@ -109,15 +21,8 @@ fn config(mark_id: ScalarMarkId, seed: u64) -> MarkWeightedKConfig {
 
 #[test]
 fn cumulative_weighted_and_unweighted_k_match_hand_oracles() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let result = continuous_mark_weighted_k(&input, &window, &config(mark_id.clone(), 20260827))
         .expect("weighted K");
     let replay = continuous_mark_weighted_k(&input, &window, &config(mark_id, 20260827))
@@ -173,15 +78,8 @@ fn independent_python_cumulative_pair_fixture_matches() {
         "../fixtures/mark_weighted_k/python_line_oracle.json"
     ))
     .expect("Python oracle JSON");
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let result = continuous_mark_weighted_k(&input, &window, &config(mark_id, 20260827))
         .expect("weighted K");
     for (observed, expected) in result
@@ -225,15 +123,8 @@ fn constant_marks_missing_identity_and_one_short_resources_fail() {
         MarkWeightedKLimits::new(16, 16, 64, 64 * 31, 1 << 20).expect("limits"),
     )
     .is_err());
-    let (fixture, pattern, table, window, mark_id) = input_fixture([2.0, 2.0, 2.0, 2.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([2.0, 2.0, 2.0, 2.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     assert!(matches!(
         continuous_mark_weighted_k(&input, &window, &config(mark_id, 7)),
         Err(MarkWeightedKError::ZeroMarkVariance)
@@ -244,15 +135,8 @@ fn constant_marks_missing_identity_and_one_short_resources_fail() {
         Err(MarkWeightedKError::MissingContinuousMark)
     ));
 
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let baseline = continuous_mark_weighted_k(&input, &window, &config(mark_id.clone(), 11))
         .expect("baseline estimate");
     let one_short = MarkWeightedKConfig::new(
@@ -281,15 +165,8 @@ fn constant_marks_missing_identity_and_one_short_resources_fail() {
 #[test]
 fn adjacent_similar_marks_raise_weighted_k_without_changing_unweighted_k() {
     let run = |areas| {
-        let (fixture, pattern, table, window, mark_id) = input_fixture(areas);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture(areas);
+        let input = declared_input(&fixture, &pattern, &table);
         continuous_mark_weighted_k(&input, &window, &config(mark_id, 59)).expect("weighted K")
     };
     let adjacent = run([1.0, 2.0, 3.0, 4.0]);

@@ -5,12 +5,14 @@ use std::io;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::{ObservationWindow2D, Pattern};
+use crate::{workflow_codec::invalid, ObservationWindow2D, Pattern};
 
 use super::{
     identity::{fixed_grid_digest, intensity_result_digest},
     intensity::cross_fit_plan,
-    types::{InhomogeneousIntensitySummary, InhomogeneousSpatialConfig},
+    types::{
+        InhomogeneousIntensitySummary, InhomogeneousSpatialConfig, InhomogeneousSpatialInference,
+    },
 };
 
 pub(super) fn validate_intensity_summary(
@@ -146,6 +148,20 @@ fn validate_fixed_grid(
     Ok(())
 }
 
-pub(super) fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+pub(super) fn validate_inference(
+    inference: &InhomogeneousSpatialInference,
+    eligible_points: usize,
+) -> io::Result<()> {
+    let values = [
+        inference.p_global,
+        inference.erl_depth,
+        inference.critical_depth,
+    ];
+    if values.iter().flatten().any(|value| !value.is_finite())
+        || values.iter().any(Option::is_some) != values.iter().all(Option::is_some)
+        || inference.eligible_radius_count != eligible_points
+    {
+        return Err(invalid("inference is inconsistent or non-finite"));
+    }
+    Ok(())
 }

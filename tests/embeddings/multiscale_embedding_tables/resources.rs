@@ -79,6 +79,19 @@ fn strict_budgets_and_invalid_expected_or_table_rows_are_rejected() {
         .expect("exact decoded and retained budgets"),
         expected
     );
+    let with_escaped_key = String::from_utf8(encoded.clone())
+        .expect("UTF-8 JSON")
+        .replace("\"format\":", "\"\\u0066ormat\":");
+    assert_eq!(
+        ExpectedPatchSet::from_canonical_json(
+            with_escaped_key.as_bytes(),
+            &hierarchy,
+            with_escaped_key.len(),
+            0,
+            RETAINED_BUDGET,
+        ),
+        Err(MultiscaleEmbeddingError::InvalidCanonicalJson)
+    );
     let with_leading_space = [b" ".as_slice(), encoded.as_slice()].concat();
     assert!(ExpectedPatchSet::from_canonical_json(
         &with_leading_space,

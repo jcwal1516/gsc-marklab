@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn serial_landmark_stack_recovers_section_transforms_and_propagates_posterior_uncertainty() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("stack.json");
     let base = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
     let shifted = |dx: f64, dy: f64| {
         base.iter()
@@ -28,24 +24,8 @@ fn serial_landmark_stack_recovers_section_transforms_and_propagates_posterior_un
         "seed":97,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "serial-stack",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("spatial3d serial-stack", fixture.to_string());
     assert_eq!(result["format"], "marklab.bayesian_serial_section_stack");
     assert_eq!(result["stack_posterior"]["draw_count"], 128);
     let transforms = result["stack_posterior"]["section_translations_xy_um"]

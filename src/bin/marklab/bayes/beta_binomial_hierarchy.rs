@@ -5,6 +5,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::{BetaBinomialArgs, Fit};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -34,6 +35,18 @@ const WORKER: &str = "marklab_pymc_beta_binomial_hierarchy_worker.py";
 
 pub(crate) type PreparedBetaBinomialHierarchy =
     Prepared<BetaBinomialHierarchyWorkerRequest, BetaBinomialHierarchyInputIdentity>;
+
+checked_model_args!(
+    BetaBinomialArgs,
+    BetaBinomialHierarchy,
+    PreparedBetaBinomialHierarchy,
+    |self| prepare(self),
+    {
+        "population_alpha" => population_alpha,
+        "population_beta" => population_beta,
+        "concentration_sd" => concentration_prior_sd,
+    }
+);
 
 pub(crate) fn prepare(model: BetaBinomialArgs) -> Result<PreparedBetaBinomialHierarchy, CliError> {
     let BetaBinomialArgs {

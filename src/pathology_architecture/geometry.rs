@@ -1,12 +1,15 @@
 use geo::{
     algorithm::buffer::{BufferStyle, LineCap, LineJoin},
-    BoundingRect, Buffer, Coord, LineString, MultiLineString, MultiPolygon,
+    Buffer, Coord, LineString, MultiLineString, MultiPolygon, Polygon,
 };
-use rstar::{PointDistance, RTree, RTreeObject, AABB};
+use rstar::{
+    primitives::{GeomWithData, Rectangle},
+    PointDistance, RTree, RTreeObject, AABB,
+};
 
 use crate::{
     common::finite::canonical_zero,
-    geom::window::{segment_envelope, PROFILE_BUFFER_ANGLE},
+    geom::window::{polygon_rings, polygon_vertices, segment_envelope, PROFILE_BUFFER_ANGLE},
     Result,
 };
 
@@ -85,9 +88,7 @@ impl RingIndex {
     pub(super) fn from_polygons(polygons: &MultiPolygon<f64>, tag: impl Fn(usize) -> u32) -> Self {
         Self::from_lines(polygons.0.iter().enumerate().flat_map(|(index, polygon)| {
             let tag = tag(index);
-            std::iter::once(polygon.exterior())
-                .chain(polygon.interiors())
-                .map(move |ring| (tag, ring))
+            polygon_rings(polygon).map(move |ring| (tag, ring))
         }))
     }
 
@@ -139,13 +140,26 @@ pub(super) fn round_style(distance_um: f64) -> BufferStyle<f64> {
         .line_cap(LineCap::Round(PROFILE_BUFFER_ANGLE))
 }
 
-pub(super) fn polygon_vertices(geometry: &MultiPolygon<f64>) -> usize {
-    geometry
-        .0
+pub(super) fn exterior_bounds(polygon: &Polygon<f64>) -> (Point, Point) {
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for point in &polygon.exterior().0 {
+        low = [low[0].min(point.x), low[1].min(point.y)];
+        high = [high[0].max(point.x), high[1].max(point.y)];
+    }
+    (low, high)
+}
+
+pub(super) type IndexedBox = GeomWithData<Rectangle<Point>, usize>;
+
+pub(super) fn polygon_boxes(polygons: &[Polygon<f64>]) -> Vec<IndexedBox> {
+    polygons
         .iter()
-        .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-        .map(|ring| ring.0.len())
-        .sum()
+        .enumerate()
+        .map(|(index, polygon)| {
+            let (low, high) = exterior_bounds(polygon);
+            GeomWithData::new(Rectangle::from_corners(low, high), index)
+        })
+        .collect()
 }
 
 pub(super) fn line_vertices(lines: &MultiLineString<f64>) -> usize {
@@ -190,42 +204,6 @@ pub(super) fn buffered(
     )
 }
 
-/// Bound on the area change one boolean operation makes by rounding. geo overlays through
-/// i_overlay, whose float adapter snaps every coordinate to a grid of step `2^(log2(h) - 29)`
-/// (exponent truncated), `h` the larger half side of the operands' joint bounding box. Moving each
-/// point of the result's boundary by at most a step changes its area by at most the boundary
-/// length times the step; the exponent is rounded up and the bound doubled as a margin.
-pub(super) fn overlay_area_error(
-    subject: &MultiPolygon<f64>,
-    clip: &MultiPolygon<f64>,
-    result: &MultiPolygon<f64>,
-) -> f64 {
-    let (Some(first), Some(second)) = (subject.bounding_rect(), clip.bounding_rect()) else {
-        return 0.0;
-    };
-    let width = first.max().x.max(second.max().x) - first.min().x.min(second.min().x);
-    let height = first.max().y.max(second.max().y) - first.min().y.min(second.min().y);
-    let half = 0.5 * width.max(height);
-    if !(half > 0.0 && half.is_finite()) {
-        return 0.0;
-    }
-    let step = (half.log2().ceil() - 29.0).exp2();
-    let boundary: f64 = result
-        .0
-        .iter()
-        .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-        .map(line_length)
-        .sum();
-    2.0 * boundary * step
-}
-
-pub(super) fn line_length(line: &LineString<f64>) -> f64 {
-    line.0
-        .windows(2)
-        .map(|pair| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y))
-        .sum()
-}
-
 pub(super) fn sample_lines(lines: &MultiLineString<f64>, spacing_um: f64) -> Vec<Point> {
     let mut samples = Vec::new();
     for line in &lines.0 {
@@ -261,7 +239,7 @@ pub(super) fn multipolygon_json(geometry: &MultiPolygon<f64>) -> serde_json::Val
     serde_json::json!({
         "type": "MultiPolygon",
         "coordinates": geometry.0.iter().map(|polygon| {
-            std::iter::once(polygon.exterior()).chain(polygon.interiors()).map(ring_json).collect::<Vec<_>>()
+            polygon_rings(polygon).map(ring_json).collect::<Vec<_>>()
         }).collect::<Vec<_>>(),
     })
 }

@@ -1,4 +1,4 @@
-use crate::workflow_node::{NodeAnalysis, TypedNode};
+use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use marklab_embeddings::{CellEmbeddingArtifact, CellEmbeddingTable};
 use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
@@ -29,7 +29,6 @@ const CODEC_MAGIC: &[u8; 8] = b"MLCBCENT";
 const CODEC_VERSION: u8 = 1;
 const CODEC_LENGTH: usize = 18;
 
-/// Exact centroid computation exposed as one provenance-aware project workflow node.
 pub struct DeclaredBinaryCellEmbeddingCentroidNode<'node, 'pattern> {
     node: TypedNode<DeclaredBinaryCellEmbeddingCentroidAnalysis<'node, 'pattern>>,
 }
@@ -46,17 +45,10 @@ struct DeclaredBinaryCellEmbeddingCentroidAnalysis<'node, 'pattern> {
 }
 
 impl<'node, 'pattern> DeclaredBinaryCellEmbeddingCentroidNode<'node, 'pattern> {
-    /// Revalidate and catalog exact inputs before constructing the dependency-free node.
-    ///
     /// The three scientific resource limits are part of cache identity. The embedding table,
     /// row-link, provenance, and declared mark evidence must already be exact catalog records;
     /// their managed bytes are reverified by `LocalScheduler::run_single_with_store` before every
     /// miss or hit.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed workflow input error when the target project, semantic records, centroid binding,
-    /// ordinary references, limits, or node specification are invalid.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         project: &mut MarklabProject,
@@ -101,47 +93,31 @@ impl<'node, 'pattern> DeclaredBinaryCellEmbeddingCentroidNode<'node, 'pattern> {
 
         let pattern = pattern_artifact(input.pattern())?;
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let spec = NodeSpec::new(id, NODE_KIND, 1, Vec::new()).map_err(NodeError::input)?;
-        project
-            .register_reference(pattern.clone())
-            .map_err(NodeError::input)?;
-        project
-            .register_reference(declared.clone())
-            .map_err(NodeError::input)?;
-
-        let node_inputs = [pattern, declared];
-        let node_semantic_inputs = semantic_inputs.into_boxed_slice();
-        let node_configuration_digest = configuration_digest(
-            maximum_rows,
-            maximum_component_operations,
-            maximum_working_bytes,
-        );
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={ADAPTER_REVISION};codec={CODEC_REVISION}",
-            env!("CARGO_PKG_VERSION")
-        );
-        Ok(Self {
-            node: TypedNode {
-                spec,
-                analysis: DeclaredBinaryCellEmbeddingCentroidAnalysis {
-                    input,
-                    table,
-                    artifact,
-                    maximum_rows,
-                    maximum_component_operations,
-                    maximum_working_bytes,
-                    semantic_inputs: node_semantic_inputs,
-                    binding,
-                },
-                inputs: node_inputs,
-                configuration_digest: node_configuration_digest,
-                execution_policy: std::borrow::Cow::Borrowed(EXECUTION_POLICY),
-                implementation_identity: node_implementation_identity,
+        let node = TypedNode::register(
+            project,
+            id,
+            NodeKind::fixed(NODE_KIND, 1, EXECUTION_POLICY),
+            DeclaredBinaryCellEmbeddingCentroidAnalysis {
+                input,
+                table,
+                artifact,
+                maximum_rows,
+                maximum_component_operations,
+                maximum_working_bytes,
+                semantic_inputs: semantic_inputs.into_boxed_slice(),
+                binding,
             },
-        })
+            [pattern, declared],
+            configuration_digest(
+                maximum_rows,
+                maximum_component_operations,
+                maximum_working_bytes,
+            ),
+            adapter_identity(&format!("{ADAPTER_REVISION};codec={CODEC_REVISION}")),
+        )?;
+        Ok(Self { node })
     }
 
-    /// Return the exact dependency-free specification registered in the graph.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }

@@ -1,6 +1,6 @@
 use crate::is_worker_timeout;
-use crate::validation::all_finite as finite;
 use crate::validation::require_identifier;
+use crate::validation::{all_finite as finite, experimental_claim};
 use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
@@ -98,8 +98,7 @@ impl PoissonInlaWorkerRequest {
                 "INLA-style worker timeout must be between 1 and 3600 seconds".into(),
             ));
         }
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let maximum_total_iterations = 400_000;
         if total_iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
@@ -442,11 +441,7 @@ impl PoissonInlaWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::Complete => ClaimStatus::Experimental,
-            },
+            claim_status: experimental_claim(self.fit_state),
             grid_spec: request.grid,
             grid: self.grid,
             grid_diagnostics: self.grid_diagnostics,

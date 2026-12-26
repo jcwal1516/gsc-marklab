@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::GraphError;
+use crate::{
+    filter::{matrix_max_abs, matrix_multiply},
+    json_digest, GraphError,
+};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -230,12 +232,7 @@ fn build_cellular_complex(
                 f64::from(oriented.orientation);
         }
     }
-    let boundary_of_boundary = multiply(&boundary_1, &boundary_2);
-    let boundary_of_boundary_max_abs = boundary_of_boundary
-        .iter()
-        .flatten()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
+    let boundary_of_boundary_max_abs = matrix_max_abs(&matrix_multiply(&boundary_1, &boundary_2));
     if boundary_of_boundary_max_abs > 1e-12 {
         return Err(GraphError::Invalid(
             "cellular domain interfaces do not form oriented closed boundaries".into(),
@@ -251,19 +248,15 @@ fn build_cellular_complex(
         "interfaces": &segmentation.interfaces,
         "domains": &segmentation.domains,
     });
-    let topology_bytes =
-        serde_json::to_vec(&topology).map_err(|error| GraphError::Numerical(error.to_string()))?;
-    let topology_digest = format!("{:x}", Sha256::digest(topology_bytes));
+    let topology_digest = json_digest(&topology)?;
     let complete = serde_json::json!({
         "topology": topology,
         "junctions": &segmentation.junctions,
         "boundary_1": &boundary_1,
         "boundary_2": &boundary_2,
     });
-    let complete_bytes =
-        serde_json::to_vec(&complete).map_err(|error| GraphError::Numerical(error.to_string()))?;
     Ok(CellularComplexArtifact {
-        complex_digest: format!("{:x}", Sha256::digest(complete_bytes)),
+        complex_digest: json_digest(&complete)?,
         topology_digest,
         cells_0: segmentation.junctions,
         cells_1: segmentation.interfaces,
@@ -338,20 +331,4 @@ fn validate_segmentation(segmentation: &CellularSegmentationInput) -> Result<(),
         }
     }
     Ok(())
-}
-
-fn multiply(left: &[Vec<f64>], right: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    (0..left.len())
-        .map(|row| {
-            (0..right[0].len())
-                .map(|column| {
-                    left[row]
-                        .iter()
-                        .zip(right)
-                        .map(|(value, right_row)| value * right_row[column])
-                        .sum()
-                })
-                .collect()
-        })
-        .collect()
 }

@@ -1,8 +1,8 @@
-use crate::codecs::embedding_envelope::read_rows;
+use crate::codecs::embedding_envelope::{map_error, read_rows};
 
 use marklab_bayes::sha256_hex;
 use marklab_embeddings::analysis::{
-    test_embedding_spatial_dependence, EmbeddingEnvelopeError, EmbeddingSpatialCurveFunction,
+    test_embedding_spatial_dependence, EmbeddingSpatialCurveFunction,
     EmbeddingSpatialDependenceResult, EmbeddingSpatialDependenceSpec,
 };
 use serde::Serialize;
@@ -44,13 +44,6 @@ pub(super) fn run(args: EmbeddingEnvelopeArgs) -> Result<(), CliError> {
             result,
         },
     )
-}
-
-fn map_error(error: EmbeddingEnvelopeError) -> CliError {
-    match error {
-        EmbeddingEnvelopeError::Invalid(message) => CliError::Input(message),
-        EmbeddingEnvelopeError::Numeric(message) => CliError::Backend(message),
-    }
 }
 
 #[derive(Serialize)]

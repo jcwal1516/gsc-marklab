@@ -164,7 +164,6 @@ fn posterior_mean_range(groups: &[BetaPosteriorGroupSummary]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::PatternMeta;
 
     #[test]
     fn returns_deterministic_component_posteriors() {
@@ -172,16 +171,7 @@ mod tests {
             vec![0.0, 1.0, 2.0, 10.0, 11.0, 12.0],
             vec![0.0, 0.0, 0.0, 10.0, 10.0, 10.0],
             vec![1, 1, 0, 1, 0, 0],
-            PatternMeta {
-                case_id: "case_001".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("case_001"),
         )
         .expect("pattern");
         pattern.component_id = Some(vec![1, 1, 1, 2, 2, 2].into_boxed_slice());
@@ -209,16 +199,7 @@ mod tests {
             vec![0.0, 1.0, 100.0, 101.0],
             vec![0.0, 1.0, 100.0, 101.0],
             vec![1, 0, 1, 0],
-            PatternMeta {
-                case_id: "case_even_median".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("case_even_median"),
         )
         .expect("pattern");
 

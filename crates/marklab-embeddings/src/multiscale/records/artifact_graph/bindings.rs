@@ -1,7 +1,8 @@
 use marklab_project::{ArtifactCatalog, ArtifactId, ArtifactRecord};
 
 use super::{
-    record::{require_dependencies, required_record},
+    record::{require_dependencies, require_dependencies_for, require_roots},
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
 };
 use crate::multiscale::{
@@ -89,12 +90,6 @@ pub(super) fn validate_domain_bindings(
     Ok(())
 }
 
-fn binding_mismatch<T>(
-    role: MultiscaleEmbeddingArtifactRole,
-) -> Result<T, MultiscaleEmbeddingArtifactGraphError> {
-    Err(MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch { role })
-}
-
 pub(super) fn role_ids(
     provenance_artifact_id: ArtifactId,
     roles: &DirectPatchArtifactRoles,
@@ -170,7 +165,9 @@ pub(super) fn role_ids(
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_record_dependencies(
+    role_ids: &[(MultiscaleEmbeddingArtifactRole, ArtifactId)],
     roles: &DirectPatchArtifactRoles,
     support_bindings: &PatchSupportBindings,
     identity_map: &PatchIdentityMap,
@@ -178,113 +175,64 @@ pub(super) fn validate_record_dependencies(
     catalog: &ArtifactCatalog,
     provenance_record: &ArtifactRecord,
 ) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    for (role, id) in [
-        (
+    require_roots(
+        catalog,
+        role_ids,
+        &[
             MultiscaleEmbeddingArtifactRole::Checkpoint,
-            roles.checkpoint,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::SourceSnapshot,
-            roles.source_snapshot,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::LicenseRecord,
-            roles.license_record,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::InputNormalization,
-            roles.input_normalization,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::Preprocessing,
-            roles.preprocessing,
-        ),
-        (MultiscaleEmbeddingArtifactRole::RunConfig, roles.run_config),
-        (
+            MultiscaleEmbeddingArtifactRole::RunConfig,
             MultiscaleEmbeddingArtifactRole::Environment,
-            roles.environment,
-        ),
-        (MultiscaleEmbeddingArtifactRole::Converter, roles.converter),
-        (
+            MultiscaleEmbeddingArtifactRole::Converter,
             MultiscaleEmbeddingArtifactRole::SourceEntities,
-            roles.source_entities,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::SourceVectors,
-            roles.source_vectors,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::ExpectedPatches,
-            roles.expected_patches,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::PatchContext,
-            support_bindings.context.artifact_id(),
-        ),
-    ] {
-        require_dependencies(required_record(catalog, role, id)?, role, &[])?;
-    }
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::IdentityMap,
-            roles.identity_map,
-        )?,
+        ],
+    )?;
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::IdentityMap,
-        &identity_map.direct_dependencies(),
+        roles.identity_map,
+        identity_map.direct_dependencies(),
     )?;
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::SourceRowLink,
-            roles.source_row_link,
-        )?,
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::SourceRowLink,
-        &source_row_link.direct_dependencies(),
+        roles.source_row_link,
+        source_row_link.direct_dependencies(),
     )?;
-    let mut footprint_dependencies = [
-        roles.expected_patches,
-        support_bindings.context.artifact_id(),
-    ];
-    footprint_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::PatchFootprints,
-            support_bindings.footprints.artifact_id(),
-        )?,
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::PatchFootprints,
-        &footprint_dependencies,
-    )?;
-    let mut overlap_dependencies = [
-        roles.expected_patches,
-        support_bindings.context.artifact_id(),
         support_bindings.footprints.artifact_id(),
-    ];
-    overlap_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::PatchOverlapGraph,
-            support_bindings.overlap.artifact_id(),
-        )?,
+        [
+            roles.expected_patches,
+            support_bindings.context.artifact_id(),
+        ],
+    )?;
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::PatchOverlapGraph,
-        &overlap_dependencies,
-    )?;
-    let mut support_dependencies = [
-        support_bindings.context.artifact_id(),
-        support_bindings.footprints.artifact_id(),
         support_bindings.overlap.artifact_id(),
-    ];
-    support_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::PatchSupport,
-            roles.patch_support,
-        )?,
+        [
+            roles.expected_patches,
+            support_bindings.context.artifact_id(),
+            support_bindings.footprints.artifact_id(),
+        ],
+    )?;
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::PatchSupport,
-        &support_dependencies,
+        roles.patch_support,
+        [
+            support_bindings.context.artifact_id(),
+            support_bindings.footprints.artifact_id(),
+            support_bindings.overlap.artifact_id(),
+        ],
     )?;
     let mut provenance_dependencies = [
         roles.checkpoint,

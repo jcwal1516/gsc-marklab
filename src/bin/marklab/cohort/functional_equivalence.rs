@@ -7,7 +7,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::open_input_file, publication::publish_json, CohortError, FunctionalEquivalenceArgs,
+    input::{csv_rows, open_input_file},
+    publication::publish_json,
+    CohortError, FunctionalEquivalenceArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -103,22 +105,13 @@ impl From<FunctionalEquivalenceResult> for Output {
 fn read_curves(
     path: &std::path::Path,
 ) -> Result<(Vec<FunctionalDifferenceCurve>, Vec<f64>), CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("functional equivalence input"))?);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq(["patient_id", "axis", "difference", "margin"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,axis,difference,margin".into(),
-        ));
-    }
+    let rows = csv_rows::<CsvRow>(
+        open_input_file(path, Some("functional equivalence input"))?,
+        &["patient_id", "axis", "difference", "margin"],
+    )?;
     let mut grouped = BTreeMap::<String, Vec<(f64, f64, f64)>>::new();
-    for row in reader.deserialize::<CsvRow>() {
-        let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
+    for row in rows {
+        let row = row?;
         grouped
             .entry(row.patient_id)
             .or_default()

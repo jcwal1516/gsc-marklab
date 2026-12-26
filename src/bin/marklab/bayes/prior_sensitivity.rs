@@ -1,5 +1,3 @@
-use std::io::Cursor;
-
 use marklab_bayes::{
     evaluate_normal_mean_prior_sensitivity, json_sha256, NormalMeanPriorSensitivityResult,
     NormalMeanPriorSensitivitySpec, NormalPriorAlternative, PriorSensitivityInputIdentity,
@@ -7,7 +5,7 @@ use marklab_bayes::{
 use serde::{Deserialize, Serialize};
 
 use super::cli_schema::NormalMeanPriorSensitivityArgs;
-use super::{publish_json, CliError, MAXIMUM_INPUT_BYTES};
+use super::{exact_csv_rows, publish_json, read_input, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,54 +65,28 @@ pub(super) fn run(args: NormalMeanPriorSensitivityArgs) -> Result<(), CliError> 
     publish_json(&output_path, &output)
 }
 
-fn reader(path: &std::path::Path) -> Result<csv::Reader<Cursor<Vec<u8>>>, CliError> {
-    let bytes = crate::input_file::read_regular_file(
-        path,
-        MAXIMUM_INPUT_BYTES,
-        "prior-sensitivity inputs must be regular files within the 16 MiB limit",
-    )?;
-    Ok(csv::ReaderBuilder::new().from_reader(Cursor::new(bytes)))
-}
+const INPUT_FILE_MESSAGE: &str =
+    "prior-sensitivity inputs must be regular files within the 16 MiB limit";
 
 fn read_observations(path: &std::path::Path) -> Result<Vec<f64>, CliError> {
-    let mut reader = reader(path)?;
-    if !reader.headers()?.iter().eq(["observation"]) {
-        return Err(CliError::Input(
-            "prior-sensitivity observation header must be exactly: observation".into(),
-        ));
-    }
-    let mut observations = Vec::new();
-    for row in reader.deserialize::<ObservationRow>() {
-        observations.push(row?.observation);
-        if observations.len() > 100_000 {
-            return Err(CliError::Input(
-                "prior-sensitivity observation count exceeds 100000".into(),
-            ));
-        }
-    }
-    Ok(observations)
+    exact_csv_rows(
+        &mut csv::Reader::from_reader(read_input(path, INPUT_FILE_MESSAGE)?.as_slice()),
+        &["observation"],
+        "prior-sensitivity observation header must be exactly: observation",
+        Some((
+            100_000,
+            "prior-sensitivity observation count exceeds 100000",
+        )),
+        |row: ObservationRow| row.observation,
+    )
 }
 
 fn read_priors(path: &std::path::Path) -> Result<Vec<NormalPriorAlternative>, CliError> {
-    let mut reader = reader(path)?;
-    if !reader
-        .headers()?
-        .iter()
-        .eq(["prior_name", "prior_mean", "prior_sd"])
-    {
-        return Err(CliError::Input(
-            "prior-sensitivity prior headers must be exactly: prior_name,prior_mean,prior_sd"
-                .into(),
-        ));
-    }
-    let mut priors = Vec::new();
-    for row in reader.deserialize::<NormalPriorAlternative>() {
-        priors.push(row?);
-        if priors.len() > 32 {
-            return Err(CliError::Input(
-                "prior-sensitivity prior count exceeds 32".into(),
-            ));
-        }
-    }
-    Ok(priors)
+    exact_csv_rows(
+        &mut csv::Reader::from_reader(read_input(path, INPUT_FILE_MESSAGE)?.as_slice()),
+        &["prior_name", "prior_mean", "prior_sd"],
+        "prior-sensitivity prior headers must be exactly: prior_name,prior_mean,prior_sd",
+        Some((32, "prior-sensitivity prior count exceeds 32")),
+        std::convert::identity,
+    )
 }

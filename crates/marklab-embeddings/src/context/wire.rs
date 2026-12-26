@@ -12,7 +12,6 @@ const CONTEXT_VERSION: u32 = 1;
 const MAX_CONTEXT_BYTES: usize = 16 * 1024;
 
 impl EmbeddingSpatialContext {
-    /// Encode deterministic strict JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, EmbeddingError> {
         let wire = WireContext::from(self);
         let mut bytes =
@@ -27,7 +26,6 @@ impl EmbeddingSpatialContext {
         Ok(bytes)
     }
 
-    /// Decode canonical JSON and require exact equality with registry values.
     pub fn from_canonical_json(
         bytes: &[u8],
         registry: &CoordinateRegistry,
@@ -143,7 +141,7 @@ impl WireContext {
             .map_err(|_| EmbeddingError::InvalidCanonicalJson)?;
         let parsed_bits = self
             .pixel_to_physical_matrix_f64_bits
-            .map(|value| parse_bits(&value))
+            .map(|value| parse_bits(&value).ok_or(EmbeddingError::InvalidCanonicalJson))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let context = EmbeddingSpatialContext::new(
@@ -177,7 +175,7 @@ struct WireNone {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WireRational {
+pub(crate) struct WireRational {
     numerator: u64,
     denominator: u64,
 }
@@ -192,7 +190,7 @@ impl From<PositiveRational> for WireRational {
 }
 
 impl WireRational {
-    fn into_rational(self) -> Result<PositiveRational, EmbeddingError> {
+    pub(crate) fn into_rational(self) -> Result<PositiveRational, EmbeddingError> {
         PositiveRational::new(self.numerator, self.denominator)
     }
 }
@@ -233,13 +231,12 @@ fn parse_convention(value: &str) -> Result<ImageCoordinateConvention, EmbeddingE
     }
 }
 
-fn parse_bits(value: &str) -> Result<u64, EmbeddingError> {
-    if value.len() != 16
-        || !value
+pub(crate) fn parse_bits(value: &str) -> Option<u64> {
+    let canonical = value.len() == 16
+        && value
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(EmbeddingError::InvalidCanonicalJson);
-    }
-    u64::from_str_radix(value, 16).map_err(|_| EmbeddingError::InvalidCanonicalJson)
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
+    canonical
+        .then(|| u64::from_str_radix(value, 16).ok())
+        .flatten()
 }

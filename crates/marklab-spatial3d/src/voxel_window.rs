@@ -4,8 +4,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    metric::{distance, metric_ball_scale, metric_is_identity, validate_spd},
+    metric::{
+        distance, l3_um, metric_ball_scale, metric_is_identity, metric_name, metric_or_identity,
+        subtract, validated_metric,
+    },
     CoordinateUnit, K3dCorrection, NormalizedPoint3D, Point3DInput, Spatial3dError,
+    MAXIMUM_PAIR_RADIUS_EVALUATIONS,
 };
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -13,18 +17,14 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 const MAXIMUM_GRID_VOXELS: u64 = 1_000_000;
 const MAXIMUM_OCCUPIED_VOXELS: usize = 250_000;
-const MAXIMUM_PAIR_RADIUS_EVALUATIONS: u64 = 250_000_000;
 const MAXIMUM_BOUNDARY_FACE_CHECKS: u64 = 250_000_000;
 const MAXIMUM_TRANSLATION_VOXEL_PAIR_CHECKS: u64 = 250_000_000;
 const MAXIMUM_MEMORY_MIB: usize = 4_096;
 
-/// A finite physical voxel-union observation window.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelWindow3dInput {
-    /// Physical lower corner before unit normalization.
     pub origin: [f64; 3],
-    /// Positive physical voxel side lengths before unit normalization.
     pub voxel_size: [f64; 3],
     /// Grid cell counts in X, Y, and Z order.
     pub dimensions: [u32; 3],
@@ -34,46 +34,30 @@ pub struct VoxelWindow3dInput {
     pub maximum_grid_voxels: u64,
 }
 
-/// Bounded homogeneous K/L request over an exact physical voxel union.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelWindowK3dSpec {
-    /// Unique points in the declared source unit.
     pub points: Vec<Point3DInput>,
-    /// Exact segmented observation window.
     pub window: VoxelWindow3dInput,
     /// Unit shared by points and window geometry.
     pub coordinate_unit: CoordinateUnit,
     /// Optional symmetric positive-definite dimensionless metric.
     pub anisotropy_matrix: Option<[[f64; 3]; 3]>,
-    /// Strictly increasing nonnegative physical radii in micrometres.
     pub radii_um: Vec<f64>,
-    /// Named 3-D edge correction.
     pub correction: K3dCorrection,
-    /// Caller ceiling on unordered point pairs visited.
     pub maximum_unordered_pairs: u64,
-    /// Caller ceiling for point-to-exposed-face distance checks.
     pub maximum_boundary_face_checks: u64,
-    /// Caller ceiling for exact voxel-box overlap checks.
     pub maximum_translation_voxel_pair_checks: u64,
-    /// Caller retained-memory budget in mebibytes.
     pub memory_budget_mib: usize,
 }
 
-/// Canonical finite voxel-window geometry retained with a result.
 #[derive(Clone, Debug, Serialize)]
 pub struct VoxelWindow3dSummary {
-    /// Fixed representation identity.
     pub representation: &'static str,
-    /// Normalized physical lower corner.
     pub origin_um: [f64; 3],
-    /// Normalized physical voxel side lengths.
     pub voxel_size_um: [f64; 3],
-    /// Grid dimensions in X, Y, and Z order.
     pub dimensions: [u32; 3],
-    /// Number of occupied voxels.
     pub occupied_voxel_count: usize,
-    /// Exact occupied volume.
     pub volume_um3: f64,
     /// Exact exposed-face surface area, including cavity faces.
     pub surface_area_um2: f64,
@@ -81,7 +65,6 @@ pub struct VoxelWindow3dSummary {
     pub connected_components: usize,
     /// Six-connected empty components not touching the finite grid boundary.
     pub cavities: usize,
-    /// Number of exposed axis-aligned voxel faces.
     pub exposed_face_count: usize,
     /// SHA-256 over normalized geometry and canonical occupied indices.
     pub logical_digest: String,
@@ -129,66 +112,40 @@ impl<'de> Deserialize<'de> for VoxelWindow3dSummary {
     }
 }
 
-/// One homogeneous K/L radius over the voxel-union window.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelWindowK3dCurvePoint {
-    /// Physical radius in micrometres.
     pub radius_um: f64,
-    /// Homogeneous 3-D K estimate.
     pub k_um3: f64,
     /// Volume-equivalent 3-D L transform.
     pub l3_um: f64,
-    /// Directed eligible pair contributions.
     pub eligible_directed_pairs: u64,
-    /// Border-eligible reference points, when applicable.
     pub border_reference_points: Option<usize>,
     /// Sum of exact translation overlaps for contributing unordered pairs.
     pub translation_overlap_sum_um3: Option<f64>,
 }
 
-/// Typed homogeneous K/L result over a finite physical voxel union.
 #[derive(Clone, Debug, Serialize)]
 pub struct VoxelWindowK3dResult {
-    /// Result identity.
     pub format: &'static str,
-    /// Result schema version.
     pub version: u32,
-    /// Spatial dimension.
     pub dimension: u32,
-    /// Normalized coordinate unit.
     pub coordinate_unit: &'static str,
-    /// Metric identity.
     pub metric: &'static str,
-    /// Optional caller-supplied anisotropy matrix.
     pub anisotropy_matrix: Option<[[f64; 3]; 3]>,
-    /// Edge correction identity.
     pub correction: K3dCorrection,
-    /// Compiled exact window summary.
     pub window: VoxelWindow3dSummary,
-    /// Normalized points in canonical input order.
     pub normalized_points: Vec<NormalizedPoint3D>,
-    /// Radius-indexed K/L curve.
     pub curve: Vec<VoxelWindowK3dCurvePoint>,
-    /// Number of unordered point pairs visited.
     pub unordered_pairs_visited: u64,
-    /// Pair-radius eligibility evaluations.
     pub pair_radius_evaluations: u64,
-    /// Point-to-exposed-face distance checks.
     pub boundary_face_checks: u64,
-    /// Exact voxel-box translation-overlap checks.
     pub translation_voxel_pair_checks: u64,
-    /// Conservative retained-memory estimate.
     pub retained_memory_bytes: usize,
-    /// Caller memory budget in bytes.
     pub memory_budget_bytes: usize,
-    /// Statistical unit.
     pub statistical_unit: StatisticalUnit,
-    /// Conditioned null interpretation.
     pub null_model: NullHypothesis,
-    /// Finite-result behavior.
     pub finite_result_policy: &'static str,
-    /// Claim ceiling.
     pub claim_status: ClaimStatus,
 }
 
@@ -297,12 +254,9 @@ impl VoxelWindowK3dResult {
                             .zip(expected.coordinates.map(|value| value * scale))
                             .all(|(left, right)| left.to_bits() == right.to_bits())
                 });
-        let metric =
-            spec.anisotropy_matrix
-                .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
         let contributing_pairs = pairs_within_maximum(
             &self.normalized_points,
-            metric,
+            metric_or_identity(spec.anisotropy_matrix),
             *spec
                 .radii_um
                 .last()
@@ -440,10 +394,7 @@ pub fn voxel_window_k3d(spec: VoxelWindowK3dSpec) -> Result<VoxelWindowK3dResult
     }
 
     let normalized_points = normalize_points(&spec.points, scale, &window)?;
-    let metric =
-        spec.anisotropy_matrix
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    validate_spd(metric)?;
+    let metric = validated_metric(spec.anisotropy_matrix)?;
     let metric_ball_scale = metric_ball_scale(metric)?;
     let maximum_radius = *spec.radii_um.last().expect("validated nonempty radii");
     let contributing_pair_count = pairs_within_maximum(&normalized_points, metric, maximum_radius)?;
@@ -548,7 +499,7 @@ pub fn voxel_window_k3d(spec: VoxelWindowK3dSpec) -> Result<VoxelWindowK3dResult
             None => (point_count * (point_count - 1)) as f64,
         };
         let k = volume * weighted_sum / denominator;
-        let l3 = (3.0 * metric_ball_scale * k / (4.0 * std::f64::consts::PI)).cbrt();
+        let l3 = l3_um(k, metric_ball_scale);
         if !k.is_finite() || !l3.is_finite() {
             return Err(Spatial3dError::Numerical(
                 "voxel-window K/L result is not finite".into(),
@@ -570,11 +521,7 @@ pub fn voxel_window_k3d(spec: VoxelWindowK3dSpec) -> Result<VoxelWindowK3dResult
         version: 2,
         dimension: 3,
         coordinate_unit: "micrometer",
-        metric: if spec.anisotropy_matrix.is_some() {
-            "anisotropic_mahalanobis_physical_um"
-        } else {
-            "euclidean_physical_um"
-        },
+        metric: metric_name(spec.anisotropy_matrix),
         anisotropy_matrix: spec.anisotropy_matrix,
         correction: spec.correction,
         window: window.summary,
@@ -786,9 +733,7 @@ fn build_pairs(
     let mut pairs = Vec::with_capacity(points.len() * (points.len() - 1) / 2);
     for left in 0..points.len() {
         for right in (left + 1)..points.len() {
-            let displacement = std::array::from_fn(|axis| {
-                points[right].coordinates_um[axis] - points[left].coordinates_um[axis]
-            });
+            let displacement = subtract(points[right].coordinates_um, points[left].coordinates_um);
             let distance = distance(
                 displacement,
                 metric,
@@ -817,9 +762,7 @@ fn pairs_within_maximum(
     let mut count = 0_u64;
     for left in 0..points.len() {
         for right in (left + 1)..points.len() {
-            let displacement = std::array::from_fn(|axis| {
-                points[right].coordinates_um[axis] - points[left].coordinates_um[axis]
-            });
+            let displacement = subtract(points[right].coordinates_um, points[left].coordinates_um);
             count += u64::from(
                 distance(
                     displacement,

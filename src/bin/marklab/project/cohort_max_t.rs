@@ -1,9 +1,4 @@
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashSet},
-    io,
-    path::PathBuf,
-};
+use std::{borrow::Cow, collections::HashSet, io, path::PathBuf};
 
 use marklab_cohort::MaxTPermutationSpec;
 use marklab_project::ContentDigest;
@@ -11,10 +6,12 @@ use marklab_workflow::NodeError;
 
 use super::cli_schema::{CohortMaxTLimits, CohortMaxTProjectArgs};
 use super::{
+    cohort_fingerprints::count_blocks,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::{invalid, positive_unit_interval},
+    CliError,
 };
-use crate::cli_error::require_identifier;
+use crate::cli_error::{memory_budget, require_identifier};
 use crate::cohort::{
     input::{decode_max_t_patients, readable_decoder_error, MaxTInput},
     max_t_permutation,
@@ -48,9 +45,7 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
         memory_budget_mib,
     } = limits;
     const LABEL: &str = "cohort Max-T input";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if maximum_patients == 0
         || maximum_endpoints == 0
         || maximum_patient_endpoint_cells == 0
@@ -81,11 +76,7 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
         requirements.endpoint_names.len(),
         permutations,
     )?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "cohort Max-T retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("cohort Max-T", retained, memory_bytes)?;
     source.ensure_unchanged(LABEL)?;
     drop(input_bytes);
 
@@ -113,13 +104,13 @@ pub(super) fn run(args: CohortMaxTProjectArgs) -> Result<(), CliError> {
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-max-t",
         &project_path,
         &node,
         ("marklab.cohort_max_t", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish("cohort-max-t", &output_path, &run.output, run.cache_status)
+        &output_path,
+    )
 }
 
 #[derive(Clone)]
@@ -232,35 +223,16 @@ fn preflight(
                 "blocked endpoint design requires exactly one assignment per patient".into(),
             ));
         }
-        let by_patient = assignments
-            .iter()
-            .map(|assignment| (assignment.patient_id(), assignment.block()))
-            .collect::<BTreeMap<_, _>>();
-        let mut groups_by_block = BTreeMap::<&str, (bool, bool)>::new();
-        if by_patient.len() != patients.len() {
-            return Err(CliError::Input(
-                "blocked endpoint assignments do not match exact patients".into(),
-            ));
-        }
-        for patient in patients {
-            let Some(block) = by_patient.get(patient.patient_id.as_str()).copied() else {
-                return Err(CliError::Input(
-                    "blocked endpoint assignments do not match exact patients".into(),
-                ));
-            };
-            let entry = groups_by_block.entry(block).or_default();
-            if patient.group == group_a {
-                entry.0 = true;
-            } else {
-                entry.1 = true;
-            }
-        }
-        if !groups_by_block.values().any(|groups| groups.0 && groups.1) {
-            return Err(CliError::Input(
-                "fingerprint blocks are fully confounded with group".into(),
-            ));
-        }
-        Some(groups_by_block.len())
+        const MISMATCH: &str = "blocked endpoint assignments do not match exact patients";
+        Some(count_blocks(
+            assignments,
+            patients
+                .iter()
+                .map(|patient| (patient.patient_id.as_str(), patient.group == group_a)),
+            "endpoint",
+            MISMATCH,
+            |_| MISMATCH.into(),
+        )?)
     } else {
         None
     };
@@ -462,15 +434,7 @@ impl CohortMaxT {
     }
 }
 
-fn positive_unit_interval(value: f64) -> bool {
-    value.is_finite() && value > 0.0 && value <= 1.0
-}
-
 fn on_permutation_lattice(value: f64, permutations: usize) -> bool {
     let scaled = value * (permutations + 1) as f64;
     scaled.is_finite() && scaled >= 1.0 - 1e-9 && (scaled - scaled.round()).abs() <= 1e-9
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

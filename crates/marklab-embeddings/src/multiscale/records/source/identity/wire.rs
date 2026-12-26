@@ -3,7 +3,7 @@ use std::{fmt, mem::size_of};
 use marklab_data::PatchId;
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
     ser::SerializeSeq,
     Deserialize, Deserializer, Serialize, Serializer,
 };
@@ -13,8 +13,8 @@ use crate::multiscale::{
     error::MultiscaleEmbeddingError,
     json::deserialize_canonical_json,
     records::codec::{
-        checked_slots, expect_header, expect_key, parse_artifact, parse_digest, require_hex,
-        serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
+        checked_slots, expect_end, expect_header, expect_key, parse_artifact, parse_digest,
+        require_hex, serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
     },
 };
 
@@ -86,9 +86,7 @@ impl<'de> Visitor<'de> for PreflightVisitor {
         require_hex::<A::Error>(map.next_value::<&str>()?)?;
         expect_key(&mut map, "entries")?;
         let (entry_count, source_bytes, patch_bytes) = map.next_value_seed(EntryPreflightSeed)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Preflight {
             entry_count,
             source_bytes,
@@ -204,9 +202,7 @@ impl<'de> Visitor<'de> for CollectVisitor {
             expected_count: entry_count,
             entries,
         })?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Parsed {
             source_entities_artifact_id,
             source_entities_logical_digest,

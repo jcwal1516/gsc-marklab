@@ -73,13 +73,10 @@ pub use trans::{
     SpaceTransResult, SpaceTransSpecimen, SpaceTransStatistic, SPACE_TRANS_FORMAT,
 };
 
-/// Version of every SPACE request and result format.
 pub const SPACE_FORMAT_VERSION: u32 = 1;
 
-/// The R SPACE revision whose algorithms these commands port.
 pub const SPACE_REFERENCE_COMMIT: &str = "94f0a0f9311e2ee2b406ebc45c84a4e93f2f38f8";
 
-/// What a census variable measures in each disc.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceVariableKind {
@@ -91,7 +88,6 @@ pub enum SpaceVariableKind {
     IndependentScalar,
 }
 
-/// One named census variable.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceVariable {
@@ -104,7 +100,6 @@ pub struct SpaceVariable {
     pub scalar: Option<String>,
 }
 
-/// Rejected SPACE input, resource request or file.
 #[derive(Debug, Error, PartialEq)]
 pub enum SpaceError {
     #[error("invalid SPACE input: {0}")]

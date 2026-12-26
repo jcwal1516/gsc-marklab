@@ -20,8 +20,10 @@ use marklab::{
         VerifiedRegionEmbeddingSupportArtifact,
     },
     workflow::{ArtifactCatalog, ArtifactRecord},
-    HierarchyId, HierarchyNode, MeasurementStatus, PatientId, RegionId, ReplicationRole,
+    HierarchyId, MeasurementStatus, RegionId,
 };
+
+use crate::slide_domain::slide_hierarchy;
 
 fn patch_table(
     fixture: &Fixture,
@@ -222,38 +224,19 @@ fn derived_fixture_with_options(options: DerivedFixtureOptions) -> DerivedFixtur
     .expect("patch table receipt");
 
     let slide_id = direct.expected_patches.owning_slide_id().clone();
-    let slide = HierarchyId::from(slide_id.clone());
-    let patient = HierarchyId::from(PatientId::new("derived-region-patient").expect("patient"));
     let regions: Vec<_> = (0..options.region_count)
         .map(|index| {
             RegionId::new(format!("derived-region-{index:06}")).expect("derived region identity")
         })
         .collect();
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(direct.expected_patches.ids().iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(regions.iter().cloned().map(|region| {
-        HierarchyNode::new(
-            HierarchyId::from(region),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("derived hierarchy");
+    let patches = direct.expected_patches.ids().iter().cloned();
+    let hierarchy = slide_hierarchy(
+        "derived-region-patient",
+        &slide_id,
+        patches
+            .map(HierarchyId::from)
+            .chain(regions.iter().cloned().map(HierarchyId::from)),
+    );
     let expected_regions = ExpectedRegionSet::new(
         &hierarchy,
         slide_id.clone(),

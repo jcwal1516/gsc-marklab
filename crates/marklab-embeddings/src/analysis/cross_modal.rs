@@ -12,48 +12,32 @@ use super::{
     EmbeddingDistanceBin,
 };
 
-/// One modality-specific embedding with section and compartment identities.
 #[derive(Clone, Debug)]
 pub struct EmbeddingModalityRow {
-    /// Stable object identity.
     pub object_id: String,
-    /// Source-section identity used to constrain cross-modal comparisons.
     pub source_section: String,
-    /// Compartment identity used for pairing and stratified centering.
     pub compartment: String,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
-/// One weighted cross-modal pairing within a section, compartment, and distance bin.
 #[derive(Clone, Debug)]
 pub struct CrossModalPair {
-    /// Identity of the modality-A object.
     pub a_object_id: String,
-    /// Identity of the modality-B object.
     pub b_object_id: String,
-    /// Source-section identity used to constrain cross-modal comparisons.
     pub source_section: String,
-    /// Compartment identity used for pairing and stratified centering.
     pub compartment: String,
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Finite, strictly positive pair weight.
     pub weight: f64,
 }
 
-/// Population used to center each modality before computing covariance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrossModalMeanPolicy {
-    /// Center using the overall mean of each modality.
     Global,
-    /// Center within each declared compartment.
     CompartmentStratified,
 }
 
 impl CrossModalMeanPolicy {
-    /// Parse one of the documented wire spellings for this policy.
     pub fn parse(value: &str) -> Result<Self, CrossModalCovarianceError> {
         match value {
             "global" => Ok(Self::Global),
@@ -65,51 +49,31 @@ impl CrossModalMeanPolicy {
     }
 }
 
-/// Paired modality rows, centering policy, and bounded permutation design.
 #[derive(Clone, Debug)]
 pub struct CrossModalCovarianceSpec {
-    /// Input embedding rows from modality A.
     pub a_rows: Vec<EmbeddingModalityRow>,
-    /// Feature names for modality A in vector order.
     pub a_feature_names: Vec<String>,
-    /// Input embedding rows from modality B.
     pub b_rows: Vec<EmbeddingModalityRow>,
-    /// Feature names for modality B in vector order.
     pub b_feature_names: Vec<String>,
-    /// Explicit cross-modal object pairings.
     pub pairs: Vec<CrossModalPair>,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Population used to estimate modality means.
     pub mean_policy: CrossModalMeanPolicy,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Maximum number of declared cross-modal pairs.
     pub maximum_pairs: u64,
-    /// Maximum permitted feature-component pair operations.
     pub maximum_component_pair_visits: u64,
 }
 
-/// Covariance magnitude and permutation summaries for one distance bin.
 #[derive(Clone, Debug, Serialize)]
 pub struct CrossModalCovarianceSummary {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
-    /// Sum of contributing pair weights.
     pub weight_sum: f64,
     /// Frobenius norm of the covariance matrix, absent when no pairs contribute.
     pub frobenius_norm: Option<f64>,
-    /// Mean statistic over the declared label permutations.
     pub permutation_mean: Option<f64>,
     /// Permutation SD, present only if finite and above `1e-14`.
     pub permutation_sd: Option<f64>,
@@ -117,72 +81,45 @@ pub struct CrossModalCovarianceSummary {
     pub max_t_adjusted_p: Option<f64>,
 }
 
-/// Cross-modal covariance matrix for one declared distance bin.
 #[derive(Clone, Debug, Serialize)]
 pub struct CrossModalCovarianceMatrix {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Feature covariance matrix, absent when no pairs contribute.
     pub matrix: Option<Vec<Vec<f64>>>,
 }
 
-/// Versioned collection of cross-modal covariance matrices and feature identities.
 #[derive(Clone, Debug, Serialize)]
 pub struct CrossModalCovarianceMatrixArtifact {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Feature names for modality A in vector order.
     pub a_feature_names: Vec<String>,
-    /// Feature names for modality B in vector order.
     pub b_feature_names: Vec<String>,
-    /// Covariance matrices in distance-bin order.
     pub matrices: Vec<CrossModalCovarianceMatrix>,
 }
 
-/// Cross-modal covariance norms, permutation inference, and matrix artifacts.
 #[derive(Clone, Debug, Serialize)]
 pub struct CrossModalCovarianceResult {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Population used to estimate modality means.
     pub mean_policy: CrossModalMeanPolicy,
-    /// Recorded policy for interpreting the permutation result.
     pub inference_policy: &'static str,
-    /// Recorded method for simultaneous hypothesis control.
     pub multiplicity_control: &'static str,
-    /// Number of modality-A objects.
     pub a_object_count: u32,
-    /// Number of modality-B objects.
     pub b_object_count: u32,
-    /// Embedding dimension of modality A.
     pub a_dimension: u32,
-    /// Embedding dimension of modality B.
     pub b_dimension: u32,
-    /// Number of contributing pairs.
     pub pair_count: u64,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Distance-bin summaries in the declared bin order.
     pub summaries: Vec<CrossModalCovarianceSummary>,
-    /// Versioned artifact containing the full covariance matrices.
     pub matrix_artifact: CrossModalCovarianceMatrixArtifact,
 }
 
-/// Invalid cross-modal input or non-finite covariance arithmetic.
 #[derive(Debug, Error)]
 pub enum CrossModalCovarianceError {
-    /// The supplied specification or data is invalid.
     #[error("invalid cross-modal covariance analysis: {0}")]
     Invalid(String),
-    /// A numerical contribution or accumulation is non-finite.
     #[error("cross-modal covariance analysis exceeded its numeric range: {0}")]
     Numeric(String),
 }
@@ -208,7 +145,6 @@ struct ResolvedPair {
     weight: f64,
 }
 
-/// Compute paired cross-modal covariance matrices and restricted permutation inference.
 pub fn cross_modal_covariance_by_distance(
     mut spec: CrossModalCovarianceSpec,
 ) -> Result<CrossModalCovarianceResult, CrossModalCovarianceError> {

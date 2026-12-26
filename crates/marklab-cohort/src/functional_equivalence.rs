@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use super::{
-    derive_seed_in_namespace, numeric::stable_mean, splitmix64, CohortInferenceError,
-    MAXIMUM_PATIENTS, MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
+    derive_seed_in_namespace,
+    inference_design::validate_replicate_count,
+    numeric::{nearest_rank, stable_mean},
+    splitmix64, CohortInferenceError, MAXIMUM_PATIENTS, MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
 };
 
 const FUNCTIONAL_EQUIVALENCE_NAMESPACE: u64 = 0x6675_6e63_5f65_7176;
@@ -91,8 +93,7 @@ pub fn functional_equivalence_band(
         max_deviations.push(maximum);
     }
     max_deviations.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * spec.replicates as f64).ceil() as usize;
-    let critical = max_deviations[rank.saturating_sub(1).min(spec.replicates - 1)];
+    let critical = nearest_rank(&max_deviations, 1.0 - spec.alpha);
     let points = axis
         .iter()
         .zip(observed)
@@ -134,11 +135,7 @@ fn validate_spec(spec: &FunctionalEquivalenceSpec) -> Result<(), CohortInference
             "functional equivalence alpha must be in (0, 0.5)".into(),
         ));
     }
-    if spec.replicates == 0 || spec.replicates > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "bootstrap replicates must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
+    validate_replicate_count("bootstrap replicates", spec.replicates)?;
     if spec.margin_rationale.is_empty()
         || spec.margin_rationale.trim() != spec.margin_rationale
         || spec.margin_curve.is_empty()
@@ -158,7 +155,12 @@ fn validate_curves(
     curves: &[FunctionalDifferenceCurve],
     margins: &[f64],
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), CohortInferenceError> {
-    if !(4..=MAXIMUM_PATIENTS).contains(&curves.len()) {
+    if curves.len() > MAXIMUM_PATIENTS {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "input exceeds the {MAXIMUM_PATIENTS}-patient limit"
+        )));
+    }
+    if curves.len() < 4 {
         return Err(CohortInferenceError::InvalidInput(
             "functional equivalence requires at least four patient curves".into(),
         ));
@@ -194,4 +196,23 @@ fn work_error() -> CohortInferenceError {
     CohortInferenceError::InvalidInput(format!(
         "functional bootstrap exceeds the {MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS}-evaluation limit"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_many_curves_are_reported_as_too_many() {
+        let curve = FunctionalDifferenceCurve {
+            patient_id: String::new(),
+            axis: Vec::new(),
+            differences: Vec::new(),
+        };
+        let error = validate_curves(&vec![curve; MAXIMUM_PATIENTS + 1], &[]).unwrap_err();
+        assert!(
+            error.to_string().contains("1000000-patient limit"),
+            "{error}"
+        );
+    }
 }

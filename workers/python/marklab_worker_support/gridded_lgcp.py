@@ -1,5 +1,3 @@
-"""Backend-neutral request contract for the dense gridded LGCP."""
-
 from __future__ import annotations
 
 import math
@@ -8,9 +6,11 @@ from typing import Any
 import numpy as np
 
 from . import versions
+from .nuts_contract import nuts_sampling
 from .protocol import (
     MIB,
     ContractError,
+    close,
     envelope,
     exact,
     integer,
@@ -18,12 +18,9 @@ from .protocol import (
     obj,
     sha256_digest,
 )
+from .pymc_request import validate_policy
 
 SOURCE_WORKER = "marklab_pymc_gridded_lgcp_worker.py"
-
-
-def close(left: float, right: float) -> bool:
-    return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-12)
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
@@ -200,18 +197,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     ):
         raise ContractError("LGCP covariance or Cholesky factor is invalid")
 
-    sampling = obj(
-        request["sampling"],
-        {"chains", "tune_per_chain", "draws_per_chain", "target_accept", "seed"},
-        "sampling",
-    )
-    chains = integer(sampling["chains"], "sampling.chains", 2, 8)
-    tune = integer(sampling["tune_per_chain"], "sampling.tune", 100, 100_000)
-    draws = integer(sampling["draws_per_chain"], "sampling.draws", 100, 100_000)
-    target_accept = number(sampling["target_accept"], "sampling.target_accept")
-    seed = integer(sampling["seed"], "sampling.seed", 0, 2**64 - 1)
-    if not 0.5 <= target_accept < 1.0:
-        raise ContractError("target acceptance must be in [0.5,1)")
+    sampling = nuts_sampling(request["sampling"], "sampling")
+    chains, tune, draws = (sampling[name] for name in ("chains", "tune", "draws"))
     resources = obj(
         request["resources"],
         {
@@ -253,20 +240,6 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     maximum_total_points = integer(
         prediction["maximum_total_points"], "prediction.maximum_total_points", 1, maximum_points
     )
-    policy = obj(
-        request["diagnostic_policy"],
-        {
-            "prior_predictive_draws",
-            "maximum_r_hat",
-            "minimum_bulk_ess",
-            "minimum_tail_ess",
-            "minimum_ebfmi",
-            "maximum_divergences",
-            "maximum_tree_depth_hits",
-            "maximum_tree_depth",
-        },
-        "policy",
-    )
     return {
         "intercept_mean": intercept_mean,
         "intercept_sd": intercept_sd,
@@ -283,25 +256,10 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         "cell_width": cell_width,
         "cell_height": cell_height,
         "cell_area": cell_area,
-        "chains": chains,
-        "tune": tune,
-        "draws": draws,
-        "target_accept": target_accept,
-        "seed": seed,
+        **sampling,
         "predictive_replicates": predictive_replicates,
         "prediction_seed": prediction_seed,
         "maximum_total_points": maximum_total_points,
         "maximum_output_bytes": maximum_output_bytes,
-        "prior_draws": integer(policy["prior_predictive_draws"], "policy.prior_draws", 1, 100_000),
-        "maximum_r_hat": number(policy["maximum_r_hat"], "policy.rhat"),
-        "minimum_bulk_ess": number(policy["minimum_bulk_ess"], "policy.bulk"),
-        "minimum_tail_ess": number(policy["minimum_tail_ess"], "policy.tail"),
-        "minimum_ebfmi": number(policy["minimum_ebfmi"], "policy.ebfmi"),
-        "maximum_divergences": integer(
-            policy["maximum_divergences"], "policy.divergences", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth_hits": integer(
-            policy["maximum_tree_depth_hits"], "policy.depth_hits", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth": integer(policy["maximum_tree_depth"], "policy.depth", 1, 32),
+        **validate_policy(request["diagnostic_policy"]),
     }

@@ -1,5 +1,3 @@
-"""Backend-neutral request contract for the exact-window dense LGCP adapter."""
-
 from __future__ import annotations
 
 import math
@@ -8,10 +6,11 @@ from typing import Any
 import numpy as np
 
 from . import versions
-from .arbitrary_window import neighbor_pairs, validate_input_identity
+from .arbitrary_window import matern32, neighbor_pairs, validate_input_identity
 from .gridded_lgcp import validate_request as validate_gridded_request
 from .protocol import (
     ContractError,
+    close,
     envelope,
     exact,
     integer,
@@ -26,14 +25,9 @@ SOURCE_WORKER = "marklab_pymc_arbitrary_window_lgcp_worker.py"
 REQUEST_FORMAT = "marklab.pymc_arbitrary_window_lgcp_request"
 
 
-def close(left: float, right: float) -> bool:
-    return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-12)
-
-
 def matern32_covariance(
     nodes: list[dict[str, Any]], amplitude: float, length_scale: float, jitter: float
 ) -> np.ndarray:
-    """Matern-3/2 covariance between node representatives, plus ``jitter`` on the diagonal."""
     dimension = len(nodes)
     covariance = np.empty((dimension, dimension), dtype=np.float64)
     for row in range(dimension):
@@ -42,8 +36,7 @@ def matern32_covariance(
                 nodes[row]["x_um"] - nodes[column]["x_um"],
                 nodes[row]["y_um"] - nodes[column]["y_um"],
             )
-            scaled = math.sqrt(3.0) * distance / length_scale
-            covariance[row, column] = amplitude**2 * (1.0 + scaled) * math.exp(-scaled)
+            covariance[row, column] = matern32(distance, amplitude, length_scale, math.exp)
             if row == column:
                 covariance[row, column] += jitter
     return covariance

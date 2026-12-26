@@ -5,12 +5,12 @@ use marklab_data::PatchId;
 use super::{
     allocation::{try_vec_capacity, try_vec_with_zeros},
     error::MultiscaleEmbeddingError,
-    ExpectedRegionSet, PatchEmbeddingTable, PatchRegionDeclaration, PatchRegionLink,
-    RegionEmbeddingRow, RegionEmbeddingTable, VerifiedDerivedRegionEmbeddingArtifactGraph,
+    records::codec::{require_retained, require_working},
+    ExpectedRegionSet, PatchEmbeddingTable, PatchRegionLink, RegionEmbeddingRow,
+    RegionEmbeddingTable, VerifiedDerivedRegionEmbeddingArtifactGraph,
 };
 use crate::{digest::canonical_positive_zero, EmbeddingStatus};
 
-/// Explicit memory and deterministic-work limits for derived embedding finalization.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmbeddingFinalizationBudgets {
     maximum_retained_bytes: usize,
@@ -20,7 +20,6 @@ pub struct EmbeddingFinalizationBudgets {
 }
 
 impl EmbeddingFinalizationBudgets {
-    /// Declare retained, peak-working, contributor-row, and component-operation maxima.
     pub fn new(
         maximum_retained_bytes: usize,
         maximum_working_bytes: usize,
@@ -35,7 +34,6 @@ impl EmbeddingFinalizationBudgets {
         }
     }
 
-    /// Maximum retained bytes for the completed candidate.
     pub fn maximum_retained_bytes(self) -> usize {
         self.maximum_retained_bytes
     }
@@ -45,12 +43,10 @@ impl EmbeddingFinalizationBudgets {
         self.maximum_working_bytes
     }
 
-    /// Maximum source rows or sparse link relations visited by one deterministic pass.
     pub fn maximum_contributor_rows(self) -> u64 {
         self.maximum_contributor_rows
     }
 
-    /// Maximum deterministic component accumulation operations.
     pub fn maximum_component_accumulations(self) -> u64 {
         self.maximum_component_accumulations
     }
@@ -77,27 +73,22 @@ impl std::fmt::Debug for DerivedRegionEmbeddingTableCandidate {
 }
 
 impl DerivedRegionEmbeddingTableCandidate {
-    /// Borrow the exactly recomputed immutable region table for canonical publication.
     pub fn table(&self) -> &RegionEmbeddingTable {
         &self.table
     }
 
-    /// Number of canonical derived region rows.
     pub fn row_count(&self) -> usize {
         self.table.row_count()
     }
 
-    /// Fixed output dimension inherited from the source patch table.
     pub fn dimension(&self) -> u32 {
         self.table.dimension()
     }
 
-    /// Format-independent logical identity of the recomputed region table.
     pub fn logical_digest(&self) -> marklab_project::ContentDigest {
         self.table.logical_digest()
     }
 
-    /// Recomputed factual status, shape, zero-vector, and logical summary.
     pub fn qc_summary(&self) -> super::MultiscaleEmbeddingQcSummary {
         self.table.qc_summary()
     }
@@ -107,10 +98,6 @@ impl DerivedRegionEmbeddingTableCandidate {
 ///
 /// Fractions remain producer declarations; this operation proves no region geometry, tissue mask,
 /// observation window, or opaque source-vector correspondence.
-///
-/// # Errors
-///
-/// Returns a typed binding, resource, allocation, shape, or table-construction error.
 pub fn finalize_region_embedding_table_from_patches(
     expected_regions: &ExpectedRegionSet,
     source_patch_table: &PatchEmbeddingTable,
@@ -164,12 +151,7 @@ pub fn finalize_region_embedding_table_from_patches(
     )?
     .checked_add(retained_graph_bytes)
     .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-    if candidate_retained > budgets.maximum_retained_bytes() {
-        return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-            required: candidate_retained,
-            maximum: budgets.maximum_retained_bytes(),
-        });
-    }
+    require_retained(candidate_retained, budgets.maximum_retained_bytes())?;
     let region_count = expected_regions.ids().len();
     let dimension = usize::try_from(source_patch_table.dimension())
         .map_err(|_| MultiscaleEmbeddingError::SizeOverflow)?;
@@ -186,7 +168,7 @@ pub fn finalize_region_embedding_table_from_patches(
         base_working
             .checked_add(accumulator_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     let mut accumulators = try_vec_with_zeros::<f64>(accumulator_count)?;
     accumulate_regions(
@@ -214,7 +196,7 @@ pub fn finalize_region_embedding_table_from_patches(
             .and_then(|value| value.checked_add(row_slot_bytes))
             .and_then(|value| value.checked_add(output_vector_bytes))
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     let rows = materialize_rows(
         expected_regions,
@@ -231,7 +213,7 @@ pub fn finalize_region_embedding_table_from_patches(
         base_working
             .checked_add(table_construction_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     drop(accumulators);
     let table = RegionEmbeddingTable::from_rows(
@@ -314,7 +296,7 @@ fn accumulate_regions(
         let base = region_index
             .checked_mul(stride)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        let weight = declared_fraction_to_f64(relation);
+        let weight = relation.weight();
         accumulators[base + dimension] += weight;
         for column in 0..dimension {
             let weighted = weight * f64::from(vector[column]);
@@ -374,28 +356,11 @@ fn find_patch_row(
     Err(MultiscaleEmbeddingError::DerivedEmbeddingFinalizationBindingMismatch)
 }
 
-fn declared_fraction_to_f64(relation: &PatchRegionDeclaration) -> f64 {
-    (relation.numerator() as f64) / (relation.denominator() as f64)
-}
-
-pub(super) fn require_working(
-    required: usize,
-    budgets: EmbeddingFinalizationBudgets,
-) -> Result<(), MultiscaleEmbeddingError> {
-    if required > budgets.maximum_working_bytes() {
-        return Err(MultiscaleEmbeddingError::WorkingByteBudgetExceeded {
-            required,
-            maximum: budgets.maximum_working_bytes(),
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use marklab_data::{PatchId, RegionId};
 
-    use super::{declared_fraction_to_f64, PatchRegionDeclaration};
+    use crate::multiscale::PatchRegionDeclaration;
 
     #[test]
     fn declared_fraction_conversion_casts_each_u64_before_division() {
@@ -406,9 +371,6 @@ mod tests {
             9_007_199_254_740_995,
         )
         .expect("reduced fraction");
-        assert_eq!(
-            declared_fraction_to_f64(&relation).to_bits(),
-            0x3feffffffffffffc
-        );
+        assert_eq!(relation.weight().to_bits(), 0x3feffffffffffffc);
     }
 }

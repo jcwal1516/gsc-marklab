@@ -1,28 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command(input: &Path, project: &Path, out: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "nonstationary-adaptive-window-spde",
-        "--project",
-        project.to_str().expect("project"),
-        "--input",
-        input.to_str().expect("input"),
-        "--out",
-        out.to_str().expect("output"),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn nonstationary_adaptive_spde_replays_without_a_second_backend_execution() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("field.json");
     let mut observations = Vec::new();
     for row in 0..4 {
         for column in 0..4 {
@@ -46,33 +27,6 @@ fn nonstationary_adaptive_spde_replays_without_a_second_backend_execution() {
         "maximum_projection_triangle_visits":200000,"memory_budget_mib":64,
         "maximum_result_bytes":2000000,"timeout_seconds":60
     });
-    fs::write(
-        &input,
-        serde_json::to_vec_pretty(&specification).expect("input JSON"),
-    )
-    .expect("input");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    command(&input, &project, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&input, &project, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(
-        fs::read(first).expect("miss"),
-        fs::read(second).expect("hit")
-    );
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .expect("ledger")
-            .lines()
-            .count(),
-        1
-    );
+    InputFiles::new(&[("--input", &specification.to_string())])
+        .assert_replays("nonstationary-adaptive-window-spde");
 }

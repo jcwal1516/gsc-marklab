@@ -1,9 +1,9 @@
-use crate::{ArtifactRef, ArtifactSchema, ContentDigest, RecoveryReport};
+use crate::{artifact::is_identifier, ArtifactRef, ArtifactSchema, ContentDigest, RecoveryReport};
 
 use super::{
     wire::{
-        canonical_compact, valid_token, ArtifactWire, ExecutionIdentityWire, GitWire,
-        NativeRuntimeWire, NodeWire, SchemaWire, MAX_EXECUTION_INPUTS,
+        canonical_compact, ArtifactWire, ExecutionIdentityWire, GitWire, NativeRuntimeWire,
+        NodeWire, SchemaWire, MAX_EXECUTION_INPUTS,
     },
     DurableProjectError,
 };
@@ -11,18 +11,16 @@ use super::{
 const MAX_FEATURES: usize = 64;
 const MAX_TEXT_BYTES: usize = 1_024;
 
-/// Positive resource limits for one durable local project.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DurableProjectLimits {
     /// Maximum canonical project-head or pending-intent bytes.
     pub maximum_control_bytes: usize,
-    /// Maximum bytes scanned from the append-only execution ledger.
     pub maximum_ledger_bytes: usize,
-    /// Maximum number of execution records scanned from the ledger.
     pub maximum_ledger_records: usize,
     /// Maximum canonical bytes for one execution record, excluding its newline.
     pub maximum_record_bytes: usize,
-    /// Maximum bytes materialized for one durable node output.
+    /// Checked when a result is stored or read, so a project may hold larger results than an
+    /// opener can read.
     pub maximum_object_bytes: usize,
 }
 
@@ -39,7 +37,6 @@ impl DurableProjectLimits {
         )
     }
 
-    /// Build and validate explicit positive project-state bounds.
     pub fn new(
         maximum_control_bytes: usize,
         maximum_ledger_bytes: usize,
@@ -72,7 +69,6 @@ impl DurableProjectLimits {
     }
 }
 
-/// Exact provenance of the native executable driving a durable execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeRuntimeProvenance {
     pub(super) wire: NativeRuntimeWire,
@@ -80,7 +76,6 @@ pub struct NativeRuntimeProvenance {
 }
 
 impl NativeRuntimeProvenance {
-    /// Validate native build/runtime identity and derive its canonical implementation identity.
     pub fn new(
         crate_version: impl Into<String>,
         git_sha: Option<String>,
@@ -123,7 +118,7 @@ impl NativeRuntimeProvenance {
             });
         }
         for feature in &features {
-            if !valid_token(feature) {
+            if !is_identifier(feature) {
                 return Err(DurableProjectError::InvalidRuntime {
                     reason: format!("invalid feature token {feature:?}"),
                 });
@@ -187,7 +182,6 @@ impl NativeRuntimeProvenance {
     }
 }
 
-/// Exact single-node identity used for durable lookup and commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DurableExecutionRequest {
     pub(super) node_id: String,
@@ -202,7 +196,6 @@ pub struct DurableExecutionRequest {
 }
 
 impl DurableExecutionRequest {
-    /// Construct one bounded exact execution identity.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         node_id: impl Into<String>,
@@ -216,7 +209,7 @@ impl DurableExecutionRequest {
         runtime: NativeRuntimeProvenance,
     ) -> Result<Self, DurableProjectError> {
         let node_id = node_id.into();
-        if !valid_token(&node_id) {
+        if !is_identifier(&node_id) {
             return Err(DurableProjectError::InvalidRequest {
                 reason: "node ID violates the shared token grammar".to_owned(),
             });
@@ -250,7 +243,6 @@ impl DurableExecutionRequest {
         })
     }
 
-    /// Scheduler-computed lookup key for this exact execution.
     pub fn cache_key(&self) -> ContentDigest {
         self.cache_key
     }
@@ -272,10 +264,8 @@ impl DurableExecutionRequest {
     }
 }
 
-/// Project-level recovery action performed while opening durable state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurableRecoveryAction {
-    /// No project-level pending intent existed.
     None,
     /// A durable object and pending intent were completed into ledger and head.
     CompletedPendingExecution,
@@ -285,25 +275,21 @@ pub enum DurableRecoveryAction {
     ClearedCommittedIntent,
 }
 
-/// Recovery evidence produced before a durable project becomes usable.
 pub struct DurableOpenReport {
     pub(super) action: DurableRecoveryAction,
     pub(super) artifact_store: RecoveryReport,
 }
 
 impl DurableOpenReport {
-    /// Project-level recovery action.
     pub fn action(&self) -> DurableRecoveryAction {
         self.action
     }
 
-    /// Existing artifact-store staging recovery report.
     pub fn artifact_store(&self) -> &RecoveryReport {
         &self.artifact_store
     }
 }
 
-/// Exact durable replay found for an execution request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DurableReplay {
     pub(super) sequence: u64,
@@ -316,16 +302,13 @@ impl DurableReplay {
         self.sequence
     }
 
-    /// Verified output restored into the in-memory project.
     pub fn output(&self) -> &ArtifactRef {
         &self.output
     }
 }
 
-/// Disposition of one durable success commit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurableCommitDisposition {
-    /// This call appended a new successful execution.
     Appended,
     /// The exact success already existed and was verified.
     AlreadyPresent,

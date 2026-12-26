@@ -11,7 +11,10 @@ mod primitives;
 mod probability;
 pub mod summation;
 
-pub use envelope::{extreme_rank_length_envelope, ExtremeRankLengthEnvelope};
+pub use envelope::{
+    extreme_rank_length_envelope, extreme_rank_length_envelope_with_eligibility,
+    ExtremeRankLengthEnvelope,
+};
 pub use primitives::{evaluate_stable_primitives, StablePrimitivesResult, StablePrimitivesSpec};
 pub use probability::{clipped_logit, sigmoid};
 
@@ -47,6 +50,17 @@ pub fn canonical_zero(value: f64) -> f64 {
     } else {
         value
     }
+}
+
+/// Frequency of discrete Fourier transform bin `index`, in cycles per unit of `spacing`.
+/// Bins above `length / 2` are negative.
+pub fn signed_frequency(index: usize, length: usize, spacing: f64) -> f64 {
+    let mode = if index <= length / 2 {
+        index as f64
+    } else {
+        index as f64 - length as f64
+    };
+    mode / (length as f64 * spacing)
 }
 
 #[cfg(test)]

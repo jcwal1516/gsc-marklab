@@ -33,11 +33,7 @@ impl MatrixPhysicalProfile {
     }
 
     pub(crate) fn logical_domain(self) -> &'static [u8] {
-        match self {
-            Self::Patch => b"marklab-patch-embedding-logical-v1",
-            Self::Region => b"marklab-region-embedding-logical-v1",
-            Self::Slide => b"marklab-slide-embedding-logical-v1",
-        }
+        self.entity_kind().table_digest_domain()
     }
 
     pub(crate) fn id_column(self) -> &'static str {

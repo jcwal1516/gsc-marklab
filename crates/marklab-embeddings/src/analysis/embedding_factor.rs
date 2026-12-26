@@ -3,20 +3,14 @@ use marklab_data::{JointLocationGridRow, RectangularWindow};
 use serde::Serialize;
 use std::collections::HashSet;
 use thiserror::Error;
-/// One point with location predictors and a multivariate embedding.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingFactorPoint {
-    /// Stable spatial point identity.
     pub point_id: String,
-    /// Object x coordinate, in micrometres.
     pub x_um: f64,
-    /// Object y coordinate, in micrometres.
     pub y_um: f64,
-    /// Location-model covariate value.
     pub location_covariate: f64,
     /// Location-model log-intensity offset.
     pub location_offset: f64,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 /// Input for constructing a joint location/embedding latent-factor model.
@@ -30,96 +24,54 @@ pub struct EmbeddingFactorPoint {
 /// different contracts.
 #[derive(Clone, Debug)]
 pub struct EmbeddingFactorSpec {
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<EmbeddingFactorPoint>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Location-model covariates and offsets on the declared grid.
     pub grid: Vec<JointLocationGridRow>,
-    /// Declared rectangular observation window.
     pub window: RectangularWindow,
-    /// Number of grid cells along x.
     pub grid_x: u32,
-    /// Number of grid cells along y.
     pub grid_y: u32,
-    /// Number of declared latent factors.
     pub factors: u32,
-    /// Fixed spatial-field amplitude.
     pub field_amplitude: f64,
-    /// Fixed spatial-kernel length scale, in micrometres.
     pub field_length_scale_um: f64,
-    /// Positive diagonal regularization of the spatial covariance.
     pub jitter: f64,
-    /// Declared prior standard deviation for factor loadings.
     pub loading_prior_sd: f64,
-    /// Declared prior scale for embedding observation noise.
     pub noise_prior_sd: f64,
 }
-/// Invalid joint location/embedding model construction.
 #[derive(Debug, Error)]
 pub enum EmbeddingFactorError {
-    /// The supplied specification or data is invalid.
     #[error("invalid joint location-embedding factor model: {0}")]
     Invalid(String),
 }
-/// Declared likelihood, kernel, and identifiability choices for a factor model.
 #[derive(Debug, Serialize)]
 pub struct EmbeddingFactorModelIr {
-    /// Declared scientific model family.
     pub family: &'static str,
-    /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Declared embedding observation likelihood.
     pub embedding_likelihood: &'static str,
-    /// Declared spatial construction of the latent factors.
     pub factor_fields: &'static str,
-    /// Declared kernel for the latent spatial fields.
     pub kernel: &'static str,
-    /// Fixed spatial-field amplitude.
     pub field_amplitude: f64,
-    /// Fixed spatial-kernel length scale, in micrometres.
     pub field_length_scale_um: f64,
-    /// Positive diagonal regularization of the spatial covariance.
     pub jitter: f64,
-    /// Declared location-model component of the joint construction.
     pub location_component: &'static str,
-    /// Declared convention for resolving factor rotational ambiguity.
     pub rotational_identifiability: &'static str,
-    /// Declared shrinkage structure for factor loadings.
     pub shrinkage: &'static str,
-    /// Declared prior standard deviation for factor loadings.
     pub loading_prior_sd: f64,
-    /// Declared prior scale for embedding observation noise.
     pub noise_prior_sd: f64,
-    /// Inference approach recommended by the construction descriptor.
     pub inference_recommendation: &'static str,
-    /// Declared reference methods for assessing the model construction.
     pub validation_comparators: &'static str,
-    /// Declared implementation maturity of the construction.
     pub maturity: ModelMaturity,
 }
-/// Validated construction document for a joint location/embedding factor model.
 #[derive(Debug, Serialize)]
 pub struct EmbeddingFactorModel {
-    /// Validated model-construction descriptor.
     pub model: EmbeddingFactorModelIr,
-    /// Declared rectangular observation window.
     pub window: RectangularWindow,
-    /// Number of grid cells along x.
     pub grid_x: u32,
-    /// Number of grid cells along y.
     pub grid_y: u32,
-    /// Number of validated spatial points.
     pub point_count: u32,
-    /// Number of features in each embedding vector.
     pub embedding_dimension: u32,
-    /// Number of declared latent factors.
     pub factor_count: u32,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<EmbeddingFactorPoint>,
-    /// Location-model covariates and offsets on the declared grid.
     pub grid: Vec<JointLocationGridRow>,
 }
 /// Validate and describe the joint factor-model construction without fitting a posterior.

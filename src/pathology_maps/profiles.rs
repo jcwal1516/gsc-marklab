@@ -1,4 +1,8 @@
-use crate::{common::stats::mean_all_finite, geom::window::buffer_chord_error_bound_um, Result};
+use crate::{
+    common::stats::mean_all_finite,
+    geom::{band_index, window::buffer_chord_error_bound_um},
+    Result,
+};
 
 use super::{
     charge,
@@ -48,8 +52,8 @@ pub(super) fn analyze(
             .collect::<Result<Vec<_>>>()?;
         let mut bands = Vec::with_capacity(edges.len() - 1);
         for (bounds, areas) in edges.windows(2).zip(cumulative.windows(2)) {
-            let area = areas[1] - areas[0];
-            if area < -1e-10 * geometry.window.area_um2() {
+            let area = areas[1].0 - areas[0].0;
+            if area < -(areas[0].1 + areas[1].1) {
                 return Err(invalid("offset areas are not monotone"));
             }
             bands.push(ProfileBand {
@@ -73,17 +77,13 @@ pub(super) fn analyze(
             if !distance.is_finite() {
                 return Err(invalid("nonfinite annotation distance"));
             }
-            if distance < edges[0] || distance > edges[edges.len() - 1] {
+            let Some(index) = band_index(distance, edges) else {
                 continue;
-            }
-            let band_index = edges
-                .partition_point(|edge| *edge <= distance)
-                .saturating_sub(1)
-                .min(bands.len() - 1);
-            let band = &mut bands[band_index];
+            };
+            let band = &mut bands[index];
             band.cell_count += 1;
             if let Some(value) = cell.marker {
-                marks[band_index].push(value);
+                marks[index].push(value);
                 band.observed_markers += 1;
             } else {
                 band.missing_markers += 1;

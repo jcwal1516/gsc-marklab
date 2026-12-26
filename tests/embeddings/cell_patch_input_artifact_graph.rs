@@ -20,20 +20,22 @@ use marklab::{
         write_cell_patch_assignment_table_parquet, write_cell_patch_edge_table_arrow,
         write_cell_patch_edge_table_parquet, CellPatchAnchor, CellPatchInputArtifactGraphError,
         CellPatchInputArtifactRole, CellPatchLink, CellPatchLinkBindings, CellPatchLinkProducer,
-        ColumnarError, EffectiveReceptiveField, EmbeddingColumnarBudgets, ExpectedCellSet,
-        ExpectedPatchSet, PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint,
-        PatchFootprintSet, PositiveRational, VerifiedCellPatchLinkArtifact,
+        ColumnarError, EmbeddingColumnarBudgets, ExpectedCellSet, ExpectedPatchSet,
+        PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
+        VerifiedCellPatchLinkArtifact,
     },
     workflow::{
-        ArtifactCatalog, ArtifactDraft, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef,
-        ArtifactSchema, ArtifactStoreError, LocalArtifactStore, StoreId, VerifiedReaderError,
+        ArtifactCatalog, ArtifactDraft, ArtifactRecord, ArtifactRef, ArtifactSchema,
+        ArtifactStoreError, LocalArtifactStore, StoreId, VerifiedReaderError,
     },
-    CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatchId, PatientId, ReplicationRole, SlideId, SpatialAxis,
-    TransformId, TransformMatrix,
+    CellId, CohortHierarchy, HierarchyId, PatchId, SlideId,
 };
 use tempfile::TempDir;
+
+use crate::{
+    slide_domain::{half_micron_registry, patch_context, slide_hierarchy},
+    source_records::{draft_source_record, publish_source_record},
+};
 
 const DOMAIN_BUDGET: usize = 8 * 1024 * 1024;
 
@@ -75,42 +77,6 @@ fn budgets() -> EmbeddingColumnarBudgets {
     )
 }
 
-fn draft_record(
-    schema: &str,
-    kind: &str,
-    bytes: &[u8],
-    dependencies: Vec<marklab::workflow::ArtifactId>,
-) -> ArtifactRecord {
-    ArtifactRecord::new(
-        ArtifactRef::from_bytes(kind, bytes).expect("artifact content"),
-        ArtifactSchema::new(schema, 1).expect("artifact schema"),
-        None,
-        dependencies,
-        Default::default(),
-        vec![ArtifactLocator::new(
-            StoreId::new("fixture-source").expect("source store"),
-            ArtifactKey::new(format!("fixtures/{schema}")).expect("source key"),
-            None,
-        )
-        .expect("source locator")],
-    )
-    .expect("artifact draft")
-}
-
-fn publish_record(
-    store: &LocalArtifactStore,
-    schema: &str,
-    kind: &str,
-    bytes: &[u8],
-    dependencies: Vec<marklab::workflow::ArtifactId>,
-) -> ArtifactRecord {
-    let draft = draft_record(schema, kind, bytes, dependencies);
-    store
-        .publish(&draft, |writer| writer.write_all(bytes))
-        .expect("publish artifact")
-        .into_record()
-}
-
 fn fixture() -> Fixture {
     fixture_with_options(FixtureOptions::default())
 }
@@ -122,9 +88,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         StoreId::new("cell-patch-inputs").expect("store ID"),
     )
     .expect("store");
-    let patient = HierarchyId::from(PatientId::new("input-patient").expect("patient ID"));
     let slide_id = SlideId::new("input-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let cells = [
         CellId::new("cell-a").expect("cell ID"),
         CellId::new("cell-b").expect("cell ID"),
@@ -133,31 +97,12 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         PatchId::new("patch-a").expect("patch ID"),
         PatchId::new("patch-b").expect("patch ID"),
     ];
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(cells.iter().cloned().map(|cell| {
-        HierarchyNode::new(
-            HierarchyId::from(cell),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(patches.iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    let leaves = cells.iter().cloned().map(HierarchyId::from);
+    let hierarchy = slide_hierarchy(
+        "input-patient",
+        &slide_id,
+        leaves.chain(patches.iter().cloned().map(HierarchyId::from)),
+    );
 
     let expected_cells =
         ExpectedCellSet::new("all_cells.v1", cells.to_vec()).expect("expected cells");
@@ -165,7 +110,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
     if options.expected_cell_payload_drift {
         expected_cell_bytes[0] ^= 1;
     }
-    let expected_cell_record = publish_record(
+    let expected_cell_record = publish_source_record(
         &store,
         "marklab.cell_embedding_expected_cells",
         "application/vnd.marklab.embedding-expected-cells.v1",
@@ -186,7 +131,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
     if options.expected_patch_payload_drift {
         *expected_patch_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let expected_patch_record = publish_record(
+    let expected_patch_record = publish_source_record(
         &store,
         "marklab.expected_patch_set",
         "application/vnd.marklab.expected-patch-set.v1+json",
@@ -194,60 +139,23 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         Vec::new(),
     );
 
-    let image_id = CoordinateFrameId::new("input-image-pixels").expect("image frame");
-    let physical_id = CoordinateFrameId::new("input-slide-micrometers").expect("physical frame");
-    let transform_id = TransformId::new("input-pixel-to-micrometer").expect("transform");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("registry");
-    let context = PatchEmbeddingContext::new(
+    let context = patch_context(
         &hierarchy,
-        &registry,
         slide_id,
-        image_id.clone(),
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
+        half_micron_registry(
+            "input-image-pixels",
+            "input-slide-micrometers",
+            "input-pixel-to-micrometer",
+        ),
         [640, 256],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
         PatchBoundaryPolicy::FullyContainedOnly,
         DOMAIN_BUDGET,
-    )
-    .expect("context");
+    );
     let mut context_bytes = context.to_canonical_json().expect("context JSON");
     if options.context_payload_drift {
         *context_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let context_record = publish_record(
+    let context_record = publish_source_record(
         &store,
         "marklab.patch_embedding_context",
         "application/vnd.marklab.patch-embedding-context.v1+json",
@@ -311,7 +219,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         published_footprint_record
     };
 
-    let source_coordinate_draft = draft_record(
+    let source_coordinate_draft = draft_source_record(
         "marklab.cell_anchor_source_coordinates",
         "application/vnd.marklab.cell-anchor-source-coordinates.v1+binary",
         b"opaque-private-coordinates",
@@ -327,21 +235,21 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
             .expect("publish source coordinates")
             .into_record()
     };
-    let run_config = publish_record(
+    let run_config = publish_source_record(
         &store,
         "marklab.embedding_run_config",
         "application/json",
         b"run-config",
         Vec::new(),
     );
-    let environment = publish_record(
+    let environment = publish_source_record(
         &store,
         "marklab.execution_environment",
         "application/json",
         b"environment",
         Vec::new(),
     );
-    let converter = publish_record(
+    let converter = publish_source_record(
         &store,
         "marklab.converter_manifest",
         "application/json",
@@ -370,7 +278,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         producer_dependencies.push(expected_patch_record.id());
         producer_dependencies.sort_unstable();
     }
-    let producer_record = publish_record(
+    let producer_record = publish_source_record(
         &store,
         "marklab.cell_patch_link_producer",
         "application/vnd.marklab.cell-patch-link-producer.v1+json",
@@ -382,7 +290,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         footprint_record.id(),
         producer_record.id(),
         producer_record.content().digest(),
-        image_id,
+        context.image_frame_id().clone(),
     );
     let link = CellPatchLink::derive_contained_shared(
         &hierarchy,

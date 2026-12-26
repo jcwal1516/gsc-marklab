@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use crate::{NodeId, WorkflowError, WorkflowGraph, WorkflowNode};
 use marklab_project::{ArtifactRef, ContentDigest, LocalArtifactStore, MarklabProject};
 
-/// Resource bounds enforced before a successful output is committed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchedulerLimits {
     /// Maximum encoded bytes retained for one inline cached output; must be positive.
@@ -13,13 +12,11 @@ pub struct SchedulerLimits {
     pub max_inline_output_bytes: usize,
 }
 
-/// Stateless scheduler for one typed node at a time.
 pub struct LocalScheduler {
     pub(crate) limits: SchedulerLimits,
 }
 
 impl LocalScheduler {
-    /// Create a scheduler after validating nonzero resource limits.
     pub fn new(limits: SchedulerLimits) -> Result<Self, WorkflowError> {
         if limits.max_inline_output_bytes == 0 {
             return Err(WorkflowError::InvalidSchedulerLimit);
@@ -160,11 +157,11 @@ impl LocalScheduler {
                     })?;
             }
         }
-        node.verify_input_content()
-            .map_err(|source| WorkflowError::NodeFailed {
-                node_id: spec.id().clone(),
-                source,
-            })?;
+        let node_failed = |source| WorkflowError::NodeFailed {
+            node_id: spec.id().clone(),
+            source,
+        };
+        node.verify_input_content().map_err(node_failed)?;
 
         let cache_key = self.cache_key(node, native_runtime)?;
         if let Some(artifact) = project
@@ -179,12 +176,7 @@ impl LocalScheduler {
                 });
             }
             let bytes = project.read_inline_verified(&artifact)?;
-            let output = node
-                .decode_output(bytes)
-                .map_err(|source| WorkflowError::NodeFailed {
-                    node_id: spec.id().clone(),
-                    source,
-                })?;
+            let output = node.decode_output(bytes).map_err(node_failed)?;
             return Ok(NodeRun {
                 output,
                 artifact,
@@ -193,45 +185,19 @@ impl LocalScheduler {
             });
         }
 
-        let output = node.execute().map_err(|source| WorkflowError::NodeFailed {
-            node_id: spec.id().clone(),
-            source,
-        })?;
-        let encoded = node
-            .encode_output(&output)
-            .map_err(|source| WorkflowError::NodeFailed {
-                node_id: spec.id().clone(),
-                source,
-            })?;
+        let output = node.execute().map_err(node_failed)?;
+        let encoded = node.encode_output(&output).map_err(node_failed)?;
         drop(output);
         self.validate_inline_output_size(spec.id(), encoded.len())?;
-        let canonical_output =
-            node.decode_output(&encoded)
-                .map_err(|source| WorkflowError::NodeFailed {
-                    node_id: spec.id().clone(),
-                    source,
-                })?;
+        let canonical_output = node.decode_output(&encoded).map_err(node_failed)?;
         drop(encoded);
-        let canonical_encoded =
-            node.encode_output(&canonical_output)
-                .map_err(|source| WorkflowError::NodeFailed {
-                    node_id: spec.id().clone(),
-                    source,
-                })?;
+        let canonical_encoded = node.encode_output(&canonical_output).map_err(node_failed)?;
         drop(canonical_output);
         self.validate_inline_output_size(spec.id(), canonical_encoded.len())?;
-        let committed_output =
-            node.decode_output(&canonical_encoded)
-                .map_err(|source| WorkflowError::NodeFailed {
-                    node_id: spec.id().clone(),
-                    source,
-                })?;
-        let stable_encoded =
-            node.encode_output(&committed_output)
-                .map_err(|source| WorkflowError::NodeFailed {
-                    node_id: spec.id().clone(),
-                    source,
-                })?;
+        let committed_output = node
+            .decode_output(&canonical_encoded)
+            .map_err(node_failed)?;
+        let stable_encoded = node.encode_output(&committed_output).map_err(node_failed)?;
         self.validate_inline_output_size(spec.id(), stable_encoded.len())?;
         if stable_encoded != canonical_encoded {
             return Err(WorkflowError::NonCanonicalCodec {
@@ -315,23 +281,15 @@ impl LocalScheduler {
     }
 }
 
-/// Whether a node result was executed or replayed from verified project bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CacheStatus {
-    /// Verified cached bytes were decoded without execution.
     Hit,
-    /// The node executed, round-tripped its codec, and committed successfully.
     Miss,
 }
 
-/// Typed output and content identity returned by the local scheduler.
 pub struct NodeRun<T> {
-    /// Canonically decoded node output.
     pub output: T,
-    /// Reference to the canonical encoded output bytes.
     pub artifact: ArtifactRef,
-    /// Deterministic key used for lookup and commit.
     pub cache_key: ContentDigest,
-    /// Cache hit/miss disposition.
     pub cache_status: CacheStatus,
 }

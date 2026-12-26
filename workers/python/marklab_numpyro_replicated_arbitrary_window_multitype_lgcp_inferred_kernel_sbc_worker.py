@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Scenario-stratified SBC of the NumPyro inferred-kernel replicated multitype LGCP."""
 
 from __future__ import annotations
 
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,21 +23,22 @@ from marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_
     make_model,
 )
 from marklab_worker_support import multitype_lgcp as lgcp
-from marklab_worker_support import versions
+from marklab_worker_support.arbitrary_window import matern32
 from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
 from marklab_worker_support.posterior import two_sided_tail
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
-    envelope,
     exact,
     integer,
+    numpyro_envelope,
     obj,
     read_request,
     require_versions,
     run_worker,
     seeder,
+    sha256_digest,
     sha256_hex,
     worker_digests,
     write_result,
@@ -82,23 +81,14 @@ RESOURCE_KEYS = frozenset(
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_inferred_sha: str, pymc_fixed_sha: str
 ) -> dict[str, Any]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "calibration",
-            "resources",
-        },
+        {"source_request_sha256", "source_request", "calibration", "resources"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
-    source_sha = lgcp.source_request_digest(request["source_request_sha256"])
+    source_sha = sha256_digest(request["source_request_sha256"], "source request digest")
     _, config = lgcp.validate_inferred_kernel_request(
         request["source_request"], lock_sha, pymc_inferred_sha, pymc_fixed_sha
     )
@@ -131,8 +121,6 @@ def validate(
 
 
 def validate_resources(value: Any, config: dict[str, Any]) -> int:
-    """Check that the declared work matches the request and fits its ceilings; return the
-    output limit."""
     resources = obj(value, RESOURCE_KEYS, "resources")
     replicates = len(SCENARIOS) * config["replicates_per_scenario"]
     exact(resources["scenario_replicates"], replicates, "resources.replicates")
@@ -165,6 +153,7 @@ def validate_resources(value: Any, config: dict[str, Any]) -> int:
     )
     if estimated > maximum_bytes:
         raise ContractError("memory ceiling exceeded")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return integer(resources["maximum_output_bytes"], "resources.maximum_output", 1, 16 * MIB)
 
 
@@ -174,15 +163,9 @@ seed_for = seeder("marklab-multitype-lgcp-sbc-v1")
 def spatial_latent(
     config: dict[str, Any], amplitude: float, length: float, rng: np.random.Generator
 ) -> np.ndarray:
-    """Draw the ``(type, node)`` Matern-3/2 latent field, centred within each pattern."""
     latent = np.empty((len(config["types"]), len(config["weights"])), dtype=np.float64)
-    for pattern in range(len(config["pattern_ids"])):
-        selected = np.flatnonzero(config["node_patterns"] == pattern)
-        rows = [config["request"]["nodes"][index] for index in selected]
-        coordinates = np.asarray([[row["x_um"], row["y_um"]] for row in rows])
-        distance = np.linalg.norm(coordinates[:, None, :] - coordinates[None, :, :], axis=2)
-        scaled = math.sqrt(3.0) * distance / length
-        covariance = amplitude**2 * (1.0 + scaled) * np.exp(-scaled)
+    for selected, distance in lgcp.pattern_distances(config):
+        covariance = matern32(distance, amplitude, length, np.exp)
         covariance += config["kernel_jitter"] * np.eye(len(selected))
         white = rng.normal(size=(len(config["types"]), len(selected)))
         blocks = white @ np.linalg.cholesky(covariance).T
@@ -264,7 +247,6 @@ def draw_truth(
 
 
 def metrics(config: dict[str, Any], counts: np.ndarray) -> dict[str, float]:
-    """Total count, type-A share, A/B covariance across nodes, and variance of node totals."""
     nodes = len(config["weights"])
     types = len(config["types"])
     matrix = np.zeros((nodes, types), dtype=np.float64)
@@ -286,7 +268,6 @@ def metrics(config: dict[str, Any], counts: np.ndarray) -> dict[str, float]:
 def ppc(
     config: dict[str, Any], observed: np.ndarray, expected: np.ndarray, rng: np.random.Generator
 ) -> dict[str, Any]:
-    """Posterior predictive checks of ``metrics`` against one Poisson replicate per draw."""
     replicated = rng.poisson(expected).astype(np.int64)
     observed_metrics = metrics(config, observed)
     replicated_metrics = [metrics(config, row) for row in replicated]
@@ -304,7 +285,6 @@ def ppc(
 def fit_one(
     config: dict[str, Any], scenario: str, replicate: int, truth: dict[str, Any], counts: np.ndarray
 ) -> dict[str, Any]:
-    """Refit the simulated counts and rank the true values among the posterior draws."""
     fit_config = {**config, "observed": counts}
     depth = int(config["maximum_tree_depth"])
     samples, extra = sample_nuts(
@@ -372,7 +352,6 @@ def failed(
 
 
 def aggregate(rows: list[dict[str, Any]], parameter: str, draws: int, bins: int) -> dict[str, Any]:
-    """Rank histogram, coverage, and mean normalized rank over the completed replicates."""
     complete = [row for row in rows if row["status"] == "complete"]
     ranks = np.asarray([row["ranks"][parameter] for row in complete], dtype=np.int64)
     coverage = [row["coverage_90"][parameter] for row in complete]

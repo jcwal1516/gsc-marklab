@@ -7,7 +7,6 @@ use super::{
 use crate::{ArtifactRef, ContentDigest, ContentDigestParseError};
 
 impl ArtifactSchema {
-    /// Build a schema from a restricted identifier and positive version.
     pub fn new(id: impl Into<String>, version: u32) -> Result<Self, ArtifactRecordError> {
         let id = id.into();
         if !is_identifier(&id) {
@@ -19,19 +18,16 @@ impl ArtifactSchema {
         Ok(Self { id, version })
     }
 
-    /// Stable schema identifier.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// Positive schema version.
     pub fn version(&self) -> u32 {
         self.version
     }
 }
 
 impl ArtifactId {
-    /// Return the underlying SHA-256 digest.
     pub fn digest(self) -> ContentDigest {
         self.0
     }
@@ -173,7 +169,8 @@ fn validate_metadata(metadata: &BTreeMap<String, String>) -> Result<(), Artifact
     Ok(())
 }
 
-pub(super) fn is_identifier(value: &str) -> bool {
+/// Whether `value` is 1 to 128 ASCII letters, digits, `.`, `-` or `_`; `.` and `..` qualify.
+pub fn is_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_IDENTIFIER_BYTES
         && value

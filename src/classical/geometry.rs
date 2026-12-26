@@ -1,12 +1,21 @@
-use std::{collections::BTreeMap, io::Write};
+use std::{collections::BTreeMap, io};
 
 use marklab_project::ContentDigest;
 
 use crate::{
-    common::finite::coordinate_key,
+    common::{finite::coordinate_key, write_framed},
     geom::{spatial_index::SpatialIndex2D, window::ObservationWindow2D},
     spatial::{ClassicalSpatialError, ClassicalSpatialLimits},
+    Pattern,
 };
+
+pub(crate) fn has_complete_rows(pattern: &Pattern) -> bool {
+    let rows = pattern.len();
+    pattern.x_um.len() == rows
+        && pattern.y_um.len() == rows
+        && pattern.valid.len() == rows
+        && pattern.valid.iter().all(|value| *value == 1)
+}
 
 pub(super) struct PairVisitBudget {
     used: usize,
@@ -82,15 +91,11 @@ impl SpatialGeometryPlan2D {
             }
             boundary_distances.push(boundary_distance);
         }
-        let estimated_storage_bytes = SpatialIndex2D::estimated_storage_bytes_for_len(x.len())
-            .checked_add(
-                x.len()
-                    .checked_mul(std::mem::size_of::<f64>())
-                    .ok_or(ClassicalSpatialError::SizeOverflow)?,
-            )
-            .ok_or(ClassicalSpatialError::SizeOverflow)?;
+        let estimated_storage_bytes =
+            Self::storage_bytes_for_len(x.len()).ok_or(ClassicalSpatialError::SizeOverflow)?;
         let index = SpatialIndex2D::new(x, y).map_err(ClassicalSpatialError::geometry)?;
-        let logical_digest = geometry_digest(coordinate_rows.keys().copied(), x.len(), window)?;
+        let logical_digest = geometry_digest(coordinate_rows.keys().copied(), x.len(), window)
+            .map_err(|_| ClassicalSpatialError::SizeOverflow)?;
         Ok(Self {
             index,
             boundary_distances: boundary_distances.into_boxed_slice(),
@@ -193,6 +198,11 @@ impl SpatialGeometryPlan2D {
     pub(crate) fn boundary_distances(&self) -> &[f64] {
         &self.boundary_distances
     }
+
+    pub(crate) fn storage_bytes_for_len(points: usize) -> Option<usize> {
+        SpatialIndex2D::estimated_storage_bytes_for_len(points)
+            .checked_add(points.checked_mul(std::mem::size_of::<f64>())?)
+    }
 }
 
 pub(super) struct BorderCounts {
@@ -204,24 +214,14 @@ fn geometry_digest(
     coordinates: impl IntoIterator<Item = (u64, u64)>,
     point_count: usize,
     window: &ObservationWindow2D,
-) -> Result<ContentDigest, ClassicalSpatialError> {
+) -> io::Result<ContentDigest> {
     let mut writer = ContentDigest::builder();
-    write_digest_part(&mut writer, b"marklab-spatial-geometry-plan-2d-v1")?;
-    write_digest_part(&mut writer, window.descriptor().logical_digest.as_bytes())?;
-    write_digest_part(&mut writer, &(point_count as u128).to_be_bytes())?;
+    write_framed(&mut writer, b"marklab-spatial-geometry-plan-2d-v1")?;
+    write_framed(&mut writer, window.descriptor().logical_digest.as_bytes())?;
+    write_framed(&mut writer, &(point_count as u128).to_be_bytes())?;
     for (x_bits, y_bits) in coordinates {
-        write_digest_part(&mut writer, &x_bits.to_be_bytes())?;
-        write_digest_part(&mut writer, &y_bits.to_be_bytes())?;
+        write_framed(&mut writer, &x_bits.to_be_bytes())?;
+        write_framed(&mut writer, &y_bits.to_be_bytes())?;
     }
     Ok(writer.finish().0)
-}
-
-fn write_digest_part(
-    writer: &mut marklab_project::ContentDigestWriter,
-    part: &[u8],
-) -> Result<(), ClassicalSpatialError> {
-    writer
-        .write_all(&(part.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(part))
-        .map_err(|_| ClassicalSpatialError::SizeOverflow)
 }

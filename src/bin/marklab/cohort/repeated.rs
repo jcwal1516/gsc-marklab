@@ -5,7 +5,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::open_input_file, publication::publish_json, CohortError, RepeatedFreedmanLaneArgs,
+    input::{csv_rows, open_input_file},
+    publication::publish_json,
+    CohortError, RepeatedFreedmanLaneArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -109,29 +111,18 @@ impl From<RepeatedFreedmanLaneResult> for Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<RepeatedMeasureRecord>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("repeated input"))?);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq(["subject_id", "visit_id", "outcome", "target"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly subject_id,visit_id,outcome,target".into(),
-        ));
-    }
-    reader
-        .deserialize::<CsvRow>()
-        .map(|row| {
-            let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(RepeatedMeasureRecord {
-                subject_id: row.subject_id,
-                visit_id: row.visit_id,
-                outcome: row.outcome,
-                target: row.target,
-            })
+    csv_rows::<CsvRow>(
+        open_input_file(path, Some("repeated input"))?,
+        &["subject_id", "visit_id", "outcome", "target"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(RepeatedMeasureRecord {
+            subject_id: row.subject_id,
+            visit_id: row.visit_id,
+            outcome: row.outcome,
+            target: row.target,
         })
-        .collect()
+    })
+    .collect()
 }

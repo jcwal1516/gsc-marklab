@@ -1,13 +1,16 @@
-use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, json_artifact, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
+    edge_corrected::document::SpatialResultDocument,
     geom::window::ObservationWindow2D,
     isotropic_spatial::{
         analyze_isotropic_spatial_pattern, IsotropicSpatialConfig, IsotropicSpatialLimits,
-        IsotropicSpatialResult, IsotropicSpatialResultDocument,
+        IsotropicSpatialResult,
     },
     Pattern,
 };
@@ -15,13 +18,11 @@ use crate::{
 const CONFIG_KIND: &str = "application/vnd.marklab.isotropic-spatial-config+json;version=1";
 const ADAPTER_REVISION: &str = "isotropic-spatial-analysis-node-v3";
 
-/// Cache-addressed exact isotropic homogeneous K/L node.
 pub struct IsotropicSpatialAnalysisNode<'a> {
     node: TypedNode<PatternWindowAnalysis<'a, IsotropicSpatialConfig>>,
 }
 
 impl<'a> IsotropicSpatialAnalysisNode<'a> {
-    /// Catalog exact pattern, window, and configuration identities.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -46,16 +47,12 @@ impl<'a> IsotropicSpatialAnalysisNode<'a> {
             pattern,
             window,
             config,
-            format!(
-                "marklab/{};adapter={ADAPTER_REVISION}",
-                env!("CARGO_PKG_VERSION")
-            ),
+            adapter_identity(ADAPTER_REVISION),
             source_artifacts,
         )?;
         Ok(Self { node })
     }
 
-    /// Dependency-free graph specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -70,15 +67,16 @@ impl PatternWindowEstimator for IsotropicSpatialConfig {
         b"serial;exact-segment-circle-visible-arcs;whole-pattern-conditional-csr;erl";
 
     fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
-        let encoded = serde_json::to_vec(&ConfigArtifact {
-            radii_um: self.radii_um(),
-            simulations: self.simulations(),
-            seed: self.seed(),
-            alpha: self.alpha(),
-            limits: self.limits(),
-        })
-        .map_err(NodeError::input)?;
-        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                radii_um: self.radii_um(),
+                simulations: self.simulations(),
+                seed: self.seed(),
+                alpha: self.alpha(),
+                limits: self.limits(),
+            },
+        )
     }
 
     fn analyze(
@@ -90,12 +88,11 @@ impl PatternWindowEstimator for IsotropicSpatialConfig {
     }
 
     fn encode(output: &Self::Output) -> crate::errors::Result<String> {
-        IsotropicSpatialResultDocument::new(output.clone())?.to_json_pretty()
+        SpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
     fn decode(text: &str) -> crate::errors::Result<Self::Output> {
-        IsotropicSpatialResultDocument::from_json(text)
-            .map(IsotropicSpatialResultDocument::into_analysis)
+        SpatialResultDocument::from_json(text).map(SpatialResultDocument::into_analysis)
     }
 }
 

@@ -35,6 +35,8 @@ from marklab_worker_support.protocol import (
 )
 
 BACKEND_VERSION = f"scipy-{versions.SCIPY}"
+# Rust sends at most 100,000 table rows, 20,000 of them events with IDs of up to 255 bytes.
+INPUT_LIMIT = 32 * MIB
 RESOLUTION_KEYS = {
     "grid_x",
     "grid_y",
@@ -85,7 +87,11 @@ def resolution(raw: Any, path: str) -> dict[str, Any]:
     blocks = []
     for index, raw_row in enumerate(rows):
         row = obj(raw_row, ROW_KEYS, f"{path}.rows[{index}]")
-        if not is_identifier(row["node_id"]) or row["node_kind"] not in {"observed", "dummy"}:
+        node_id = row["node_id"]
+        # Rust prefixes point IDs, which may already use all 255 bytes an identifier can have.
+        if isinstance(node_id, str):
+            node_id = node_id.removeprefix("event:")
+        if not is_identifier(node_id) or row["node_kind"] not in {"observed", "dummy"}:
             raise ContractError("node identity")
         number(row["x_um"], "x")
         number(row["y_um"], "y")
@@ -295,7 +301,7 @@ def fit_is_complete(fit: dict[str, Any]) -> bool:
 def main() -> None:
     require_versions(scipy=scipy.__version__)
     lock, worker = worker_digests(__file__)
-    raw = read_request(16 * MIB)
+    raw = read_request(INPUT_LIMIT)
     config = validate(json.loads(raw), lock, worker)
     coarse = fit_one(config["coarse"], config["lower"], config["upper"], config["iterations"])
     fine = fit_one(config["fine"], config["lower"], config["upper"], config["iterations"])

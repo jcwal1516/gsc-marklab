@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use assert_cmd::Command;
 
-use crate::support::joint_location_embedding_fixture as fixture;
+use crate::support::{joint_location_embedding_fixture as fixture, project_cli::assert_replays};
 
 fn arguments(
     location: &Path,
@@ -49,8 +49,6 @@ fn robust_joint_location_embedding_uses_student_t_and_replays() {
     let embedding = directory.path().join("embedding.csv");
     let project = directory.path().join("project");
     let direct = directory.path().join("direct.json");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     fixture::write_inputs(&location, &embedding);
 
     Command::cargo_bin("marklab")
@@ -58,20 +56,12 @@ fn robust_joint_location_embedding_uses_student_t_and_replays() {
         .args(arguments(&location, &embedding, &direct, "5"))
         .assert()
         .success();
-    project_command(&project, &location, &embedding, &first, "5")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&project, &location, &embedding, &second, "5")
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let bytes = assert_replays(directory.path(), &project, |output| {
+        project_command(&project, &location, &embedding, output, "5")
+    });
     let direct_result: serde_json::Value =
         serde_json::from_slice(&fs::read(direct).unwrap()).unwrap();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         direct_result["embedding_likelihood"],
         result["embedding_likelihood"]
@@ -81,13 +71,6 @@ fn robust_joint_location_embedding_uses_student_t_and_replays() {
         "independent_student_t_on_fold_frozen_projected_embeddings_df_5"
     );
     assert_eq!(result["statistical_unit"], "patient");
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }
 
 #[test]

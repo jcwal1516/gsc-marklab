@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""NumPyro worker for exact gridded-LGCP cross-backend agreement."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,57 +14,28 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
 from marklab_worker_support import gridded_lgcp as source_contract
-from marklab_worker_support import versions
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, run_chains
+from marklab_worker_support.numpyro_nuts import (
+    nuts_diagnostics,
+    result_header,
+    sample_nuts,
+    serve_source_request,
+)
 from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
+    DEFAULT_MAX_OUTPUT_BYTES,
     MIB,
-    envelope,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     seeder,
-    sha256_digest,
-    sha256_hex,
-    worker_digests,
-    write_result,
 )
 
 REQUEST_FORMAT = "marklab.numpyro_gridded_lgcp_worker_request"
 RESULT_FORMAT = "marklab.numpyro_gridded_lgcp_worker_result"
 MONITORED = ["intercept", "coefficient", "field_raw"]
-
-
-def validate_wrapper(
-    request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
-        request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-        },
-        REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
-        backend_path="request.backend",
-    )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
-    sha256_digest(request["source_request_sha256"], "request.source_request_sha256")
-    config = source_contract.validate_request(
-        request["source_request"], lock_digest, pymc_worker_digest
-    )
-    return request, config
 
 
 seed_for = seeder("marklab-numpyro-lgcp-v1")
@@ -83,13 +52,6 @@ def model(
     coefficient_mean: float,
     coefficient_sd: float,
 ) -> None:
-    """Gridded log-Gaussian Cox process with a fixed latent-field covariance.
-
-    Likelihood: ``y_k ~ Poisson(A * exp(alpha + beta * x_k + offset_k + u_k))`` for each cell
-    of area ``A``. Priors: ``alpha ~ Normal(intercept_mean, intercept_sd)`` and ``beta ~
-    Normal(coefficient_mean, coefficient_sd)``. Non-centred latent field ``u = L z`` with
-    ``z ~ Normal(0, I)`` and ``L`` the fixed Cholesky factor of the field covariance.
-    """
     dimension = covariate.shape[0]
     intercept = numpyro.sample("intercept", dist.Normal(intercept_mean, intercept_sd))
     coefficient = numpyro.sample("coefficient", dist.Normal(coefficient_mean, coefficient_sd))
@@ -103,7 +65,6 @@ def model(
 
 
 def model_arguments(config: dict[str, Any], counts: Any) -> dict[str, Any]:
-    """Keyword arguments of ``model`` for one count vector."""
     return {
         "covariate": jnp.asarray(config["covariate"]),
         "offset": jnp.asarray(config["offset"]),
@@ -124,15 +85,11 @@ def fit(
     lock_digest: str,
     worker_digest: str,
 ) -> dict[str, Any]:
-    kernel = NUTS(
+    samples, extra = sample_nuts(
         model,
-        target_accept_prob=config["target_accept"],
-        max_tree_depth=config["maximum_tree_depth"],
-    )
-    sampler, samples = run_chains(
-        kernel,
         config,
-        jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
+        config["maximum_tree_depth"],
+        seed_for(config["seed"], "nuts"),
         model_arguments(config, config["counts"]),
     )
     intercept = samples["intercept"]
@@ -148,11 +105,7 @@ def fit(
     expected_count = config["cell_area"] * intensity
     pearson = (config["counts"] - expected_count) / np.sqrt(expected_count)
     diagnostics = nuts_diagnostics(
-        samples,
-        MONITORED,
-        sampler.get_extra_fields(group_by_chain=True),
-        config["maximum_tree_depth"],
-        mcse=True,
+        samples, MONITORED, extra, config["maximum_tree_depth"], mcse=True
     )
 
     predictive_rng = np.random.default_rng(seed_for(config["seed"], "posterior_predictive"))
@@ -230,21 +183,15 @@ def fit(
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    pymc_worker_digest = worker_digests(Path(__file__).with_name(source_contract.SOURCE_WORKER))[1]
-    raw = read_request(16 * MIB)
-    request, config = validate_wrapper(
-        json.loads(raw), lock_digest, worker_digest, pymc_worker_digest
+    serve_source_request(
+        __file__,
+        REQUEST_FORMAT,
+        source_contract,
+        fit,
+        input_limit=16 * MIB,
+        output_limit=DEFAULT_MAX_OUTPUT_BYTES,
+        backend_path="request.backend",
     )
-    result = fit(
-        config,
-        sha256_hex(raw),
-        request["source_request_sha256"],
-        lock_digest,
-        worker_digest,
-    )
-    write_result(result)
 
 
 if __name__ == "__main__":

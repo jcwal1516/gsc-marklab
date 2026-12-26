@@ -1,3 +1,4 @@
+use super::super::cross_backend::tolerance_values;
 use super::{
     gaussian_crossed_nested_hierarchy, Agreement, Args, Fit, NutsArgs, PathBuf, Sbc, Sensitivity,
     Subcommand,
@@ -427,7 +428,7 @@ pub(crate) struct HierarchicalNormalModelArgs {
     pub(in crate::bayes) timeout_seconds: u64,
 }
 
-#[derive(Debug, Args)]
+#[derive(Clone, Debug, Args)]
 pub(crate) struct NormalObservations {
     /// CSV with exactly patient_id and observation columns, one row per observation.
     #[arg(long)]
@@ -585,3 +586,10 @@ pub(crate) struct HurdleBetaBinomialArgs {
     #[arg(long)]
     pub(in crate::bayes) timeout_seconds: u64,
 }
+
+tolerance_values!(NormalTolerance: minimum_absolute_tolerance);
+tolerance_values!(CountTolerances: minimum_probability_tolerance, minimum_concentration_tolerance, minimum_patient_tolerance);
+tolerance_values!(RegressionTolerances: minimum_probability_tolerance, minimum_log_odds_tolerance, minimum_concentration_tolerance, minimum_patient_tolerance);
+tolerance_values!(SlideTolerances: minimum_probability_tolerance, minimum_log_odds_tolerance, minimum_patient_sd_tolerance, minimum_concentration_tolerance, minimum_patient_probability_tolerance, minimum_patient_effect_tolerance);
+tolerance_values!(StudentTolerances: minimum_location_scale_tolerance, minimum_degrees_of_freedom_tolerance, minimum_patient_tolerance);
+tolerance_values!(CompositionTolerances: minimum_probability_tolerance, minimum_concentration_tolerance);

@@ -4,14 +4,14 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use super::codec::{
-    preflight_json_strings, require_decoded, require_retained, valid_decimal,
-    MAX_NORMALIZATION_BYTES,
+    is_canonical_decimal, preflight_json_strings_with_scratch, require_decoded, require_encoded,
+    require_retained, MAX_NORMALIZATION_BYTES,
 };
 use crate::multiscale::{
     digest::LogicalDigest,
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
 };
@@ -20,7 +20,9 @@ const FORMAT: &str = "marklab.patch_embedding_input_normalization";
 const VERSION: u32 = 1;
 const DOMAIN: &[u8] = b"marklab-patch-input-normalization-logical-v1";
 
-/// Exact 1–64 byte ASCII fixed-point decimal for multiscale input normalization.
+/// Exact ASCII fixed-point decimal for multiscale input normalization.
+///
+/// Only the 64 KiB normalization record bounds its length.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchNormalizationDecimal(Box<str>);
 
@@ -33,16 +35,15 @@ impl fmt::Debug for PatchNormalizationDecimal {
 }
 
 impl PatchNormalizationDecimal {
-    /// Validate the bounded canonical fixed-point grammar without floating-point conversion.
+    /// Validate the canonical fixed-point grammar without floating-point conversion.
     pub fn new(value: impl Into<String>) -> Result<Self, MultiscaleEmbeddingError> {
         let value = value.into();
-        if !valid_decimal(&value) {
+        if !is_canonical_decimal(&value) {
             return Err(MultiscaleEmbeddingError::InvalidPatchNormalizationDecimal);
         }
         Ok(Self(value.into_boxed_str()))
     }
 
-    /// Exact canonical decimal text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -52,7 +53,6 @@ impl PatchNormalizationDecimal {
     }
 }
 
-/// Closed RGB sRGB H&E input-normalization record.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchEmbeddingInputNormalization {
     channel_mean: [PatchNormalizationDecimal; 3],
@@ -71,7 +71,6 @@ impl fmt::Debug for PatchEmbeddingInputNormalization {
 }
 
 impl PatchEmbeddingInputNormalization {
-    /// Construct the only supported version-one H&E brightfield sRGB profile.
     pub fn he_srgb(
         channel_mean: [PatchNormalizationDecimal; 3],
         channel_std: [PatchNormalizationDecimal; 3],
@@ -89,34 +88,27 @@ impl PatchEmbeddingInputNormalization {
             logical_digest,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&normalization.wire())?;
-        if encoded_len > MAX_NORMALIZATION_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_NORMALIZATION_BYTES,
-            });
-        }
+        let encoded_len =
+            bounded_canonical_json_len(&normalization.wire(), MAX_NORMALIZATION_BYTES)?;
         normalization.encoded_len = encoded_len;
         Ok(normalization)
     }
 
-    /// Decode and revalidate the exact canonical JSON fixed point after budget preflight.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_NORMALIZATION_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
-        preflight_json_strings(bytes, 6 * 64)?;
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_NORMALIZATION_BYTES),
+        )?;
+        let parser_scratch_bytes =
+            preflight_json_strings_with_scratch(bytes, MAX_NORMALIZATION_BYTES)?;
         let decoded_required = size_of::<OwnedWire>()
             .checked_add(bytes.len())
+            .and_then(|required| required.checked_add(parser_scratch_bytes))
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
         require_decoded(decoded_required, maximum_decoded_bytes)?;
         let wire: OwnedWire = serde_json::from_slice(bytes)
@@ -153,7 +145,6 @@ impl PatchEmbeddingInputNormalization {
         Ok(normalization)
     }
 
-    /// Encode the exact version-one canonical JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_NORMALIZATION_BYTES)
     }
@@ -180,7 +171,6 @@ impl PatchEmbeddingInputNormalization {
         &self.channel_std
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }

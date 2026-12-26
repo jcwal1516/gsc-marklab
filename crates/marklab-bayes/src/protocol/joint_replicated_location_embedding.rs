@@ -11,8 +11,10 @@
 //! first `factor_count` rows with a log-normal positive diagonal, fixing rotation and sign. The
 //! baseline is non-spatial. The score is each held-out vector's log mean predictive density
 //! over draws, summed per patient and averaged over patients; `fit_state` uses the worst case
-//! over both fits (R-hat ≤1.01, bulk/tail ESS ≥100, E-BFMI ≥0.3, no divergences or tree-depth hits).
+//! over both fits.
 
+use super::joint_location::{fit_state_valid, ppc_metric_valid, summary_valid};
+pub use super::joint_location::{Diagnostics, PpcMetric, Sampling, Summary};
 use crate::backend_versions::JAX_VERSION;
 use crate::BackendContract;
 use crate::BayesError;
@@ -70,16 +72,6 @@ pub struct Priors {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Sampling {
-    pub chains: u32,
-    pub tune: u32,
-    pub draws: u32,
-    pub target_accept: f64,
-    pub seed: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Resources {
     pub maximum_patients: usize,
     pub maximum_patterns: usize,
@@ -132,15 +124,6 @@ pub struct EmbeddingResidual {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Summary {
-    pub mean: f64,
-    pub sd: f64,
-    pub interval_lower: f64,
-    pub interval_upper: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PredictiveScore {
     pub mean_log_predictive_density: f64,
     pub patient_score_spread: Summary,
@@ -163,14 +146,6 @@ pub struct HeldoutEmbeddingComparison {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PpcMetric {
-    pub observed: f64,
-    pub replicated_mean: f64,
-    pub two_sided_tail_probability: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PosteriorPredictive {
     pub total_location_count: PpcMetric,
     pub heldout_embedding_rmse: PpcMetric,
@@ -184,17 +159,6 @@ pub struct JointPosterior {
     pub location_factor_loadings: Vec<Summary>,
     pub embedding_loading_norms: Vec<Summary>,
     pub embedding_noise_scales: Vec<Summary>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Diagnostics {
-    pub maximum_r_hat: f64,
-    pub minimum_bulk_ess: f64,
-    pub minimum_tail_ess: f64,
-    pub minimum_ebfmi: f64,
-    pub divergences: u64,
-    pub max_tree_depth_hits: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +227,35 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $expected:expr) => {{
+        let (fit, expected) = ($fit, $expected);
+        fit.backend.matches(expected.backend)
+            && fit.jax_version == JAX_VERSION
+            && fit.request_sha256 == expected.request_sha256
+            && fit.location_sha256 == expected.location_sha256
+            && fit.embedding_sha256 == expected.embedding_sha256
+            && fit.patient_count >= 2
+            && fit.pattern_count == fit.patient_count * 2
+            && fit.training_pattern_count == fit.patient_count
+            && fit.heldout_pattern_count == fit.patient_count
+            && fit.embedding_dimension == expected.resources.embedding_dimension
+            && fit.factor_count == expected.resources.factor_count
+            && valid_heldout_comparison(
+                &fit.heldout_embedding_comparison,
+                fit.patient_count,
+                expected.resources.embedding_point_count,
+            )
+            && valid_joint_posterior(
+                &fit.joint_posterior,
+                fit.factor_count,
+                fit.embedding_dimension,
+            )
+            && valid_posterior_predictive(&fit.posterior_predictive)
+            && fit_state_valid(fit.fit_state, &fit.diagnostics)
+    }};
+}
+
 impl Output {
     pub fn validate_for(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
         let expected_claim_status = if self.fit_state == FitState::Complete {
@@ -272,9 +265,7 @@ impl Output {
         };
         if self.format != "marklab.joint_replicated_location_embedding_fit"
             || self.version != 2
-            || self.request_sha256 != expected.request_sha256
-            || self.location_sha256 != expected.location_sha256
-            || self.embedding_sha256 != expected.embedding_sha256
+            || !fit_matches!(self, expected)
             || self.embedding_projection_identity != expected.embedding_projection_identity
             || self.embedding_likelihood
                 != expected
@@ -284,30 +275,11 @@ impl Output {
             || self.sampling != *expected.sampling
             || self.resources != *expected.resources
             || self.statistical_unit != StatisticalUnit::Patient
-            || self.heldout_embedding_comparison.score_version != 2
-            || self.heldout_embedding_comparison.score_definition
-                != "pointwise_joint_embedding_vector_log_predictive_density_summed_within_patient"
-            || self.heldout_embedding_comparison.score_unit
-                != "heldout_embedding_point_complete_vector"
-            || self.heldout_embedding_comparison.patient_aggregation
-                != "sum_point_scores_within_patient_then_equal_patient_mean"
             || self.patient_score_spread_interpretation
                 != "descriptive_between_patient_score_spread_not_uncertainty_for_the_mean_advantage"
             || self.posterior_predictive_interpretation
                 != "paired_draw_parameter_dependent_discrepancy_not_a_classically_calibrated_p_value"
             || self.claim_status != expected_claim_status
-            || (self.fit_state == FitState::Complete) != diagnostics_pass(&self.diagnostics)
-            || !valid_heldout_comparison(
-                &self.heldout_embedding_comparison,
-                self.patient_count,
-                expected.resources.embedding_point_count,
-            )
-            || !valid_joint_posterior(
-                &self.joint_posterior,
-                self.factor_count,
-                self.embedding_dimension,
-            )
-            || !valid_posterior_predictive(&self.posterior_predictive)
         {
             return Err(BayesError::WorkerContract(
                 "durable joint location-embedding result differs".into(),
@@ -323,48 +295,13 @@ pub fn validate_worker(
 ) -> Result<(), BayesError> {
     if result.format != "marklab.numpyro_joint_replicated_location_embedding_result"
         || result.version != 2
-        || !result.backend.matches(expected.backend)
-        || result.jax_version != JAX_VERSION
-        || result.request_sha256 != expected.request_sha256
-        || result.location_sha256 != expected.location_sha256
-        || result.embedding_sha256 != expected.embedding_sha256
-        || result.patient_count < 2
-        || result.pattern_count != result.patient_count * 2
-        || result.training_pattern_count != result.patient_count
-        || result.heldout_pattern_count != result.patient_count
-        || result.embedding_dimension != expected.resources.embedding_dimension
-        || result.factor_count != expected.resources.factor_count
-        || !valid_heldout_comparison(
-            &result.heldout_embedding_comparison,
-            result.patient_count,
-            expected.resources.embedding_point_count,
-        )
-        || !valid_joint_posterior(
-            &result.joint_posterior,
-            result.factor_count,
-            result.embedding_dimension,
-        )
-        || (result.fit_state == FitState::Complete) != diagnostics_pass(&result.diagnostics)
-        || !valid_posterior_predictive(&result.posterior_predictive)
+        || !fit_matches!(result, expected)
     {
         return Err(BayesError::WorkerContract(
             "joint location-embedding backend result differs".into(),
         ));
     }
     Ok(())
-}
-
-fn diagnostics_pass(diagnostics: &Diagnostics) -> bool {
-    diagnostics.maximum_r_hat.is_finite()
-        && diagnostics.maximum_r_hat <= 1.01
-        && diagnostics.minimum_bulk_ess.is_finite()
-        && diagnostics.minimum_bulk_ess >= 100.0
-        && diagnostics.minimum_tail_ess.is_finite()
-        && diagnostics.minimum_tail_ess >= 100.0
-        && diagnostics.minimum_ebfmi.is_finite()
-        && diagnostics.minimum_ebfmi >= 0.3
-        && diagnostics.divergences == 0
-        && diagnostics.max_tree_depth_hits == 0
 }
 
 fn valid_heldout_comparison(
@@ -393,9 +330,9 @@ fn valid_heldout_comparison(
             == comparison.joint_spatial.patient_score_spread.mean
         && comparison.nonspatial.mean_log_predictive_density
             == comparison.nonspatial.patient_score_spread.mean
-        && valid_summary(&comparison.joint_spatial.patient_score_spread)
-        && valid_summary(&comparison.nonspatial.patient_score_spread)
-        && valid_summary(&comparison.joint_minus_nonspatial_patient_score_spread)
+        && summary_valid(&comparison.joint_spatial.patient_score_spread)
+        && summary_valid(&comparison.nonspatial.patient_score_spread)
+        && summary_valid(&comparison.joint_minus_nonspatial_patient_score_spread)
 }
 
 fn valid_joint_posterior(
@@ -403,7 +340,7 @@ fn valid_joint_posterior(
     factor_count: usize,
     embedding_dimension: usize,
 ) -> bool {
-    valid_summary(&posterior.field_length_scale_um)
+    summary_valid(&posterior.field_length_scale_um)
         && posterior.patient_factor_scales.len() == factor_count
         && posterior.location_factor_loadings.len() == factor_count
         && posterior.embedding_loading_norms.len() == factor_count
@@ -414,7 +351,7 @@ fn valid_joint_posterior(
             .chain(&posterior.location_factor_loadings)
             .chain(&posterior.embedding_loading_norms)
             .chain(&posterior.embedding_noise_scales)
-            .all(valid_summary)
+            .all(summary_valid)
 }
 
 fn valid_posterior_predictive(posterior_predictive: &PosteriorPredictive) -> bool {
@@ -422,25 +359,8 @@ fn valid_posterior_predictive(posterior_predictive: &PosteriorPredictive) -> boo
         &posterior_predictive.total_location_count,
         &posterior_predictive.heldout_embedding_rmse,
     ]
-    .iter()
-    .all(|row| {
-        [
-            row.observed,
-            row.replicated_mean,
-            row.two_sided_tail_probability,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-            && (0.0..=1.0).contains(&row.two_sided_tail_probability)
-    })
-}
-
-fn valid_summary(row: &Summary) -> bool {
-    [row.mean, row.sd, row.interval_lower, row.interval_upper]
-        .into_iter()
-        .all(f64::is_finite)
-        && row.sd >= 0.0
-        && row.interval_lower <= row.interval_upper
+    .into_iter()
+    .all(ppc_metric_valid)
 }
 
 impl Priors {

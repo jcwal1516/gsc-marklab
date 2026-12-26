@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 //! Embedding values and their artifact encodings.
 
 pub mod analysis;

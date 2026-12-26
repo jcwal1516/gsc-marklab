@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Fixed work and memory ceilings for one compartment cell-mixing graph.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompartmentCellMixingLimits {
@@ -11,33 +10,15 @@ pub struct CompartmentCellMixingLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl CompartmentCellMixingLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_distance_queries: usize,
-        maximum_pair_visits: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, CompartmentCellMixingError> {
-        if [
-            maximum_points,
-            maximum_distance_queries,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(CompartmentCellMixingError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_distance_queries,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    CompartmentCellMixingLimits,
+    CompartmentCellMixingError,
+    maximum_points,
+    maximum_distance_queries,
+    maximum_pair_visits,
+    maximum_retained_bytes,
+);
 
-/// One fixed physical adjacency scale and its resource ceilings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompartmentCellMixingConfig {
     pub(super) radius_um: f64,

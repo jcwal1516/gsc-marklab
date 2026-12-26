@@ -1,7 +1,8 @@
-//! Per-scenario rank diagnostics for multitype LGCPs with inferred kernels.
+pub use super::joint_location::PpcMetric;
 use std::collections::BTreeMap;
 
 use crate::backend_versions::JAX_VERSION;
+use crate::sbc::RankSummary;
 use crate::sha256_hex;
 use crate::BackendContract;
 use crate::BayesError;
@@ -20,6 +21,7 @@ pub struct ValidationContext<'a> {
     pub input_sha256: &'a str,
     pub calibration: &'a Calibration,
     pub resources: &'a Resources,
+    pub posterior_draws: u32,
 }
 
 pub const SCENARIOS: [&str; 5] = [
@@ -83,34 +85,29 @@ pub struct Truth {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Ranks {
-    pub intercept_type_a: u64,
-    pub group_effect_difference: u64,
-    pub patient_sd_type_a: u64,
-    pub pattern_sd_type_a: u64,
-    pub field_amplitude: u64,
-    pub field_length_scale_um: u64,
-    pub latent_node_type_a: u64,
+pub struct Calibrated<T> {
+    pub intercept_type_a: T,
+    pub group_effect_difference: T,
+    pub patient_sd_type_a: T,
+    pub pattern_sd_type_a: T,
+    pub field_amplitude: T,
+    pub field_length_scale_um: T,
+    pub latent_node_type_a: T,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Coverage {
-    pub intercept_type_a: bool,
-    pub group_effect_difference: bool,
-    pub patient_sd_type_a: bool,
-    pub pattern_sd_type_a: bool,
-    pub field_amplitude: bool,
-    pub field_length_scale_um: bool,
-    pub latent_node_type_a: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PpcMetric {
-    pub observed: f64,
-    pub replicated_mean: f64,
-    pub two_sided_tail_probability: f64,
+impl<T: Copy> Calibrated<T> {
+    /// In the order of `PARAMETERS`.
+    fn values(&self) -> [T; 7] {
+        [
+            self.field_amplitude,
+            self.field_length_scale_um,
+            self.group_effect_difference,
+            self.intercept_type_a,
+            self.latent_node_type_a,
+            self.patient_sd_type_a,
+            self.pattern_sd_type_a,
+        ]
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -131,8 +128,8 @@ pub struct ScenarioDisposition {
     pub failure_reason: Option<String>,
     pub simulated_total_events: u64,
     pub truth: Truth,
-    pub ranks: Option<Ranks>,
-    pub coverage_90: Option<Coverage>,
+    pub ranks: Option<Calibrated<u32>>,
+    pub coverage_90: Option<Calibrated<bool>>,
     pub posterior_predictive: Option<PosteriorPredictive>,
     pub r_hat: Option<f64>,
     pub ess_bulk: Option<f64>,
@@ -143,7 +140,6 @@ pub struct ScenarioDisposition {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether one calibration scenario completed.
     pub enum ScenarioStatus {
         Complete => "complete",
         Failed => "failed",
@@ -154,7 +150,7 @@ marklab_core::vocabulary_enum! {
 #[serde(deny_unknown_fields)]
 pub struct ParameterDiagnostics {
     pub completed_replicates: u64,
-    pub rank_histogram: Vec<u64>,
+    pub rank_histogram: Vec<u32>,
     pub coverage_90: f64,
     pub mean_normalized_rank: f64,
 }
@@ -201,20 +197,45 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+/// The keys of `rank_diagnostics`, in order.
+const PARAMETERS: [&str; 7] = [
+    "field_amplitude",
+    "field_length_scale_um",
+    "group_effect_difference",
+    "intercept_type_a",
+    "latent_node_type_a",
+    "patient_sd_type_a",
+    "pattern_sd_type_a",
+];
+
+macro_rules! outcome_matches {
+    ($outcome:expr, $expected:expr) => {{
+        let (outcome, expected) = ($outcome, $expected);
+        outcome.backend.matches(expected.backend)
+            && outcome.jax_version == JAX_VERSION
+            && outcome.input_sha256 == expected.input_sha256
+            && outcome.request_sha256 == expected.request_sha256
+            && outcome.source_request_sha256 == sha256_hex(expected.source_request_bytes)
+            && outcome.pattern_representation
+                == "complete_quadrature_resolved_counting_measure_on_exact_window"
+            && outcome.cross_type_dependence_estimand
+                == "not_estimated_current_model_uses_conditionally_independent_type_fields"
+            && outcome_valid(
+                &outcome.scenario_dispositions,
+                &outcome.rank_diagnostics,
+                outcome.fit_state,
+                expected,
+            )
+    }};
+}
+
 impl Output {
     pub fn validate_for(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
         if self.format != "marklab.replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc"
             || self.version != 1
-            || self.input_sha256 != expected.input_sha256
-            || self.request_sha256 != expected.request_sha256
-            || self.source_request_sha256 != sha256_hex(expected.source_request_bytes)
+            || !outcome_matches!(self, expected)
             || self.calibration != *expected.calibration
             || self.resources != *expected.resources
-            || self.scenario_dispositions.len() != expected.resources.scenario_replicates as usize
-            || self.pattern_representation
-                != "complete_quadrature_resolved_counting_measure_on_exact_window"
-            || self.cross_type_dependence_estimand
-                != "not_estimated_current_model_uses_conditionally_independent_type_fields"
             || self.statistical_unit != StatisticalUnit::Patient
             || self.claim_status != ClaimStatus::ExperimentalMultitypeSbcDiagnostic
         {
@@ -230,46 +251,71 @@ pub fn validate_worker(
     result: &WorkerResult,
     expected: &ValidationContext<'_>,
 ) -> Result<(), BayesError> {
-    let per_scenario = expected.calibration.replicates_per_scenario as usize;
-    let dispositions_valid = result.scenario_dispositions.len()
-        == expected.resources.scenario_replicates as usize
-        && result
-            .scenario_dispositions
-            .iter()
-            .enumerate()
-            .all(|(index, row)| {
-                row.scenario == SCENARIOS[index / per_scenario]
-                    && row.replicate == (index % per_scenario) as u32
-                    && ((row.status == ScenarioStatus::Complete
-                        && row.failure_reason.is_none()
-                        && row.ranks.is_some()
-                        && row.coverage_90.is_some()
-                        && row.posterior_predictive.is_some())
-                        || (row.status == ScenarioStatus::Failed
-                            && row
-                                .failure_reason
-                                .as_ref()
-                                .is_some_and(|value| !value.is_empty())))
-            });
     if result.format
         != "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_result"
         || result.version != 1
-        || !result.backend.matches(expected.backend)
-        || result.jax_version != JAX_VERSION
-        || result.input_sha256 != expected.input_sha256
-        || result.request_sha256 != expected.request_sha256
-        || result.source_request_sha256 != sha256_hex(expected.source_request_bytes)
-        || result.pattern_representation
-            != "complete_quadrature_resolved_counting_measure_on_exact_window"
-        || result.cross_type_dependence_estimand
-            != "not_estimated_current_model_uses_conditionally_independent_type_fields"
-        || !dispositions_valid
+        || !outcome_matches!(result, expected)
     {
         return Err(BayesError::WorkerContract(
             "multitype SBC backend result differs".into(),
         ));
     }
     Ok(())
+}
+
+fn outcome_valid(
+    dispositions: &[ScenarioDisposition],
+    rank_diagnostics: &BTreeMap<String, ParameterDiagnostics>,
+    fit_state: FitState,
+    expected: &ValidationContext<'_>,
+) -> bool {
+    let per_scenario = expected.calibration.replicates_per_scenario as usize;
+    let dispositions_valid = dispositions.len() == expected.resources.scenario_replicates as usize
+        && dispositions.iter().enumerate().all(|(index, row)| {
+            row.scenario == SCENARIOS[index / per_scenario]
+                && row.replicate == (index % per_scenario) as u32
+                && match row.status {
+                    ScenarioStatus::Complete => {
+                        row.failure_reason.is_none()
+                            && row.ranks.is_some()
+                            && row.coverage_90.is_some()
+                            && row.posterior_predictive.is_some()
+                    }
+                    ScenarioStatus::Failed => row
+                        .failure_reason
+                        .as_ref()
+                        .is_some_and(|value| !value.is_empty()),
+                }
+        });
+    let completed = dispositions
+        .iter()
+        .filter(|row| row.status == ScenarioStatus::Complete)
+        .filter_map(|row| {
+            Some((
+                row.ranks.as_ref()?.values(),
+                row.coverage_90.as_ref()?.values(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let summary_valid = |(index, row): (usize, &ParameterDiagnostics)| {
+        let ranks = completed
+            .iter()
+            .map(|(ranks, covered)| (ranks[index], covered[index]));
+        row.completed_replicates == completed.len() as u64
+            && RankSummary::new(
+                ranks,
+                expected.posterior_draws,
+                expected.calibration.rank_bins,
+            )
+            .is_some_and(|expected| {
+                row.rank_histogram == expected.histogram
+                    && expected.matches(row.coverage_90, row.mean_normalized_rank)
+            })
+    };
+    dispositions_valid
+        && (fit_state == FitState::Complete) == (completed.len() == dispositions.len())
+        && rank_diagnostics.keys().eq(PARAMETERS)
+        && rank_diagnostics.values().enumerate().all(summary_valid)
 }
 
 pub fn assumptions() -> [&'static str; 5] {

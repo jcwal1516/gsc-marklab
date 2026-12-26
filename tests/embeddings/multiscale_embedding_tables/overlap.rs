@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::support::*;
+use crate::slide_domain::slide_hierarchy;
 
 fn four_patch_expected(hierarchy: &CohortHierarchy, slide: &SlideId) -> ExpectedPatchSet {
     ExpectedPatchSet::new(
@@ -197,30 +198,11 @@ fn overlap_graph_uses_positive_area_and_minimum_patch_components() {
 
 #[test]
 fn indexed_overlap_matches_brute_force_and_enforces_resource_budgets() {
-    let patient = HierarchyId::from(PatientId::new("overlap-patient").expect("patient"));
     let slide = SlideId::new("overlap-slide").expect("slide");
-    let slide_node = HierarchyId::from(slide.clone());
     let ids = (0..64)
         .map(|index| patch(&format!("patch-{index:03}")))
         .collect::<Vec<_>>();
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide_node.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(ids.iter().cloned().map(|id| {
-        HierarchyNode::new(
-            HierarchyId::from(id),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("overlap hierarchy");
+    let hierarchy = slide_hierarchy("overlap-patient", &slide, ids.iter().cloned());
     let expected = ExpectedPatchSet::new(
         &hierarchy,
         slide.clone(),

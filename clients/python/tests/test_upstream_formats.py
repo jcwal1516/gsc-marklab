@@ -66,6 +66,14 @@ WINDOW = {
 }
 
 
+ROI = {
+    "slide_id": "roi",
+    "patient_id": "patient",
+    "group": "a",
+    "coordinate_frame_id": "roi-um",
+    "window": WINDOW,
+    "channels": CHANNELS,
+}
 ARCHITECTURE_LAYERS = {
     "Tissue": "window",
     "Artifact": "artifact",
@@ -524,12 +532,7 @@ class UpstreamFormatTests(unittest.TestCase):
             slide = upstream_formats.steinbock_csv_slide(
                 intensities,
                 regionprops,
-                slide_id="roi",
-                patient_id="patient",
-                group="a",
-                coordinate_frame_id="roi-um",
-                window=WINDOW,
-                channels=CHANNELS,
+                **ROI,
                 coordinate_scale_um=(0.5, 2.0),
                 channel_columns={"CD3": "CD3", "CD8": "CD8"},
             )
@@ -596,12 +599,7 @@ class UpstreamFormatTests(unittest.TestCase):
                     upstream_formats.steinbock_csv_slide(
                         intensities,
                         regionprops,
-                        slide_id="roi",
-                        patient_id="patient",
-                        group="a",
-                        coordinate_frame_id="roi-um",
-                        window=WINDOW,
-                        channels=CHANNELS,
+                        **ROI,
                         coordinate_scale_um=(1.0, 1.0),
                         channel_columns={"CD3": "CD3", "CD8": "CD8"},
                         **extra,
@@ -621,12 +619,7 @@ class UpstreamFormatTests(unittest.TestCase):
                 upstream_formats.steinbock_csv_slide(
                     intensities,
                     regionprops,
-                    slide_id="roi",
-                    patient_id="patient",
-                    group="a",
-                    coordinate_frame_id="roi-um",
-                    window=WINDOW,
-                    channels=CHANNELS,
+                    **ROI,
                     coordinate_scale_um=(1.0, 1.0),
                     channel_columns={"CD3": "CD3", "CD8": "CD8"},
                 )
@@ -636,12 +629,7 @@ class UpstreamFormatTests(unittest.TestCase):
                 upstream_formats.steinbock_csv_slide(
                     intensities,
                     regionprops,
-                    slide_id="roi",
-                    patient_id="patient",
-                    group="a",
-                    coordinate_frame_id="roi-um",
-                    window=WINDOW,
-                    channels=CHANNELS,
+                    **ROI,
                     coordinate_scale_um=(1.0, 1.0),
                     channel_columns={"CD3": "centroid-1", "CD8": "CD8"},
                 )
@@ -660,12 +648,7 @@ class UpstreamFormatTests(unittest.TestCase):
             )
             slide = upstream_formats.mcmicro_csv_slide(
                 quantification,
-                slide_id="roi",
-                patient_id="patient",
-                group="a",
-                coordinate_frame_id="roi-um",
-                window=WINDOW,
-                channels=CHANNELS,
+                **ROI,
                 coordinate_scale_um=(0.5, 2.0),
                 channel_columns={"CD3": "CD3", "CD8": "CD8"},
             )
@@ -687,8 +670,7 @@ class UpstreamFormatTests(unittest.TestCase):
                 quantification = Path(directory) / "cell.csv"
                 write_csv(quantification, rows)
                 arguments = {
-                    "slide_id": "roi", "patient_id": "patient", "group": "a",
-                    "coordinate_frame_id": "roi-um", "window": WINDOW, "channels": CHANNELS,
+                    **ROI,
                     "coordinate_scale_um": (1.0, 1.0),
                     "channel_columns": {"CD3": "CD3", "CD8": "CD8"},
                 }

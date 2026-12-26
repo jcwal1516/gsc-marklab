@@ -1,6 +1,4 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
@@ -8,33 +6,18 @@ use marklab::{
         InhomogeneousPairCorrelationConfig, InhomogeneousSpatialConfig, InhomogeneousSpatialLimits,
         PairCorrelationKernel, PairCorrelationPointStatus,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    Pattern,
 };
 
 const PYTHON_ORACLE: &str =
     include_str!("../fixtures/inhomogeneous_pair_correlation/python_rectangle_oracle.json");
 
 fn pattern() -> Pattern {
-    Pattern::from_arrays(
-        vec![2.0, 3.0, 7.0, 9.0],
-        vec![2.0, 2.0, 7.0, 7.0],
-        vec![0; 4],
-        pattern_meta(
-            "inhomogeneous-g-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("inhomogeneous-g-slide".into()),
-        ),
+    unmarked_pattern(
+        "inhomogeneous-g-case",
+        &[2.0, 3.0, 7.0, 9.0],
+        &[2.0, 2.0, 7.0, 7.0],
     )
-    .expect("pattern")
-}
-
-fn window() -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
 }
 
 fn intensity_config(seed: u64) -> InhomogeneousSpatialConfig {
@@ -56,7 +39,7 @@ fn intensity_config_with_limits(
 #[test]
 fn persisted_leave_one_out_pilot_flows_into_inhomogeneous_g() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let base = intensity_config(20260827);
     let kl =
         analyze_inhomogeneous_spatial_pattern(&pattern, &window, &base).expect("inhomogeneous K/L");
@@ -113,7 +96,7 @@ fn zero_kernel_endpoints_and_actual_resource_ceilings_are_explicit() {
     assert!(InhomogeneousPairCorrelationConfig::new(intensity_config(31), 1.0).is_err());
     let baseline = analyze_inhomogeneous_pair_correlation(
         &pattern(),
-        &window(),
+        &window(SQUARE),
         &InhomogeneousPairCorrelationConfig::new(intensity_config(31), 0.5)
             .expect("baseline config"),
     )
@@ -125,7 +108,7 @@ fn zero_kernel_endpoints_and_actual_resource_ceilings_are_explicit() {
     assert!(matches!(
         analyze_inhomogeneous_pair_correlation(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &InhomogeneousPairCorrelationConfig::new(
                 intensity_config_with_limits(
                     31,
@@ -143,7 +126,7 @@ fn zero_kernel_endpoints_and_actual_resource_ceilings_are_explicit() {
     assert!(matches!(
         analyze_inhomogeneous_pair_correlation(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &InhomogeneousPairCorrelationConfig::new(
                 intensity_config_with_limits(31, limits(baseline.total_pair_visits - 1, 1 << 20)),
                 0.5
@@ -162,7 +145,7 @@ fn zero_kernel_endpoints_and_actual_resource_ceilings_are_explicit() {
     .expect("endpoint pattern");
     let endpoint = analyze_inhomogeneous_pair_correlation(
         &endpoint_pattern,
-        &window(),
+        &window(SQUARE),
         &InhomogeneousPairCorrelationConfig::new(intensity_config(31), 0.5)
             .expect("endpoint config"),
     )

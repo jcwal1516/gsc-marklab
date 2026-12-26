@@ -1,13 +1,9 @@
 use super::*;
 
-/// Bounded modality vocabulary needed by the current scalar-mark caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarMarkModality {
-    /// Histology-derived categorical annotation.
     Histology,
-    /// Immunohistochemistry-derived scalar observation or prediction.
     Immunohistochemistry,
-    /// Morphology-derived scalar observation or prediction.
     Morphology,
 }
 
@@ -21,20 +17,13 @@ impl ScalarMarkModality {
     }
 }
 
-/// Bounded scalar units of the supported mark columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarMarkUnit {
-    /// Nominal category code with an explicit ordered codebook.
     Categorical,
-    /// Dimensionless binary or probability value.
     Unitless,
-    /// Square micrometres, for the nucleus-area column.
     SquareMicrometer,
-    /// Complete dimensionless class-probability vector.
     ProbabilitySimplex,
-    /// Ordered categorical code with no interval-scale interpretation.
     Ordinal,
-    /// Dimensionless high-dimensional morphology vector stored in a verified artifact.
     EmbeddingVector,
 }
 
@@ -51,13 +40,9 @@ impl ScalarMarkUnit {
     }
 }
 
-/// Explicit column-wide missingness contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingnessPolicy {
-    /// Every row must contain a value.
     NotPermitted,
-    /// Missing values are admissible.
-    ///
     /// The compatibility Pattern adapter rejects this for materialized scalar columns. A vector
     /// artifact reference may use it because its verified embedding table owns explicit row status.
     Allowed,
@@ -72,7 +57,6 @@ impl MissingnessPolicy {
     }
 }
 
-/// One typed scalar value column or row-bound vector artifact aligned to every `MarkTable` row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalarMarkColumn {
     pub(super) values: ScalarMarkColumnValues,
@@ -120,7 +104,6 @@ pub(super) enum ScalarMarkColumnValues {
 }
 
 impl ScalarMarkColumn {
-    /// Construct a dense binary column with explicit column-wide semantics.
     pub fn binary(
         declaration: BinaryMarkDeclaration,
         modality: ScalarMarkModality,
@@ -145,7 +128,6 @@ impl ScalarMarkColumn {
         })
     }
 
-    /// Construct a dense probability column with explicit column-wide semantics.
     pub fn probability(
         declaration: ProbabilityMarkDeclaration,
         modality: ScalarMarkModality,
@@ -173,7 +155,6 @@ impl ScalarMarkColumn {
         })
     }
 
-    /// Construct the current finite positive nucleus-area continuous column.
     pub fn continuous(
         declaration: NucleusAreaUm2MarkDeclaration,
         modality: ScalarMarkModality,
@@ -201,7 +182,6 @@ impl ScalarMarkColumn {
         })
     }
 
-    /// Construct the current dense histologic-compartment categorical column.
     pub fn histologic_compartment(
         declaration: HistologicCompartmentMarkDeclaration,
         modality: ScalarMarkModality,
@@ -283,7 +263,6 @@ impl ScalarMarkColumn {
         })
     }
 
-    /// Construct one complete measured-IHC ordinal column without interval arithmetic.
     pub fn ordinal(
         declaration: OrdinalMarkDeclaration,
         modality: ScalarMarkModality,
@@ -320,8 +299,6 @@ impl ScalarMarkColumn {
         })
     }
 
-    /// Bind one verified cell-embedding artifact to exact ordered MarkTable rows.
-    ///
     /// The matrix remains owned by the embedding table/artifact store; this column retains
     /// metadata and row identity only.
     pub fn vector_artifact_ref(

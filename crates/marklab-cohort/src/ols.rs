@@ -8,6 +8,21 @@ pub(crate) struct OlsFit {
     pub(crate) residual_degrees_of_freedom: usize,
 }
 
+pub(crate) fn design_rows(columns: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    (0..columns[0].len())
+        .map(|row| columns.iter().map(|column| column[row]).collect())
+        .collect()
+}
+
+/// Approximate multiply-adds for the observed fits and every permuted refit, or `None` on
+/// overflow.
+pub(crate) fn permuted_fit_work(rows: usize, columns: usize, permutations: usize) -> Option<usize> {
+    rows.checked_mul(columns)?
+        .checked_mul(columns)?
+        .checked_add(columns.pow(3))?
+        .checked_mul(permutations + 2)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum OlsContext {
     Covariate,

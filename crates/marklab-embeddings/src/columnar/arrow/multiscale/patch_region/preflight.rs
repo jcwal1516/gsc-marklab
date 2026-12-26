@@ -25,7 +25,6 @@ const BODY_CHECKS: BodyChecks = BodyChecks {
     padding: BitmapPadding::Clear,
 };
 
-/// Validated structural declaration for one canonical patch-region Arrow table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PatchRegionArrowPreflight {
     row_count: u64,
@@ -37,28 +36,23 @@ pub struct PatchRegionArrowPreflight {
 }
 
 impl PatchRegionArrowPreflight {
-    /// Exact canonical sparse nonzero row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Number of canonical record batches.
     pub fn record_batch_count(self) -> u32 {
         self.record_batch_count
     }
 
-    /// Exact encoded Arrow file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
 }
 
-/// Validate borrowed patch-region Arrow bytes through raw bounded preflight only.
 pub fn preflight_patch_region_link_arrow_bytes(
     bytes: &[u8],
     link: &PatchRegionLink,

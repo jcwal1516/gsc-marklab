@@ -1,9 +1,11 @@
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::Cursor;
 
 use marklab::embeddings::{
     CellVitNpyMatrix, CellVitNpySummary, EmbeddingNpyMatrix, EmbeddingNpySummary, NpyFailure,
     NpyVersion, SourceBundleBudgets, SourceBundleError,
 };
+
+use crate::cellvit_source_support::{npy, ChunkedCursor};
 
 fn budgets(npy_bytes: usize, decoded_bytes: usize) -> SourceBundleBudgets {
     SourceBundleBudgets::new(
@@ -15,37 +17,6 @@ fn budgets(npy_bytes: usize, decoded_bytes: usize) -> SourceBundleBudgets {
     )
 }
 
-fn npy(version: NpyVersion, dictionary: &str, values: &[f32]) -> Vec<u8> {
-    let (version_bytes, length_bytes) = match version {
-        NpyVersion::V1 => ([1, 0], 2),
-        NpyVersion::V2 => ([2, 0], 4),
-    };
-    let prefix_length = 6 + version_bytes.len() + length_bytes;
-    let padding = (16 - ((prefix_length + dictionary.len() + 1) % 16)) % 16;
-    let mut header = dictionary.as_bytes().to_vec();
-    header.resize(header.len() + padding, b' ');
-    header.push(b'\n');
-    let mut bytes = b"\x93NUMPY".to_vec();
-    bytes.extend_from_slice(&version_bytes);
-    match version {
-        NpyVersion::V1 => bytes.extend_from_slice(
-            &u16::try_from(header.len())
-                .expect("v1 header")
-                .to_le_bytes(),
-        ),
-        NpyVersion::V2 => bytes.extend_from_slice(
-            &u32::try_from(header.len())
-                .expect("v2 header")
-                .to_le_bytes(),
-        ),
-    }
-    bytes.extend_from_slice(&header);
-    for value in values {
-        bytes.extend_from_slice(&value.to_bits().to_le_bytes());
-    }
-    bytes
-}
-
 fn valid(version: NpyVersion) -> Vec<u8> {
     let mut values = vec![0.0; 2 * 1_280];
     values[0] = 1.25;
@@ -55,33 +26,6 @@ fn valid(version: NpyVersion) -> Vec<u8> {
         "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 1280), }",
         &values,
     )
-}
-
-struct ChunkedCursor {
-    inner: Cursor<Vec<u8>>,
-    maximum_chunk: usize,
-}
-
-impl ChunkedCursor {
-    fn new(bytes: Vec<u8>, maximum_chunk: usize) -> Self {
-        Self {
-            inner: Cursor::new(bytes),
-            maximum_chunk,
-        }
-    }
-}
-
-impl Read for ChunkedCursor {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let length = buffer.len().min(self.maximum_chunk);
-        self.inner.read(&mut buffer[..length])
-    }
-}
-
-impl Seek for ChunkedCursor {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(position)
-    }
 }
 
 #[test]

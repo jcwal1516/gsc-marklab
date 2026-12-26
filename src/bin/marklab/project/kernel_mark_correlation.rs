@@ -1,4 +1,4 @@
-use crate::codecs::embedding_kernel::read_rows;
+use crate::codecs::embedding_kernel::{map_error, read_rows};
 
 use std::{
     borrow::Cow,
@@ -7,20 +7,21 @@ use std::{
 };
 
 use marklab_embeddings::analysis::{
-    kernel_mark_correlation, EmbeddingDistanceBin, EmbeddingKernelError, EmbeddingKernelKind,
-    EmbeddingKernelSpec, KernelEmbeddingRow, KernelMarkCorrelationSpec,
+    kernel_mark_correlation, kernel_pair_visits, validate_kernel_input, EmbeddingDistanceBin,
+    EmbeddingKernelKind, EmbeddingKernelSpec, KernelMarkCorrelationSpec, KernelPairVisits,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::{KernelMarkCorrelationLimits, KernelMarkCorrelationProjectArgs};
+use super::cli_schema::{EmbeddingPairLimits, KernelMarkCorrelationProjectArgs};
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::invalid,
+    CliError,
 };
-use crate::cli_error::require_identifier;
+use crate::cli_error::memory_budget;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.kernel-embedding-points-csv;version=1";
 const BINS_KIND: &str = "application/vnd.marklab.source.distance-bins-csv;version=1";
@@ -37,16 +38,14 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
         limits,
         out: output_path,
     } = args;
-    let KernelMarkCorrelationLimits {
+    let EmbeddingPairLimits {
         maximum_points,
         maximum_dimension,
         maximum_pair_visits,
         memory_budget_mib,
     } = limits;
     const LABEL: &str = "kernel mark-correlation sources";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if memory_bytes == 0 {
         return Err(CliError::Input("memory budget must be positive".into()));
     }
@@ -79,31 +78,6 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
     ];
     let (rows, feature_names) = read_rows(&input_bytes)?;
     let bins = bayes::embedding_spatial::read_bins(&bins_bytes)?;
-    let requirements = preflight(
-        &rows,
-        &feature_names,
-        &bins,
-        kernel_kind,
-        maximum_points,
-        maximum_dimension,
-        maximum_pair_visits,
-    )?;
-    let retained = retained_bytes(
-        source_bytes,
-        rows.len(),
-        feature_names.len(),
-        bins.len(),
-        requirements.scale_fit_pairs,
-    )?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "kernel mark-correlation retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
-    Source::ensure_all_unchanged(&sources, LABEL)?;
-
-    let input_sha256 = sources[0].artifact().digest().to_string();
-    let bins_sha256 = sources[1].artifact().digest().to_string();
     let analysis = KernelMarkCorrelationSpec {
         kernel_spec: EmbeddingKernelSpec {
             rows,
@@ -114,9 +88,22 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
         global_reference_tolerance,
         maximum_pair_visits,
     };
+    let pair_visits = preflight(&analysis, maximum_points, maximum_dimension)?;
+    let retained = retained_bytes(
+        source_bytes,
+        analysis.kernel_spec.rows.len(),
+        analysis.kernel_spec.feature_names.len(),
+        analysis.bins.len(),
+        pair_visits.scale_fit,
+    )?;
+    super::require_within_budget("kernel mark-correlation", retained, memory_bytes)?;
+    Source::ensure_all_unchanged(&sources, LABEL)?;
+
+    let input_sha256 = sources[0].artifact().digest().to_string();
+    let bins_sha256 = sources[1].artifact().digest().to_string();
     let (analysis, contract) = KernelMarkCorrelation::new(
         analysis,
-        requirements,
+        pair_visits,
         input_sha256,
         bins_sha256,
         kernel,
@@ -131,162 +118,51 @@ pub(super) fn run(args: KernelMarkCorrelationProjectArgs) -> Result<(), CliError
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "kernel-mark-correlation",
         &project_path,
         &node,
         ("marklab.kernel_mark_correlation", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "kernel-mark-correlation",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
-#[derive(Clone, Copy)]
-struct Requirements {
-    pair_visits: u64,
-    scale_fit_pairs: u64,
-}
-
 fn preflight(
-    rows: &[KernelEmbeddingRow],
-    feature_names: &[String],
-    bins: &[EmbeddingDistanceBin],
-    kernel_kind: EmbeddingKernelKind,
+    analysis: &KernelMarkCorrelationSpec,
     maximum_points: usize,
     maximum_dimension: usize,
-    maximum_pair_visits: u64,
-) -> Result<Requirements, CliError> {
-    if rows.len() > maximum_points {
+) -> Result<KernelPairVisits, CliError> {
+    let spec = &analysis.kernel_spec;
+    if spec.rows.len() > maximum_points {
         return Err(CliError::Input(format!(
             "point count exceeds maximum_points {maximum_points}"
         )));
     }
-    if feature_names.len() > maximum_dimension {
+    let dimension = spec.feature_names.len();
+    if dimension > maximum_dimension {
         return Err(CliError::Input(format!(
             "embedding dimension exceeds maximum_dimension {maximum_dimension}"
         )));
     }
-    validate_input(rows, feature_names)?;
-    validate_bins(bins)?;
-
-    let dimension = feature_names.len();
-    let split_count = |split: &str| rows.iter().filter(|row| row.split == split).count() as u64;
-    let train = split_count("train");
-    let mut unit_counts = HashMap::<(&str, &str), u64>::new();
-    for row in rows {
-        *unit_counts
-            .entry((&row.split, &row.biological_unit))
-            .or_default() += 1;
-    }
-    let mut split_pairs = HashMap::<&str, u64>::new();
-    for ((split, _), count) in unit_counts {
-        *split_pairs.entry(split).or_default() += count * (count - 1) / 2;
-    }
-    if split_pairs.values().any(|pairs| *pairs == 0) {
-        return Err(CliError::Input(
-            "every split requires at least one within-biological-unit pair".into(),
-        ));
-    }
-    let curve_pairs = split_pairs
-        .values()
-        .try_fold(0_u64, |total, count| total.checked_add(*count))
-        .ok_or_else(|| CliError::Input("kernel pair count overflowed".into()))?;
-    let scale_fit_pairs = if matches!(
-        kernel_kind,
-        EmbeddingKernelKind::Rbf | EmbeddingKernelKind::Laplacian
-    ) {
-        train
-            .checked_mul(train.saturating_sub(1))
-            .and_then(|value| value.checked_div(2))
-            .ok_or_else(|| CliError::Input("kernel scale-fit pair count overflowed".into()))?
-    } else {
-        0
-    };
-    let pair_visits = curve_pairs
-        .checked_add(scale_fit_pairs)
-        .ok_or_else(|| CliError::Input("kernel pair count overflowed".into()))?;
-    if pair_visits > maximum_pair_visits {
+    validate_kernel_input(spec).map_err(map_error)?;
+    validate_bins(&analysis.bins)?;
+    let pair_visits = kernel_pair_visits(spec).map_err(map_error)?;
+    if pair_visits.total > analysis.maximum_pair_visits {
         return Err(CliError::Input(format!(
-            "{pair_visits} kernel pair visits exceed maximum_pair_visits {maximum_pair_visits}"
+            "{} kernel pair visits exceed maximum_pair_visits {}",
+            pair_visits.total, analysis.maximum_pair_visits
         )));
     }
-    let work = pair_visits
-        .checked_mul(dimension as u64)
-        .ok_or_else(|| CliError::Input("kernel element work overflowed".into()))?;
+    let work = pair_visits.total * dimension as u64;
     if work > 250_000_000 {
         return Err(CliError::Input(format!(
             "{work} kernel element operations exceed the fixed ceiling 250000000"
         )));
     }
-    Ok(Requirements {
-        pair_visits,
-        scale_fit_pairs,
-    })
+    Ok(pair_visits)
 }
 
-fn validate_input(rows: &[KernelEmbeddingRow], feature_names: &[String]) -> Result<(), CliError> {
-    if !(8..=10_000).contains(&rows.len()) || !(2..=128).contains(&feature_names.len()) {
-        return Err(CliError::Input(
-            "kernel object count or embedding dimension is invalid".into(),
-        ));
-    }
-    for name in feature_names {
-        require_identifier("kernel feature name", name)?;
-    }
-    let mut features = HashSet::new();
-    if feature_names
-        .iter()
-        .any(|name| !name.starts_with("embedding_") || !features.insert(name.as_str()))
-    {
-        return Err(CliError::Input(
-            "kernel feature names must be unique exact embedding_* names".into(),
-        ));
-    }
-
-    let mut identifiers = HashSet::new();
-    let mut unit_splits = HashMap::new();
-    let mut split_counts = HashMap::<&str, usize>::new();
-    for row in rows {
-        require_identifier("kernel object_id", &row.object_id)?;
-        require_identifier("kernel biological_unit", &row.biological_unit)?;
-        if !identifiers.insert(row.object_id.as_str())
-            || !matches!(row.split.as_str(), "train" | "validation" | "test")
-            || !row.x_um.is_finite()
-            || !row.y_um.is_finite()
-            || row.embedding.len() != feature_names.len()
-            || row.embedding.iter().any(|value| !value.is_finite())
-        {
-            return Err(CliError::Input(
-                "kernel rows require unique exact identities, closed splits, finite coordinates, and complete finite vectors"
-                    .into(),
-            ));
-        }
-        if let Some(previous) = unit_splits.insert(row.biological_unit.as_str(), row.split.as_str())
-        {
-            if previous != row.split {
-                return Err(CliError::Input(
-                    "each biological unit must belong to exactly one split".into(),
-                ));
-            }
-        }
-        *split_counts.entry(row.split.as_str()).or_default() += 1;
-    }
-    if split_counts.get("train").copied().unwrap_or(0) < 2
-        || !(split_counts.contains_key("validation") || split_counts.contains_key("test"))
-        || split_counts.values().any(|count| *count < 2)
-    {
-        return Err(CliError::Input(
-            "kernel fitting requires train and held-out splits with at least two rows each".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_bins(bins: &[EmbeddingDistanceBin]) -> Result<(), CliError> {
+pub(super) fn validate_bins(bins: &[EmbeddingDistanceBin]) -> Result<(), CliError> {
     if !(1..=256).contains(&bins.len()) {
         return Err(CliError::Input("distance bin count is invalid".into()));
     }
@@ -336,7 +212,7 @@ fn retained_bytes(
 
 struct KernelMarkCorrelation {
     analysis: KernelMarkCorrelationSpec,
-    requirements: Requirements,
+    pair_visits: KernelPairVisits,
     input_sha256: String,
     bins_sha256: String,
 }
@@ -344,13 +220,13 @@ struct KernelMarkCorrelation {
 impl KernelMarkCorrelation {
     fn new(
         analysis: KernelMarkCorrelationSpec,
-        requirements: Requirements,
+        pair_visits: KernelPairVisits,
         input_sha256: String,
         bins_sha256: String,
         kernel: String,
-        limits: KernelMarkCorrelationLimits,
+        limits: EmbeddingPairLimits,
     ) -> Result<(Self, NodeContract), CliError> {
-        let KernelMarkCorrelationLimits {
+        let EmbeddingPairLimits {
             maximum_points,
             maximum_dimension,
             memory_budget_mib,
@@ -374,7 +250,7 @@ impl KernelMarkCorrelation {
         Ok((
             Self {
                 analysis,
-                requirements,
+                pair_visits,
                 input_sha256,
                 bins_sha256,
             },
@@ -392,7 +268,7 @@ impl KernelMarkCorrelation {
     }
 
     fn validate(&self, output: &Output) -> io::Result<()> {
-        let expected_kind = kernel_name(self.analysis.kernel_spec.kind);
+        let expected_kind = self.analysis.kernel_spec.kind.as_str();
         let expected_units = {
             let mut units = self
                 .analysis
@@ -520,7 +396,7 @@ impl KernelMarkCorrelation {
                 return Err(invalid("decoded kernel bin counts exceed split pairs"));
             }
         }
-        if self.requirements.pair_visits > self.analysis.maximum_pair_visits {
+        if self.pair_visits.total > self.analysis.maximum_pair_visits {
             return Err(invalid("decoded kernel result exceeds declared pair work"));
         }
         Ok(())
@@ -562,7 +438,7 @@ impl Output {
             version: result.version,
             coordinate_unit: result.coordinate_unit.into(),
             kernel: KernelArtifact {
-                kind: kernel_name(result.kernel.kind).into(),
+                kind: result.kernel.kind.as_str().into(),
                 fit_split: result.kernel.fit_split.into(),
                 training_biological_units: result.kernel.training_biological_units,
                 feature_names: result.kernel.feature_names,
@@ -637,24 +513,4 @@ struct CurveRow {
     raw_similarity: Option<f64>,
     normalized_similarity: Option<f64>,
     normalization_status: String,
-}
-
-fn kernel_name(kind: EmbeddingKernelKind) -> &'static str {
-    match kind {
-        EmbeddingKernelKind::Linear => "linear",
-        EmbeddingKernelKind::Cosine => "cosine",
-        EmbeddingKernelKind::Rbf => "rbf",
-        EmbeddingKernelKind::Laplacian => "laplacian",
-    }
-}
-
-fn map_error(error: EmbeddingKernelError) -> CliError {
-    match error {
-        EmbeddingKernelError::Invalid(message) => CliError::Input(message),
-        EmbeddingKernelError::Numeric(message) => CliError::Backend(message),
-    }
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

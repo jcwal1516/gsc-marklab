@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""Modality-dropout-robust linear encoder/decoder model of paired standardized views."""
 
-import json
 import math
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 
-from marklab_worker_support.factor_models import jax_objective, minimize_lbfgs
+from marklab_worker_support.factor_models import (
+    fit_diagnostics,
+    jax_objective,
+    minimize_lbfgs,
+    unpack,
+)
+from marklab_worker_support.jax_request import start_model
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
     ContractError,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     sha256_hex,
     write_result,
@@ -29,12 +28,7 @@ from marklab_worker_support.standardization import inactive_mask, inactive_names
 
 
 def main() -> None:
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(16 * MIB)
-    request = json.loads(request_bytes)
-    exact(request["format"], "marklab.jax_modality_dropout_request", "request.format")
-    exact(request["version"], 1, "request.version")
+    request, request_bytes = start_model(16 * MIB, "marklab.jax_modality_dropout_request")
     rows = request["rows"]
     train_indices = [index for index, row in enumerate(rows) if row["split"] == "train"]
     test_indices = [index for index, row in enumerate(rows) if row["split"] == "test"]
@@ -72,50 +66,29 @@ def main() -> None:
     left, singular, _ = np.linalg.svd(training_concat, full_matrices=False)
     latent_dimensions = request["latent_dimensions"]
     target_scores = left[:, :latent_dimensions] * singular[:latent_dimensions]
-    encoder_shapes = []
-    decoder_shapes = []
     initial_parts = []
     for view in views:
         training_view = view[train_indices]
         encoder = np.linalg.lstsq(training_view, target_scores, rcond=None)[0]
         decoder = np.linalg.lstsq(target_scores, training_view, rcond=None)[0]
-        encoder_shapes.append(encoder.shape)
-        decoder_shapes.append(decoder.shape)
-        initial_parts.extend([encoder.ravel(), decoder.ravel()])
-    initial = np.concatenate(initial_parts)
+        initial_parts.extend([encoder, decoder])
+    shapes = [part.shape for part in initial_parts]
+    initial = np.concatenate([part.ravel() for part in initial_parts])
     training_views = [jnp.asarray(view[train_indices]) for view in views]
     pattern_indices = [
         [modality_ids.index(modality) for modality in pattern["retained_modalities"]]
         for pattern in request["dropout_patterns"]
     ]
 
-    def unpack(parameters):
-        offset = 0
-        encoders = []
-        decoders = []
-        for encoder_shape, decoder_shape in zip(encoder_shapes, decoder_shapes, strict=True):
-            encoder_size = int(np.prod(encoder_shape))
-            decoder_size = int(np.prod(decoder_shape))
-            encoders.append(parameters[offset : offset + encoder_size].reshape(encoder_shape))
-            offset += encoder_size
-            decoders.append(parameters[offset : offset + decoder_size].reshape(decoder_shape))
-            offset += decoder_size
-        return encoders, decoders
+    def encoder_decoder_maps(parameters):
+        parts = unpack(parameters, shapes)
+        return parts[::2], parts[1::2]
 
     def latent_for(retained, current_views, encoders):
         return sum(current_views[index] @ encoders[index] for index in retained) / len(retained)
 
     def objective(parameters):
-        """Dropout-weighted reconstruction loss with full/partial latent consistency.
-
-        Each view ``v`` has a linear encoder ``E_v`` and decoder ``D_v``. A retained subset
-        ``S`` encodes as the mean of ``X_v E_v`` over ``v in S``; for every declared dropout
-        pattern (weighted by its probability) the loss adds the mean squared reconstruction
-        error of all views from that latent plus ``consistency_weight`` times its mean squared
-        distance to the all-view latent. A ridge penalty ``parameter_precision / 2`` per
-        training row applies to all encoder and decoder entries.
-        """
-        encoders, decoders = unpack(parameters)
+        encoders, decoders = encoder_decoder_maps(parameters)
         full_latent = latent_for(range(len(training_views)), training_views, encoders)
         loss = 0.0
         for pattern, retained in zip(request["dropout_patterns"], pattern_indices, strict=True):
@@ -139,7 +112,7 @@ def main() -> None:
         gtol=1e-7,
         failure="modality-dropout optimization did not converge",
     )
-    encoders, decoders = unpack(np.asarray(fit.x))
+    encoders, decoders = encoder_decoder_maps(np.asarray(fit.x))
     test_views = [view[test_indices] for view in views]
     full_test_latent = latent_for(range(len(test_views)), test_views, encoders)
     pattern_validation = []
@@ -222,10 +195,7 @@ def main() -> None:
         "pattern_validation": pattern_validation,
         "diagnostics": {
             "objective": "weighted_reconstruction_plus_full_partial_consistency",
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+            **fit_diagnostics(initial_objective, fit),
         },
         "fit_state": "approximate_only",
         "claim_status": "experimental_synthetic_modality_dropout_robustness",

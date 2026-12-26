@@ -4,18 +4,20 @@ use marklab_cohort::NoninferiorityDirection;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::{CohortEquivalenceProjectArgs, CohortNoninferiorityProjectArgs};
+use super::cli_schema::InProject;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::cohort::{equivalence, noninferiority};
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.patient-effects+csv;version=1";
 const LABEL: &str = "patient-effect source";
 
-pub(super) fn run_equivalence(args: CohortEquivalenceProjectArgs) -> Result<(), CliError> {
-    let CohortEquivalenceProjectArgs { project, command } = args;
+pub(super) fn run_equivalence(
+    args: InProject<crate::cohort::EquivalenceArgs>,
+) -> Result<(), CliError> {
+    let InProject { project, command } = args;
     let source = Source::identify(command.input.clone(), INPUT_KIND)?;
     let prepared =
         equivalence::prepare(&command).map_err(|error| CliError::Input(error.to_string()))?;
@@ -49,22 +51,19 @@ pub(super) fn run_equivalence(args: CohortEquivalenceProjectArgs) -> Result<(), 
                 .map_err(|error| NodeError::decode(std::io::Error::other(error)))
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-equivalence",
         &project,
         &node,
         ("marklab.cohort_equivalence", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "cohort-equivalence",
         &command.out,
-        &run.output,
-        run.cache_status,
     )
 }
 
-pub(super) fn run_noninferiority(args: CohortNoninferiorityProjectArgs) -> Result<(), CliError> {
-    let CohortNoninferiorityProjectArgs { project, command } = args;
+pub(super) fn run_noninferiority(
+    args: InProject<crate::cohort::NoninferiorityArgs>,
+) -> Result<(), CliError> {
+    let InProject { project, command } = args;
     let source = Source::identify(command.input.clone(), INPUT_KIND)?;
     let prepared =
         noninferiority::prepare(&command).map_err(|error| CliError::Input(error.to_string()))?;
@@ -102,16 +101,11 @@ pub(super) fn run_noninferiority(args: CohortNoninferiorityProjectArgs) -> Resul
                 .map_err(|error| NodeError::decode(std::io::Error::other(error)))
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-noninferiority",
         &project,
         &node,
         ("marklab.cohort_noninferiority", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "cohort-noninferiority",
         &command.out,
-        &run.output,
-        run.cache_status,
     )
 }

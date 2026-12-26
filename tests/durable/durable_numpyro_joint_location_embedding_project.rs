@@ -1,10 +1,10 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use assert_cmd::Command;
 
-use crate::support::joint_location_embedding_fixture as fixture;
+use crate::support::{joint_location_embedding_fixture as fixture, project_cli::assert_replays};
 
 #[test]
 fn joint_location_embedding_fit_replays_without_two_more_backend_fits() {
@@ -12,27 +12,11 @@ fn joint_location_embedding_fit_replays_without_two_more_backend_fits() {
     let location = directory.path().join("location.csv");
     let embedding = directory.path().join("embedding.csv");
     let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     fixture::write_inputs(&location, &embedding);
 
-    project_command(&project, &location, &embedding, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&project, &location, &embedding, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_replays(directory.path(), &project, |output| {
+        project_command(&project, &location, &embedding, output)
+    });
 }
 
 fn project_command(project: &Path, location: &Path, embedding: &Path, output: &Path) -> Command {

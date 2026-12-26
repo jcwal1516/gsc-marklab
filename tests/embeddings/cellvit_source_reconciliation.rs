@@ -1,13 +1,11 @@
 #![cfg(feature = "csv")]
 
-use std::io::{Cursor, Read, Seek, SeekFrom};
-
 use marklab::embeddings::{
     ManifestFailure, MissingPromotionField, ReconciliationFailure, SourceBundleBudgets,
     SourceBundleError, SourceBundleReconciler,
 };
 
-const HEADER: &str = "cell_id,case_id,specimen_id,timepoint,fragment_id,roi_id,native_row,embedding_row,x_px,y_px,x_um,y_um,cell_type_id,cell_type_label,type_probability,nucleus_area_um2,nucleus_perimeter_um,eccentricity,solidity,circularity,qc_pass,block_500_id,split\r\n";
+use crate::cellvit_source_support::{bundle_csv, bundle_npy, ChunkedCursor};
 
 fn budgets(npy: usize, csv: usize, manifest: usize) -> SourceBundleBudgets {
     budgets_with_retained(npy, csv, manifest, 4 * 1024 * 1024)
@@ -29,40 +27,18 @@ fn budgets_with_retained(
 }
 
 fn csv(prefix: &str, rows: usize) -> Vec<u8> {
-    let mut bytes = HEADER.as_bytes().to_vec();
-    for row in 0..rows {
-        bytes.extend_from_slice(
-            format!(
-                "{prefix}-{row},case,synthetic,time,fragment,roi,{row},{row},1,2,3,4,1,label,0.5,10,5,0.2,0.8,0.7,True,block,train\r\n"
-            )
-            .as_bytes(),
-        );
-    }
-    bytes
+    bundle_csv((0..rows).map(|row| format!("{prefix}-{row}")))
 }
 
 fn npy(rows: usize, seed: f32) -> Vec<u8> {
-    let dictionary =
-        format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, 1280), }}");
-    let prefix_length = 10;
-    let padding = (16 - ((prefix_length + dictionary.len() + 1) % 16)) % 16;
-    let mut header = dictionary.into_bytes();
-    header.resize(header.len() + padding, b' ');
-    header.push(b'\n');
-    let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
-    bytes.extend_from_slice(
-        &u16::try_from(header.len())
-            .expect("small header")
-            .to_le_bytes(),
-    );
-    bytes.extend_from_slice(&header);
-    for row in 0..rows {
-        for column in 0..1_280 {
-            let value = seed + row as f32 + column as f32 / 1_280.0;
-            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
-        }
-    }
-    bytes
+    let rows = (0..rows)
+        .map(|row| {
+            (0..1_280)
+                .map(|column| seed + row as f32 + column as f32 / 1_280.0)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    bundle_npy(&rows)
 }
 
 fn manifest(rows: usize, marker: &str) -> Vec<u8> {
@@ -94,33 +70,6 @@ fn manifest(rows: usize, marker: &str) -> Vec<u8> {
         marker = marker,
     )
     .into_bytes()
-}
-
-struct ChunkedCursor {
-    inner: Cursor<Vec<u8>>,
-    maximum_chunk: usize,
-}
-
-impl ChunkedCursor {
-    fn new(bytes: Vec<u8>, maximum_chunk: usize) -> Self {
-        Self {
-            inner: Cursor::new(bytes),
-            maximum_chunk,
-        }
-    }
-}
-
-impl Read for ChunkedCursor {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let length = buffer.len().min(self.maximum_chunk);
-        self.inner.read(&mut buffer[..length])
-    }
-}
-
-impl Seek for ChunkedCursor {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(position)
-    }
 }
 
 #[test]

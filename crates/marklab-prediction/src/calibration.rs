@@ -124,19 +124,15 @@ impl PlattScaling {
     }
 }
 
-/// One of ten equal-width probability bins.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ReliabilityBin {
     pub lower: f64,
     pub upper: f64,
     pub rows: usize,
-    /// Mean predicted probability of the rows in the bin; `None` when it is empty.
     pub mean_probability: Option<f64>,
-    /// Fraction of positive rows in the bin; `None` when it is empty.
     pub observed_fraction: Option<f64>,
 }
 
-/// Mean squared difference between probabilities and outcomes.
 pub fn brier_score(labels: &[bool], probabilities: &[f64]) -> f64 {
     labels
         .iter()

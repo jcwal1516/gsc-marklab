@@ -22,7 +22,6 @@ use crate::columnar::{
 };
 use crate::multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding};
 
-/// Fully decode and validate borrowed canonical Parquet patch-region-link bytes.
 pub fn validate_patch_region_link_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -46,7 +45,6 @@ pub fn validate_patch_region_link_parquet_bytes(
     Ok(summary)
 }
 
-/// Fully decode one managed Parquet patch-region link in one integrity envelope.
 pub fn validate_patch_region_link_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -73,7 +71,6 @@ pub fn validate_patch_region_link_parquet_from_store(
     })
 }
 
-/// Verify borrowed Parquet bytes and mint a graph-bound patch-region-link receipt.
 pub fn verify_patch_region_link_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -90,7 +87,6 @@ pub fn verify_patch_region_link_parquet_bytes(
     )
 }
 
-/// Verify one managed Parquet artifact and mint a graph-bound patch-region-link receipt.
 pub fn verify_patch_region_link_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,

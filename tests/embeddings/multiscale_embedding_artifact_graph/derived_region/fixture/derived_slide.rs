@@ -80,21 +80,7 @@ fn slide_fixture(source_level: SlideSourceLevel) -> SlideFixture {
 }
 
 fn expected_slides_with_rule(slide_id: &SlideId, selection_rule: &str) -> ExpectedSlideSet {
-    let patient = HierarchyId::from(PatientId::new("derived-slide-patient").expect("patient"));
-    let hierarchy = CohortHierarchy::new(
-        vec![
-            HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-            HierarchyNode::new(
-                HierarchyId::from(slide_id.clone()),
-                None,
-                ReplicationRole::TechnicalReplicate {
-                    biological_source: patient,
-                },
-            ),
-        ],
-        Vec::new(),
-    )
-    .expect("slide hierarchy");
+    let hierarchy = slide_hierarchy("derived-slide-patient", slide_id, [] as [HierarchyId; 0]);
     ExpectedSlideSet::new(
         &hierarchy,
         slide_id.clone(),

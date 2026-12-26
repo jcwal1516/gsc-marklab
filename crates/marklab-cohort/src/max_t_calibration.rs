@@ -7,92 +7,56 @@ use super::{
 
 const MAXIMUM_CALIBRATION_ENDPOINTS: usize = 32;
 
-/// One fixed complete endpoint vector used by the exhaustive calibration oracle.
 #[derive(Clone, Debug)]
 pub struct MaxTCalibrationRecord {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact ordered endpoint names shared by every row.
     pub endpoints: Vec<String>,
-    /// Finite values aligned to `endpoints`.
     pub values: Vec<f64>,
 }
 
-/// Bounded exhaustive whole-patient assignment calibration design.
 #[derive(Clone, Debug)]
 pub struct MaxTCalibrationSpec {
-    /// Fixed number of rows assigned to group A in every assignment.
     pub group_a_count: usize,
-    /// Contiguous ordered endpoint-family sizes; the sum must equal the endpoint count.
     pub family_sizes: Vec<usize>,
-    /// Family-wise error rate evaluated exactly over all assignments.
     pub alpha: f64,
-    /// Hard ceiling for the binomial number of group assignments.
     pub maximum_assignments: usize,
-    /// Hard ceiling for assignment-by-assignment endpoint comparisons.
     pub maximum_assignment_endpoint_evaluations: u64,
-    /// Hard retained-memory ceiling in bytes.
     pub memory_budget_bytes: usize,
 }
 
-/// Exact global-null calibration summary for one correction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaxTCalibrationMethodResult {
-    /// Assignments with at least one rejected endpoint.
     pub familywise_error_count: usize,
-    /// Exact count divided by the complete assignment count.
     pub familywise_error_rate: f64,
-    /// Per-endpoint exact rejection rates in source order.
     pub endpoint_rejection_rates: Vec<f64>,
-    /// Whether the exact global-null rate is at most the declared alpha.
     pub calibration_status: String,
 }
 
-/// Work and retained-memory accounting for the exact calibration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaxTCalibrationWork {
-    /// Complete assignment count.
     pub assignments: usize,
-    /// Assignment-statistic patient-endpoint visits.
     pub statistic_patient_endpoint_evaluations: u64,
-    /// Observed-assignment by null-assignment endpoint comparisons.
     pub assignment_endpoint_comparisons: u64,
-    /// Conservative retained-memory accounting.
     pub retained_memory_bytes: usize,
 }
 
-/// Exhaustive calibration of single-step, step-down and ordered step-down Max-T.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaxTCalibrationResult {
-    /// Independent population unit.
     pub population_unit: String,
-    /// Exact finite random-assignment null.
     pub null: String,
-    /// Number of complete patient rows.
     pub patient_count: usize,
-    /// Group-A row count in every assignment.
     pub group_a_count: usize,
-    /// Complementary group-B row count.
     pub group_b_count: usize,
-    /// Ordered endpoint names.
     pub endpoints: Vec<String>,
-    /// Contiguous ordered family sizes.
     pub family_sizes: Vec<usize>,
-    /// Complete number of fixed-size assignments.
     pub exact_assignment_count: usize,
-    /// Declared family-wise alpha.
     pub alpha: f64,
-    /// Single-step complete-family calibration.
     pub single_step: MaxTCalibrationMethodResult,
-    /// Step-down complete-family calibration.
     pub step_down: MaxTCalibrationMethodResult,
-    /// Ordered-family step-down gatekeeping calibration.
     pub ordered_gatekeeping_step_down: MaxTCalibrationMethodResult,
-    /// Explicit bounded work and retained memory.
     pub work: MaxTCalibrationWork,
 }
 
-/// Enumerate assignments for single-step, step-down and ordered step-down gatekeeping.
 pub fn exact_max_t_calibration(
     records: &[MaxTCalibrationRecord],
     spec: &MaxTCalibrationSpec,

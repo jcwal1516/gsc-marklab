@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro worker for cross-backend Gaussian patient-hierarchy agreement."""
 
 from __future__ import annotations
 
@@ -16,27 +15,24 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_worker_support import versions
 from marklab_worker_support.normal_models import (
+    HIERARCHY_INPUT_LIMIT,
     hierarchy_summaries,
     patient_index,
     validate_hierarchy_request,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, run_chains
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, sample_nuts
 from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
-    MIB,
-    ContractError,
-    envelope,
-    exact,
+    numpyro_envelope,
     read_request,
     require_versions,
     run_worker,
     seeder,
+    sha256_digest,
     sha256_hex,
     worker_digests,
     write_result,
@@ -53,24 +49,15 @@ seed_for = seeder("marklab-numpyro-hierarchy-v1")
 def validate_wrapper(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-        },
+        {"source_request_sha256", "source_request"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        lock_digest,
+        worker_digest,
         backend_path="request.backend",
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
-    source_digest = request["source_request_sha256"]
-    if not isinstance(source_digest, str) or len(source_digest) != 64:
-        raise ContractError("source request digest is invalid")
+    sha256_digest(request["source_request_sha256"], "request.source_request_sha256")
     config = validate_hierarchy_request(request["source_request"], lock_digest, pymc_worker_digest)
     return request, config
 
@@ -84,14 +71,7 @@ def model(
     between_prior_sd: float,
     known_sigma: float,
 ) -> None:
-    """Gaussian patient varying-intercept hierarchy, identical to the PyMC worker's model.
-
-    ``global_mean ~ Normal(global_prior_mean, global_prior_sd)``,
-    ``between_patient_sd ~ HalfNormal(between_prior_sd)``, non-centred patient means
-    ``patient_mean = global_mean + between_patient_sd * patient_z`` with
-    ``patient_z ~ Normal(0, 1)``, and ``y ~ Normal(patient_mean[patient_index], known_sigma)``.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
-    """
+    """Identical to the PyMC worker's model."""
     global_mean = numpyro.sample("global_mean", dist.Normal(global_prior_mean, global_prior_sd))
     between_patient_sd = numpyro.sample("between_patient_sd", dist.HalfNormal(between_prior_sd))
     patient_z = numpyro.sample(
@@ -110,22 +90,13 @@ def fit(
     lock_digest: str,
     worker_digest: str,
 ) -> dict[str, Any]:
-    """Fit ``model`` by NUTS and summarize it on the PyMC worker's result scale.
-
-    Prior-predictive finiteness and posterior-predictive draws are simulated with NumPy from
-    the same generative model.
-    """
     observation_patient = patient_index(config["patient_values"], np.int32)
     observations = np.concatenate(config["patient_values"]).astype(np.float64)
-    kernel = NUTS(
+    samples, extra = sample_nuts(
         model,
-        target_accept_prob=config["target_accept"],
-        max_tree_depth=config["maximum_tree_depth"],
-    )
-    sampler, samples = run_chains(
-        kernel,
         config,
-        jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
+        config["maximum_tree_depth"],
+        seed_for(config["seed"], "nuts"),
         {
             "patient_index": jnp.asarray(observation_patient),
             "observations": jnp.asarray(observations),
@@ -138,11 +109,7 @@ def fit(
     )
     monitored = ["global_mean", "between_patient_sd", "patient_mean"]
     diagnostics = nuts_diagnostics(
-        samples,
-        monitored,
-        sampler.get_extra_fields(group_by_chain=True),
-        config["maximum_tree_depth"],
-        mcse=True,
+        samples, monitored, extra, config["maximum_tree_depth"], mcse=True
     )
 
     global_draws = samples["global_mean"]
@@ -191,7 +158,7 @@ def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
     pymc_worker_digest = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
-    raw = read_request(16 * MIB)
+    raw = read_request(HIERARCHY_INPUT_LIMIT)
     request, config = validate_wrapper(
         json.loads(raw), lock_digest, worker_digest, pymc_worker_digest
     )

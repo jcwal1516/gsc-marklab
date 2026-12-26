@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use marklab_project::{ContentDigest, ContentDigestWriter};
+use marklab_project::{ArtifactId, ContentDigest, ContentDigestWriter};
 
 pub(crate) struct FramedDigest {
     writer: ContentDigestWriter,
@@ -34,4 +34,10 @@ pub(crate) fn canonical_positive_zero(value: f32) -> f32 {
     } else {
         value
     }
+}
+
+/// Whether no artifact appears twice. Leaves `ids` sorted.
+pub(crate) fn sort_distinct(ids: &mut [ArtifactId]) -> bool {
+    ids.sort_unstable();
+    ids.windows(2).all(|pair| pair[0] != pair[1])
 }

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use marklab_numerics::canonical_zero;
 use sha2::{Digest, Sha256};
 
 use super::{neumaier_sum, CohortInferenceError};
@@ -11,48 +12,31 @@ const UNCERTAINTY_WEIGHTING: &str = "none";
 const MISSING_COMPONENT_POLICY: &str = "reject";
 const TRAINING_TRANSFORM: &str = "none";
 
-/// One explicit common-axis component of a versioned spatial fingerprint.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpatialFingerprintComponent {
-    /// Stable component name.
     pub name: String,
-    /// Strictly increasing finite physical axis.
     pub axis: Vec<f64>,
-    /// Finite values aligned to `axis`.
     pub values: Vec<f64>,
-    /// Finite nonnegative uncertainties aligned to `axis`.
     pub uncertainties: Vec<f64>,
-    /// Finite positive prespecified distance weight.
     pub weight: f64,
 }
 
-/// Input for canonical version-one spatial fingerprint construction.
 #[derive(Clone, Debug)]
 pub struct SpatialFingerprintInput {
-    /// Sample identity satisfying the identifier rule.
     pub sample_id: String,
-    /// Exact non-empty fingerprint specification version.
     pub spec_version: String,
     /// Explicit named components; construction canonicalizes name order.
     pub components: Vec<SpatialFingerprintComponent>,
 }
 
-/// Canonical structured spatial fingerprint.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpatialFingerprint {
-    /// Exact sample identity.
     pub sample_id: String,
-    /// Specification version.
     pub spec_version: String,
-    /// Fixed normalization policy.
     pub normalization: &'static str,
-    /// Fixed uncertainty-weighting policy.
     pub uncertainty_weighting: &'static str,
-    /// Fixed missing-component policy.
     pub missing_component_policy: &'static str,
-    /// Fixed training-transform policy.
     pub training_transform: &'static str,
-    /// Canonically name-ordered structured components.
     pub components: Vec<SpatialFingerprintComponent>,
     /// SHA-256 of the component specification independent of sample values.
     pub specification_digest: String,
@@ -60,62 +44,41 @@ pub struct SpatialFingerprint {
     pub digest: String,
 }
 
-/// One component's weighted-L2 distance decomposition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FingerprintComponentDistance {
-    /// Exact component name.
     pub component: String,
-    /// Prespecified component weight.
     pub weight: f64,
-    /// Unweighted common-axis L2 distance.
     pub distance: f64,
-    /// `weight * distance` contribution to the total.
     pub weighted_contribution: f64,
 }
 
-/// Compatible fingerprint distance with explicit component contributions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FingerprintDistanceResult {
-    /// Shared specification digest.
     pub specification_digest: String,
-    /// Left fingerprint content digest.
     pub left_digest: String,
-    /// Right fingerprint content digest.
     pub right_digest: String,
-    /// Canonically ordered component contributions.
     pub components: Vec<FingerprintComponentDistance>,
-    /// Stable sum of weighted component distances.
     pub total_distance: f64,
 }
 
-/// First-order uncertainty propagation for one fingerprint component distance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionCompatibilityComponent {
-    /// Exact component name.
     pub component: String,
-    /// Unweighted common-axis L2 distance.
     pub distance: f64,
-    /// Propagated standard uncertainty, or `None` at a zero-distance
-    /// nondifferentiable point with nonzero endpoint uncertainty.
     pub distance_standard_uncertainty: Option<f64>,
 }
 
-/// Descriptive within-patient compatibility result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionCompatibilityResult {
-    /// Canonical distance and component decomposition.
     pub distance: FingerprintDistanceResult,
-    /// Component-level first-order uncertainty propagation.
     pub components: Vec<RegionCompatibilityComponent>,
     /// Root-sum-square uncertainty of the weighted distance, absent if any component lacks uncertainty.
     pub total_distance_standard_uncertainty: Option<f64>,
-    /// Exact uncertainty convention used by this version.
     pub uncertainty_method: &'static str,
     /// Claim ceiling for a comparison without replicated patient-level design.
     pub inferential_scope: &'static str,
 }
 
-/// Validate, canonicalize, and digest a structured spatial fingerprint.
 pub fn build_spatial_fingerprint(
     input: SpatialFingerprintInput,
 ) -> Result<SpatialFingerprint, CohortInferenceError> {
@@ -209,7 +172,6 @@ pub fn build_spatial_fingerprint(
     })
 }
 
-/// Compare two fingerprints with the exact same specification using weighted curve L2 distance.
 pub fn fingerprint_distance(
     left: &SpatialFingerprint,
     right: &SpatialFingerprint,
@@ -258,12 +220,8 @@ pub fn fingerprint_distance(
         components.push(FingerprintComponentDistance {
             component: left_component.name.clone(),
             weight: left_component.weight,
-            distance: if distance == 0.0 { 0.0 } else { distance },
-            weighted_contribution: if weighted_contribution == 0.0 {
-                0.0
-            } else {
-                weighted_contribution
-            },
+            distance: canonical_zero(distance),
+            weighted_contribution: canonical_zero(weighted_contribution),
         });
     }
     let total_distance = neumaier_sum(
@@ -281,16 +239,10 @@ pub fn fingerprint_distance(
         left_digest: left.digest.clone(),
         right_digest: right.digest.clone(),
         components,
-        total_distance: if total_distance == 0.0 {
-            0.0
-        } else {
-            total_distance
-        },
+        total_distance: canonical_zero(total_distance),
     })
 }
 
-/// Compare two within-patient regions and propagate independent endpoint standard uncertainties.
-///
 /// The component L2 derivatives are evaluated at the observed curves. A component
 /// uncertainty is unavailable when its observed distance is zero but its endpoint
 /// uncertainty is nonzero, because the L2 norm is not differentiable there. The

@@ -6,31 +6,23 @@ use crate::sbc::{
 };
 use crate::{
     BayesError, DirichletMultinomialGroupModelIr, DirichletMultinomialGroupWorkerRequest,
-    SbcParameterDiagnostics,
+    SbcCalibrationPolicy, SbcParameterDiagnostics,
 };
 
 const SBC: NumpyroSbc = NumpyroSbc {
     label: "Dirichlet-multinomial",
     request_format: "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_request",
     result_format: "marklab.numpyro_dirichlet_multinomial_group_sbc_worker_result",
-    maximum_simulated: 200_000_000,
-    work_overflow: "SBC work overflow",
-    iterations_overflow: "SBC iterations overflow",
-    over_limit: "Dirichlet-multinomial SBC exceeds cell or iteration limits",
 };
 
 source_sbc_request! {
     spec: SBC,
     request: NumpyroDirichletMultinomialGroupSbcWorkerRequest,
     source: DirichletMultinomialGroupWorkerRequest,
+    calibration: SbcCalibrationPolicy,
     resources: DirichletMultinomialGroupSbcResourceLimits,
-    maximum_simulated_cells: |source| {
-        source
-            .patients
-            .iter()
-            .flat_map(|patient| &patient.counts)
-            .try_fold(0_u64, |total, count| total.checked_add(*count))
-            .ok_or_else(|| BayesError::InvalidSpec("SBC cell count overflow".into()))
+    maximum_simulated_cells: 200_000_000, |source| {
+        source.patients.iter().flat_map(|patient| &patient.counts).sum()
     },
 }
 
@@ -111,7 +103,8 @@ source_sbc_result! {
     reply: NumpyroDirichletMultinomialGroupSbcWorkerResult,
     result: DirichletMultinomialGroupSbcResult,
     format: "marklab.bayesian_dirichlet_multinomial_group_sbc",
-    model: DirichletMultinomialGroupModelIr,
+    source: { model: DirichletMultinomialGroupModelIr },
+    calibration: SbcCalibrationPolicy,
     resources: DirichletMultinomialGroupSbcResourceLimits,
     replicate: DirichletMultinomialGroupSbcReplicate,
     diagnostics: DirichletMultinomialGroupSbcDiagnostics,

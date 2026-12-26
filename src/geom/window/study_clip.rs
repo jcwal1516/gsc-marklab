@@ -1,7 +1,7 @@
 use geo::{Area, BooleanOps, Coord, LineString, MultiPolygon, Polygon, Rect};
 use rstar::AABB;
 
-use super::{ObservationWindow2D, ObservationWindowError};
+use super::{bounded_vertices, overlay_area_error, ObservationWindow2D, ObservationWindowError};
 
 pub(crate) enum StudyTile {
     Outside,
@@ -13,28 +13,28 @@ pub(crate) enum StudyTile {
 }
 
 impl ObservationWindow2D {
+    /// How far rounding can move the area of `clipped`, the part of this window inside `clip`.
+    pub(crate) fn clip_area_rounding_um2(
+        &self,
+        clip: &MultiPolygon<f64>,
+        clipped: &MultiPolygon<f64>,
+    ) -> f64 {
+        1e-10 * self.area_um2() + overlay_area_error(&self.translation_geometry, clip, clipped)
+    }
+
     pub(crate) fn clip_study_polygon(
         &self,
         polygon: &Polygon<f64>,
         maximum_vertices: usize,
     ) -> Result<(f64, MultiPolygon<f64>), ObservationWindowError> {
-        let clipped = self
-            .translation_geometry
-            .intersection(&MultiPolygon(vec![polygon.clone()]));
-        let vertices = clipped
-            .0
-            .iter()
-            .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
-            .map(|r| r.0.len())
-            .sum();
-        if vertices > maximum_vertices {
-            return Err(ObservationWindowError::VertexLimitExceeded {
-                observed: vertices,
-                maximum: maximum_vertices,
-            });
-        }
+        let polygon = MultiPolygon(vec![polygon.clone()]);
+        let clipped = self.translation_geometry.intersection(&polygon);
+        bounded_vertices(&clipped, maximum_vertices)?;
         let area = clipped.unsigned_area();
-        if !area.is_finite() || area < 0.0 || area > self.area_um2() * (1.0 + 1e-10) {
+        if !area.is_finite()
+            || area < 0.0
+            || area > self.area_um2() + self.clip_area_rounding_um2(&polygon, &clipped)
+        {
             return Err(ObservationWindowError::InvalidTopology {
                 reason: "invalid clipped study area".into(),
             });

@@ -163,21 +163,19 @@ pub(crate) fn centered_structure_factor_with_prevalence(
         return None;
     }
 
+    let centered = pattern.mark.iter().map(|mark| f64::from(*mark) - p_hat);
+    Some(centered_power(pattern, centered, kx, ky))
+}
+
+fn centered_power(pattern: &Pattern, centered: impl Iterator<Item = f64>, kx: f64, ky: f64) -> f64 {
     let mut re = 0.0;
     let mut im = 0.0;
-    for ((x, y), mark) in pattern
-        .x_um
-        .iter()
-        .copied()
-        .zip(pattern.y_um.iter().copied())
-        .zip(pattern.mark.iter().copied())
-    {
-        let centered = f64::from(mark) - p_hat;
+    for ((x, y), centered) in pattern.x_um.iter().zip(&pattern.y_um).zip(centered) {
         let phase = -(kx * x + ky * y);
         re += centered * phase.cos();
         im += centered * phase.sin();
     }
-    Some((re * re + im * im) / pattern.len() as f64)
+    (re * re + im * im) / pattern.len() as f64
 }
 
 pub fn observed_power_for_modes(pattern: &Pattern, modes: &[KMode]) -> Vec<f64> {
@@ -384,21 +382,8 @@ pub fn centered_structure_factor_for_values(
         return None;
     }
     let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let mut re = 0.0;
-    let mut im = 0.0;
-    for ((x, y), value) in pattern
-        .x_um
-        .iter()
-        .copied()
-        .zip(pattern.y_um.iter().copied())
-        .zip(values.iter().copied())
-    {
-        let centered = value - mean;
-        let phase = -(kx * x + ky * y);
-        re += centered * phase.cos();
-        im += centered * phase.sin();
-    }
-    Some((re * re + im * im) / values.len() as f64)
+    let centered = values.iter().map(|value| value - mean);
+    Some(centered_power(pattern, centered, kx, ky))
 }
 
 pub(super) fn centered_structure_factor_for_index_subset(

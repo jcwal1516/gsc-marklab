@@ -4,6 +4,10 @@ use marklab_cohort::{
     PairedPatientEndpointVector,
 };
 
+mod support;
+
+use support::{max_t_adjustment, random_signs, signed, studentized};
+
 const NAMESPACE: u64 = 0x7061_6972_6d61_7874;
 
 #[test]
@@ -173,94 +177,14 @@ fn slow_reference(
         .iter()
         .map(|values| studentized(values))
         .collect::<Vec<_>>();
-    let mut order = (0..endpoint_count).collect::<Vec<_>>();
-    order.sort_by(|left, right| {
-        observed[*right]
-            .abs()
-            .total_cmp(&observed[*left].abs())
-            .then_with(|| left.cmp(right))
-    });
-    let mut null_rows = Vec::with_capacity(spec.permutations);
-    for replicate in 0..spec.permutations {
-        let mut state = derive_seed(spec.seed, replicate);
-        let signs = (0..pair_count)
-            .map(|pair| {
-                state = splitmix64(state ^ pair as u64);
-                if state & 1 == 0 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            })
-            .collect::<Vec<_>>();
-        null_rows.push(
+    let null_rows = (0..spec.permutations)
+        .map(|replicate| {
+            let signs = random_signs(spec.seed, NAMESPACE, replicate, pair_count);
             differences
                 .iter()
-                .map(|values| {
-                    studentized(
-                        &values
-                            .iter()
-                            .zip(&signs)
-                            .map(|(value, sign)| value * sign)
-                            .collect::<Vec<_>>(),
-                    )
-                    .abs()
-                })
-                .collect::<Vec<_>>(),
-        );
-    }
-    let mut adjusted = vec![0.0; endpoint_count];
-    for (rank, endpoint) in order.iter().enumerate() {
-        let exceedances = null_rows
-            .iter()
-            .filter(|row| {
-                let maximum = match spec.correction {
-                    MaxTCorrection::SingleStep => row.iter().copied().fold(0.0_f64, f64::max),
-                    MaxTCorrection::StepDown => order[rank..]
-                        .iter()
-                        .map(|remaining| row[*remaining])
-                        .fold(0.0_f64, f64::max),
-                };
-                maximum >= observed[*endpoint].abs()
-            })
-            .count();
-        adjusted[*endpoint] = (exceedances as f64 + 1.0) / (spec.permutations + 1) as f64;
-    }
-    if spec.correction == MaxTCorrection::StepDown {
-        let mut previous = 0.0_f64;
-        for endpoint in order {
-            previous = previous.max(adjusted[endpoint]);
-            adjusted[endpoint] = previous;
-        }
-    }
-    let mut maxima = null_rows
-        .iter()
-        .map(|row| row.iter().copied().fold(0.0_f64, f64::max))
+                .map(|values| studentized(&signed(values, &signs)))
+                .collect::<Vec<_>>()
+        })
         .collect::<Vec<_>>();
-    maxima.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
-    let critical = maxima[rank.saturating_sub(1).min(maxima.len() - 1)];
-    (adjusted, critical)
-}
-
-fn studentized(values: &[f64]) -> f64 {
-    let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let variance = values
-        .iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f64>()
-        / (values.len() - 1) as f64;
-    mean / (variance / values.len() as f64).sqrt()
-}
-
-fn derive_seed(base_seed: u64, replicate: usize) -> u64 {
-    splitmix64(splitmix64(base_seed ^ NAMESPACE) ^ replicate as u64)
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
+    max_t_adjustment(&observed, &null_rows, spec.correction, spec.alpha)
 }

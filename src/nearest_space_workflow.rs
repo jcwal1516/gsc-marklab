@@ -1,5 +1,5 @@
 use crate::workflow_node::{
-    adapter_identity, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+    adapter_identity, json_artifact, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
 };
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
@@ -7,20 +7,18 @@ use serde::Serialize;
 
 use crate::{
     nearest_space::{configuration_digest, NearestSpaceConfig, NearestSpaceResult},
-    spatial::NearestSpaceResultDocument,
+    spatial::SpatialResultDocument,
     ObservationWindow2D, Pattern,
 };
 
 const CONFIG_KIND: &str = "application/vnd.marklab.nearest-space-config+json;version=1";
 const ADAPTER_REVISION: &str = "nearest-space-analysis-node-v2";
 
-/// Complete exact F/G/J workflow exposed as one cache-addressed typed node.
 pub struct NearestSpaceAnalysisNode<'a> {
     node: TypedNode<PatternWindowAnalysis<'a, NearestSpaceConfig>>,
 }
 
 impl<'a> NearestSpaceAnalysisNode<'a> {
-    /// Catalog exact pattern, window, and configuration identities.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -51,7 +49,6 @@ impl<'a> NearestSpaceAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Return the dependency-free graph specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -65,18 +62,19 @@ impl PatternWindowEstimator for NearestSpaceConfig {
         b"serial;exact-rstar;fixed-cell-centred-probes;standard-border;whole-pattern-conditional-csr;erl";
 
     fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
-        let encoded = serde_json::to_vec(&ConfigArtifact {
-            radii_um: self.radii_um(),
-            probe_grid: self.probe_grid(),
-            simulations: self.simulations(),
-            seed: self.seed(),
-            alpha: self.alpha(),
-            j_denominator_epsilon: self.j_denominator_epsilon(),
-            limits: self.limits(),
-            logical_digest: configuration_digest(self).to_string(),
-        })
-        .map_err(NodeError::input)?;
-        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                radii_um: self.radii_um(),
+                probe_grid: self.probe_grid(),
+                simulations: self.simulations(),
+                seed: self.seed(),
+                alpha: self.alpha(),
+                j_denominator_epsilon: self.j_denominator_epsilon(),
+                limits: self.limits(),
+                logical_digest: configuration_digest(self).to_string(),
+            },
+        )
     }
 
     fn analyze(
@@ -89,11 +87,11 @@ impl PatternWindowEstimator for NearestSpaceConfig {
     }
 
     fn encode(output: &Self::Output) -> crate::errors::Result<String> {
-        NearestSpaceResultDocument::new(output.clone())?.to_json_pretty()
+        SpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
     fn decode(text: &str) -> crate::errors::Result<Self::Output> {
-        NearestSpaceResultDocument::from_json(text).map(NearestSpaceResultDocument::into_analysis)
+        SpatialResultDocument::from_json(text).map(SpatialResultDocument::into_analysis)
     }
 }
 

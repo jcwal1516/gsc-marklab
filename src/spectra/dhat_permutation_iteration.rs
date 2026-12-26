@@ -1,12 +1,11 @@
 #![cfg(all(feature = "dhat-heap", not(feature = "allocator-mimalloc")))]
 
-use crate::{
-    data::PatternMeta,
-    spectra::structure_factor::{
+use crate::spectra::{
+    dhat_structure_factor_observed::small_pattern,
+    structure_factor::{
         kernel::{permutation_power_for_modes_into, total_phase_sums_for_modes},
         resolvable_modes_for_pattern,
     },
-    Pattern,
 };
 
 #[test]
@@ -34,23 +33,4 @@ fn dhat_one_permutation_iteration_does_not_allocate_after_scratch_setup() {
 
     let after = dhat::HeapStats::get();
     dhat::assert_eq!(after.total_blocks, before.total_blocks);
-}
-
-fn small_pattern() -> Pattern {
-    Pattern::from_arrays(
-        vec![0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0],
-        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
-        vec![1, 0, 0, 1, 0, 1, 0, 0],
-        PatternMeta {
-            case_id: "case_dhat".into(),
-            timepoint: "post".into(),
-            protein: "MSH6".into(),
-            slide_id: None,
-            section_id: None,
-            stain_batch: None,
-            block_id: None,
-            region_id: None,
-        },
-    )
-    .expect("pattern")
 }

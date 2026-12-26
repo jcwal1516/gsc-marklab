@@ -2,8 +2,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    graph_sparse_radius_basis_workflow, GraphError, GraphNodeInput, GraphSparseRadiusBasisResult,
-    GraphSparseRadiusBasisSpec,
+    graph_sparse_radius_basis_workflow,
+    sparse_basis::{
+        cutoff_is_invalid, eigenvalue_cluster_tolerance, BASIS_METHOD, COMPONENT_POLICY,
+        EIGENVALUE_CLUSTER_POLICY,
+    },
+    sparse_radius_graph::{SPARSE_GRAPH_RULE, SPARSE_LAPLACIAN_KIND},
+    GraphError, GraphNodeInput, GraphSparseRadiusBasisResult, GraphSparseRadiusBasisSpec,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -153,12 +158,10 @@ impl GraphSparseRadiusFourierEnergyResult {
             spectral_band_entropy(&derived_bands, nonzero_low_frequency_energy)?;
         if self.format != "marklab.graph_sparse_radius_fourier_energy"
             || self.version != 2
-            || self.graph_rule != "uniform_cell_exact_physical_radius"
-            || self.laplacian_kind != "combinatorial_binary_sparse"
-            || self.basis_method
-                != "component_zero_modes_plus_shifted_laplacian_subspace_iteration_ritz"
-            || self.component_policy
-                != "retain_complete_component_zero_eigenspace_then_global_low_modes"
+            || self.graph_rule != SPARSE_GRAPH_RULE
+            || self.laplacian_kind != SPARSE_LAPLACIAN_KIND
+            || self.basis_method != BASIS_METHOD
+            || self.component_policy != COMPONENT_POLICY
             || self.signal_policy
                 != "project_exact_scalar_signal_with_component_mean_energy_separated"
             || self.claim_status != ClaimStatus::ExperimentalDescriptiveSparseFourierEnergy
@@ -171,25 +174,19 @@ impl GraphSparseRadiusFourierEnergyResult {
             || self.returned_mode_count != spec.basis.mode_count
             || self.basis_iterations != spec.basis.maximum_iterations
             || self.basis_residual_tolerance.to_bits() != spec.basis.residual_tolerance.to_bits()
-            || self.eigenvalue_cluster_policy
-                != "adjacent_ritz_intervals_overlap_under_two_residuals_plus_roundoff"
+            || self.eigenvalue_cluster_policy != EIGENVALUE_CLUSTER_POLICY
             || self.eigenvalue_cluster_tolerance.to_bits()
-                != (2.0 * spec.basis.residual_tolerance
-                    + 256.0 * f64::EPSILON * (spec.basis.nodes.len().max(1) as f64))
-                    .to_bits()
-            || match self.cutoff_status.as_str() {
-                "complete_spectrum" => {
-                    spec.basis.mode_count != spec.basis.nodes.len()
-                        || self.cutoff_boundary_gap.is_some()
-                }
-                "resolved_by_gap" => {
-                    spec.basis.mode_count == spec.basis.nodes.len()
-                        || self.cutoff_boundary_gap.is_none_or(|gap| {
-                            !gap.is_finite() || gap <= self.eigenvalue_cluster_tolerance
-                        })
-                }
-                _ => true,
-            }
+                != eigenvalue_cluster_tolerance(
+                    spec.basis.residual_tolerance,
+                    spec.basis.nodes.len(),
+                )
+                .to_bits()
+            || cutoff_is_invalid(
+                &self.cutoff_status,
+                self.cutoff_boundary_gap,
+                self.eigenvalue_cluster_tolerance,
+                &spec.basis,
+            )
             || !self.basis_maximum_residual_l2.is_finite()
             || self.basis_maximum_residual_l2 > spec.basis.residual_tolerance
             || !self.basis_orthogonality_max_abs_error.is_finite()

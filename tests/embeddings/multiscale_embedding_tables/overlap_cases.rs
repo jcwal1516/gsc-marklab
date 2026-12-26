@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::support::*;
+use crate::slide_domain::slide_hierarchy;
 
 struct Fixture {
     hierarchy: CohortHierarchy,
@@ -11,30 +12,11 @@ struct Fixture {
 }
 
 fn fixture(origins: &[[i64; 2]], boundary_policy: PatchBoundaryPolicy) -> Fixture {
-    let patient = HierarchyId::from(PatientId::new("overlap-case-patient").expect("patient"));
     let slide = SlideId::new("overlap-case-slide").expect("slide");
-    let slide_node = HierarchyId::from(slide.clone());
     let ids = (0..origins.len())
         .map(|index| patch(&format!("case-patch-{index:03}")))
         .collect::<Vec<_>>();
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide_node.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(ids.iter().cloned().map(|id| {
-        HierarchyNode::new(
-            HierarchyId::from(id),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("case hierarchy");
+    let hierarchy = slide_hierarchy("overlap-case-patient", &slide, ids.iter().cloned());
     let expected = ExpectedPatchSet::new(
         &hierarchy,
         slide.clone(),

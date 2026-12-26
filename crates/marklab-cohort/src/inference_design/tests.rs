@@ -1,5 +1,5 @@
 use super::*;
-use crate::{derive_seed_in_namespace, shuffled_labels};
+use crate::shuffled_labels;
 
 #[test]
 fn shared_two_group_validation_preserves_exact_failures() {
@@ -33,8 +33,14 @@ fn shared_two_group_validation_preserves_exact_failures() {
 fn population_independence_preserves_whole_labels_and_exact_method_stream() {
     let labels = [true, true, false, false, true, false];
     let namespace = 0x7465_7374_5f70_6f70;
-    let design = InferenceDesign::population_independence(labels.len(), 19, 20260828, namespace)
-        .expect("population-independence design");
+    let design = InferenceDesign::population_independence(
+        labels.len(),
+        19,
+        20260828,
+        namespace,
+        InferenceAlternative::Greater,
+    )
+    .expect("population-independence design");
     assert_eq!(design.analysis_level(), InferenceAnalysisLevel::Patient);
     assert_eq!(
         design.null_family(),

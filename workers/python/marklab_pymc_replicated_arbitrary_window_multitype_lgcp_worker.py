@@ -49,7 +49,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     _, fields = multitype_lgcp_pymc.fit(
         config,
         inferred_kernel=False,
-        maximum_tree_depth=int(config["policy"]["maximum_tree_depth"]),
+        maximum_tree_depth=config["policy"]["maximum_tree_depth"],
         seed_for=seed_for,
     )
     return {

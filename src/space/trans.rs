@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use super::binning::{bin_count, min_max, minimum_discs_for_two_bins, NearestGrid};
 use super::census::{
-    check_retained, disc_count, draw_discs, draw_seeds, present_variables, CensusCost, CensusPlan,
+    check_retained, check_visits, disc_count, draw_seeds, plan_census, present_variables,
 };
-use super::cis::SpaceNullStatus;
+use super::cis::{null_mean_sd, SpaceNullStatus};
 use super::distribution::chao_jost;
-use super::ensembles::{selected_radii, selected_specimens, EnsembleOptions, Ensembles};
+use super::ensembles::{ensemble_parameters, selected_radii, selected_specimens, Ensembles};
 use super::input::VariableSpec;
 use super::{
-    for_each_chunk, invalid, resource, worker_threads, SpaceError, SpaceInput, SpaceVariable,
+    for_each_chunk, invalid, worker_threads, SpaceError, SpaceInput, SpaceVariable,
     SPACE_FORMAT_VERSION, SPACE_REFERENCE_COMMIT,
 };
 use crate::common::seeds::{derive_seed, SeedEndpoint};
@@ -45,34 +45,7 @@ pub struct SpaceTransParameters {
     pub factors: Vec<String>,
 }
 
-impl SpaceTransParameters {
-    fn options(&self) -> EnsembleOptions<'_> {
-        EnsembleOptions {
-            depth: self.depth,
-            bootstraps: self.bootstraps,
-            max_bins: self.max_bins,
-            all: &self.all,
-            alo: &self.alo,
-            not: &self.not,
-        }
-    }
-}
-
-impl Default for SpaceTransParameters {
-    fn default() -> Self {
-        Self {
-            depth: 3,
-            bootstraps: 100,
-            all: Vec::new(),
-            alo: Vec::new(),
-            not: Vec::new(),
-            max_bins: 100,
-            radii_um: Vec::new(),
-            specimens: Vec::new(),
-            factors: Vec::new(),
-        }
-    }
-}
+ensemble_parameters!(SpaceTransParameters, factors);
 
 /// One grouping factor and its levels, in the order statistics refer to them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -90,7 +63,6 @@ pub struct SpaceTransSpecimen {
     pub cell_count: usize,
 }
 
-/// One ensemble's transMI for one grouping factor.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceTransStatistic {
@@ -130,7 +102,6 @@ pub struct SpaceTransRadius {
     pub ensembles: Vec<SpaceTransEnsemble>,
 }
 
-/// transMI of every ensemble at every analysed radius.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceTransResult {
@@ -154,8 +125,6 @@ pub struct SpaceTransResult {
     pub radii: Vec<SpaceTransRadius>,
 }
 
-/// Rank every ensemble of up to `depth` variables by how well its patterning separates the
-/// groups of each factor.
 pub fn space_trans(
     input: &SpaceInput,
     parameters: &SpaceTransParameters,
@@ -373,12 +342,7 @@ impl Study<'_> {
                 );
             sum.saturating_add(per_ensemble.saturating_mul(self.ensembles.count(size) as u64))
         });
-        if work > input.limits.maximum_entropy_visits {
-            return Err(resource(format!(
-                "{work} transMI visits exceed the maximum of {}",
-                input.limits.maximum_entropy_visits
-            )));
-        }
+        check_visits(input, work, "transMI")?;
         let threads = worker_threads();
         let cells = self.bins.saturating_pow(depth as u32);
         let worker = cells
@@ -416,10 +380,7 @@ impl Study<'_> {
             censuses.push(census);
         }
 
-        let mut rows = Vec::with_capacity(total);
-        for size in 1..=depth {
-            rows.extend((0..self.ensembles.count(size)).map(|index| (size, index)));
-        }
+        let rows = self.ensembles.rows();
         let pairs_list = (0..specimens)
             .flat_map(|first| ((first + 1)..specimens).map(move |second| (first, second)))
             .collect::<Vec<_>>();
@@ -496,20 +457,9 @@ impl Study<'_> {
         let seeds = draw_seeds(input, position, radius_position)?;
         let count = seeds.len();
         let variables = self.specs.len();
-        let cost = CensusCost::new(specimen, self.specs, 1);
         let fixed = held.saturating_add(variables.saturating_mul(count).saturating_mul(8));
-        check_retained(input, fixed.saturating_add(cost.bytes(count, 0)))?;
-        let discs = draw_discs(
-            specimen,
-            seeds,
-            input.census.radii_um[radius_position],
-            cost.member_cap(
-                count,
-                input.limits.maximum_retained_bytes - fixed,
-                input.limits.maximum_disc_members,
-            ),
-        )?;
-        let plan = CensusPlan::new(specimen, &discs, self.specs);
+        let radius_um = input.census.radii_um[radius_position];
+        let (_, plan) = plan_census(input, specimen, self.specs, seeds, radius_um, 1, fixed)?;
         let values = plan.observed(specimen, &mut plan.scratch());
         let mut bins = vec![0_u8; variables * count];
         let mut points = Vec::with_capacity(variables);
@@ -621,16 +571,7 @@ impl Study<'_> {
         for (factor, slot) in output.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let null = &scratch.null[factor * bootstraps..(factor + 1) * bootstraps];
             let observed = slot[0];
-            let first = null[0];
-            let (mean, sd) = if null.iter().all(|value| *value == first) {
-                (first, 0.0)
-            } else {
-                let mean = null.iter().sum::<f64>() / bootstraps as f64;
-                let squares = null.iter().map(|value| (value - mean).powi(2)).sum::<f64>();
-                (mean, (squares / (bootstraps - 1) as f64).sqrt())
-            };
-            slot[1] = mean;
-            slot[2] = sd;
+            (slot[1], slot[2]) = null_mean_sd(null);
             slot[3] = null.iter().filter(|value| **value >= observed).count() as f64;
         }
     }

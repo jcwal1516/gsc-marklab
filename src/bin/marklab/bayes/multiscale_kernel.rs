@@ -1,9 +1,10 @@
-use crate::codecs::multiscale_kernel::{read_summaries, read_weights};
+use crate::codecs::multiscale_kernel::{
+    map_error, parse_base_kernel, read_summaries, read_weights,
+};
 
 use marklab_bayes::sha256_hex;
 use marklab_embeddings::analysis::{
-    multiscale_embedding_kernel, MultiscaleBaseKernel, MultiscaleEmbeddingKernelResult,
-    MultiscaleEmbeddingKernelSpec, MultiscaleKernelError,
+    multiscale_embedding_kernel, MultiscaleEmbeddingKernelResult, MultiscaleEmbeddingKernelSpec,
 };
 use serde::Serialize;
 
@@ -31,7 +32,7 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelArgs) -> Result<(), CliError> {
         weights,
         sample_a,
         sample_b,
-        base_kernel: MultiscaleBaseKernel::parse(&base_kernel).map_err(map_error)?,
+        base_kernel: parse_base_kernel(&base_kernel)?,
         kernel_scale,
         maximum_component_scale_visits,
     })
@@ -44,13 +45,6 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelArgs) -> Result<(), CliError> {
             result,
         },
     )
-}
-
-fn map_error(error: MultiscaleKernelError) -> CliError {
-    match error {
-        MultiscaleKernelError::Invalid(message) => CliError::Input(message),
-        MultiscaleKernelError::Numeric => CliError::Backend(error.to_string()),
-    }
 }
 
 #[derive(Serialize)]

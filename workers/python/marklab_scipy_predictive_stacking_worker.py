@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""SciPy worker for patient-grouped predictive stacking of model log predictive densities."""
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -16,18 +14,14 @@ from scipy.special import logsumexp
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
     validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 500 patient rows and 16 models.
@@ -125,8 +119,7 @@ def mixture_log_densities(log_densities: np.ndarray, weights: np.ndarray) -> np.
         return logsumexp(log_densities + np.log(positive)[None, :], axis=1)
 
 
-def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = validate(json.loads(raw), lock_digest, worker_digest)
+def run(request: dict[str, Any]) -> dict[str, Any]:
     matrix = np.asarray(
         [row["log_predictive_densities"] for row in request["patients"]], dtype=np.float64
     )
@@ -136,10 +129,6 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
         [optimize_weights(np.delete(matrix, index, axis=0)) for index in range(len(matrix))]
     )
     return {
-        "format": "marklab.scipy_predictive_stacking_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
         "weights": [
             {"model": model, "weight": float(weight)}
             for model, weight in zip(request["model_names"], weights, strict=True)
@@ -162,10 +151,13 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    result = run(raw, lock_digest, worker_digest)
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.scipy_predictive_stacking_worker_result",
+    )
 
 
 if __name__ == "__main__":

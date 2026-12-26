@@ -5,10 +5,10 @@ use marklab_project::ContentDigest;
 
 use marklab_numerics::summation::neumaier_sum;
 
-use crate::{ObservationWindow2D, Pattern};
+use crate::{common::digest::DigestFields, ObservationWindow2D, Pattern};
 
 use super::{
-    analysis::Counters,
+    analysis::{check_pattern, Counters},
     analyze_inhomogeneous_spatial_pattern,
     bandwidth_types::{
         GaussianBandwidthCandidateScore, GaussianBandwidthSelectionConfig,
@@ -18,8 +18,6 @@ use super::{
     InhomogeneousSpatialConfig, InhomogeneousSpatialError, InhomogeneousSpatialLimits,
 };
 
-/// Select a Gaussian bandwidth by prespecified leave-one-out likelihood, then run K/L once.
-///
 /// Candidate scoring uses only event intensities. No K/L/g value, envelope, or
 /// deviation enters selection. Exact score ties retain the first (smallest)
 /// bandwidth because candidates are strictly increasing.
@@ -28,28 +26,12 @@ pub fn analyze_selected_inhomogeneous_spatial_pattern(
     window: &ObservationWindow2D,
     config: &GaussianBandwidthSelectionConfig,
 ) -> Result<SelectedInhomogeneousSpatialResult, InhomogeneousSpatialError> {
-    if pattern.len() < 2 {
-        return Err(InhomogeneousSpatialError::InsufficientPoints);
-    }
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-        || pattern.len() > config.analysis_limits.maximum_points
-    {
-        return Err(InhomogeneousSpatialError::Dependency(
-            "pattern shape, validity, or point limit is invalid".into(),
-        ));
-    }
+    check_pattern(pattern, config.analysis_limits.maximum_points)?;
     let selection_limits = selection_analysis_limits(config)?;
     let first_config =
         candidate_config(config, config.candidate_bandwidths_um[0], selection_limits)?;
     let grid = build_grid(window, &first_config)?;
-    let mut counters = Counters {
-        intensity_evaluations: 0,
-        pair_visits: 0,
-        null_draws: 0,
-    };
+    let mut counters = Counters::default();
     let mut candidates = Vec::new();
     candidates
         .try_reserve_exact(config.candidate_bandwidths_um.len())
@@ -169,53 +151,26 @@ pub(super) fn selected_retained_bytes(
 pub(super) fn bandwidth_selection_configuration_digest(
     config: &GaussianBandwidthSelectionConfig,
 ) -> ContentDigest {
-    let mut fields = vec![b"marklab-gaussian-bandwidth-selection-config-v1".to_vec()];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    for bandwidth in &config.candidate_bandwidths_um {
-        fields.push(bandwidth.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        (config.integration_grid[0] as u128).to_be_bytes().to_vec(),
-        (config.integration_grid[1] as u128).to_be_bytes().to_vec(),
-        (config.simulations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        config
-            .minimum_intensity_per_um2
-            .to_bits()
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_radii as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_probes as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_intensity_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_pair_visits as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_null_draws as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.analysis_limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.selection_limits.maximum_candidates as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.selection_limits.maximum_intensity_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-gaussian-bandwidth-selection-config-v1")
+        .floats(&config.radii_um)
+        .floats(&config.candidate_bandwidths_um)
+        .counts(config.integration_grid)
+        .count(config.simulations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .float(config.minimum_intensity_per_um2)
+        .counts([
+            config.analysis_limits.maximum_points,
+            config.analysis_limits.maximum_radii,
+            config.analysis_limits.maximum_probes,
+            config.analysis_limits.maximum_intensity_evaluations,
+            config.analysis_limits.maximum_pair_visits,
+            config.analysis_limits.maximum_null_draws,
+            config.analysis_limits.maximum_retained_bytes,
+            config.selection_limits.maximum_candidates,
+            config.selection_limits.maximum_intensity_evaluations,
+        ])
+        .finish()
 }
 
 pub(super) fn selection_digest(
@@ -225,46 +180,22 @@ pub(super) fn selection_digest(
     candidates: &[GaussianBandwidthCandidateScore],
     selected_index: usize,
 ) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-gaussian-bandwidth-selection-result-v1".to_vec(),
-        window.descriptor().logical_digest.as_bytes().to_vec(),
-        bandwidth_selection_configuration_digest(config)
-            .as_bytes()
-            .to_vec(),
-        (selected_index as u128).to_be_bytes().to_vec(),
-    ];
+    let mut fields = DigestFields::new(b"marklab-gaussian-bandwidth-selection-result-v1")
+        .bytes(window.descriptor().logical_digest.as_bytes())
+        .bytes(bandwidth_selection_configuration_digest(config).as_bytes())
+        .count(selected_index);
     for row in 0..pattern.len() {
-        fields.push(pattern.x_um[row].to_bits().to_be_bytes().to_vec());
-        fields.push(pattern.y_um[row].to_bits().to_be_bytes().to_vec());
+        fields = fields.floats(&[pattern.x_um[row], pattern.y_um[row]]);
     }
     for candidate in candidates {
-        fields.push(candidate.bandwidth_um.to_bits().to_be_bytes().to_vec());
-        fields.push(
-            candidate
-                .mean_log_leave_one_out_intensity
-                .to_bits()
-                .to_be_bytes()
-                .to_vec(),
-        );
-        fields.push(
-            candidate
-                .minimum_intensity_per_um2
-                .to_bits()
-                .to_be_bytes()
-                .to_vec(),
-        );
-        fields.push(
-            candidate
-                .maximum_intensity_per_um2
-                .to_bits()
-                .to_be_bytes()
-                .to_vec(),
-        );
-        fields.push(
-            (candidate.intensity_evaluations as u128)
-                .to_be_bytes()
-                .to_vec(),
-        );
+        fields = fields
+            .floats(&[
+                candidate.bandwidth_um,
+                candidate.mean_log_leave_one_out_intensity,
+                candidate.minimum_intensity_per_um2,
+                candidate.maximum_intensity_per_um2,
+            ])
+            .count(candidate.intensity_evaluations);
     }
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    fields.finish()
 }

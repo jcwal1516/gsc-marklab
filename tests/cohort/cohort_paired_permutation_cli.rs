@@ -1,16 +1,13 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run_twice_bytes;
 
 #[test]
 fn paired_cli_matches_the_hand_oracle_and_is_byte_deterministic() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("paired.csv");
-    fs::write(
-        &input,
-        "patient_id,condition,endpoint\n\
+    let line =
+        "cohort paired-permutation --condition-a A --condition-b B --permutations 99 --seed 23 \
+                --alternative greater";
+    let csv = "patient_id,condition,endpoint\n\
 p-1,A,1\n\
 p-1,B,3\n\
 p-2,A,2\n\
@@ -18,41 +15,10 @@ p-2,B,5\n\
 p-3,A,3\n\
 p-3,B,7\n\
 p-4,A,4\n\
-p-4,B,9\n",
-    )
-    .expect("fixture");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    for output in [&first, &second] {
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "cohort",
-                "paired-permutation",
-                "--input",
-                input.to_str().expect("input path"),
-                "--condition-a",
-                "A",
-                "--condition-b",
-                "B",
-                "--permutations",
-                "99",
-                "--seed",
-                "23",
-                "--alternative",
-                "greater",
-                "--out",
-                output.to_str().expect("output path"),
-            ])
-            .assert()
-            .success();
-    }
-
-    let first_bytes = fs::read(&first).expect("first result");
-    assert_eq!(first_bytes, fs::read(&second).expect("second result"));
-    assert_eq!(first_bytes.last(), Some(&b'\n'));
-    let result: serde_json::Value = serde_json::from_slice(&first_bytes).expect("result JSON");
+p-4,B,9\n";
+    let bytes = run_twice_bytes(line, csv.as_bytes());
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("result JSON");
     assert_eq!(result["format"], "marklab.cohort_paired_permutation");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient_pair");

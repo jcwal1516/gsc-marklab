@@ -3,75 +3,37 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use assert_cmd::Command;
+use crate::support::{
+    command::{command, MARKLAB},
+    project_cli::assert_cells_replay,
+};
 
 #[test]
 fn nucleus_area_scalar_variogram_replays_across_fresh_processes() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let cells = directory.path().join("cells.csv");
-    let window = directory.path().join("window.geojson");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    fs::write(
-        &cells,
-        "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id,histologic_compartment,nucleus_area_um2\n\
-slide-1:000000000,0,0,1,case-1,baseline,cellvit,true,true,slide-1,Neoplastic,1\n\
-slide-1:000000001,1,0,0,case-1,baseline,cellvit,true,true,slide-1,Neoplastic,2\n\
-slide-1:000000002,2,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory,8\n\
-slide-1:000000003,3,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory,9\n",
-    )
-    .expect("cells");
-    fs::write(
-        &window,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("window");
-
-    let run = |output: &std::path::Path| {
-        let mut command = Command::cargo_bin("marklab").expect("binary");
-        command.args([
-            "project",
-            "scalar-variogram",
-            "--project",
-            project.to_str().unwrap(),
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            window.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-            "--lag-edges-um",
-            "0,1.5,2.5,3.5",
-            "--condition-by-histologic-compartment",
-            "--permutations",
-            "31",
-            "--seed",
-            "20260829",
-            "--alpha",
-            "0.25",
-            "--memory-budget-mib",
-            "16",
-            "--max-pair-visits",
-            "6",
-            "--max-permutation-pair-evaluations",
-            "186",
-        ]);
-        command
+    let run = |column: &str, value: &str| -> serde_json::Value {
+        let bytes = assert_cells_replay(
+            "scalar-variogram --lag-edges-um 0,1.5,2.5,3.5 --condition-by-histologic-compartment \
+             --permutations 31 --seed 20260829 --alpha 0.25 --memory-budget-mib 16 \
+             --max-pair-visits 6 --max-permutation-pair-evaluations 186",
+            &format!(
+                "cell_id,x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,slide_id,histologic_compartment,nucleus_area_um2{column}\n\
+slide-1:000000000,0,0,1,case-1,baseline,cellvit,true,true,slide-1,Neoplastic,1{value}\n\
+slide-1:000000001,1,0,0,case-1,baseline,cellvit,true,true,slide-1,Neoplastic,2{value}\n\
+slide-1:000000002,2,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory,8{value}\n\
+slide-1:000000003,3,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory,9{value}\n"
+            ),
+            r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+        );
+        serde_json::from_slice(&bytes).expect("result JSON")
     };
-    run(&first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    let mut replay = run(&second);
-    replay.env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1");
-    replay
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(first).unwrap()).expect("result JSON");
+    let result = run("", "");
+    let mut with_unused_column = run(",mark_probability", ",0.25");
+    // These two bind the source file, which differs.
+    for digest in ["declared_input_digest", "pair_plan_digest"] {
+        assert_ne!(with_unused_column[digest], result[digest]);
+        with_unused_column[digest] = result[digest].clone();
+    }
+    assert_eq!(with_unused_column, result);
     assert_eq!(result["format"], "marklab.scalar-semivariogram-inference/1");
     assert_eq!(result["mark_id"], "nucleus_area_um2");
     assert_eq!(result["conditioning"], "histologic_compartment");
@@ -83,13 +45,6 @@ slide-1:000000003,3,0,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory,9
             .expect("semivariance bits"),
     );
     assert!((semivariance - 19.0 / 3.0).abs() < 1e-12);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -115,7 +70,6 @@ fn scalar_variogram_stops_loading_once_the_kept_cells_exceed_the_memory_budget()
     );
     let cells = directory.path().join("cells.csv");
     let window = directory.path().join("window.geojson");
-    let out = directory.path().join("result.json");
     fs::write(&cells, table).expect("cells");
     fs::write(
         &window,
@@ -123,40 +77,25 @@ fn scalar_variogram_stops_loading_once_the_kept_cells_exceed_the_memory_budget()
     )
     .expect("window");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "project",
-            "scalar-variogram",
-            "--project",
-            directory.path().join("project").to_str().unwrap(),
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            window.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--lag-edges-um",
-            "0,1.5,2.5,3.5",
-            "--condition-by-histologic-compartment",
-            "--permutations",
-            "31",
-            "--seed",
-            "1",
-            "--alpha",
-            "0.25",
-            "--memory-budget-mib",
-            "1",
-            "--max-pair-visits",
-            "6",
-            "--max-permutation-pair-evaluations",
-            "186",
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("scalar variogram requires"))
-        .stderr(predicates::str::contains(
-            "retained bytes; maximum is 1048576",
-        ));
+    let out = directory.path().join("result.json");
+    let project = directory.path().join("project");
+    command(
+        MARKLAB,
+        "project scalar-variogram --lag-edges-um 0,1.5,2.5,3.5 \
+         --condition-by-histologic-compartment --permutations 31 --seed 1 --alpha 0.25 \
+         --memory-budget-mib 1 --max-pair-visits 6 --max-permutation-pair-evaluations 186",
+        &[
+            ("--project", &project),
+            ("--cells", &cells),
+            ("--mask", &window),
+            ("--out", &out),
+        ],
+    )
+    .assert()
+    .failure()
+    .stderr(predicates::str::contains("scalar variogram requires"))
+    .stderr(predicates::str::contains(
+        "retained bytes; maximum is 1048576",
+    ));
     assert!(!out.exists());
 }

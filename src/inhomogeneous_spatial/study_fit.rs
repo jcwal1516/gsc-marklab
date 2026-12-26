@@ -1,6 +1,8 @@
 use super::{
     analysis::Counters,
-    intensity::{build_grid, fit_event_intensity, Grid},
+    intensity::{
+        build_grid, evaluate_fixed_intensities, fit_event_intensity, FittedIntensity, Grid,
+    },
     InhomogeneousSpatialConfig, InhomogeneousSpatialError,
 };
 use crate::{ObservationWindow2D, Pattern};
@@ -62,17 +64,20 @@ fn select_on_grid(
     Ok(selected)
 }
 
-/// All bandwidths share the same window and integration lattice, so simulated fits can reuse
-/// the observed grid.
-pub(super) fn refit_intensities(
+/// All bandwidths share the same window and integration lattice, so refits reuse the observed grid.
+pub(super) fn simulated_intensities(
     x: &[f64],
     y: &[f64],
     source: &Pattern,
-    grid: &Grid,
+    fitted: &FittedIntensity,
     base: &InhomogeneousSpatialConfig,
     policy: &StudyFitPolicy,
     counters: &mut Counters,
 ) -> Result<Vec<f64>, InhomogeneousSpatialError> {
+    if !policy.refit {
+        return evaluate_fixed_intensities(x, y, source, fitted, base, counters);
+    }
+    let grid = &fitted.grid;
     let mut simulated = Pattern::from_arrays(
         x.to_vec(),
         y.to_vec(),

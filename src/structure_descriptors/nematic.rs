@@ -1,13 +1,12 @@
 use marklab_numerics::summation::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, request_window, require_cell_ids};
+use crate::errors::Result;
 use crate::geom::spatial_index::SpatialIndex2D;
-use crate::{ObservationWindow2D, ObservationWindowLimits};
+use crate::ObservationWindow2D;
 
-/// Result format of [`nematic_orientation_from_json`].
 pub const NEMATIC_ORIENTATION_FORMAT: &str = "marklab.nematic_orientation";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAXIMUM_GRID_POINTS: usize = 250_000;
 const MAXIMUM_PLAQUETTES: usize = 250_000;
 const MAXIMUM_NEIGHBOR_VISITS: usize = 250_000_000;
@@ -47,7 +46,6 @@ pub struct LocalNematicConfig {
     pub minimum_cells: usize,
 }
 
-/// Regular-grid sampling of the weighted orientation field.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicFieldConfig {
@@ -67,7 +65,6 @@ pub struct DefectDetectionConfig {
     pub winding_tolerance: f64,
 }
 
-/// Explicit point, query-work, grid and plaquette ceilings.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicLimits {
@@ -77,7 +74,6 @@ pub struct NematicLimits {
     pub maximum_plaquettes: usize,
 }
 
-/// Availability of one weighted nematic estimate.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NematicEstimateStatus {
@@ -100,7 +96,6 @@ pub struct NematicTensor {
     pub director_rad: Option<f64>,
 }
 
-/// One weighted estimate with explicit support and availability.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicEstimate {
@@ -110,7 +105,6 @@ pub struct NematicEstimate {
     pub tensor: NematicTensor,
 }
 
-/// Cell-centered local nematic estimate.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalNematicOrder {
@@ -120,7 +114,6 @@ pub struct LocalNematicOrder {
     pub estimate: NematicEstimate,
 }
 
-/// One regular-grid field sample.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicFieldSample {
@@ -130,7 +123,6 @@ pub struct NematicFieldSample {
     pub estimate: NematicEstimate,
 }
 
-/// Resolution state of one regular-grid plaquette.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefectStatus {
@@ -158,7 +150,6 @@ pub struct NematicDefectPlaquette {
     pub topological_charge: Option<f64>,
 }
 
-/// Weighted global/local nematic order, sampled director field and robust half-defect screen.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NematicOrientationResult {
@@ -185,34 +176,17 @@ pub struct NematicOrientationResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a strict `marklab.nematic_orientation_request` version 1 and analyze it.
 pub fn nematic_orientation_from_json(input: &[u8]) -> Result<NematicOrientationResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("nematic-orientation input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "nematic-orientation")?;
     validate_request(&request)?;
-    let window = ObservationWindow2D::from_geojson_str(
-        &serde_json::to_string(&request.window)?,
-        ObservationWindowLimits::default(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    let window = request_window(&request.window)?;
     validate_cells(&request.cells, &window)?;
 
-    let xs = request
+    let (xs, ys): (Vec<_>, Vec<_>) = request
         .cells
         .iter()
-        .map(|cell| cell.x_um)
-        .collect::<Vec<_>>();
-    let ys = request
-        .cells
-        .iter()
-        .map(|cell| cell.y_um)
-        .collect::<Vec<_>>();
+        .map(|cell| (cell.x_um, cell.y_um))
+        .unzip();
     let index = SpatialIndex2D::new(&xs, &ys)?;
     let all = (0..request.cells.len()).collect::<Vec<_>>();
     let global = estimate(
@@ -417,7 +391,7 @@ fn validate_request(request: &Request) -> Result<()> {
 }
 
 fn validate_cells(cells: &[OrientedCell], window: &ObservationWindow2D) -> Result<()> {
-    super::require_identifiers(cells.iter().map(|cell| ("cell id", cell.id.as_str())))?;
+    require_cell_ids(cells.iter().map(|cell| cell.id.as_str()))?;
     let mut ids = std::collections::HashSet::new();
     if cells.iter().any(|cell| {
         !ids.insert(cell.id.as_str())

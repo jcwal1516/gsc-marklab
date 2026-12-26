@@ -6,7 +6,11 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{open_input_file, publication::publish_json, CohortError};
+use super::{
+    input::{csv_rows, open_input_file},
+    publication::publish_json,
+    CohortError,
+};
 
 #[derive(Debug, Deserialize)]
 struct InputRow {
@@ -92,33 +96,21 @@ fn canonical_result_codec(
 }
 
 pub(crate) fn read_records(path: &Path) -> Result<Vec<NestedFieldRecord>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?;
-    if !headers
-        .iter()
-        .eq(["patient_id", "specimen_id", "group", "endpoint", "value"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,specimen_id,group,endpoint,value".into(),
-        ));
-    }
-    reader
-        .deserialize::<InputRow>()
-        .map(|decoded| {
-            let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(NestedFieldRecord {
-                patient_id: row.patient_id,
-                specimen_id: row.specimen_id,
-                group: row.group,
-                endpoint: row.endpoint,
-                value: row.value,
-            })
+    csv_rows::<InputRow>(
+        open_input_file(path, None)?,
+        &["patient_id", "specimen_id", "group", "endpoint", "value"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(NestedFieldRecord {
+            patient_id: row.patient_id,
+            specimen_id: row.specimen_id,
+            group: row.group,
+            endpoint: row.endpoint,
+            value: row.value,
         })
-        .collect()
+    })
+    .collect()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -15,7 +15,6 @@ use crate::{
     ObservationWindow2D,
 };
 
-/// One complete spatially indexed multivariate mark row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalMultivariateMoranPoint {
     pub point_id: String,
@@ -25,7 +24,6 @@ pub struct LocalMultivariateMoranPoint {
     pub values: Vec<f64>,
 }
 
-/// Resource ceilings for local multivariate Moran statistics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LocalMultivariateMoranLimits {
     pub maximum_points: usize,
@@ -35,7 +33,6 @@ pub struct LocalMultivariateMoranLimits {
     pub memory_budget_bytes: usize,
 }
 
-/// One local statistic with marginal and single-step familywise p-values.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LocalMultivariateMoranLocation {
     pub point_id: String,
@@ -46,7 +43,6 @@ pub struct LocalMultivariateMoranLocation {
     pub adjusted_p_value: f64,
 }
 
-/// Complete result of one bounded within-specimen local multivariate analysis.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LocalMultivariateMoranResult {
     pub format: String,
@@ -76,7 +72,6 @@ pub struct LocalMultivariateMoranResult {
     pub locations: Vec<LocalMultivariateMoranLocation>,
 }
 
-/// Rejected input, inference design, resource request, or numerical state.
 #[derive(Debug, Error, PartialEq)]
 pub enum LocalMultivariateMoranError {
     #[error("invalid local multivariate Moran input: {0}")]
@@ -89,8 +84,6 @@ pub enum LocalMultivariateMoranError {
     Numerical(String),
 }
 
-/// Compute row-standardized local multivariate Moran statistics and one Max-T family.
-///
 /// Each complete feature row is standardized once, then moved atomically within
 /// its exact declared stratum under the random-labeling null. The result is a
 /// within-specimen field diagnostic and does not turn point rows into population

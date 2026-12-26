@@ -10,6 +10,7 @@ use crate::{
         compartment_contact_fractions, BinaryCompartmentPartition2D, CompartmentContactFraction,
         CompartmentContactResult,
     },
+    ObservationWindow2D,
 };
 
 const NODE_KIND: &str = "compartment_contact_fraction";
@@ -17,7 +18,6 @@ const RESULT_KIND: &str = "application/vnd.marklab.compartment-contact-fraction+
 const POLICY: &[u8] =
     b"serial;exact-aligned-binary-partition;shared-over-complete-compartment-boundary";
 
-/// Cache-addressed exact binary compartment contact-fraction node.
 pub struct CompartmentContactAnalysisNode<'a> {
     node: TypedNode<CompartmentContactAnalysis<'a>>,
 }
@@ -27,7 +27,6 @@ struct CompartmentContactAnalysis<'a> {
 }
 
 impl<'a> CompartmentContactAnalysisNode<'a> {
-    /// Bind the exact partition, role order, and fixed denominator.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -87,7 +86,10 @@ fn validate(
     partition: &BinaryCompartmentPartition2D,
 ) -> io::Result<()> {
     let expected = compartment_contact_fractions(partition);
-    if result != &expected || !valid_contact(&result.negative) || !valid_contact(&result.positive) {
+    if result != &expected
+        || !valid_contact(&result.negative, partition.negative_window())
+        || !valid_contact(&result.positive, partition.positive_window())
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "compartment contact result is inconsistent or non-finite",
@@ -96,7 +98,7 @@ fn validate(
     Ok(())
 }
 
-fn valid_contact(value: &CompartmentContactFraction) -> bool {
+fn valid_contact(value: &CompartmentContactFraction, window: &ObservationWindow2D) -> bool {
     value.shared_interface_length_um.is_finite()
         && value.shared_interface_length_um > 0.0
         && value.outer_tissue_boundary_length_um.is_finite()
@@ -104,5 +106,5 @@ fn valid_contact(value: &CompartmentContactFraction) -> bool {
         && value.denominator_boundary_length_um.is_finite()
         && value.denominator_boundary_length_um > 0.0
         && value.contact_fraction.is_finite()
-        && (0.0..=1.0).contains(&value.contact_fraction)
+        && (0.0..=1.0 + window.relative_perimeter_rounding()).contains(&value.contact_fraction)
 }

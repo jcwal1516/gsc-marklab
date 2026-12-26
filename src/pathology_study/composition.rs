@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::common::*;
 use crate::{
-    common::bounded_label, geom::window::StudyTile, ObservationWindow2D, ObservationWindowError,
-    Result,
+    common::bounded_label,
+    geom::window::{bounded_vertices, overlay_area_error, StudyTile},
+    ObservationWindow2D, Result,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -137,7 +138,6 @@ pub struct MaupSensitivity {
     pub offset_effect_ranges: Vec<(f64, Option<[f64; 2]>)>,
 }
 
-/// Complete composition, exposure and partition-sensitivity result.
 #[derive(Clone, Debug, Serialize)]
 pub struct PathologyCompositionResult {
     pub format: &'static str,
@@ -155,7 +155,6 @@ pub struct PathologyCompositionResult {
     pub claim_scope: &'static str,
 }
 
-/// Analyze hard-label composition and absolute density, with patient-level grid sensitivity.
 pub fn analyze_pathology_composition(bytes: &[u8]) -> Result<PathologyCompositionResult> {
     let (recipe, windows, mut budget) =
         parse::<CompositionDesign>(bytes, "marklab.pathology_composition_recipe")?;
@@ -473,6 +472,7 @@ fn tile(
     budget.tiles(tile_count)?;
     budget.work(slide.cells.len())?;
     let mut tiles = Vec::new();
+    let mut rounding_um2 = 0.0;
     for row in y0..=y1 {
         for column in x0..=x1 {
             let x = finite(anchor[0] + column as f64 * grid.width_um)?;
@@ -494,32 +494,20 @@ fn tile(
                 StudyTile::Inside { area, geometry } => (area, geometry),
                 StudyTile::Boundary => {
                     budget.geometry(window, 4)?;
-                    window
-                        .clip_study_polygon(
-                            &tile.to_polygon(),
-                            budget.limits.maximum_geometry_vertices,
-                        )
-                        .map_err(|e| invalid(e.to_string()))?
+                    let tile = tile.to_polygon();
+                    let (area, geometry) = window
+                        .clip_study_polygon(&tile, budget.limits.maximum_geometry_vertices)
+                        .map_err(|e| invalid(e.to_string()))?;
+                    rounding_um2 +=
+                        overlay_area_error(window.geo_multipolygon(), &tile.into(), &geometry);
+                    (area, geometry)
                 }
             };
             if area == 0.0 {
                 continue;
             }
-            let vertices = geometry
-                .0
-                .iter()
-                .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
-                .map(|r| r.0.len())
-                .sum::<usize>();
-            if vertices > budget.limits.maximum_geometry_vertices {
-                return Err(invalid(
-                    ObservationWindowError::VertexLimitExceeded {
-                        observed: vertices,
-                        maximum: budget.limits.maximum_geometry_vertices,
-                    }
-                    .to_string(),
-                ));
-            }
+            let vertices = bounded_vertices(&geometry, budget.limits.maximum_geometry_vertices)
+                .map_err(|e| invalid(e.to_string()))?;
             budget.retain(vertices.saturating_mul(256))?;
             tiles.push(Tile {
                 column,
@@ -560,7 +548,8 @@ fn tile(
     let area_mm2 = tiles.iter().map(|t| t.area_mm2).sum::<f64>();
     let assigned_cells = tiles.iter().map(|t| t.total_cells).sum::<u64>();
     if assigned_cells != slide.cells.len() as u64
-        || (area_mm2 - window.area_um2() / 1e6).abs() > window.area_um2() / 1e6 * 1e-8
+        || (area_mm2 - window.area_um2() / 1e6).abs()
+            > (window.area_um2() * 1e-8 + rounding_um2) / 1e6
     {
         return Err(invalid("grid count or exposure conservation failed"));
     }

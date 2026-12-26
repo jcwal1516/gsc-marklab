@@ -89,7 +89,7 @@ pub(crate) fn train(
         let radius = if radius < 1.0 { 0.5 } else { radius };
         let row = next_row();
         let point = &data[row * dims..(row + 1) * dims];
-        let winner = nearest(codes, dims, point);
+        let (winner, _) = nearest(codes, dims, point);
         // Weights fall with distance; once one underflows to zero the rest do too, and a zero
         // weight leaves a node unchanged.
         let scale = 2.0 * radius * radius;
@@ -114,20 +114,20 @@ pub(crate) fn train(
     }
 }
 
-/// The node with the smallest squared Euclidean distance to `point`; the first on ties.
-pub(crate) fn nearest(codes: &[f64], dims: usize, point: &[f64]) -> usize {
-    let mut best = (f64::INFINITY, 0);
+/// The node nearest to `point` and its squared Euclidean distance; the first on ties.
+pub(crate) fn nearest(codes: &[f64], dims: usize, point: &[f64]) -> (usize, f64) {
+    let mut best = (0, f64::INFINITY);
     for (node, code) in codes.chunks_exact(dims).enumerate() {
         let distance = code
             .iter()
             .zip(point)
             .map(|(value, target)| (value - target) * (value - target))
             .sum::<f64>();
-        if distance < best.0 {
-            best = (distance, node);
+        if distance < best.1 {
+            best = (node, distance);
         }
     }
-    best.1
+    best
 }
 
 /// R starts chains nearer the origin. For rings the nearest node anchors a run within

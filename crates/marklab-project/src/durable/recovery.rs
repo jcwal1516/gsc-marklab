@@ -35,7 +35,7 @@ pub(super) fn recover_pending(
             observed: pending.version,
         });
     }
-    validate_execution(&pending.execution, limits)?;
+    validate_execution(&pending.execution)?;
     let (record, _) = record_from_entry(&pending.execution)?;
     store.verify(&record)?;
 

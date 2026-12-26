@@ -1,42 +1,16 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn multisite_fixed_effect_matches_inverse_variance_and_leave_one_out_oracles() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("sites.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort multisite-inference --model fixed-effect --alpha 0.05",
         "site_id,effect,standard_error,patient_count\n\
 site-a,1,1,20\n\
 site-b,2,1,25\n\
 site-c,3,1,30\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "multisite-inference",
-            "--input",
-            input.to_str().unwrap(),
-            "--model",
-            "fixed-effect",
-            "--alpha",
-            "0.05",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_multisite_inference");
     assert_eq!(result["model"], "fixed_effect");
     assert_eq!(result["pooled_effect"], 2.0);
@@ -56,10 +30,9 @@ site-c,3,1,30\n",
 
 #[test]
 fn multisite_patient_contrast_estimates_sites_before_pooling() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patients.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort multisite-patient-contrast --group-a A --group-b B --model fixed-effect \
+         --alpha 0.05",
         "patient_id,site_id,group,endpoint\n\
 a-1,site-a,A,3\n\
 a-2,site-a,A,5\n\
@@ -73,33 +46,7 @@ c-1,site-c,A,5\n\
 c-2,site-c,A,7\n\
 c-3,site-c,B,3\n\
 c-4,site-c,B,3\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("patient-result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "multisite-patient-contrast",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--model",
-            "fixed-effect",
-            "--alpha",
-            "0.05",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(
         result["format"],
         "marklab.cohort_multisite_patient_contrast"

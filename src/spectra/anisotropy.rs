@@ -417,7 +417,7 @@ mod tests {
         permutation_whitened_anisotropy_dense_reference, reset_chunk_observation,
         AnisotropyPermutationOptions,
     };
-    use crate::{data::PatternMeta, Pattern};
+    use crate::{common::test_pattern_meta, Pattern};
 
     #[test]
     fn anisotropy_ratio_and_direction_do_not_depend_on_frequency_units() {
@@ -581,16 +581,7 @@ mod tests {
             vec![0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0],
             vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
             vec![1, 0, 0, 0, 1, 0, 0, 0, 1],
-            PatternMeta {
-                case_id: "anisotropy".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            test_pattern_meta("anisotropy"),
         )
         .expect("pattern");
         pattern.window.analysis_effective_length_um = 3.0;

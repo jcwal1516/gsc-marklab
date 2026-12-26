@@ -3,12 +3,11 @@ use std::{
     mem::size_of,
 };
 
-use rand::{seq::SliceRandom, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::GraphError;
+use crate::{json_digest, permute_within_strata, GraphError};
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
 
@@ -253,17 +252,7 @@ fn analyze_typed_triangle_motif(
     let mut labels = observed_labels.clone();
     let mut null_counts = Vec::with_capacity(spec.permutations);
     for _ in 0..spec.permutations {
-        labels.clone_from(&observed_labels);
-        for indices in strata.values() {
-            let mut donors = indices
-                .iter()
-                .map(|index| observed_labels[*index].clone())
-                .collect::<Vec<_>>();
-            donors.shuffle(&mut rng);
-            for (receiver, label) in indices.iter().zip(donors) {
-                labels[*receiver] = label;
-            }
-        }
+        permute_within_strata(&observed_labels, strata.values(), &mut labels, &mut rng);
         null_counts
             .push(count_matching_triangles(&triangles, &labels, &spec.required_labels) as u64);
     }
@@ -273,10 +262,8 @@ fn analyze_typed_triangle_motif(
         .filter(|count| **count >= observed_count)
         .count()) as f64
         / (spec.permutations + 1) as f64;
-    let digest = serde_json::to_vec(&serde_json::json!({"nodes": &spec.nodes, "edges": &edges}))
-        .map_err(|error| GraphError::Numerical(error.to_string()))?;
     Ok(MotifAnalysis {
-        graph_digest: format!("{:x}", Sha256::digest(digest)),
+        graph_digest: json_digest(&serde_json::json!({"nodes": &spec.nodes, "edges": &edges}))?,
         motif_id: spec.motif_id,
         required_labels: spec.required_labels,
         nodes: spec.nodes,

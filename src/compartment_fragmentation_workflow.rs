@@ -10,6 +10,7 @@ use crate::{
         compartment_fragmentation, BinaryCompartmentPartition2D, CompartmentFragmentationResult,
         CompartmentFragmentationSummary,
     },
+    ObservationWindow2D,
 };
 
 const NODE_KIND: &str = "compartment_fragmentation";
@@ -17,7 +18,6 @@ const RESULT_KIND: &str = "application/vnd.marklab.compartment-fragmentation+jso
 const POLICY: &[u8] =
     b"serial;exact-vector-polygon-components;component-area-entropy;perimeter-area";
 
-/// Cache-addressed exact binary compartment fragmentation node.
 pub struct CompartmentFragmentationAnalysisNode<'a> {
     node: TypedNode<CompartmentFragmentationAnalysis<'a>>,
 }
@@ -27,7 +27,6 @@ struct CompartmentFragmentationAnalysis<'a> {
 }
 
 impl<'a> CompartmentFragmentationAnalysisNode<'a> {
-    /// Bind the exact partition, role order, component geometry, and fixed formulas.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -87,8 +86,8 @@ fn validate(
     partition: &BinaryCompartmentPartition2D,
 ) -> io::Result<()> {
     if result != &compartment_fragmentation(partition)
-        || !valid_summary(&result.negative)
-        || !valid_summary(&result.positive)
+        || !valid_summary(&result.negative, partition.negative_window())
+        || !valid_summary(&result.positive, partition.positive_window())
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -98,7 +97,10 @@ fn validate(
     Ok(())
 }
 
-fn valid_summary(value: &CompartmentFragmentationSummary) -> bool {
+fn valid_summary(value: &CompartmentFragmentationSummary, window: &ObservationWindow2D) -> bool {
+    // The component areas and their total are summed in different orders, so a share can round
+    // above one, which makes the entropy of a single component negative.
+    let rounding = window.relative_area_rounding();
     value.component_count > 0
         && value.component_count == value.component_areas_um2.len()
         && value
@@ -114,11 +116,11 @@ fn valid_summary(value: &CompartmentFragmentationSummary) -> bool {
         && value.total_perimeter_um.is_finite()
         && value.total_perimeter_um > 0.0
         && value.largest_component_area_fraction.is_finite()
-        && (0.0..=1.0).contains(&value.largest_component_area_fraction)
+        && (0.0..=1.0 + rounding).contains(&value.largest_component_area_fraction)
         && value.component_area_entropy_nats.is_finite()
-        && value.component_area_entropy_nats >= 0.0
+        && value.component_area_entropy_nats >= -rounding
         && value.normalized_component_area_entropy.is_finite()
-        && (0.0..=1.0).contains(&value.normalized_component_area_entropy)
+        && (-rounding..=1.0 + rounding).contains(&value.normalized_component_area_entropy)
         && value.perimeter_area_ratio_per_um.is_finite()
         && value.perimeter_area_ratio_per_um > 0.0
 }

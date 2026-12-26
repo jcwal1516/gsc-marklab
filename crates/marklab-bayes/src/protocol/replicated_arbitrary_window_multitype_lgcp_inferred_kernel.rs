@@ -7,10 +7,10 @@
 //! has an independent field `chol(K + jitter I) z`, centred within the pattern, with
 //! `K = field_amplitude^2 (1 + sqrt(3) d / l) exp(-sqrt(3) d / l)`; no cross-type covariance is
 //! modelled. The embedded fixed-kernel source request must carry the same prior scales and
-//! jitter. A complete fit (finiteness, centring and the NUTS policy) claims
-//! `experimental_inferred_shared_multitype_kernel`, otherwise `diagnostic_only_nonconverged`.
+//! jitter.
 
-use super::posterior_validation::{diagnostics_pass, summary_valid};
+use super::posterior_validation::{fit_state_valid, summary_valid};
+pub use super::replicated_arbitrary_window_lgcp_inferred_kernel::{KernelPriors, KernelResources};
 use super::replicated_arbitrary_window_multitype_lgcp::hierarchy_effects_valid;
 use super::replicated_arbitrary_window_multitype_lgcp::pair_differences_valid;
 use super::replicated_arbitrary_window_multitype_lgcp::type_posteriors_valid;
@@ -24,6 +24,7 @@ use crate::BayesError;
 use crate::DiagnosticPolicy;
 use crate::FitState;
 use crate::McseScalarSummary;
+use crate::NutsSamplingSpec;
 use crate::PosteriorDiagnostics;
 use crate::SamplingSummary;
 use crate::WorkerBackend;
@@ -32,6 +33,7 @@ use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 pub struct ValidationContext<'a> {
     pub source_value: &'a serde_json::Value,
@@ -39,24 +41,8 @@ pub struct ValidationContext<'a> {
     pub source_backend: &'a BackendContract,
     pub request_sha256: &'a str,
     pub source_request_sha256: &'a str,
+    pub kernel_priors: &'a KernelPriors,
     pub resources: &'a KernelResources,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelPriors {
-    pub field_amplitude_scale: f64,
-    pub field_length_scale_scale_um: f64,
-    pub jitter: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelResources {
-    pub maximum_kernel_cube_work: u64,
-    pub kernel_cube_work: u64,
-    pub maximum_tree_depth: u32,
-    pub timeout_seconds: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -176,11 +162,28 @@ impl Output {
         let result: WorkerResult = serde_json::from_value(value)?;
         validate_result(&result, expected)?;
         let source = &expected.source_value;
+        let patterns = array(source, "patterns")?;
+        let counts = array(source, "node_type_counts")?;
+        let event_count = counts
+            .iter()
+            .filter_map(|row| row["count"].as_u64())
+            .sum::<u64>();
+        let cohorts = patterns
+            .iter()
+            .filter_map(|row| row["cohort"].as_str())
+            .collect::<BTreeSet<_>>();
         if self.patient_count != array(source, "patients")?.len()
-            || self.pattern_count != array(source, "patterns")?.len()
+            || self.pattern_count != patterns.len()
             || self.type_count != array(source, "type_ids")?.len()
             || self.total_node_count != array(source, "nodes")?.len()
-            || self.total_node_type_row_count != array(source, "node_type_counts")?.len()
+            || self.total_node_type_row_count != counts.len()
+            || self.total_event_count != event_count
+            || self.groups[0] != source["reference_group"]
+            || self.groups[1] != source["comparison_group"]
+            || self.reference_type != source["reference_type"]
+            || self.cohort_count != cohorts.len()
+            || self.kernel_priors != *expected.kernel_priors
+            || self.resources != *expected.resources
             || self.statistical_unit != StatisticalUnit::Patient
             || self.pattern_unit != "slide_pattern_nested_in_patient"
         {
@@ -202,8 +205,7 @@ pub fn validate_result(
     let patterns = identities(array(source, "patterns")?, "pattern_id")?;
     let nodes = array(source, "nodes")?;
     let counts = array(source, "node_type_counts")?;
-    let policy = DiagnosticPolicy::default();
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, &policy);
+    let sampling = sampling(source)?;
     let nodes_valid = result.node_type_posteriors.len() == counts.len()
         && result
             .node_type_posteriors
@@ -227,8 +229,6 @@ pub fn validate_result(
                         && row.expected_count.mean > 0.0
                 })
             });
-    let complete_draws = source["sampling"]["chains"].as_u64().unwrap_or(0)
-        * source["sampling"]["draws_per_chain"].as_u64().unwrap_or(0);
     if result.format
         != "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_fit"
         || result.version != 1
@@ -237,7 +237,7 @@ pub fn validate_result(
         || result.input_sha256 != source["input_sha256"]
         || result.request_sha256 != expected.request_sha256
         || result.source_request_sha256 != expected.source_request_sha256
-        || result.sampling.completed_draws != complete_draws
+        || !result.sampling.matches(&sampling)
         || result.kernel_cube_work != expected.resources.kernel_cube_work
         || !summary_valid(&result.kernel_posterior.field_amplitude)
         || !summary_valid(&result.kernel_posterior.field_length_scale_um)
@@ -259,9 +259,13 @@ pub fn validate_result(
         || !predictive_valid(
             &result.pattern_type_posterior_predictive,
             source,
-            complete_draws,
+            sampling.completed_draws(),
         )
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+        || !fit_state_valid(
+            result.fit_state,
+            &result.diagnostics,
+            &DiagnosticPolicy::default(),
+        )
     {
         return Err(BayesError::WorkerContract(
             "replicated multitype inferred-kernel result differs".into(),
@@ -302,31 +306,16 @@ pub fn predictive_valid(
                 })
                 .filter_map(|count| count["count"].as_u64())
                 .sum::<u64>();
-            let finite = [
-                row.replicated_total_count_mean,
-                row.replicated_total_count_sd,
-                row.replicated_total_count_interval_lower,
-                row.replicated_total_count_interval_upper,
-                row.total_count_two_sided_tail_probability,
-                row.observed_node_count_variance,
-                row.replicated_node_count_variance_mean,
-                row.node_variance_two_sided_tail_probability,
-            ]
-            .into_iter()
-            .all(f64::is_finite);
             row.pattern_id == patterns[pattern_index]["pattern_id"]
                 && row.type_id == types[type_index]
                 && row.observed_total_count == observed
                 && row.replicate_count == draws
-                && finite
-                && row.replicated_total_count_sd >= 0.0
-                && row.replicated_total_count_interval_lower
-                    <= row.replicated_total_count_interval_upper
-                && row.observed_node_count_variance >= 0.0
-                && row.replicated_node_count_variance_mean >= 0.0
-                && (0.0..=1.0).contains(&row.total_count_two_sided_tail_probability)
-                && (0.0..=1.0).contains(&row.node_variance_two_sided_tail_probability)
+                && row.replicates_valid()
         })
+}
+
+pub(super) fn sampling(source: &serde_json::Value) -> Result<NutsSamplingSpec, BayesError> {
+    Ok(serde_json::from_value(source["sampling"].clone())?)
 }
 
 pub fn array<'a>(

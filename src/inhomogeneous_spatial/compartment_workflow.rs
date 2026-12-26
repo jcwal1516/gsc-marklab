@@ -3,7 +3,7 @@ use crate::result_vocabulary::{
     IntensityBoundaryCorrection, IntensityCrossFit, IntensityEstimator, SpatialRandomizationUnit,
 };
 use crate::workflow_codec::invalid;
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -11,8 +11,7 @@ use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    compartments::BinaryCompartmentPartition2D, marked_workflow::pattern_artifact,
-    spatial::InhomogeneousSpatialPointStatus, Pattern,
+    compartments::BinaryCompartmentPartition2D, marked_workflow::pattern_artifact, Pattern,
 };
 
 use super::{
@@ -21,6 +20,7 @@ use super::{
         PiecewiseCompartmentRole, PiecewiseCompartmentSpatialConfig,
         PiecewiseCompartmentSpatialLimits, PiecewiseCompartmentSpatialResult,
     },
+    workflow::validate_kl_curve,
 };
 
 const NODE_KIND: &str = "piecewise_compartment_spatial_analysis";
@@ -31,7 +31,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.piecewise-compartment-spatial-result+json;version=1";
 const POLICY: &[u8] = b"serial;piecewise-constant-binary-compartment;leave-one-out-within-compartment;exact-compartment-area;standard-border-inverse-intensity-ratio;fixed-compartment-counts-uniform-exact-partition;erl";
 
-/// Durable typed node for piecewise-compartment intensity-reweighted K/L.
 pub struct PiecewiseCompartmentSpatialAnalysisNode<'a> {
     node: TypedNode<PiecewiseCompartmentSpatialAnalysis<'a>>,
 }
@@ -43,7 +42,6 @@ struct PiecewiseCompartmentSpatialAnalysis<'a> {
 }
 
 impl<'a> PiecewiseCompartmentSpatialAnalysisNode<'a> {
-    /// Bind the exact pattern, oriented partition, configuration, and node identity.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -72,7 +70,6 @@ impl<'a> PiecewiseCompartmentSpatialAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Bound workflow specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -144,18 +141,19 @@ pub(super) fn partition_artifact(
     partition: &BinaryCompartmentPartition2D,
 ) -> Result<ArtifactRef, NodeError> {
     let descriptor = partition.descriptor();
-    let bytes = serde_json::to_vec(&PartitionArtifact {
-        logical_digest: descriptor.logical_digest.to_string(),
-        negative_compartment_id: &descriptor.negative_compartment_id,
-        positive_compartment_id: &descriptor.positive_compartment_id,
-        observation_area_um2: descriptor.observation_area_um2,
-        negative_area_um2: descriptor.negative_area_um2,
-        positive_area_um2: descriptor.positive_area_um2,
-        interface_segment_count: descriptor.interface_segment_count,
-        validated_boundary_segment_count: descriptor.validated_boundary_segment_count,
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(PARTITION_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        PARTITION_KIND,
+        &PartitionArtifact {
+            logical_digest: descriptor.logical_digest.to_string(),
+            negative_compartment_id: &descriptor.negative_compartment_id,
+            positive_compartment_id: &descriptor.positive_compartment_id,
+            observation_area_um2: descriptor.observation_area_um2,
+            negative_area_um2: descriptor.negative_area_um2,
+            positive_area_um2: descriptor.positive_area_um2,
+            interface_segment_count: descriptor.interface_segment_count,
+            validated_boundary_segment_count: descriptor.validated_boundary_segment_count,
+        },
+    )
 }
 
 #[derive(Serialize)]
@@ -169,16 +167,17 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &PiecewiseCompartmentSpatialConfig) -> Result<ArtifactRef, NodeError> {
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        simulations: config.simulations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits(),
-        logical_digest: piecewise_configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: config.radii_um(),
+            simulations: config.simulations(),
+            seed: config.seed(),
+            alpha: config.alpha(),
+            limits: config.limits(),
+            logical_digest: piecewise_configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(
@@ -214,7 +213,14 @@ fn validate(
         return Err(invalid("result does not match its cache-bound request"));
     }
     validate_piecewise_intensity(&result.intensity, pattern, partition)?;
-    validate_curve(result, config)?;
+    if result
+        .curve
+        .iter()
+        .any(|point| point.eligible_center_inverse_intensity_sum < 0.0)
+    {
+        return Err(invalid("K/L curve is inconsistent or non-finite"));
+    }
+    validate_kl_curve(&result.curve, &result.inference, config.radii_um())?;
     if result.intensity.partition_digest != descriptor.logical_digest.to_string() {
         return Err(invalid("partition digest is inconsistent"));
     }
@@ -288,59 +294,6 @@ pub(super) fn validate_piecewise_intensity(
         return Err(invalid(
             "piecewise intensity artifact digest is inconsistent",
         ));
-    }
-    Ok(())
-}
-
-fn validate_curve(
-    result: &PiecewiseCompartmentSpatialResult,
-    config: &PiecewiseCompartmentSpatialConfig,
-) -> io::Result<()> {
-    for (point, radius) in result.curve.iter().zip(config.radii_um()) {
-        let available = point.status == InhomogeneousSpatialPointStatus::Available;
-        if point.radius_um.to_bits() != radius.to_bits()
-            || point.k.is_some() != available
-            || point.l.is_some() != available
-            || !point.inverse_intensity_pair_sum.is_finite()
-            || point.inverse_intensity_pair_sum < 0.0
-            || !point.eligible_center_inverse_intensity_sum.is_finite()
-            || point.eligible_center_inverse_intensity_sum < 0.0
-            || point
-                .k
-                .is_some_and(|value| !value.is_finite() || value < 0.0)
-            || point
-                .l
-                .is_some_and(|value| !value.is_finite() || value < 0.0)
-            || point.theoretical_k.to_bits() != (std::f64::consts::PI * radius * radius).to_bits()
-            || point.theoretical_l.to_bits() != radius.to_bits()
-            || point.lower_l.is_some_and(|value| !value.is_finite())
-            || point.upper_l.is_some_and(|value| !value.is_finite())
-            || point.inference_eligible != (point.lower_l.is_some() && point.upper_l.is_some())
-        {
-            return Err(invalid("K/L curve is inconsistent or non-finite"));
-        }
-        if let (Some(k), Some(l)) = (point.k, point.l) {
-            let expected_l = (k / std::f64::consts::PI).sqrt();
-            if l.to_bits().abs_diff(expected_l.to_bits()) > 1 {
-                return Err(invalid("K and L disagree"));
-            }
-        }
-    }
-    let inference = [
-        result.inference.p_global,
-        result.inference.erl_depth,
-        result.inference.critical_depth,
-    ];
-    if inference.iter().flatten().any(|value| !value.is_finite())
-        || inference.iter().any(Option::is_some) != inference.iter().all(Option::is_some)
-        || result.inference.eligible_radius_count
-            != result
-                .curve
-                .iter()
-                .filter(|point| point.inference_eligible)
-                .count()
-    {
-        return Err(invalid("inference is inconsistent or non-finite"));
     }
     Ok(())
 }

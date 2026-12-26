@@ -36,9 +36,10 @@ mod publication;
 mod repeated;
 
 use crate::codecs::fingerprints::FingerprintInput;
+use crate::spec_files::input_help;
 use input::{
-    input_error, open_input_file, read_fingerprints, read_functional_curves, read_input_file,
-    read_max_t_patients, read_paired_max_t_records, read_paired_records, read_records, MaxTInput,
+    input_error, read_fingerprints, read_functional_curves, read_max_t_patients,
+    read_paired_max_t_records, read_paired_records, read_records, MaxTInput,
 };
 use output::{
     EnergyOutput, FunctionalPermutationOutput, MaxTOutput, MmdOutput, PairedMaxTOutput,
@@ -49,27 +50,46 @@ use publication::publish_json;
 #[derive(Debug, Subcommand)]
 pub(crate) enum CohortCommand {
     /// Test a patient-level group contrast by label permutation.
-    Permutation(PermutationArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, group and endpoint columns, plus an optional block column"
+    )))]
+    Permutation(GroupPermutationArgs),
     /// Test within-patient condition differences by permutation.
     PairedPermutation(PairedPermutationArgs),
     /// Test paired endpoints with max-T multiplicity correction.
     PairedMaxT(PairedMaxTArgs),
     /// Test a group effect after adjusting for a covariate.
-    CovariatePermutation(covariate::RunArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, group, outcome and covariate columns, plus an optional block column"
+    )))]
+    CovariatePermutation(GroupPermutationArgs),
     /// Test a group effect after adjustment for multiple covariates.
-    CovariateMatrixPermutation(covariate_matrix::RunArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, group, outcome, covariate and value columns, plus optional block"
+    )))]
+    CovariateMatrixPermutation(GroupPermutationArgs),
     /// Permute whole clusters to preserve within-cluster dependence.
-    ClusterPermutation(ClusterPermutationArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, cluster_id, group and endpoint columns"
+    )))]
+    ClusterPermutation(GroupPermutationArgs),
     /// Test covariate-adjusted group effects with cluster-level permutations.
-    ClusterCovariatePermutation(cluster_covariate::RunArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, cluster_id, group, outcome, covariate and value columns"
+    )))]
+    ClusterCovariatePermutation(GroupPermutationArgs),
     /// Test repeated measures by flipping whole subject residual vectors.
     RepeatedFreedmanLane(RepeatedFreedmanLaneArgs),
     /// Pool site effects by fixed-effect or random-effects meta-analysis.
     MultisiteInference(MultisiteInferenceArgs),
     /// Estimate patient-level group contrasts across study sites.
-    MultisitePatientContrast(MultisitePatientContrastArgs),
+    #[command(mut_args(input_help("CSV with patient_id, site_id, group and endpoint columns")))]
+    MultisitePatientContrast(MultisiteContrastArgs),
     /// Estimate site-aware group contrasts with covariate adjustment.
-    MultisiteCovariateContrast(MultisiteCovariateContrastArgs),
+    #[command(mut_args(input_help(
+        "CSV with patient_id, site_id, group, endpoint, covariate and value columns"
+    )))]
+    MultisiteCovariateContrast(MultisiteContrastArgs),
     /// Compare patient-level curves by permutation.
     FunctionalPermutation(FunctionalPermutationArgs),
     /// Test whether patient-level curves lie within declared equivalence margins.
@@ -83,9 +103,9 @@ pub(crate) enum CohortCommand {
     /// Compare multivariate patient distributions with an energy-distance test.
     Energy(EnergyArgs),
     /// Measure distance between two sample fingerprints.
-    FingerprintDistance(FingerprintDistanceArgs),
+    FingerprintDistance(FingerprintPairArgs),
     /// Compare two regions using their declared summaries and support.
-    RegionCompatibility(RegionCompatibilityArgs),
+    RegionCompatibility(FingerprintPairArgs),
     /// Test a mean patient effect against equivalence margins.
     Equivalence(EquivalenceArgs),
     /// Test a mean patient effect against a noninferiority margin.
@@ -100,9 +120,9 @@ pub(crate) enum CohortCommand {
     MaxTCalibration(max_t_calibration::RunArgs),
 }
 
+// Each variant supplies the `input` help with `input_help`.
 #[derive(Debug, clap::Args)]
-pub(crate) struct PermutationArgs {
-    /// CSV with patient_id, group and endpoint columns, plus an optional block column.
+pub(crate) struct GroupPermutationArgs {
     #[arg(long)]
     pub(super) input: PathBuf,
     /// Label of the first group in the contrast.
@@ -238,26 +258,7 @@ pub(crate) struct EnergyArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct FingerprintDistanceArgs {
-    /// CSV with sample_id, component, axis, value, uncertainty and weight columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Identifier of the first sample in the comparison.
-    #[arg(long)]
-    pub(super) left_sample: String,
-    /// Identifier of the second sample in the comparison.
-    #[arg(long)]
-    pub(super) right_sample: String,
-    /// Version of the declared analysis specification.
-    #[arg(long)]
-    pub(super) spec_version: String,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct RegionCompatibilityArgs {
+pub(crate) struct FingerprintPairArgs {
     /// CSV with sample_id, component, axis, value, uncertainty and weight columns.
     #[arg(long)]
     pub(super) input: PathBuf,
@@ -439,31 +440,6 @@ pub(crate) struct PairedPermutationArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct ClusterPermutationArgs {
-    /// CSV with patient_id, cluster_id, group and endpoint columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Direction of the alternative hypothesis.
-    #[arg(long, value_enum)]
-    pub(super) alternative: CliAlternative,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
 pub(crate) struct RepeatedFreedmanLaneArgs {
     /// CSV with subject_id, visit_id, outcome and target columns.
     #[arg(long)]
@@ -495,31 +471,9 @@ pub(crate) struct MultisiteInferenceArgs {
     pub(super) out: PathBuf,
 }
 
+// Each variant supplies the `input` help with `input_help`.
 #[derive(Debug, clap::Args)]
-pub(crate) struct MultisitePatientContrastArgs {
-    /// CSV with patient_id, site_id, group and endpoint columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Multisite model.
-    #[arg(long, value_enum)]
-    pub(super) model: CliMultisiteModel,
-    /// Significance level or excluded tail probability for the reported inference.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct MultisiteCovariateContrastArgs {
-    /// CSV with patient_id, site_id, group, endpoint, covariate and value columns.
+pub(crate) struct MultisiteContrastArgs {
     #[arg(long)]
     pub(super) input: PathBuf,
     /// Label of the first group in the contrast.
@@ -695,8 +649,8 @@ pub(crate) fn execute(command: CohortCommand) -> marklab::Result<()> {
     run_cli(command).map_err(into_marklab_error)
 }
 
-fn run_permutation(args: PermutationArgs) -> Result<(), CohortError> {
-    let PermutationArgs {
+fn run_permutation(args: GroupPermutationArgs) -> Result<(), CohortError> {
+    let GroupPermutationArgs {
         input,
         group_a,
         group_b,

@@ -5,7 +5,6 @@ use super::{
     EmbeddingSpatialError,
 };
 
-/// Compute symmetric embedding cross-covariance matrices over the declared distance bins.
 pub fn embedding_cross_covariance_by_distance(
     mut spec: EmbeddingCrossCovarianceSpec,
 ) -> Result<EmbeddingCrossCovarianceResult, EmbeddingSpatialError> {

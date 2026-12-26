@@ -1,11 +1,3 @@
-"""Prior-generative SBC harness for the fixed- and inferred-kernel replicated patient LGCP.
-
-Each replicate draws the regression coefficients, hierarchy scales, and (for the inferred
-kernel) the Matérn amplitude and length scale from their priors, simulates node counts on the
-physical source design, refits the NumPyro model by NUTS, and records the SBC rank and 90%
-coverage of the monitored parameters and of one physical latent node.
-"""
-
 from __future__ import annotations
 
 import json
@@ -18,15 +10,13 @@ import numpy as np
 import numpyro
 from numpyro.infer import MCMC
 
-from . import numpyro_sbc, versions
+from . import numpyro_sbc
 from .numpyro_nuts import nuts_diagnostics
 from .protocol import (
     MIB,
     ContractError,
-    envelope,
-    exact,
     integer,
-    number,
+    numpyro_envelope,
     obj,
     read_request,
     require_versions,
@@ -44,61 +34,20 @@ def validate_sbc_request(
     worker_digest: str,
     validate_source: Callable[[Any], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Validate an SBC request whose source request ``validate_source`` turns into a config."""
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "calibration",
-            "resources",
-        },
+        {"source_request_sha256", "source_request", "calibration", "resources"},
         request_format,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        lock_digest,
+        worker_digest,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_digest = sha256_digest(request["source_request_sha256"], "source request digest")
     config = validate_source(request["source_request"])
-    calibration = obj(
-        request["calibration"],
-        {
-            "replicates",
-            "rank_bins",
-            "interval_probability",
-            "latent_node_index",
-            "minimum_rank_uniformity_p_value",
-            "minimum_coverage",
-            "maximum_coverage",
-        },
-        "calibration",
+    config.update(
+        numpyro_sbc.validate_calibration(
+            request["calibration"], "latent_node_index", len(config["counts"])
+        )
     )
-    config["replicates"] = integer(calibration["replicates"], "calibration.replicates", 20, 100)
-    config["rank_bins"] = integer(calibration["rank_bins"], "calibration.rank_bins", 2, 20)
-    config["latent_node_index"] = integer(
-        calibration["latent_node_index"],
-        "calibration.latent_node_index",
-        0,
-        len(config["counts"]) - 1,
-    )
-    exact(number(calibration["interval_probability"], "calibration.interval"), 0.9, "interval")
-    config["minimum_rank_p"] = number(
-        calibration["minimum_rank_uniformity_p_value"], "calibration.minimum_rank_p"
-    )
-    config["minimum_coverage"] = number(
-        calibration["minimum_coverage"], "calibration.minimum_coverage"
-    )
-    config["maximum_coverage"] = number(
-        calibration["maximum_coverage"], "calibration.maximum_coverage"
-    )
-    if not (
-        0.0 <= config["minimum_rank_p"] <= 1.0
-        and 0.0 <= config["minimum_coverage"] <= config["maximum_coverage"] <= 1.0
-    ):
-        raise ContractError("calibration thresholds are invalid")
     resources = obj(
         request["resources"],
         {
@@ -129,12 +78,12 @@ def validate_sbc_request(
     config["maximum_output_bytes"] = integer(
         resources["maximum_output_bytes"], "resources.maximum_output_bytes", 1, 2 * 1_048_576
     )
+    integer(resources["timeout_seconds"], "resources.timeout_seconds", 1, 3_600)
     config["source_request_sha256"] = source_digest
     return config
 
 
 def draw_hierarchy_truth(config: dict[str, Any], rng: np.random.Generator) -> dict[str, float]:
-    """Draw the intercept, regression effects, and hierarchy scales from their priors."""
     priors = config["priors"]
     return {
         "intercept": float(rng.normal(priors["intercept_mean"], priors["intercept_sd"])),
@@ -148,7 +97,6 @@ def draw_hierarchy_truth(config: dict[str, Any], rng: np.random.Generator) -> di
 def draw_random_effects(
     config: dict[str, Any], rng: np.random.Generator, truth: dict[str, float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Draw patient effects and within-patient-centred pattern effects."""
     patient_effect = truth["patient_sd"] * rng.normal(0.0, 1.0, len(config["patient_ids"]))
     pattern_raw = rng.normal(0.0, 1.0, len(config["pattern_ids"]))
     center_within_groups(pattern_raw, config["pattern_patient_index"], len(config["patient_ids"]))
@@ -163,7 +111,7 @@ def simulate_counts(
     pattern_effect: np.ndarray,
     latent: np.ndarray,
 ) -> np.ndarray:
-    """Draw Poisson node counts and record the true latent value of the monitored node."""
+    """Also records the monitored node's true latent value in ``truth``."""
     expected = expected_counts(
         config,
         truth["intercept"],
@@ -192,13 +140,7 @@ def run_sbc(
     latent_draws: Callable[[dict[str, np.ndarray]], np.ndarray],
     maximum_tree_depth: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run every replicate; a replicate that fails or misses the diagnostic policy is a failure.
-
-    ``simulate`` returns the truth and the node counts; ``sample_posterior(config, counts,
-    seed)`` returns the finished sampler and its float64 samples by chain (``run_chains``).
-    ``calibrated`` names the sampled parameters whose ranks are recorded, and ``latent_draws``
-    maps the samples to ``(chain, draw, node)`` latent-field draws.
-    """
+    """``latent_draws`` maps the samples to ``(chain, draw, node)`` latent-field draws."""
 
     def fit(
         config: dict[str, Any], counts: np.ndarray, seed: int
@@ -233,9 +175,6 @@ def serve(
     parameters: Sequence[str],
     result_format: str,
 ) -> None:
-    """Answer one SBC request: ``validate(request, lock, worker)`` returns the configuration,
-    ``run(config)`` the completed replicates and failures, and the result summarizes the ranks
-    of ``parameters`` and of the monitored physical latent node."""
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(worker_file)
     raw = read_request(16 * MIB)

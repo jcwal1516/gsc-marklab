@@ -18,16 +18,21 @@ pub(super) enum Failure {
     UnexpectedTableManifest,
     DependencyMismatch,
     PayloadIdentityMismatch,
+    DomainBindingMismatch,
     Unavailable(ArtifactAvailabilityFailure),
 }
 
-pub(super) trait GraphRole: Copy {
+pub(super) trait GraphRole: Copy + PartialEq {
     type Error;
     #[cfg(feature = "parquet")]
     const ALIAS: Self::Error;
 
     fn profile(self) -> Profile;
     fn error(self, failure: Failure) -> Self::Error;
+}
+
+pub(super) fn binding_mismatch<T, R: GraphRole>(role: R) -> Result<T, R::Error> {
+    Err(role.error(Failure::DomainBindingMismatch))
 }
 
 macro_rules! graph_role {
@@ -58,6 +63,7 @@ macro_rules! graph_role {
                     Failure::PayloadIdentityMismatch => {
                         $error::PayloadIdentityMismatch { role: self }
                     }
+                    Failure::DomainBindingMismatch => $error::DomainBindingMismatch { role: self },
                     Failure::Unavailable(reason) => $error::Unavailable { role: self, reason },
                 }
             }

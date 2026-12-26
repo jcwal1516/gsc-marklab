@@ -1,10 +1,3 @@
-"""Pieces shared by the multimodal factor-model workers.
-
-Feature standardization from training entries, factor sign alignment, and the L-BFGS
-maximum-a-posteriori fit with posterior curvature calculated from the objective's gradient.
-Delta-method variances use that curvature on the identified parameter subspace.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -23,10 +16,8 @@ ObjectiveAndGradient = Callable[[np.ndarray], tuple[float, np.ndarray]]
 def observed_feature_standardization(
     values: np.ndarray, observed: np.ndarray, label: str
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return per-feature means, population SDs and inactive flags from observed entries only.
-
-    A feature inactive on its observed entries (shared rule) keeps its reported moments but is
-    standardized to zero and left out of the fit by the caller. At least one must be active.
+    """A feature inactive on its observed entries (shared rule) keeps its reported moments but is
+    standardized to zero and left out of the fit by the caller.
     """
     features = range(values.shape[1])
     means = np.asarray([values[:, feature][observed[:, feature]].mean() for feature in features])
@@ -41,11 +32,6 @@ def observed_feature_standardization(
 
 
 def align_factor_signs(loadings: np.ndarray, scores: np.ndarray) -> int:
-    """Flip factors in place so each column's largest-magnitude loading is positive.
-
-    The matching column of ``scores`` is flipped with it, leaving their product unchanged.
-    Returns the number of flipped factors.
-    """
     flips = 0
     for factor in range(loadings.shape[1]):
         pivot = int(np.argmax(np.abs(loadings[:, factor])))
@@ -57,7 +43,6 @@ def align_factor_signs(loadings: np.ndarray, scores: np.ndarray) -> int:
 
 
 def jax_objective(objective: Callable[[Any], Any]) -> ObjectiveAndGradient:
-    """Wrap a scalar JAX objective as a SciPy objective returning (value, gradient)."""
     import jax
     import jax.numpy as jnp
 
@@ -70,8 +55,17 @@ def jax_objective(objective: Callable[[Any], Any]) -> ObjectiveAndGradient:
     return objective_and_gradient
 
 
+def unpack(parameters: Any, shapes: Sequence[tuple[int, ...]]) -> list[Any]:
+    offset = 0
+    parts = []
+    for shape in shapes:
+        size = int(np.prod(shape))
+        parts.append(parameters[offset : offset + size].reshape(shape))
+        offset += size
+    return parts
+
+
 def entry_gradient(reconstruction: Callable[[Any], Any], parameters: Any, index: Any) -> np.ndarray:
-    """Gradient, by JAX, of the reconstructed entry ``index`` with respect to the parameters."""
     import jax
 
     gradient = jax.grad(lambda values: reconstruction(values)[index])(parameters)
@@ -86,23 +80,29 @@ def minimize_lbfgs(
     ftol: float,
     gtol: float,
     failure: str,
+    bounds: Sequence[tuple[float | None, float | None]] | None = None,
 ) -> tuple[float, OptimizeResult]:
-    """Minimize with L-BFGS-B from ``initial``; return the initial objective and the fit.
-
-    A fit that does not report success or has non-finite parameters raises
-    ``ContractError(f"{failure}: <optimizer message>")``.
-    """
     initial_objective = objective_and_gradient(initial)[0]
     fit = minimize(
         objective_and_gradient,
         initial,
         jac=True,
         method="L-BFGS-B",
+        bounds=bounds,
         options={"maxiter": maximum_iterations, "ftol": ftol, "gtol": gtol},
     )
     if not fit.success or not np.isfinite(fit.x).all():
         raise ContractError(f"{failure}: {fit.message}")
     return initial_objective, fit
+
+
+def fit_diagnostics(initial_objective: float, fit: OptimizeResult) -> dict[str, Any]:
+    return {
+        "objective_initial": initial_objective,
+        "objective_final": float(fit.fun),
+        "iterations": int(fit.nit),
+        "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+    }
 
 
 def inverse_hessian_covariance(
@@ -111,14 +111,10 @@ def inverse_hessian_covariance(
     objective_and_gradient: ObjectiveAndGradient,
     invariant_directions: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return inverse posterior curvature and the unidentified parameter directions.
-
-    Compute the central-difference Jacobian of the objective's exact gradient. Factor
-    rotations can leave both the objective and predictions unchanged. Invert only positive
+    """Factor rotations can leave both the objective and predictions unchanged. Invert only positive
     curvature; prediction gradients must be orthogonal to the null directions.
     Materially negative curvature is a saddle, so it cannot supply Laplace uncertainty.
     """
-    # Use the declared bounded model dimensions, as for the former dense covariance.
     steps = np.cbrt(np.finfo(np.float64).eps) * np.maximum(1.0, np.abs(fit.x))
     hessian = np.empty((len(fit.x), len(fit.x)), dtype=np.float64)
     for index, step in enumerate(steps):
@@ -154,7 +150,6 @@ def inverse_hessian_covariance(
 def delta_method_variance(
     gradient: np.ndarray, covariance: tuple[np.ndarray, np.ndarray], noise_variance: float
 ) -> float:
-    """Predictive variance ``g' C g + noise_variance`` for an identified fitted entry."""
     matrix, null_directions = covariance
     if np.linalg.norm(null_directions.T @ gradient) > 1e-7 * np.linalg.norm(gradient):
         raise ContractError("prediction depends on unidentified posterior directions")
@@ -166,8 +161,6 @@ def delta_method_variance(
 
 @dataclass
 class PairedViews:
-    """Two views of the same rows standardized with training-row means and SDs."""
-
     x: np.ndarray
     y: np.ndarray
     train: np.ndarray
@@ -200,7 +193,6 @@ class PairedViews:
         return record
 
     def active_views(self) -> tuple[np.ndarray, np.ndarray]:
-        """Standardized views restricted to their active features."""
         x, y = self.standardized_x, self.standardized_y
         return (
             x[:, ~self.inactive_x] if self.inactive_x.any() else x,
@@ -209,11 +201,6 @@ class PairedViews:
 
 
 def standardize_paired_rows(rows: Sequence[dict[str, Any]], latent_dimensions: int) -> PairedViews:
-    """Split paired rows into train/test and standardize both views on the training rows.
-
-    A feature inactive on the training rows (shared rule) standardizes to zero for every row
-    and is left out of the fit; each view needs at least ``latent_dimensions`` active features.
-    """
     x = np.asarray([row["x"] for row in rows], dtype=float)
     y = np.asarray([row["y"] for row in rows], dtype=float)
     train = np.asarray([row["split"] == "train" for row in rows], dtype=bool)

@@ -1,25 +1,15 @@
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
-WORKER_DIRECTORY = Path(__file__).resolve().parents[2] / "workers" / "python"
-sys.path.insert(0, str(WORKER_DIRECTORY))
+from worker_loading import load_worker
+
 WORKERS = [
     "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_worker",
     "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker",
     "marklab_numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_worker",
 ]
-
-
-def load_worker(name):
-    spec = importlib.util.spec_from_file_location(name, WORKER_DIRECTORY / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def configuration(intercept_mean):
@@ -52,7 +42,7 @@ def configuration(intercept_mean):
         "length_scale": 1.0,
         "kernel_jitter": 1e-6,
         "correlation_prior": {"lkj_concentration": 2.0, "marginal_field_scale": 0.1},
-        "policy": {"prior_predictive_draws": 8},
+        "policy": {"prior_draws": 8},
         "seed": 13,
         "target_accept": 0.9,
         "numpyro_maximum_tree_depth": 10,

@@ -19,7 +19,7 @@ pub struct QuadraticFunction {
 }
 
 impl QuadraticFunction {
-    fn evaluate(self, value: f64) -> f64 {
+    pub(crate) fn evaluate(self, value: f64) -> f64 {
         self.intercept + value * (self.linear + value * self.quadratic)
     }
 
@@ -27,7 +27,7 @@ impl QuadraticFunction {
         self.linear + 2.0 * self.quadratic * value
     }
 
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.intercept.is_finite() && self.linear.is_finite() && self.quadratic.is_finite()
     }
 }

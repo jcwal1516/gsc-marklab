@@ -1,32 +1,20 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
+use crate::support::command::run;
 
-use assert_cmd::Command;
+/// Advance `input` by one step of length `duration`.
+fn step(input: &serde_json::Value, duration: &str) -> serde_json::Value {
+    evolve(input, duration, duration)
+}
 
-fn run(input: &std::path::Path, output: &std::path::Path, final_time: &str, time_step: &str) {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "simulate",
-            "vascular-transport",
-            "--input",
-            input.to_str().unwrap(),
-            "--final-time",
-            final_time,
-            "--time-step",
-            time_step,
-            "--hypoxia-threshold",
-            "0.005",
-            "--record-every-steps",
-            "1",
-            "--maximum-cell-steps",
-            "10000",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
+fn evolve(input: &serde_json::Value, final_time: &str, time_step: &str) -> serde_json::Value {
+    run(
+        &format!(
+            "simulate vascular-transport --final-time {final_time} --time-step {time_step} \
+             --hypoxia-threshold 0.005 --record-every-steps 1 --maximum-cell-steps 10000"
+        ),
+        input.to_string(),
+    )
 }
 
 fn base_input(initial: Vec<f64>) -> serde_json::Value {
@@ -59,8 +47,6 @@ fn mapped_vessel_source_and_cell_uptake_match_the_exact_local_flow() {
         (1.05e-15, 1.0, "1", 5.25e-16),
         (1e-320, 1.0, "1", 5e-321),
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        let input = directory.path().join("input.json");
         let mut spec = base_input(vec![0.0; 9]);
         spec["vessel_sources"] = serde_json::json!([{
             "vessel_id": "v1", "x_um": 1.0, "y_um": 1.0,
@@ -70,11 +56,7 @@ fn mapped_vessel_source_and_cell_uptake_match_the_exact_local_flow() {
             "cell_id": "c1", "x_um": 1.0, "y_um": 1.0,
             "linear_uptake_per_time": uptake
         }]);
-        fs::write(&input, serde_json::to_vec(&spec).unwrap()).unwrap();
-        let output = directory.path().join("result.json");
-        run(&input, &output, duration, duration);
-
-        let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+        let result = step(&spec, duration);
         assert_eq!(result["format"], "marklab.vascular_transport");
         assert!((result["final_state"][4]["concentration"].as_f64().unwrap() - 1.0).abs() < 1e-12);
         assert_eq!(result["mapped_vessel_sources"][0]["grid_index"], 4);
@@ -104,17 +86,11 @@ fn mapped_vessel_source_and_cell_uptake_match_the_exact_local_flow() {
 
 #[test]
 fn no_flux_diffusion_conserves_a_centered_impulse() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("input.json");
     let mut initial = vec![0.0; 9];
     initial[4] = 1.0;
     let mut spec = base_input(initial);
     spec["diffusion_um2_per_time_row_major"] = serde_json::json!(vec![0.1; 9]);
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).unwrap();
-    let output = directory.path().join("result.json");
-    run(&input, &output, "0.1", "0.1");
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = step(&spec, "0.1");
     let values = result["final_state"]
         .as_array()
         .unwrap()
@@ -142,16 +118,10 @@ fn no_flux_diffusion_conserves_a_centered_impulse() {
 
 #[test]
 fn upwind_advection_moves_mass_right_conservatively() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("input.json");
     let initial = (0..3).flat_map(|_| [1.0, 0.0, 0.0]).collect::<Vec<_>>();
     let mut spec = base_input(initial);
     spec["velocity_x_um_per_time_row_major"] = serde_json::json!(vec![1.0; 9]);
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).unwrap();
-    let output = directory.path().join("result.json");
-    run(&input, &output, "0.1", "0.1");
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = step(&spec, "0.1");
     for row in 0..3 {
         let offset = row * 3;
         assert!(
@@ -179,4 +149,11 @@ fn upwind_advection_moves_mass_right_conservatively() {
         );
     }
     assert!((result["solver"]["advective_cfl_number"].as_f64().unwrap() - 0.1).abs() < 1e-12);
+}
+
+#[test]
+fn a_duration_that_underflows_against_the_time_step_takes_one_step() {
+    let result = evolve(&base_input(vec![1.0; 9]), "1e-320", "1e10");
+    assert_eq!(result["solver"]["completed_steps"], 1);
+    assert_eq!(result["trajectory"][1]["time"], 1e-320);
 }

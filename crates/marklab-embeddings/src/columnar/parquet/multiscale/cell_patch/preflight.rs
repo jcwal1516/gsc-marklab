@@ -8,15 +8,14 @@ use crate::columnar::parquet::{
     multiscale::preflight::preflight_summary,
     profile::ROW_GROUP_ROWS,
 };
-use crate::{CellPatchAssignment, CellPatchEdge, CellPatchLink};
+use crate::CellPatchLink;
 
 pub(super) use super::super::super::physical::parquet_failure;
-use super::profile::{CellPatchParquetProfile, ASSIGNMENT_ROOT, EDGE_ROOT};
+use super::profile::{ASSIGNMENT_ROOT, EDGE_ROOT};
 use crate::columnar::{
-    logical::aggregate_decoded_bytes,
     multiscale::{
         cell_patch_metadata, enforce_decoded_budget, enforce_file_budget,
-        validate_cell_patch_domain,
+        validate_cell_patch_domain, CellPatchTable,
     },
     ColumnarError, EmbeddingColumnarBudgets,
 };
@@ -40,29 +39,27 @@ pub(super) struct CommonParquetPreflight {
     pub(super) metadata: ParquetMetaData,
 }
 
-/// Raw-preflight borrowed canonical cell-patch assignment Parquet bytes.
 pub fn preflight_cell_patch_assignment_table_parquet_bytes(
     bytes: &[u8],
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchAssignmentParquetPreflight, ColumnarError> {
-    preflight_bytes(bytes, CellPatchParquetProfile::Assignment, link, budgets)
+    preflight_bytes(bytes, CellPatchTable::Assignment, link, budgets)
         .map(|common| CellPatchAssignmentParquetPreflight::from_common(&common))
 }
 
-/// Raw-preflight borrowed canonical cell-patch edge Parquet bytes.
 pub fn preflight_cell_patch_edge_table_parquet_bytes(
     bytes: &[u8],
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchEdgeParquetPreflight, ColumnarError> {
-    preflight_bytes(bytes, CellPatchParquetProfile::Edge, link, budgets)
+    preflight_bytes(bytes, CellPatchTable::Edge, link, budgets)
         .map(|common| CellPatchEdgeParquetPreflight::from_common(&common))
 }
 
 fn preflight_bytes(
     bytes: &[u8],
-    profile: CellPatchParquetProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CommonParquetPreflight, ColumnarError> {
@@ -82,17 +79,17 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     encoded_byte_len: u64,
     content_digest: ContentDigest,
-    profile: CellPatchParquetProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CommonParquetPreflight, ColumnarError> {
     enforce_file_budget(encoded_byte_len, budgets)?;
     validate_cell_patch_domain(link)?;
     let row_count = profile.row_count(link);
-    enforce_decoded_budget(decoded_bytes(profile, link)?, budgets)?;
+    enforce_decoded_budget(profile.decoded_bytes(link, ROW_GROUP_ROWS)?, budgets)?;
     let metadata = cell_patch_metadata(profile.role(), SpatialPhysicalEncoding::Parquet, link);
     let prepared = match profile {
-        CellPatchParquetProfile::Assignment => prepare_profile(
+        CellPatchTable::Assignment => prepare_profile(
             reader,
             encoded_byte_len,
             link.assignments(),
@@ -101,7 +98,7 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
             FooterLimits::PerColumn,
             budgets,
         )?,
-        CellPatchParquetProfile::Edge => prepare_profile(
+        CellPatchTable::Edge => prepare_profile(
             reader,
             encoded_byte_len,
             link.edges(),
@@ -120,18 +117,4 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
         retained_preflight_bytes: prepared.retained_preflight_bytes,
         metadata: prepared.metadata,
     })
-}
-
-fn decoded_bytes(
-    profile: CellPatchParquetProfile,
-    link: &CellPatchLink,
-) -> Result<u64, ColumnarError> {
-    match profile {
-        CellPatchParquetProfile::Assignment => {
-            aggregate_decoded_bytes::<CellPatchAssignment>(link.assignments(), ROW_GROUP_ROWS)
-        }
-        CellPatchParquetProfile::Edge => {
-            aggregate_decoded_bytes::<CellPatchEdge>(link.edges(), ROW_GROUP_ROWS)
-        }
-    }
 }

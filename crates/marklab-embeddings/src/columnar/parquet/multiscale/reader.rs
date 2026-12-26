@@ -30,7 +30,6 @@ use crate::{
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
 };
 
-/// Fully decode and validate borrowed canonical footprint Parquet bytes.
 pub fn validate_patch_footprint_set_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -73,7 +72,6 @@ pub fn validate_patch_footprint_set_parquet_bytes(
     Ok(summary)
 }
 
-/// Fully decode and validate borrowed canonical overlap Parquet bytes.
 pub fn validate_patch_overlap_graph_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -117,7 +115,6 @@ pub fn validate_patch_overlap_graph_parquet_bytes(
     Ok(summary)
 }
 
-/// Fully decode a managed footprint Parquet artifact inside one integrity envelope.
 pub fn validate_patch_footprint_set_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -164,7 +161,6 @@ pub fn validate_patch_footprint_set_parquet_from_store(
     })
 }
 
-/// Fully decode a managed overlap Parquet artifact inside one integrity envelope.
 pub fn validate_patch_overlap_graph_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -212,7 +208,6 @@ pub fn validate_patch_overlap_graph_parquet_from_store(
     })
 }
 
-/// Verify borrowed footprint Parquet bytes and mint a graph-bound runtime receipt.
 pub fn verify_patch_footprint_set_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -238,7 +233,6 @@ pub fn verify_patch_footprint_set_parquet_bytes(
     )
 }
 
-/// Verify a managed footprint Parquet artifact and mint a graph-bound runtime receipt.
 pub fn verify_patch_footprint_set_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -261,7 +255,6 @@ pub fn verify_patch_footprint_set_parquet_from_store(
     })
 }
 
-/// Verify borrowed overlap Parquet bytes and mint a footprint- and graph-bound receipt.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_patch_overlap_graph_parquet_bytes(
     bytes: &[u8],
@@ -292,7 +285,6 @@ pub fn verify_patch_overlap_graph_parquet_bytes(
     )
 }
 
-/// Verify a managed overlap Parquet artifact and mint a footprint- and graph-bound receipt.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_patch_overlap_graph_parquet_from_store(
     store: &LocalArtifactStore,

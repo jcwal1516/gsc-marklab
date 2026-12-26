@@ -30,17 +30,14 @@ impl fmt::Debug for CellEmbeddingBlock<'_> {
 }
 
 impl<'a> CellEmbeddingBlock<'a> {
-    /// Number of rows in this block.
     pub fn row_count(self) -> usize {
         self.cells.len()
     }
 
-    /// Fixed vector dimension shared by every row.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Return one status-aware row relative to this block.
     pub fn row(self, index: usize) -> Result<CellEmbeddingView<'a>, EmbeddingError> {
         let cell_id = self
             .cells
@@ -52,7 +49,6 @@ impl<'a> CellEmbeddingBlock<'a> {
         Ok(self.view(index, cell_id))
     }
 
-    /// Iterate every status-aware row in canonical order.
     pub fn rows(self) -> impl ExactSizeIterator<Item = CellEmbeddingView<'a>> + 'a {
         self.cells
             .iter()

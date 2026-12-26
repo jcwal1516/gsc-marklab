@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for a one-factor, two-output exact Matérn GP."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -18,13 +16,12 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
-from marklab_worker_support import gp, pymc_nuts, versions
+from marklab_worker_support import exact_gp, gp, pymc_nuts, versions
 from marklab_worker_support.nuts_contract import (
-    convergence_passes,
+    fit_summary,
     nuts_policy,
     nuts_sampling,
     pymc_nuts_diagnostics,
-    sampling_record,
 )
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
@@ -85,14 +82,6 @@ PRIOR_NAMES = [
     "noise_b_sd",
     "jitter",
 ]
-RESOURCE_KEYS = {
-    "maximum_observations",
-    "maximum_predictions",
-    "maximum_total_iterations",
-    "maximum_conditioning_work",
-    "maximum_output_bytes",
-    "timeout_seconds",
-}
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -161,23 +150,17 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
 
     sampling = nuts_sampling(request["sampling"], "sampling")
     chains, tune, draws = sampling["chains"], sampling["tune"], sampling["draws"]
-    resources = obj(request["resources"], RESOURCE_KEYS, "resources")
-    max_n = integer(resources["maximum_observations"], "resources.observations", 5, 64)
-    max_m = integer(resources["maximum_predictions"], "resources.predictions", 1, 1_024)
-    max_iterations = integer(
-        resources["maximum_total_iterations"], "resources.iterations", 1, 800_000
+    limits = exact_gp.resource_limits(
+        request["resources"], "resources", observations=(5, 64), maximum_predictions=1_024
     )
-    max_work = integer(resources["maximum_conditioning_work"], "resources.work", 1, 2_000_000_000)
-    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, MIB)
-    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     # Cholesky work on the stacked 2n-vector per gradient plus prediction work per kept draw.
     stacked, stacked_new = 2 * len(x), 2 * len(x_new)
     work = chains * (tune + draws) * stacked**3 + chains * draws * stacked**2 * stacked_new
     if (
-        len(x) > max_n
-        or len(x_new) > max_m
-        or chains * (tune + draws) > max_iterations
-        or work > max_work
+        len(x) > limits.observations
+        or len(x_new) > limits.predictions
+        or chains * (tune + draws) > limits.iterations
+        or work > limits.conditioning_work
     ):
         raise ContractError("request exceeds resource limits")
     policy = nuts_policy(
@@ -198,7 +181,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         "b": np.asarray(b),
         "prediction_ids": prediction_ids,
         "x_new": np.asarray(x_new),
-        "output_limit": output_limit,
+        "output_limit": limits.output_bytes,
     }
 
 
@@ -253,13 +236,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     names = ["mean_a", "mean_b", "amplitude", "length_scale_um", "loading_b"]
     arrays = {name: np.asarray(posterior["posterior"][name].values) for name in names}
     replicated = np.asarray(predictive["posterior_predictive"]["observed"].values)
-    prior_finite = bool(
-        all(np.isfinite(prior["prior"][name].values).all() for name in names)
-        and np.isfinite(prior["prior_predictive"]["observed"].values).all()
-    )
-    posterior_finite = bool(
-        all(np.isfinite(array).all() for array in arrays.values()) and np.isfinite(replicated).all()
-    )
     diagnostics = pymc_nuts_diagnostics(posterior, names)
 
     flat = {name: array.reshape(-1) for name, array in arrays.items()}
@@ -292,8 +268,10 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         prediction_draws[index] = rng.multivariate_normal(
             new_mean + shift, conditional_covariance, check_valid="raise"
         )
-    posterior_finite = posterior_finite and bool(np.isfinite(prediction_draws).all())
-    complete = prior_finite and posterior_finite and convergence_passes(config, diagnostics)
+    prior_finite, posterior_finite = exact_gp.draws_are_finite(
+        prior, names, "observed", *arrays.values(), replicated, prediction_draws
+    )
+    constraints_valid = bool(all(np.all(arrays[name] >= 0.0) for name in names[2:]))
 
     prediction_summaries = []
     for index, prediction_id in enumerate(config["prediction_ids"]):
@@ -322,23 +300,14 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
             )
         ]
     )
-    positive = ["amplitude", "length_scale_um", "loading_b"]
     return {
         "format": "marklab.pymc_multi_output_gp_worker_result",
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": sampling_record(config),
+        **fit_summary(diagnostics, config, prior_finite, posterior_finite, constraints_valid),
         "posterior": {name: summary(arrays[name]) for name in names},
         "predictions": prediction_summaries,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": bool(all(np.all(arrays[name] >= 0.0) for name in positive)),
-            "identifiability_checks_passed": True,
-        },
         "posterior_predictive": {
             "observed_correlation": float(np.corrcoef(config["a"], config["b"])[0, 1]),
             "replicated_correlation_mean": float(correlations.mean()),

@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    graph_sparse_radius_heat_workflow, GraphError, GraphNodeInput, GraphSparseRadiusHeatResult,
-    GraphSparseRadiusHeatSpec,
+    graph_sparse_radius_heat_workflow,
+    sparse_heat::{admit_aggregate_work, HeatWork},
+    GraphError, GraphNodeInput, GraphSparseRadiusHeatResult, GraphSparseRadiusHeatSpec,
 };
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -152,22 +153,18 @@ pub fn graph_sparse_radius_heat_stability_workflow(
     let run_count = (spec.perturbation_replicates as u64)
         .checked_add(1)
         .ok_or_else(|| GraphError::Invalid("stability run count overflow".into()))?;
-    let planned_candidate_work = run_count
-        .checked_mul(spec.maximum_candidate_pairs)
-        .ok_or_else(|| GraphError::Invalid("aggregate candidate work overflow".into()))?;
-    if planned_candidate_work > spec.maximum_total_candidate_pairs {
-        return Err(GraphError::Invalid(
-            "aggregate candidate work exceeds caller maximum".into(),
-        ));
-    }
-    let planned_matrix_vector_work = run_count
-        .checked_mul(spec.maximum_matrix_vector_work)
-        .ok_or_else(|| GraphError::Invalid("aggregate matrix-vector work overflow".into()))?;
-    if planned_matrix_vector_work > spec.maximum_total_matrix_vector_work {
-        return Err(GraphError::Invalid(
-            "aggregate matrix-vector work exceeds caller maximum".into(),
-        ));
-    }
+    let maximum_total_work = HeatWork {
+        candidate_pairs: spec.maximum_total_candidate_pairs,
+        matrix_vector: spec.maximum_total_matrix_vector_work,
+    };
+    admit_aggregate_work(
+        run_count,
+        HeatWork {
+            candidate_pairs: spec.maximum_candidate_pairs,
+            matrix_vector: spec.maximum_matrix_vector_work,
+        },
+        maximum_total_work,
+    )?;
 
     let baseline_spec = heat_spec(&spec, spec.nodes.clone());
     let baseline = graph_sparse_radius_heat_workflow(baseline_spec)?;
@@ -183,8 +180,7 @@ pub fn graph_sparse_radius_heat_stability_workflow(
         ));
     }
 
-    let mut total_candidate_pair_evaluations = baseline.candidate_pair_evaluations;
-    let mut total_matrix_vector_work = baseline.matrix_vector_work;
+    let mut total_work = baseline.work();
     let mut minimum_edge_count = baseline.edge_count;
     let mut maximum_edge_count = baseline.edge_count;
     let mut maximum_relative_l2_change = 0.0_f64;
@@ -218,22 +214,8 @@ pub fn graph_sparse_radius_heat_stability_workflow(
                 "relative filtered signal change is non-finite".into(),
             ));
         }
-        total_candidate_pair_evaluations = total_candidate_pair_evaluations
-            .checked_add(result.candidate_pair_evaluations)
-            .ok_or_else(|| GraphError::Invalid("aggregate candidate work overflow".into()))?;
-        total_matrix_vector_work = total_matrix_vector_work
-            .checked_add(result.matrix_vector_work)
-            .ok_or_else(|| GraphError::Invalid("aggregate matrix-vector work overflow".into()))?;
-        if total_candidate_pair_evaluations > spec.maximum_total_candidate_pairs {
-            return Err(GraphError::Invalid(
-                "aggregate candidate work exceeds caller maximum".into(),
-            ));
-        }
-        if total_matrix_vector_work > spec.maximum_total_matrix_vector_work {
-            return Err(GraphError::Invalid(
-                "aggregate matrix-vector work exceeds caller maximum".into(),
-            ));
-        }
+        total_work.add(result.work())?;
+        admit_aggregate_work(1, total_work, maximum_total_work)?;
         minimum_edge_count = minimum_edge_count.min(result.edge_count);
         maximum_edge_count = maximum_edge_count.max(result.edge_count);
         maximum_relative_l2_change = maximum_relative_l2_change.max(relative_filtered_l2_change);
@@ -262,8 +244,8 @@ pub fn graph_sparse_radius_heat_stability_workflow(
         maximum_relative_l2_change_allowed: spec.maximum_relative_l2_change,
         baseline,
         perturbations,
-        total_candidate_pair_evaluations,
-        total_matrix_vector_work,
+        total_candidate_pair_evaluations: total_work.candidate_pairs,
+        total_matrix_vector_work: total_work.matrix_vector,
         maximum_relative_l2_change,
         minimum_edge_count,
         maximum_edge_count,
@@ -359,6 +341,5 @@ fn deterministic_axis_jitter(
             .try_into()
             .expect("SHA-256 prefix has eight bytes"),
     );
-    let unit = (bits >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64));
-    (2.0 * unit - 1.0) * maximum
+    (2.0 * marklab_core::unit_interval(bits) - 1.0) * maximum
 }

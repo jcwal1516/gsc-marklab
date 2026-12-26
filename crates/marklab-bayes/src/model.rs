@@ -3,7 +3,6 @@ pub use marklab_core::backend::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::backend_versions::PYMC_VERSION;
 use crate::validation::is_sha256;
 use crate::BayesError;
 use marklab_core::backend::BackendCapability;
@@ -13,6 +12,18 @@ pub const WORKER_REQUEST_FORMAT: &str = "marklab.pymc_worker_request";
 pub const WORKER_REQUEST_VERSION: u32 = 1;
 pub const MODEL_FORMAT: &str = "marklab.bayesian_model_ir";
 pub const MODEL_VERSION: u32 = 1;
+
+pub(crate) fn pymc_contract(
+    environment_lock_sha256: String,
+    worker_sha256: String,
+) -> BackendContract {
+    BackendContract::new(
+        "pymc",
+        crate::backend_versions::PYMC_VERSION,
+        environment_lock_sha256,
+        worker_sha256,
+    )
+}
 
 pub(crate) fn numpyro_contract(
     environment_lock_sha256: String,
@@ -187,6 +198,14 @@ impl NutsSamplingSpec {
         }
         Ok(())
     }
+
+    pub(crate) fn total_iterations(&self) -> u64 {
+        u64::from(self.chains) * (u64::from(self.tune_per_chain) + u64::from(self.draws_per_chain))
+    }
+
+    pub(crate) fn completed_draws(&self) -> u64 {
+        u64::from(self.chains) * u64::from(self.draws_per_chain)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -265,12 +284,7 @@ impl NormalMeanWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: spec.model_ir(),
             observations: spec.observations.clone(),
             sampling,
@@ -288,6 +302,16 @@ impl NormalMeanWorkerRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hierarchical::{
+        python_json_bytes, GaussianHierarchySpec, GaussianHierarchyWorkerRequest,
+        HierarchicalPatientData, PartialPoolingSummary, MAXIMUM_WORKER_RESULT_BYTES,
+        RESULT_ENVELOPE_BYTES,
+    };
+    use crate::meta_analysis::{
+        MetaAnalysisSpec, MetaAnalysisWorkerRequest, SiteEffectSummary, SiteEstimate,
+    };
+    use crate::student_t_hierarchy::{StudentTHierarchySpec, StudentTHierarchyWorkerRequest};
+    use crate::validation::is_valid_identifier;
 
     #[test]
     fn normal_mean_spec_rejects_nonfinite_and_nonpositive_inputs() {
@@ -327,5 +351,123 @@ mod tests {
         assert_eq!(value["likelihood"]["known_sigma"], 2.0);
         assert_eq!(value["backend_capability"], "nuts");
         assert_eq!(value["maturity"], "experimental");
+    }
+
+    #[test]
+    fn output_limits_cover_the_longest_rows_below_the_stdout_cap() {
+        let identifier = format!("{}\"", "\u{e9}".repeat(127));
+        assert!(is_valid_identifier(&identifier));
+        assert!(!is_valid_identifier(&format!("{identifier}x")));
+        let number = -f64::MIN_POSITIVE;
+        let site = SiteEffectSummary {
+            site_id: identifier.clone(),
+            observed_effect: number,
+            standard_error: number,
+            covariate: number,
+            posterior_mean: number,
+            posterior_sd: number,
+            interval_lower: number,
+            interval_upper: number,
+        };
+        let sampling = NutsSamplingSpec {
+            chains: 2,
+            tune_per_chain: 500,
+            draws_per_chain: 1000,
+            target_accept: 0.95,
+            seed: 17,
+        };
+        let digest = || "0".repeat(64);
+        let sites = |count: usize| {
+            (0..count)
+                .map(|index| SiteEstimate {
+                    site_id: format!("site-{index:05}"),
+                    effect: 0.0,
+                    standard_error: 1.0,
+                    covariate: index as f64,
+                })
+                .collect::<Vec<_>>()
+        };
+        let meta = |count| {
+            MetaAnalysisWorkerRequest::new(
+                MetaAnalysisSpec {
+                    covariate_name: "dose".into(),
+                    new_site_covariate: 0.0,
+                    global_prior_mean: 0.0,
+                    global_prior_sd: 1.0,
+                    covariate_prior_sd: 1.0,
+                    heterogeneity_prior_sd: 1.0,
+                    sites: sites(count),
+                },
+                sampling.clone(),
+                digest(),
+                digest(),
+                60,
+            )
+        };
+        assert!(meta(10_001).is_err());
+        let meta = meta(10_000).unwrap().resources.maximum_output_bytes;
+        assert!(meta < MAXIMUM_WORKER_RESULT_BYTES);
+        assert!(meta >= RESULT_ENVELOPE_BYTES + 10_000 * (python_json_bytes(&site) + 1));
+
+        // Observation counts of 2, IDs of 7 to 11 ASCII bytes, and the longest IDs.
+        let shortest = |index: usize| format!("p{index}");
+        let longest = |index: usize| format!("{index:05}{}", "\u{e9}".repeat(125));
+        assert!(is_valid_identifier(&longest(0)));
+        for (count, name, fits) in [
+            (3, &shortest as &dyn Fn(usize) -> String, true),
+            (44_000, &shortest, true),
+            (45_000, &shortest, false),
+            (14_000, &longest, true),
+            (15_000, &longest, false),
+        ] {
+            let patients = (0..count)
+                .map(|index| HierarchicalPatientData {
+                    patient_id: name(index),
+                    observations: vec![0.0, 1.0],
+                })
+                .collect::<Vec<_>>();
+            let rows = patients
+                .iter()
+                .map(|patient| python_json_bytes(&PartialPoolingSummary::longest(patient)) + 1)
+                .sum::<u64>();
+            let gaussian = GaussianHierarchyWorkerRequest::new(
+                GaussianHierarchySpec {
+                    global_prior_mean: 0.0,
+                    global_prior_sd: 1.0,
+                    between_patient_sd_prior: 1.0,
+                    known_sigma: 1.0,
+                    patients: patients.clone(),
+                },
+                sampling.clone(),
+                digest(),
+                digest(),
+                60,
+            )
+            .unwrap();
+            let student_t = StudentTHierarchyWorkerRequest::new(
+                StudentTHierarchySpec {
+                    global_prior_mean: 0.0,
+                    global_prior_sd: 1.0,
+                    between_patient_sd_prior: 1.0,
+                    observation_sd_prior: 1.0,
+                    degrees_of_freedom_excess_rate: 0.1,
+                    patients,
+                },
+                sampling.clone(),
+                digest(),
+                digest(),
+                60,
+            )
+            .unwrap();
+            for (check, limit) in [
+                (gaussian.check_result_size(), gaussian.resources),
+                (student_t.check_result_size(), student_t.resources),
+            ] {
+                let limit = limit.maximum_output_bytes;
+                assert_eq!(check.is_ok(), fits, "{count} patients");
+                assert!((15 << 20..=MAXIMUM_WORKER_RESULT_BYTES).contains(&limit));
+                assert_eq!(limit >= RESULT_ENVELOPE_BYTES + rows, fits);
+            }
+        }
     }
 }

@@ -2,14 +2,12 @@ use super::durable;
 
 use super::{
     topology, CliError, Codec, ContentDigest, Cow, NodeContract, NodeError, Source, SourceNode,
-    WitnessPersistenceBottleneckStabilityProjectArgs, WitnessPersistenceBottleneckStabilityResult,
-    WitnessPersistenceProjectArgs, WitnessPersistenceResult,
-    WitnessPersistenceStabilityProjectArgs, WitnessPersistenceStabilityResult,
-    MAXIMUM_RESULT_BYTES, MAXIMUM_WITNESS_RESULT_BYTES,
+    SpecProjectArgs, WitnessPersistenceBottleneckStabilityResult, WitnessPersistenceResult,
+    WitnessPersistenceStabilityResult,
 };
 
-pub(super) fn run_witness_persistence(args: WitnessPersistenceProjectArgs) -> Result<(), CliError> {
-    let WitnessPersistenceProjectArgs {
+pub(super) fn run_witness_persistence(args: SpecProjectArgs) -> Result<(), CliError> {
+    let SpecProjectArgs {
         project: project_path,
         input: input_path,
         out: output_path,
@@ -50,7 +48,6 @@ pub(super) fn run_witness_persistence(args: WitnessPersistenceProjectArgs) -> Re
         &project_path,
         &node,
         ("marklab.gudhi_witness_persistence_result", 1),
-        MAXIMUM_WITNESS_RESULT_BYTES,
     )?;
     durable::publish(
         "witness-persistence",
@@ -60,10 +57,8 @@ pub(super) fn run_witness_persistence(args: WitnessPersistenceProjectArgs) -> Re
     )
 }
 
-pub(super) fn run_witness_persistence_stability(
-    args: WitnessPersistenceStabilityProjectArgs,
-) -> Result<(), CliError> {
-    let WitnessPersistenceStabilityProjectArgs {
+pub(super) fn run_witness_persistence_stability(args: SpecProjectArgs) -> Result<(), CliError> {
+    let SpecProjectArgs {
         project: project_path,
         input: input_path,
         out: output_path,
@@ -105,7 +100,6 @@ pub(super) fn run_witness_persistence_stability(
         &project_path,
         &node,
         ("marklab.gudhi_witness_persistence_stability_result", 1),
-        MAXIMUM_WITNESS_RESULT_BYTES,
     )?;
     durable::publish(
         "witness-persistence-stability",
@@ -116,9 +110,9 @@ pub(super) fn run_witness_persistence_stability(
 }
 
 pub(super) fn run_witness_persistence_bottleneck_stability(
-    args: WitnessPersistenceBottleneckStabilityProjectArgs,
+    args: SpecProjectArgs,
 ) -> Result<(), CliError> {
-    let WitnessPersistenceBottleneckStabilityProjectArgs {
+    let SpecProjectArgs {
         project: project_path,
         input: input_path,
         out: output_path,
@@ -174,7 +168,6 @@ pub(super) fn run_witness_persistence_bottleneck_stability(
             "marklab.gudhi_witness_persistence_bottleneck_stability_result",
             1,
         ),
-        MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "witness-persistence-bottleneck-stability",

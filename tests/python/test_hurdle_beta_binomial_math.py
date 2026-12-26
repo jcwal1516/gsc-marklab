@@ -1,32 +1,16 @@
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 
 import numpy as np
 from scipy.stats import betabinom
 
-WORKER_DIRECTORY = Path(__file__).resolve().parents[2] / "workers" / "python"
-MODULE_PATH = WORKER_DIRECTORY / "marklab_pymc_hurdle_beta_binomial_group_worker.py"
+from worker_loading import load_worker
 
-
-def load_module():
-    sys.path.insert(0, str(WORKER_DIRECTORY))
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "hurdle_beta_binomial_worker", MODULE_PATH
-        )
-        module = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.path.pop(0)
+WORKER = "marklab_pymc_hurdle_beta_binomial_group_worker"
 
 
 class HurdleBetaBinomialExpectationTest(unittest.TestCase):
     def test_positive_mean_conditions_on_the_excluded_zero_count(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         probabilities = np.asarray([0.2, 0.65])
         concentrations = np.asarray([5.0, 12.0])
         trials = np.asarray([2, 7, 19])
@@ -52,7 +36,7 @@ class HurdleBetaBinomialExpectationTest(unittest.TestCase):
         self.assertTrue(np.all(actual > probabilities[:, None]))
 
     def test_chain_draw_shape_and_extreme_valid_parameters_remain_finite(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         probabilities = np.asarray([[1e-12, 0.5], [1.0 - 1e-12, 0.9]])
         concentrations = np.asarray([[1e-3, 1e6], [1e-2, 1e4]])
 

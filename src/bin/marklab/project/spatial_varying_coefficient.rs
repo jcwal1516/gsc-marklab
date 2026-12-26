@@ -7,7 +7,7 @@ use super::cli_schema::SpatialVaryingCoefficientProjectArgs;
 use super::{
     bayes::spatial_varying_coefficient,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.spatial-varying-coefficient-csv;version=1";
@@ -80,16 +80,11 @@ pub(super) fn run(args: SpatialVaryingCoefficientProjectArgs) -> Result<(), CliE
             prepared.validate_output(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "spatial-varying-coefficient",
         &project_path,
         &node,
         ("marklab.bayesian_spatial_varying_coefficient_fit", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "spatial-varying-coefficient",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

@@ -240,11 +240,12 @@ pub(super) fn read_raster(
         )));
     }
     let failure = |error: image::ImageError| invalid(format!("{}: {error}", path.display()));
-    let reader = image::ImageReader::open(path)
-        .map_err(|error| invalid(format!("{}: {error}", path.display())))?
-        .with_guessed_format()
-        .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-    let (width, height) = reader.into_dimensions().map_err(failure)?;
+    let open = || {
+        image::ImageReader::open(path)
+            .and_then(image::ImageReader::with_guessed_format)
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))
+    };
+    let (width, height) = open()?.into_dimensions().map_err(failure)?;
     let pixels = (width as usize).saturating_mul(height as usize);
     if pixels == 0 || pixels > maximum_pixels {
         return Err(resource(format!(
@@ -252,12 +253,7 @@ pub(super) fn read_raster(
             path.display()
         )));
     }
-    let decoded = image::ImageReader::open(path)
-        .map_err(|error| invalid(format!("{}: {error}", path.display())))?
-        .with_guessed_format()
-        .map_err(|error| invalid(format!("{}: {error}", path.display())))?
-        .decode()
-        .map_err(failure)?;
+    let decoded = open()?.decode().map_err(failure)?;
     let samples = match decoded {
         image::DynamicImage::ImageLuma8(buffer) => {
             buffer.into_raw().into_iter().map(u16::from).collect()

@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn path_graph_fourier_matches_the_exact_three_node_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("graph.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph spectral",
         r#"{
   "nodes": [
     {"id":"c","coordinates_um":[2.0,0.0],"signal":-1.0},
@@ -26,25 +22,7 @@ fn path_graph_fourier_matches_the_exact_three_node_oracle() {
   ],
   "maximum_pairs": 100
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "spectral",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.graph_spectral");
     assert_eq!(result["nodes"][0]["id"], "a");
     assert_eq!(result["edges"].as_array().unwrap().len(), 2);

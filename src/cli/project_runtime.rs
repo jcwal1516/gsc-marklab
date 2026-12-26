@@ -1,7 +1,4 @@
-use std::{
-    fs::File,
-    io::{Read, Write},
-};
+use std::fs::File;
 
 use crate::{
     bounded_file::{self, BoundedFileError},
@@ -30,10 +27,7 @@ pub(super) fn run_cached<N: WorkflowNode>(
 ) -> Result<()> {
     let graph = WorkflowGraph::new([node.spec().clone()])
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: memory_bytes,
-    })
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let scheduler = scheduler(memory_bytes)?;
     let schema = ArtifactSchema::new(schema, schema_version)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
     let run = match store {
@@ -44,6 +38,13 @@ pub(super) fn run_cached<N: WorkflowNode>(
     }
     .map_err(|error| MarklabError::Compute(error.to_string()))?;
     publish(run)
+}
+
+pub(super) fn scheduler(memory_bytes: usize) -> Result<LocalScheduler> {
+    LocalScheduler::new(SchedulerLimits {
+        max_inline_output_bytes: memory_bytes,
+    })
+    .map_err(|error| MarklabError::Validation(error.to_string()))
 }
 
 pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<ArtifactRef> {
@@ -67,9 +68,6 @@ pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<Arti
         .map_err(|error| MarklabError::Validation(error.to_string()))
 }
 
-/// Identify the running marklab build for durable project provenance: crate version, build
-/// commit and dirty flag, compiler, compiled features and the content of the executable.
-///
 /// Every call hashes the whole executable (at most 4 GiB), so a command calls it once.
 pub fn native_runtime_provenance() -> Result<NativeRuntimeProvenance> {
     let executable = executable_artifact()?;
@@ -97,8 +95,13 @@ fn executable_artifact() -> Result<ArtifactRef> {
     let path = std::env::current_exe().map_err(MarklabError::CommandIo)?;
     let mut file = File::open(&path).map_err(|source| MarklabError::io(&path, source))?;
     let mut digest = ContentDigest::builder();
-    let copied = io_copy_bounded(&mut file, &mut digest, MAXIMUM_EXECUTABLE_BYTES)
-        .map_err(|source| MarklabError::io(&path, source))?;
+    let copied = bounded_file::copy(
+        &mut file,
+        &mut digest,
+        MAXIMUM_EXECUTABLE_BYTES,
+        "Marklab executable exceeds the four-GiB provenance hashing limit",
+    )
+    .map_err(|source| MarklabError::io(&path, source))?;
     let (digest, byte_len) = digest.finish();
     if copied != byte_len {
         return Err(MarklabError::Validation(
@@ -107,22 +110,6 @@ fn executable_artifact() -> Result<ArtifactRef> {
     }
     ArtifactRef::new("application/vnd.marklab.executable", digest, byte_len)
         .map_err(|error| MarklabError::Validation(error.to_string()))
-}
-
-fn io_copy_bounded(
-    reader: &mut dyn Read,
-    writer: &mut dyn Write,
-    maximum: u64,
-) -> std::io::Result<u64> {
-    let mut limited = reader.take(maximum.saturating_add(1));
-    let copied = std::io::copy(&mut limited, writer)?;
-    if copied > maximum {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Marklab executable exceeds the four-GiB provenance hashing limit",
-        ));
-    }
-    Ok(copied)
 }
 
 fn compiled_features() -> Vec<String> {
@@ -141,8 +128,6 @@ fn compiled_features() -> Vec<String> {
         .collect()
 }
 
-/// Print one line on stderr if opening the durable `project` recovered it, quarantined store
-/// objects or retained store issues; print nothing for a clean open.
 pub fn report_recovery(project: &DurableProject) {
     let report = project.open_report();
     if report.action() != DurableRecoveryAction::None

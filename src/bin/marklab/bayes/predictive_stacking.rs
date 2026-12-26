@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::cli_schema::PredictiveStackingArgs;
 use super::worker_identity;
-use super::{embedding_spatial, publish_json, run_worker, CliError};
+use super::{embedding_spatial, CliError, Prepared};
 
 pub(super) fn run(args: PredictiveStackingArgs) -> Result<(), CliError> {
     let PredictiveStackingArgs {
@@ -60,14 +60,12 @@ pub(super) fn run(args: PredictiveStackingArgs) -> Result<(), CliError> {
         identity.environment_lock_sha256,
         identity.worker_sha256,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, worker_name, &request_bytes, timeout_seconds)?;
-    let result: PredictiveStackingWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(
+    Prepared::new(request, (), timeout_seconds)?.publish_fit(
+        repository,
+        worker_name,
         &out,
-        &Output {
+        PredictiveStackingWorkerResult::validate,
+        |result, request, ()| Output {
             format: "marklab.predictive_stacking",
             version: 1,
             backend: result.backend,

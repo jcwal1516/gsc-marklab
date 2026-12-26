@@ -1,17 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use marklab_topology::{
-    sha256_hex, WitnessDimensionStabilityResult, WitnessPersistenceResult, WitnessPersistenceSpec,
+    WitnessDimensionStabilityResult, WitnessPersistenceResult, WitnessPersistenceSpec,
     WitnessPersistenceStabilityResult, WitnessPersistenceStabilitySpec,
     WitnessPersistenceWorkerRequest, WitnessPerturbationStabilityResult,
 };
 
 use super::{
     publish_json, read_input,
-    witness_persistence::{execute_witness_persistence, PreparedWitnessPersistence},
+    witness_persistence::{execute_witness_persistence, PreparedWitnessPersistence, WORKER},
     CliError,
 };
-use marklab_core::backend::ClaimStatus;
+use crate::worker_process::installed_worker;
+use marklab_core::backend::{sha256_hex, ClaimStatus};
 use marklab_core::vocabulary::StatisticalUnit;
 
 pub(crate) struct PreparedWitnessPersistenceStability {
@@ -30,10 +31,7 @@ pub(super) fn prepare_witness_persistence_stability_spec(
     spec: WitnessPersistenceStabilitySpec,
 ) -> Result<PreparedWitnessPersistenceStability, CliError> {
     validate_witness_stability_controls(&spec)?;
-    let assets = crate::worker_process::worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_gudhi_witness_persistence_worker.py",
-    )?;
+    let assets = installed_worker(WORKER)?;
     let lock_digest = assets.environment_lock_sha256;
     let worker_digest = assets.worker_sha256;
     let mut runs = Vec::with_capacity(spec.perturbation_replicates + 1);
@@ -370,8 +368,7 @@ fn deterministic_witness_jitter(
     framed.extend_from_slice(&(axis as u64).to_be_bytes());
     let digest = sha256_hex(&framed);
     let bits = u64::from_str_radix(&digest[..16], 16).expect("SHA-256 prefix is hexadecimal");
-    let unit = (bits >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64));
-    (2.0 * unit - 1.0) * maximum
+    (2.0 * marklab_core::unit_interval(bits) - 1.0) * maximum
 }
 
 fn summarize_witness_perturbation(

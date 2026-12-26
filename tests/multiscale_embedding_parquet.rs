@@ -1,11 +1,16 @@
 #![cfg(feature = "parquet")]
 
+#[path = "support/arrow_ipc.rs"]
+mod arrow_ipc;
+#[path = "support/columnar_budgets.rs"]
+mod columnar_budgets;
+#[path = "support/parquet_file.rs"]
+mod parquet_file;
 #[path = "support/multiscale_columnar.rs"]
 mod support;
 
-use std::{fs, io::Write, mem::size_of, process::Command};
+use std::fs;
 
-use arrow::datatypes::DataType;
 use marklab::{
     embeddings::{
         preflight_patch_footprint_set_parquet_bytes, preflight_patch_overlap_graph_parquet_bytes,
@@ -19,16 +24,17 @@ use marklab::{
     },
     workflow::{ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat},
 };
-use marklab_parquet::{
-    format::{
-        ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue,
-        PageEncodingStats, RowGroup, SchemaElement,
-    },
-    ParquetRecordBatchReaderBuilder,
-};
 use tempfile::TempDir;
 
-use support::{fixture, reflecting_fixture, FragmentingWriter};
+use columnar_budgets::{
+    assert_budget_edges, discovered_requirements, parquet_reader_requirements, ParquetFooterShape,
+    Requirements,
+};
+use parquet_file::parquet_footer_start;
+use support::{
+    columnar_writers::{fresh_process_output, FragmentingWriter},
+    fixture, reflecting_fixture,
+};
 
 fn budgets(file_bytes: u64) -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(
@@ -39,85 +45,12 @@ fn budgets(file_bytes: u64) -> EmbeddingColumnarBudgets {
     )
 }
 
-fn parquet_footer_start(bytes: &[u8]) -> usize {
-    let length_offset = bytes.len() - 8;
-    let length = u32::from_le_bytes(
-        bytes[length_offset..length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    ) as usize;
-    length_offset - length
-}
-
-fn parquet_reader_requirements(bytes: &[u8]) -> (usize, usize) {
-    const MAXIMUM_PAGE_HEADER_BYTES: usize = 64 * 1024;
-    const READER_WORKSPACE: usize = 64 * 1024;
-
-    let mut file = tempfile::tempfile().expect("temporary Parquet file");
-    file.write_all(bytes)
-        .expect("write trusted Parquet fixture");
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(&file).expect("parse trusted Parquet metadata");
-    let (schema, metadata) = (builder.schema(), builder.metadata());
-    let groups = metadata.row_groups().len();
-    let footer_length = bytes.len() - 8 - parquet_footer_start(bytes);
-    let maximum_inline_element = [
-        size_of::<SchemaElement>(),
-        size_of::<RowGroup>(),
-        size_of::<ColumnChunk>(),
-        size_of::<ColumnMetaData>(),
-        size_of::<KeyValue>(),
-        size_of::<PageEncodingStats>(),
-        size_of::<ColumnOrder>(),
-        size_of::<Encoding>(),
-        size_of::<String>(),
-    ]
-    .into_iter()
-    .max()
-    .expect("nonempty size list");
-    let total_elements = groups * 18 + 16;
-    let estimate_raw = |footer: usize| {
-        let protocol_state = 16 * 64;
-        let metadata_tree =
-            total_elements * maximum_inline_element * 2 + footer + size_of::<FileMetaData>();
-        let page_workspace =
-            MAXIMUM_PAGE_HEADER_BYTES * 2 + 64 * maximum_inline_element + protocol_state;
-        metadata_tree + protocol_state + footer + page_workspace
+fn reader_requirements(bytes: &[u8], decoded: u64) -> Requirements {
+    let shape = ParquetFooterShape {
+        elements_per_group: 18,
+        elements_per_file: 16,
     };
-    let raw_retained = estimate_raw(footer_length);
-    let maximum_chunk = metadata
-        .row_groups()
-        .iter()
-        .flat_map(|group| group.columns())
-        .map(|column| usize::try_from(column.compressed_size()).expect("chunk bytes"))
-        .max()
-        .unwrap_or(0);
-    let retained_preflight = raw_retained + maximum_chunk.max(2 * footer_length);
-    let maximum_group_peak = metadata
-        .row_groups()
-        .iter()
-        .map(|group| {
-            let rows = usize::try_from(group.num_rows()).expect("group rows");
-            group
-                .columns()
-                .iter()
-                .zip(schema.fields())
-                .map(|(column, field)| {
-                    let encoded = usize::try_from(column.compressed_size()).expect("chunk bytes");
-                    encoded
-                        + match field.data_type() {
-                            DataType::Utf8 => 3 * encoded,
-                            DataType::UInt64 if field.is_nullable() => encoded + 9 * rows,
-                            _ => encoded,
-                        }
-                })
-                .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
-    let retained_full =
-        retained_preflight.max(metadata.memory_size() + maximum_group_peak + READER_WORKSPACE);
-    (maximum_group_peak, retained_full)
+    parquet_reader_requirements(bytes, shape, decoded)
 }
 
 fn footprint_decoded_bytes(rows: usize) -> u64 {
@@ -749,223 +682,80 @@ fn parquet_row_group_budget_precedes_malformed_page_allocation() {
 
 #[test]
 fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
+    const FILE_BYTES: usize = 8 * 1024 * 1024;
     let fixture = fixture(3);
-    let generous = budgets(8 * 1024 * 1024);
-    let no_decoded = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        0,
-    );
-    let decoded_required = match write_patch_footprint_set_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        no_decoded,
-    ) {
-        Err(ColumnarError::DecodedByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected decoded budget failure, got {observed:?}"),
+    let generous = budgets(FILE_BYTES as u64);
+    let ample = Requirements {
+        decoded: generous.maximum_decoded_bytes(),
+        group: generous.maximum_row_group_bytes(),
+        retained: generous.maximum_retained_bytes(),
     };
-    assert_eq!(decoded_required, 109, "independent footprint buffer oracle");
-    let decoded_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        decoded_required,
-    );
-    write_patch_footprint_set_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        decoded_exact,
-    )
-    .expect("exact decoded budget");
-    let decoded_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        decoded_required - 1,
-    );
-    assert!(matches!(
+    let write_footprints = |bytes: &mut Vec<u8>, limits| {
         write_patch_footprint_set_parquet(
-            &mut Vec::new(),
+            bytes,
             &fixture.expected,
             &fixture.context,
             &fixture.footprints,
-            decoded_short,
-        ),
-        Err(ColumnarError::DecodedByteBudgetExceeded { .. })
-    ));
-    let no_group = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        0,
-        generous.maximum_decoded_bytes(),
-    );
-    let group_required = match write_patch_footprint_set_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        no_group,
-    ) {
-        Err(ColumnarError::RowGroupByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected group budget failure, got {observed:?}"),
+            limits,
+        )
     };
-    let no_retained = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        0,
-        group_required,
-        generous.maximum_decoded_bytes(),
-    );
-    let retained_required = match write_patch_footprint_set_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        no_retained,
-    ) {
-        Err(ColumnarError::RetainedByteBudgetExceeded {
-            required,
-            maximum: 0,
-        }) => required,
-        observed => panic!("expected retained budget failure, got {observed:?}"),
-    };
-    let exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required,
-        group_required,
-        generous.maximum_decoded_bytes(),
-    );
-    write_patch_footprint_set_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        exact,
-    )
-    .expect("exact physical budgets");
-    let group_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required,
-        group_required - 1,
-        generous.maximum_decoded_bytes(),
-    );
-    assert!(matches!(
-        write_patch_footprint_set_parquet(
-            &mut Vec::new(),
+    let write_overlap = |bytes: &mut Vec<u8>, limits| {
+        write_patch_overlap_graph_parquet(
+            bytes,
             &fixture.expected,
             &fixture.context,
             &fixture.footprints,
-            group_short,
-        ),
-        Err(ColumnarError::RowGroupByteBudgetExceeded { .. })
-    ));
-    let retained_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        retained_required - 1,
-        group_required,
-        generous.maximum_decoded_bytes(),
-    );
-    assert!(matches!(
-        write_patch_footprint_set_parquet(
-            &mut Vec::new(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            retained_short,
-        ),
-        Err(ColumnarError::RetainedByteBudgetExceeded { .. })
-    ));
+            &fixture.overlap,
+            limits,
+        )
+    };
 
-    let mut overlap_bytes = Vec::new();
-    write_patch_overlap_graph_parquet(
-        &mut overlap_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        generous,
-    )
-    .expect("write overlap budget fixture");
+    let footprints = discovered_requirements(FILE_BYTES, |limits| {
+        write_footprints(&mut Vec::new(), limits)
+    });
+    assert_eq!(
+        footprints.decoded, 109,
+        "independent footprint buffer oracle"
+    );
+    assert_budget_edges(
+        FILE_BYTES,
+        footprints,
+        &["decoded", "group", "retained"],
+        |limits| write_footprints(&mut Vec::new(), limits),
+    );
+
     // Writer metadata for two leaf columns in the one row group; the formula's constants are
     // private to the crate.
-    let overlap_retained = 208_836;
-    let overlap_retained_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        overlap_retained,
-        generous.maximum_row_group_bytes(),
-        generous.maximum_decoded_bytes(),
+    assert_budget_edges(
+        FILE_BYTES,
+        Requirements {
+            retained: 208_836,
+            ..ample
+        },
+        &["retained"],
+        |limits| write_overlap(&mut Vec::new(), limits),
     );
-    write_patch_overlap_graph_parquet(
-        &mut Vec::new(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        overlap_retained_exact,
-    )
-    .expect("exact overlap writer retained budget");
-    let overlap_retained_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        overlap_retained - 1,
-        generous.maximum_row_group_bytes(),
-        generous.maximum_decoded_bytes(),
+
+    let mut overlap_bytes = Vec::new();
+    write_overlap(&mut overlap_bytes, generous).expect("write overlap budget fixture");
+    assert_budget_edges(
+        FILE_BYTES,
+        Requirements {
+            decoded: 82,
+            ..ample
+        },
+        &["decoded"],
+        |limits| {
+            preflight_patch_overlap_graph_parquet_bytes(
+                &overlap_bytes,
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                &fixture.overlap,
+                limits,
+            )
+        },
     );
-    assert!(matches!(
-        write_patch_overlap_graph_parquet(
-            &mut Vec::new(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &fixture.overlap,
-            overlap_retained_short,
-        ),
-        Err(ColumnarError::RetainedByteBudgetExceeded {
-            required,
-            ..
-        }) if required == overlap_retained
-    ));
-    let overlap_exact = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        82,
-    );
-    preflight_patch_overlap_graph_parquet_bytes(
-        &overlap_bytes,
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.overlap,
-        overlap_exact,
-    )
-    .expect("exact overlap decoded budget");
-    let overlap_short = EmbeddingColumnarBudgets::new(
-        generous.maximum_file_bytes(),
-        generous.maximum_retained_bytes(),
-        generous.maximum_row_group_bytes(),
-        81,
-    );
-    assert!(matches!(
-        preflight_patch_overlap_graph_parquet_bytes(
-            &overlap_bytes,
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &fixture.overlap,
-            overlap_short,
-        ),
-        Err(ColumnarError::DecodedByteBudgetExceeded { .. })
-    ));
 }
 
 #[test]
@@ -996,61 +786,24 @@ fn spatial_parquet_full_readers_have_exact_group_and_retained_edges() {
         generous,
     )
     .expect("write footprint budget fixture");
-    let (footprint_group, footprint_retained) = parquet_reader_requirements(&footprint_bytes);
-    let footprint_decoded = footprint_decoded_bytes(fixture.footprints.row_count());
-    let footprint_exact = EmbeddingColumnarBudgets::new(
-        footprint_bytes.len() as u64,
-        footprint_retained,
-        footprint_group,
-        footprint_decoded,
-    );
-    validate_patch_footprint_set_parquet_bytes(
-        &footprint_bytes,
-        footprint_publication.record(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        footprint_exact,
-    )
-    .expect("exact footprint full-reader budgets");
-    for (budgets, expected_error) in [
-        (
-            EmbeddingColumnarBudgets::new(
-                footprint_bytes.len() as u64,
-                footprint_retained,
-                footprint_group - 1,
-                footprint_decoded,
-            ),
-            "group",
-        ),
-        (
-            EmbeddingColumnarBudgets::new(
-                footprint_bytes.len() as u64,
-                footprint_retained - 1,
-                footprint_group,
-                footprint_decoded,
-            ),
-            "retained",
-        ),
-    ] {
-        let error = validate_patch_footprint_set_parquet_bytes(
+    assert_budget_edges(
+        footprint_bytes.len(),
+        reader_requirements(
             &footprint_bytes,
-            footprint_publication.record(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            budgets,
-        )
-        .expect_err("one-short footprint reader budget");
-        assert!(
-            matches!(
-                (&error, expected_error),
-                (ColumnarError::RowGroupByteBudgetExceeded { .. }, "group")
-                    | (ColumnarError::RetainedByteBudgetExceeded { .. }, "retained")
-            ),
-            "unexpected {expected_error} error: {error:?}"
-        );
-    }
+            footprint_decoded_bytes(fixture.footprints.row_count()),
+        ),
+        &["group", "retained"],
+        |limits| {
+            validate_patch_footprint_set_parquet_bytes(
+                &footprint_bytes,
+                footprint_publication.record(),
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                limits,
+            )
+        },
+    );
 
     let overlap = PatchOverlapGraph::derive(
         &fixture.expected,
@@ -1080,99 +833,30 @@ fn spatial_parquet_full_readers_have_exact_group_and_retained_edges() {
         generous,
     )
     .expect("write overlap budget fixture");
-    let (overlap_group, overlap_retained) = parquet_reader_requirements(&overlap_bytes);
-    let overlap_decoded = overlap_decoded_bytes(overlap.edge_count());
-    let overlap_exact = EmbeddingColumnarBudgets::new(
-        overlap_bytes.len() as u64,
-        overlap_retained,
-        overlap_group,
-        overlap_decoded,
+    assert_budget_edges(
+        overlap_bytes.len(),
+        reader_requirements(&overlap_bytes, overlap_decoded_bytes(overlap.edge_count())),
+        &["group", "retained"],
+        |limits| {
+            validate_patch_overlap_graph_parquet_bytes(
+                &overlap_bytes,
+                overlap_publication.record(),
+                &fixture.expected,
+                &fixture.context,
+                &fixture.footprints,
+                &overlap,
+                limits,
+            )
+        },
     );
-    validate_patch_overlap_graph_parquet_bytes(
-        &overlap_bytes,
-        overlap_publication.record(),
-        &fixture.expected,
-        &fixture.context,
-        &fixture.footprints,
-        &overlap,
-        overlap_exact,
-    )
-    .expect("exact overlap full-reader budgets");
-    for (budgets, expected_error) in [
-        (
-            EmbeddingColumnarBudgets::new(
-                overlap_bytes.len() as u64,
-                overlap_retained,
-                overlap_group - 1,
-                overlap_decoded,
-            ),
-            "group",
-        ),
-        (
-            EmbeddingColumnarBudgets::new(
-                overlap_bytes.len() as u64,
-                overlap_retained - 1,
-                overlap_group,
-                overlap_decoded,
-            ),
-            "retained",
-        ),
-    ] {
-        let error = validate_patch_overlap_graph_parquet_bytes(
-            &overlap_bytes,
-            overlap_publication.record(),
-            &fixture.expected,
-            &fixture.context,
-            &fixture.footprints,
-            &overlap,
-            budgets,
-        )
-        .expect_err("one-short overlap reader budget");
-        assert!(
-            matches!(
-                (&error, expected_error),
-                (ColumnarError::RowGroupByteBudgetExceeded { .. }, "group")
-                    | (ColumnarError::RetainedByteBudgetExceeded { .. }, "retained")
-            ),
-            "unexpected {expected_error} error: {error:?}"
-        );
-    }
 }
 
 #[test]
 fn spatial_parquet_is_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("test executable");
-    let first = temporary.path().join("first.parquet");
-    let second = temporary.path().join("second.parquet");
-    for path in [&first, &second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("spatial_parquet_child")
-            .env("MARKLAB_SPATIAL_PARQUET_CHILD", path)
-            .status()
-            .expect("fresh child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(first).expect("first"),
-        fs::read(second).expect("second")
-    );
-
-    let overlap_first = temporary.path().join("first-overlap.parquet");
-    let overlap_second = temporary.path().join("second-overlap.parquet");
-    for path in [&overlap_first, &overlap_second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("spatial_parquet_child")
-            .env("MARKLAB_SPATIAL_PARQUET_OVERLAP_CHILD", path)
-            .status()
-            .expect("fresh overlap child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(overlap_first).expect("first overlap"),
-        fs::read(overlap_second).expect("second overlap")
+    fresh_process_output("spatial_parquet_child", "MARKLAB_SPATIAL_PARQUET_CHILD");
+    fresh_process_output(
+        "spatial_parquet_child",
+        "MARKLAB_SPATIAL_PARQUET_OVERLAP_CHILD",
     );
 }
 

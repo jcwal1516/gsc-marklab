@@ -1,6 +1,11 @@
 #[cfg(feature = "cli")]
 #[path = "../support"]
 mod support {
+    #[allow(dead_code)]
+    pub mod command;
+    pub mod nested_field_rows;
+    #[allow(dead_code)]
+    pub mod project_cli;
     pub mod runtime_features;
 }
 
@@ -35,3 +40,5 @@ mod cohort_patient_nested_fields_cli;
 mod cohort_permutation_cli;
 mod cohort_region_compatibility_cli;
 mod cohort_repeated_freedman_lane_cli;
+#[cfg(feature = "cli")]
+mod project_case;

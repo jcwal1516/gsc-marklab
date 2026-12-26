@@ -1,6 +1,6 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
 use crate::{
-    classical::{window_summary, SpatialGeometryPlan2D},
+    classical::{has_complete_rows, window_summary, SpatialGeometryPlan2D},
     common::{
         finite::canonical_zero,
         seeds::{derive_seed, SeedEndpoint},
@@ -11,11 +11,13 @@ use crate::{
 
 use super::{
     identity::{configuration_digest, into_intensity_summary, retained_bytes},
-    intensity::{evaluate_fixed_intensities, fit_intensity, sample_fixed_grid_pattern},
+    intensity::{fit_intensity, sample_fixed_grid_pattern},
     pair::{evaluate_curve, geometry_limits},
+    study_fit::{select_config, simulated_intensities, StudyFitPolicy},
     types::*,
 };
 
+#[derive(Default)]
 pub(super) struct Counters {
     pub(super) intensity_evaluations: usize,
     pub(super) pair_visits: usize,
@@ -31,7 +33,7 @@ pub fn analyze_inhomogeneous_spatial_pattern(
         pattern,
         window,
         config,
-        &super::study_fit::StudyFitPolicy::default(),
+        &StudyFitPolicy::default(),
         None,
     )
 }
@@ -40,53 +42,101 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     config: &InhomogeneousSpatialConfig,
-    policy: &super::study_fit::StudyFitPolicy,
+    policy: &StudyFitPolicy,
     capture: Option<&mut super::NullCurveCapture>,
 ) -> Result<InhomogeneousSpatialResult, InhomogeneousSpatialError> {
+    check_pattern(pattern, config.limits.maximum_points)?;
+    let required_bytes = retained_bytes(pattern.len(), config)?
+        .checked_mul(if policy.refit { 2 } else { 1 })
+        .ok_or(InhomogeneousSpatialError::SizeOverflow)?;
+    check_retained_bytes(required_bytes, config.limits.maximum_retained_bytes)?;
+    let mut counters = Counters::default();
+    let config = &select_config(pattern, window, config, policy, &mut counters)?;
+    let tested = test_gaussian_curve(
+        pattern,
+        window,
+        config,
+        policy,
+        &mut counters,
+        capture,
+        |plan, intensities, counters| {
+            evaluate_curve(
+                plan,
+                intensities,
+                &config.radii_um,
+                config.limits.maximum_pair_visits,
+                counters,
+            )
+        },
+    )?;
+    Ok(InhomogeneousSpatialResult {
+        case_id: pattern.meta.case_id.clone(),
+        timepoint: pattern.meta.timepoint.clone(),
+        window: window_summary(window.descriptor()),
+        intensity: tested.intensity,
+        edge_correction: EdgeCorrection::StandardBorderInverseIntensityRatio,
+        configuration_digest: configuration_digest(config).to_string(),
+        observed_pair_visits: tested.observed_pair_visits,
+        total_pair_visits: counters.pair_visits,
+        intensity_evaluations: counters.intensity_evaluations,
+        estimated_storage_bytes: required_bytes,
+        limits: config.limits,
+        curve: tested.curve,
+        inference: tested.inference,
+    })
+}
+
+pub(super) fn check_pattern(
+    pattern: &Pattern,
+    maximum_points: usize,
+) -> Result<(), InhomogeneousSpatialError> {
     if pattern.len() < 2 {
         return Err(InhomogeneousSpatialError::InsufficientPoints);
     }
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-        || pattern.len() > config.limits.maximum_points
-    {
+    if !has_complete_rows(pattern) || pattern.len() > maximum_points {
         return Err(InhomogeneousSpatialError::Dependency(
             "pattern shape, validity, or point limit is invalid".into(),
         ));
     }
-    let required_bytes = retained_bytes(pattern.len(), config)?
-        .checked_mul(if policy.refit { 2 } else { 1 })
-        .ok_or(InhomogeneousSpatialError::SizeOverflow)?;
-    if required_bytes > config.limits.maximum_retained_bytes {
-        return Err(InhomogeneousSpatialError::RetainedByteLimitExceeded {
-            required: required_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-    let mut counters = Counters {
-        intensity_evaluations: 0,
-        pair_visits: 0,
-        null_draws: 0,
-    };
-    let selected = super::study_fit::select_config(pattern, window, config, policy, &mut counters)?;
-    let config = &selected;
-    let fitted = fit_intensity(pattern, window, config, &mut counters)?;
+    Ok(())
+}
 
+pub(super) fn check_retained_bytes(
+    required: usize,
+    maximum: usize,
+) -> Result<(), InhomogeneousSpatialError> {
+    if required > maximum {
+        return Err(InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum });
+    }
+    Ok(())
+}
+
+pub(super) struct TestedCurve<P, I> {
+    pub(super) intensity: I,
+    pub(super) curve: Vec<P>,
+    pub(super) observed_pair_visits: usize,
+    pub(super) inference: InhomogeneousSpatialInference,
+}
+
+pub(super) fn test_gaussian_curve<P: EnvelopePoint>(
+    pattern: &Pattern,
+    window: &ObservationWindow2D,
+    config: &InhomogeneousSpatialConfig,
+    policy: &StudyFitPolicy,
+    counters: &mut Counters,
+    capture: Option<&mut super::NullCurveCapture>,
+    evaluate: impl Fn(
+        &SpatialGeometryPlan2D,
+        &[f64],
+        &mut Counters,
+    ) -> Result<Evaluation<P>, InhomogeneousSpatialError>,
+) -> Result<TestedCurve<P, InhomogeneousIntensitySummary>, InhomogeneousSpatialError> {
+    let fitted = fit_intensity(pattern, window, config, counters)?;
     let geometry_limits = geometry_limits(config.limits)?;
     let observed_plan =
         SpatialGeometryPlan2D::new(&pattern.x_um, &pattern.y_um, window, geometry_limits)
             .map_err(dependency)?;
-    let mut observed = evaluate_curve(
-        &observed_plan,
-        &fitted.observed_intensities,
-        &config.radii_um,
-        config.limits.maximum_pair_visits,
-        &mut counters,
-    )?;
-    let observed_pair_visits = observed.pair_visits;
-
+    let mut observed = evaluate(&observed_plan, &fitted.observed_intensities, counters)?;
     let envelope = null_envelope(
         &mut observed,
         config.simulations,
@@ -100,54 +150,19 @@ pub(crate) fn analyze_inhomogeneous_spatial_pattern_with_policy(
                 simulation,
                 draw,
             );
-            let (x, y) = sample_fixed_grid_pattern(
-                window,
-                pattern.len(),
-                &fitted.grid,
-                &fitted.probe_cdf,
-                fitted.fixed_grid_total_mass,
-                seed,
-                config,
-                &mut counters,
-            )?;
-            let intensities = if policy.refit {
-                super::study_fit::refit_intensities(
-                    &x,
-                    &y,
-                    pattern,
-                    &fitted.grid,
-                    config,
-                    policy,
-                    &mut counters,
-                )?
-            } else {
-                evaluate_fixed_intensities(&x, &y, pattern, &fitted, config, &mut counters)?
-            };
+            let (x, y) =
+                sample_fixed_grid_pattern(window, pattern.len(), &fitted, seed, config, counters)?;
+            let intensities =
+                simulated_intensities(&x, &y, pattern, &fitted, config, policy, counters)?;
             let plan =
                 SpatialGeometryPlan2D::new(&x, &y, window, geometry_limits).map_err(dependency)?;
-            evaluate_curve(
-                &plan,
-                &intensities,
-                &config.radii_um,
-                config.limits.maximum_pair_visits,
-                &mut counters,
-            )
+            evaluate(&plan, &intensities, counters)
         },
     )?;
-    let intensity = into_intensity_summary(pattern, window, config, fitted)?;
-    Ok(InhomogeneousSpatialResult {
-        case_id: pattern.meta.case_id.clone(),
-        timepoint: pattern.meta.timepoint.clone(),
-        window: window_summary(window.descriptor()),
-        intensity,
-        edge_correction: EdgeCorrection::StandardBorderInverseIntensityRatio,
-        configuration_digest: configuration_digest(config).to_string(),
-        observed_pair_visits,
-        total_pair_visits: counters.pair_visits,
-        intensity_evaluations: counters.intensity_evaluations,
-        estimated_storage_bytes: required_bytes,
-        limits: config.limits,
+    Ok(TestedCurve {
+        intensity: into_intensity_summary(pattern, window, config, fitted)?,
         curve: observed.points,
+        observed_pair_visits: observed.pair_visits,
         inference: InhomogeneousSpatialInference {
             null_model: if policy.refit {
                 InhomogeneousNullModel::RefittedGriddedInhomogeneousBinomialExperimental

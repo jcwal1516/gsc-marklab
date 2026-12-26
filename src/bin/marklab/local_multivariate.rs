@@ -9,7 +9,7 @@ use marklab::{
 };
 
 use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
-use crate::cli_error::CliError;
+use crate::cli_error::{memory_budget, CliError};
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -72,9 +72,7 @@ pub(crate) fn run_direct(args: Arguments) -> Result<(), CliError> {
         memory_budget_mib,
         out,
     } = args;
-    let memory_budget_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_budget_bytes = memory_budget(memory_budget_mib)?;
     let prepared = prepare(&input, &window, memory_budget_bytes)?;
     let result = evaluate(
         &prepared,

@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 fn request(maximum_projection_work: u64) -> serde_json::Value {
     let size = 5.0_f64;
@@ -42,26 +40,10 @@ fn request(maximum_projection_work: u64) -> serde_json::Value {
 
 #[test]
 fn sparse_radius_fourier_energy_matches_the_path_eigenmode_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("fourier.json");
-    let output = directory.path().join("result.json");
-    fs::write(&input, serde_json::to_vec(&request(15)).unwrap()).expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "sparse-radius-fourier-energy",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(&output).unwrap()).expect("result JSON");
+    let result = run(
+        "graph sparse-radius-fourier-energy",
+        request(15).to_string(),
+    );
     assert_eq!(
         result["format"],
         "marklab.graph_sparse_radius_fourier_energy"
@@ -87,21 +69,9 @@ fn sparse_radius_fourier_energy_matches_the_path_eigenmode_oracle() {
             .abs()
             <= 1e-8
     );
-
-    fs::write(&input, serde_json::to_vec(&request(14)).unwrap()).expect("one-short fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "sparse-radius-fourier-energy",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "projection work exceeds caller maximum",
-        ));
+    reject(
+        "graph sparse-radius-fourier-energy",
+        request(14).to_string(),
+        "projection work exceeds caller maximum",
+    );
 }

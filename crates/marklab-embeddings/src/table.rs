@@ -11,16 +11,11 @@ pub(crate) use scan::EmbeddingQcAccumulator;
 
 const LOGICAL_DIGEST_DOMAIN: &[u8] = b"marklab-cell-embedding-logical-v1";
 
-/// Closed extraction-validity state for one embedding-entity row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EmbeddingStatus {
-    /// A finite vector is present and meaningful.
     Present,
-    /// The source explicitly has no vector for this embedding entity.
     MissingVector,
-    /// Extraction failed and produced no vector.
     ExtractionFailed,
-    /// A source vector existed but was rejected by declared QC.
     QcRejected,
 }
 
@@ -33,9 +28,23 @@ impl EmbeddingStatus {
             Self::QcRejected => "qc_rejected",
         }
     }
+
+    pub(crate) fn from_wire_name(name: &str) -> Option<Self> {
+        [
+            Self::Present,
+            Self::MissingVector,
+            Self::ExtractionFailed,
+            Self::QcRejected,
+        ]
+        .into_iter()
+        .find(|status| status.wire_name() == name)
+    }
+
+    pub(crate) fn has_source_vector(self) -> bool {
+        matches!(self, Self::Present | Self::QcRejected)
+    }
 }
 
-/// Owned construction row for a canonical cell-embedding table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellEmbeddingRow {
     cell_id: CellId,
@@ -44,7 +53,6 @@ pub struct CellEmbeddingRow {
 }
 
 impl CellEmbeddingRow {
-    /// Construct a present row; dimension and finiteness are checked by the table.
     pub fn present(cell_id: CellId, vector: Vec<f32>) -> Self {
         Self {
             cell_id,
@@ -75,12 +83,10 @@ pub struct CellEmbeddingView<'a> {
 }
 
 impl<'a> CellEmbeddingView<'a> {
-    /// Canonical cell identity for this row.
     pub fn cell_id(self) -> &'a CellId {
         self.cell_id
     }
 
-    /// Explicit extraction-validity state.
     pub fn status(self) -> EmbeddingStatus {
         self.status
     }
@@ -91,7 +97,6 @@ impl<'a> CellEmbeddingView<'a> {
     }
 }
 
-/// Factual integrity summary for one canonical table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmbeddingQcSummary {
     row_count: u64,
@@ -105,48 +110,39 @@ pub struct EmbeddingQcSummary {
 }
 
 impl EmbeddingQcSummary {
-    /// Total canonical rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Rows carrying meaningful present vectors.
     pub fn present_count(self) -> u64 {
         self.present_count
     }
 
-    /// Rows explicitly missing a source vector.
     pub fn missing_vector_count(self) -> u64 {
         self.missing_vector_count
     }
 
-    /// Rows whose extraction failed.
     pub fn extraction_failed_count(self) -> u64 {
         self.extraction_failed_count
     }
 
-    /// Rows rejected by declared embedding QC.
     pub fn qc_rejected_count(self) -> u64 {
         self.qc_rejected_count
     }
 
-    /// Present vectors whose every canonical component is positive zero.
     pub fn all_zero_present_count(self) -> u64 {
         self.all_zero_present_count
     }
 
-    /// Fixed vector dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Logical content digest independent of physical format and chunking.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
 }
 
-/// Canonical row-major cell-embedding table with status-owned validity.
 #[derive(Clone, PartialEq)]
 pub struct CellEmbeddingTable {
     cells: Box<[CellId]>,
@@ -177,7 +173,6 @@ impl fmt::Debug for CellEmbeddingTable {
 }
 
 impl CellEmbeddingTable {
-    /// Validate exact expected rows and materialize one checked contiguous matrix.
     pub fn from_rows(
         dimension: u32,
         expected: &ExpectedCellSet,
@@ -387,17 +382,14 @@ impl CellEmbeddingTable {
         })
     }
 
-    /// Number of canonical rows.
     pub fn row_count(&self) -> usize {
         self.cells.len()
     }
 
-    /// Ordered canonical CellIds bound to the row-major matrix.
     pub fn cell_ids(&self) -> &[CellId] {
         &self.cells
     }
 
-    /// Fixed vector dimension.
     pub fn dimension(&self) -> u32 {
         self.dimension
     }
@@ -426,7 +418,6 @@ impl CellEmbeddingTable {
         })
     }
 
-    /// Factual status counts, shape, zero-vector count, and logical digest.
     pub fn qc_summary(&self) -> EmbeddingQcSummary {
         self.qc_summary
     }

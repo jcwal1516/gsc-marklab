@@ -1,3 +1,10 @@
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    #[allow(dead_code)]
+    pub mod command;
+}
+
 mod causal_active_design_cli;
 mod causal_active_validation_cli;
 mod causal_bias_sensitivity_cli;

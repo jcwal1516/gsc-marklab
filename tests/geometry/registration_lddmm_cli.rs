@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn landmark_lddmm_shooting_recovers_known_translation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("lddmm.json");
     let source = vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0], [2.0, 2.0]];
     let target = source
         .iter()
@@ -25,24 +21,8 @@ fn landmark_lddmm_shooting_recovers_known_translation() {
         "maximum_iterations":500,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "registration",
-            "lddmm-landmarks",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("registration lddmm-landmarks", fixture.to_string());
     assert_eq!(result["format"], "marklab.lddmm_landmark_registration");
     assert!(result["quality"]["landmark_rmse_um"].as_f64().unwrap() < 0.1);
     assert!(

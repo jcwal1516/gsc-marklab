@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Simulation-based calibration of the NumPyro patient group/gender beta-binomial regression."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_numpyro_beta_binomial_group_gender_worker import model
+from marklab_numpyro_beta_binomial_group_gender_worker import MONITORED, model
 from marklab_worker_support import beta_binomial_group_gender as source_contract
 from marklab_worker_support import numpyro_sbc
 from marklab_worker_support.count_summaries import group_gender_probabilities
@@ -26,12 +25,6 @@ from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_group_gender_sbc_worker_request"
 RESULT_FORMAT = "marklab.numpyro_beta_binomial_group_gender_sbc_worker_result"
-MONITORED = [
-    "intercept_log_odds",
-    "group_log_odds_effect",
-    "gender_log_odds_effect",
-    "concentration",
-]
 CALIBRATED = [
     "intercept_log_odds",
     "group_log_odds_effect",
@@ -46,8 +39,6 @@ seed_for = seeder("marklab-beta-binomial-group-gender-sbc-v1")
 
 
 def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
-    """Draw the regression, concentration, and patient probabilities from the prior and
-    simulate the successes; return the truth and the model arguments."""
     trials = np.asarray(config["trials"], dtype=np.int64)
     group_indicator = np.asarray(config["group_indicator"], dtype=np.float64)
     gender_indicator = np.asarray(config["gender_indicator"], dtype=np.float64)
@@ -93,7 +84,6 @@ def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str
 def ranks(
     config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
 ) -> dict[str, Any]:
-    """Rank the true values among the posterior draws."""
     trials = np.asarray(config["trials"], dtype=np.int64)
     group_indicator = np.asarray(config["group_indicator"], dtype=np.float64)
     gender_indicator = np.asarray(config["gender_indicator"], dtype=np.float64)

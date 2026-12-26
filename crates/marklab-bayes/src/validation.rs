@@ -1,4 +1,7 @@
-use crate::{BayesError, DiagnosticPolicy, McseScalarSummary, PosteriorDiagnostics, ScalarSummary};
+use crate::{
+    BayesError, ClaimStatus, DiagnosticPolicy, FitState, McseScalarSummary, PosteriorDiagnostics,
+    ScalarSummary,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum SummarySupport {
@@ -28,10 +31,11 @@ pub(crate) fn require_identifier(
 }
 
 pub(crate) fn position_key<const N: usize>(coordinates: [f64; N]) -> [u64; N] {
-    coordinates.map(|value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
+    coordinates.map(|value| canonical_zero(value).to_bits())
 }
 
 pub(crate) use marklab_numerics::all_finite;
+use marklab_numerics::canonical_zero;
 
 pub(crate) fn diagnostics_satisfy_policy(
     diagnostics: &PosteriorDiagnostics,
@@ -49,11 +53,67 @@ pub(crate) fn diagnostics_satisfy_policy(
         && diagnostics.max_tree_depth_hits <= policy.maximum_tree_depth_hits
 }
 
-pub(crate) fn validate_scalar_summary(
-    summary: &ScalarSummary,
-    support: SummarySupport,
-    invalid_message: &str,
+pub(crate) fn diagnostics_in_range(diagnostics: &PosteriorDiagnostics) -> bool {
+    all_finite(&[
+        diagnostics.r_hat,
+        diagnostics.ess_bulk,
+        diagnostics.ess_tail,
+        diagnostics.mcse_mean,
+        diagnostics.mcse_sd,
+        diagnostics.minimum_ebfmi,
+    ]) && diagnostics.r_hat > 0.0
+        && diagnostics.ess_bulk > 0.0
+        && diagnostics.ess_tail > 0.0
+        && diagnostics.mcse_mean >= 0.0
+        && diagnostics.mcse_sd >= 0.0
+        && diagnostics.minimum_ebfmi >= 0.0
+}
+
+pub(crate) fn validate_fit_state(
+    fit_state: FitState,
+    diagnostics: &PosteriorDiagnostics,
+    policy: &DiagnosticPolicy,
+    mismatch_message: &str,
 ) -> Result<(), BayesError> {
+    if !diagnostics_in_range(diagnostics) {
+        return Err(BayesError::WorkerContract(
+            "posterior diagnostics are non-finite or out of range".into(),
+        ));
+    }
+    if (fit_state == FitState::Complete) != diagnostics_satisfy_policy(diagnostics, policy) {
+        return Err(BayesError::WorkerContract(mismatch_message.into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn experimental_claim(fit_state: FitState) -> ClaimStatus {
+    match fit_state {
+        FitState::Complete => ClaimStatus::Experimental,
+        FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
+        FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
+    }
+}
+
+pub(crate) fn claim_if_complete(fit_state: FitState, claim: ClaimStatus) -> ClaimStatus {
+    if fit_state == FitState::Complete {
+        claim
+    } else {
+        ClaimStatus::DiagnosticOnlyNonconverged
+    }
+}
+
+pub(crate) fn differs_from_observed(reported: f64, observed: f64) -> bool {
+    (reported - observed).abs() > 1e-12 * observed.abs().max(1.0)
+}
+
+pub(crate) fn mean_and_sample_sd(values: impl ExactSizeIterator<Item = f64> + Clone) -> (f64, f64) {
+    let count = values.len();
+    let mean = values.clone().sum::<f64>() / count as f64;
+    let squares = values.map(|value| (value - mean).powi(2)).sum::<f64>();
+    (mean, (squares / (count - 1) as f64).sqrt())
+}
+
+pub(crate) fn scalar_summary_valid(summary: &ScalarSummary, support: SummarySupport) -> bool {
     let in_support = match support {
         SummarySupport::Real => true,
         SummarySupport::Positive => summary.mean > 0.0 && summary.interval_lower >= 0.0,
@@ -61,15 +121,22 @@ pub(crate) fn validate_scalar_summary(
         SummarySupport::Difference => within(summary, -1.0, 1.0),
         SummarySupport::Nonnegative { maximum } => within(summary, 0.0, maximum),
     };
-    if !all_finite(&[
+    all_finite(&[
         summary.mean,
         summary.sd,
         summary.interval_lower,
         summary.interval_upper,
-    ]) || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || !in_support
-    {
+    ]) && summary.sd > 0.0
+        && summary.interval_lower <= summary.interval_upper
+        && in_support
+}
+
+pub(crate) fn validate_scalar_summary(
+    summary: &ScalarSummary,
+    support: SummarySupport,
+    invalid_message: &str,
+) -> Result<(), BayesError> {
+    if !scalar_summary_valid(summary, support) {
         return Err(BayesError::WorkerContract(invalid_message.into()));
     }
     Ok(())
@@ -176,6 +243,52 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn fit_state_needs_diagnostics_in_range() {
+        let policy = DiagnosticPolicy::default();
+        let good = [1.0, 900.0, 800.0, 0.01, 0.01, 0.9];
+        let validate = |[r_hat, ess_bulk, ess_tail, mcse_mean, mcse_sd, minimum_ebfmi]: [f64;
+                            6]| {
+            let diagnostics = PosteriorDiagnostics {
+                r_hat,
+                ess_bulk,
+                ess_tail,
+                mcse_mean,
+                mcse_sd,
+                minimum_ebfmi,
+                divergences: 0,
+                max_tree_depth_hits: 0,
+                prior_predictive_finite: true,
+                posterior_finite: true,
+                constraints_valid: true,
+                identifiability_checks_passed: true,
+            };
+            [FitState::Complete, FitState::Nonconverged]
+                .map(|state| validate_fit_state(state, &diagnostics, &policy, "mismatch").is_ok())
+        };
+        assert_eq!(validate(good), [true, false]);
+        for (index, name) in [
+            "r_hat",
+            "ess_bulk",
+            "ess_tail",
+            "mcse_mean",
+            "mcse_sd",
+            "ebfmi",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for value in [-1.0, f64::NAN, f64::INFINITY] {
+                let mut corrupted = good;
+                corrupted[index] = value;
+                assert_eq!(validate(corrupted), [false, false], "{name} = {value}");
+            }
+        }
+        let mut unconverged = good;
+        unconverged[0] = 1.5;
+        assert_eq!(validate(unconverged), [false, true]);
     }
 
     #[test]

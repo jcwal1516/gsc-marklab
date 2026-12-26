@@ -22,7 +22,6 @@ use super::{
 mod decode;
 mod record;
 
-/// Materialize fully preflighted borrowed Parquet bytes after provenance-graph validation.
 pub fn read_cell_embedding_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -44,7 +43,6 @@ pub fn read_cell_embedding_table_parquet_bytes(
     )
 }
 
-/// Materialize a managed Parquet table through one pre/post-verified store descriptor.
 pub fn read_cell_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -110,7 +108,6 @@ pub fn scan_cell_embedding_table_parquet_bytes(
     )
 }
 
-/// Stream-scan a managed Parquet table through one pre/post-verified descriptor.
 pub fn scan_cell_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -161,7 +158,6 @@ pub fn scan_cell_embedding_table_parquet_from_store(
     })
 }
 
-/// Fully verify borrowed Parquet bytes and return a receipt bound to the exact artifact record.
 pub fn verify_cell_embedding_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -183,7 +179,6 @@ pub fn verify_cell_embedding_table_parquet_bytes(
     )
 }
 
-/// Fully verify a managed Parquet table and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,

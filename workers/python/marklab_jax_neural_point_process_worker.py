@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Neural marked Poisson point process fitted by penalized maximum likelihood with JAX."""
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -11,15 +9,17 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 
-from marklab_worker_support.factor_models import jax_objective, minimize_lbfgs
+from marklab_worker_support.factor_models import (
+    fit_diagnostics,
+    jax_objective,
+    minimize_lbfgs,
+    unpack,
+)
+from marklab_worker_support.jax_request import start_model
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     sha256_hex,
     write_result,
@@ -31,7 +31,6 @@ def window_area(window):
 
 
 def quadrature_locations(window, grid_size):
-    """Midpoints of a ``grid_size`` x ``grid_size`` grid over the rectangular window."""
     x0, x1, y0, y1 = window
     x_half_cell = (x1 - x0) / (2 * grid_size)
     y_half_cell = (y1 - y0) / (2 * grid_size)
@@ -42,12 +41,7 @@ def quadrature_locations(window, grid_size):
 
 
 def main() -> None:
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(32 * MIB)
-    request = json.loads(request_bytes)
-    exact(request["format"], "marklab.jax_neural_point_process_request", "request.format")
-    exact(request["version"], 1, "request.version")
+    request, request_bytes = start_model(32 * MIB, "marklab.jax_neural_point_process_request")
     patterns = request["patterns"]
     train_patterns = [pattern for pattern in patterns if pattern["split"] == "train"]
     test_patterns = [pattern for pattern in patterns if pattern["split"] == "test"]
@@ -76,22 +70,10 @@ def main() -> None:
     ]
     initial = np.concatenate([part.ravel() for part in initial_parts])
 
-    def unpack(parameters):
-        offset = 0
-        parts = []
-        for shape in shapes:
-            size = int(np.prod(shape))
-            parts.append(parameters[offset : offset + size].reshape(shape))
-            offset += size
-        return parts
-
     def network(parameters, locations, context):
-        """Intensity and mark log-probabilities at ``locations`` for one pattern context.
-
-        One tanh hidden layer over ``[location, context]`` feeds a softplus intensity
-        (plus 1e-8) and a softmax over marks.
-        """
-        weight, bias, intensity_weight, intensity_bias, mark_weight, mark_bias = unpack(parameters)
+        weight, bias, intensity_weight, intensity_bias, mark_weight, mark_bias = unpack(
+            parameters, shapes
+        )
         repeated_context = jnp.broadcast_to(context, (locations.shape[0], context.shape[0]))
         inputs = jnp.concatenate([locations, repeated_context], axis=1)
         representation = jnp.tanh(inputs @ weight + bias)
@@ -123,7 +105,6 @@ def main() -> None:
         return total
 
     def objective(parameters):
-        """Negative log-likelihood plus a Gaussian penalty ``parameter_precision / 2 * |w|^2``."""
         return -log_likelihood(parameters, prepared_train) + 0.5 * request[
             "parameter_precision"
         ] * jnp.sum(parameters * parameters)
@@ -185,7 +166,7 @@ def main() -> None:
     probe_context = jnp.asarray([1.0])
     probe_locations = jnp.asarray([[0.2, 0.5], [0.8, 0.5]])
     probe_intensity, _ = network(fitted_parameters, probe_locations, probe_context)
-    weights = [np.asarray(part).tolist() for part in unpack(fit.x)]
+    weights = [np.asarray(part).tolist() for part in unpack(fit.x, shapes)]
     result = {
         "format": "marklab.neural_marked_cox_process",
         "version": 1,
@@ -218,10 +199,7 @@ def main() -> None:
             "context_positive_high_x": float(probe_intensity[1]),
         },
         "diagnostics": {
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+            **fit_diagnostics(initial_objective, fit),
             "deterministic_cpu": True,
         },
         "fit_state": "complete",

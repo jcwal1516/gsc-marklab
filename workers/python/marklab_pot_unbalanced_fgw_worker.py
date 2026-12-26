@@ -108,6 +108,7 @@ def validate(request: Any, lock_sha256: str, worker_sha256: str) -> dict[str, An
     integer(request["maximum_iterations"], "maximum_iterations", 1, 10_000)
     integer(request["maximum_inner_iterations"], "maximum_inner_iterations", 1, 100_000)
     integer(request["resources"]["maximum_output_bytes"], "maximum_output_bytes", 1, 16 * MIB)
+    integer(request["resources"]["timeout_seconds"], "resources.timeout", 1, 3_600)
     return request
 
 

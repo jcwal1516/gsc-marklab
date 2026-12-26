@@ -4,13 +4,16 @@ use crate::validation::require_identifier;
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{diagnostics_satisfy_policy, validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    diagnostics_in_range, differs_from_observed, experimental_claim, mean_and_sample_sd,
+    validate_fit_state, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT, MODEL_VERSION,
-        PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT,
+        MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
@@ -138,8 +141,7 @@ impl MetaAnalysisWorkerRequest {
                 "worker timeout must be between 1 and 3600 seconds".into(),
             ));
         }
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let maximum_total_iterations = 800_000;
         if total_iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
@@ -149,12 +151,7 @@ impl MetaAnalysisWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: MetaAnalysisModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -177,7 +174,7 @@ impl MetaAnalysisWorkerRequest {
             resources: WorkerResourceLimits {
                 maximum_observations: 10_000,
                 maximum_total_iterations,
-                maximum_output_bytes: 1_048_576,
+                maximum_output_bytes: 12 * 1_048_576,
                 timeout_seconds,
             },
             diagnostic_policy: DiagnosticPolicy::default(),
@@ -308,12 +305,6 @@ impl MetaAnalysisWorkerResult {
                 self.new_site_prediction.sd,
                 self.new_site_prediction.interval_lower,
                 self.new_site_prediction.interval_upper,
-                self.diagnostics.r_hat,
-                self.diagnostics.ess_bulk,
-                self.diagnostics.ess_tail,
-                self.diagnostics.mcse_mean,
-                self.diagnostics.mcse_sd,
-                self.diagnostics.minimum_ebfmi,
                 self.posterior_predictive.observed_effect_mean,
                 self.posterior_predictive.replicated_effect_mean,
                 self.posterior_predictive.replicated_effect_mean_sd,
@@ -322,12 +313,7 @@ impl MetaAnalysisWorkerResult {
             ])
             || self.new_site_prediction.sd <= 0.0
             || self.new_site_prediction.interval_lower > self.new_site_prediction.interval_upper
-            || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+            || !diagnostics_in_range(&self.diagnostics)
             || self.posterior_predictive.replicated_effect_mean_sd < 0.0
             || self.posterior_predictive.observed_effect_sd < 0.0
             || self.posterior_predictive.replicated_effect_sd_mean < 0.0
@@ -336,32 +322,23 @@ impl MetaAnalysisWorkerResult {
                 "invalid prediction or diagnostics".into(),
             ));
         }
-        let observed_mean =
-            request.sites.iter().map(|site| site.effect).sum::<f64>() / request.sites.len() as f64;
-        let observed_sd = (request
-            .sites
-            .iter()
-            .map(|site| (site.effect - observed_mean).powi(2))
-            .sum::<f64>()
-            / (request.sites.len() - 1) as f64)
-            .sqrt();
-        if (self.posterior_predictive.observed_effect_mean - observed_mean).abs()
-            > 1e-12 * observed_mean.abs().max(1.0)
-            || (self.posterior_predictive.observed_effect_sd - observed_sd).abs()
-                > 1e-12 * observed_sd.abs().max(1.0)
+        let (observed_mean, observed_sd) =
+            mean_and_sample_sd(request.sites.iter().map(|site| site.effect));
+        if differs_from_observed(
+            self.posterior_predictive.observed_effect_mean,
+            observed_mean,
+        ) || differs_from_observed(self.posterior_predictive.observed_effect_sd, observed_sd)
         {
             return Err(BayesError::WorkerContract(
                 "meta-analysis posterior predictive changed observed summaries".into(),
             ));
         }
-        let diagnostics_pass =
-            diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != diagnostics_pass {
-            return Err(BayesError::WorkerContract(
-                "meta-analysis fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "meta-analysis fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -376,11 +353,7 @@ impl MetaAnalysisWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             site_effects: self.site_effects,

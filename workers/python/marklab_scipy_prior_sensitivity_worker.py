@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""SciPy worker for exact conjugate normal-mean prior sensitivity."""
 
 from __future__ import annotations
 
@@ -132,7 +131,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         resources["maximum_work_units"], "resources.work", 1, 3_200_000
     ):
         raise ContractError("work limit exceeded")
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
         "known_sigma": known_sigma,
@@ -142,6 +141,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "observations": observations,
         "priors": priors,
         "base_prior": base_prior,
+        "output_limit": output_limit,
     }
 
 
@@ -225,7 +225,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

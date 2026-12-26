@@ -10,12 +10,13 @@ use crate::multiscale::{
     error::MultiscaleEmbeddingError,
     expected::ExpectedPatchSet,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
     records::codec::{
-        checked_slots, preflight_json_strings, require_decoded, require_retained, try_vec_capacity,
-        validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES, MAX_SOURCE_RECORD_BYTES,
+        checked_slots, preflight_json_strings, require_decoded, require_encoded, require_retained,
+        try_vec_capacity, validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES,
+        MAX_SOURCE_RECORD_BYTES,
     },
 };
 use wire::{parse_collect, parse_preflight, EntrySlice, WireRef};
@@ -40,7 +41,6 @@ impl fmt::Debug for PatchIdentityMapEntry {
 }
 
 impl PatchIdentityMapEntry {
-    /// Validate one bounded source key and retain its explicit typed target.
     pub fn new(
         source_patch_id: impl Into<String>,
         patch_id: PatchId,
@@ -60,13 +60,11 @@ impl PatchIdentityMapEntry {
         &self.source_patch_id
     }
 
-    /// Explicit canonical patch target.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
 }
 
-/// Exact one-to-one mapping from a source entity set to expected patches.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchIdentityMap {
     source_entities_artifact_id: ArtifactId,
@@ -90,7 +88,6 @@ impl fmt::Debug for PatchIdentityMap {
 }
 
 impl PatchIdentityMap {
-    /// Validate exact source domain, expected typed range, bindings, and retained bytes.
     pub fn new(
         source_entities: &PatchSourceEntitySet,
         source_entities_artifact_id: ArtifactId,
@@ -154,23 +151,7 @@ impl PatchIdentityMap {
             expected_patches_logical_digest,
             &entries,
         )?;
-        let wire = WireRef {
-            format: FORMAT,
-            version: VERSION,
-            source_entities_artifact_id,
-            source_entities_logical_digest,
-            expected_patches_artifact_id,
-            expected_patches_logical_digest,
-            entries: EntrySlice(&entries),
-        };
-        let encoded_len = canonical_json_len(&wire)?;
-        if encoded_len > MAX_SOURCE_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SOURCE_RECORD_BYTES,
-            });
-        }
-        Ok(Self {
+        let mut map = Self {
             source_entities_artifact_id,
             source_entities_logical_digest,
             expected_patches_artifact_id,
@@ -178,11 +159,12 @@ impl PatchIdentityMap {
             entries: entries.into_boxed_slice(),
             source_rows_by_expected_patch: source_rows_by_expected_patch.into_boxed_slice(),
             logical_digest,
-            encoded_len,
-        })
+            encoded_len: 0,
+        };
+        map.encoded_len = bounded_canonical_json_len(&map.wire(), MAX_SOURCE_RECORD_BYTES)?;
+        Ok(map)
     }
 
-    /// Decode with count/string preflight and rebind exact source and expected values.
     pub fn from_canonical_json(
         bytes: &[u8],
         source_entities: &PatchSourceEntitySet,
@@ -191,13 +173,10 @@ impl PatchIdentityMap {
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SOURCE_JSON_STRING_BYTES)?;
         let preflight = parse_preflight(bytes)?;
         validate_source_row_count(preflight.entry_count)?;
@@ -223,7 +202,6 @@ impl PatchIdentityMap {
         Ok(map)
     }
 
-    /// Encode the exact version-one canonical JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SOURCE_RECORD_BYTES)
     }
@@ -240,37 +218,30 @@ impl PatchIdentityMap {
         )
     }
 
-    /// Bound source-entity artifact identity.
     pub fn source_entities_artifact_id(&self) -> ArtifactId {
         self.source_entities_artifact_id
     }
 
-    /// Bound source-entity logical identity.
     pub fn source_entities_logical_digest(&self) -> ContentDigest {
         self.source_entities_logical_digest
     }
 
-    /// Bound expected-patch artifact identity.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Bound expected-patch logical identity.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.expected_patches_logical_digest
     }
 
-    /// Canonical source-key-ordered entries.
     pub fn entries(&self) -> &[PatchIdentityMapEntry] {
         &self.entries
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Sorted distinct record dependency set.
     pub fn direct_dependencies(&self) -> [ArtifactId; 2] {
         let mut dependencies = [
             self.source_entities_artifact_id,

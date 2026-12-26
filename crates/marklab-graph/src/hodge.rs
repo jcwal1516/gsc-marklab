@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::{filter::matrix_vector, GraphError};
+use crate::{
+    filter::{dot, matrix_max_abs, matrix_multiply, matrix_vector},
+    json_digest, GraphError,
+};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -150,33 +152,28 @@ pub fn simplicial_hodge_workflow(
         boundary_2[edge_index[&(a, c)]][column] = -1.0;
         boundary_2[edge_index[&(a, b)]][column] = 1.0;
     }
-    let boundary_of_boundary = multiply(&boundary_1, &boundary_2);
-    let boundary_of_boundary_max_abs = boundary_of_boundary
-        .iter()
-        .flatten()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
+    let boundary_of_boundary_max_abs = matrix_max_abs(&matrix_multiply(&boundary_1, &boundary_2));
     if boundary_of_boundary_max_abs > 1e-12 {
         return Err(GraphError::Numerical(
             "simplicial boundary of boundary is nonzero".into(),
         ));
     }
-    let hodge_lower_1 = multiply(&transpose(&boundary_1), &boundary_1);
+    let hodge_lower_1 = matrix_multiply(&transpose(&boundary_1), &boundary_1);
     let hodge_upper_1 = if triangles.is_empty() {
         vec![vec![0.0; edges.len()]; edges.len()]
     } else {
-        multiply(&boundary_2, &transpose(&boundary_2))
+        matrix_multiply(&boundary_2, &transpose(&boundary_2))
     };
     let hodge_laplacian_1 = add(&hodge_lower_1, &hodge_upper_1);
     let gradient_rhs = matrix_vector(&boundary_1, &flow);
-    let node_laplacian = multiply(&boundary_1, &transpose(&boundary_1));
+    let node_laplacian = matrix_multiply(&boundary_1, &transpose(&boundary_1));
     let potential = solve_with_last_zero_gauge(&node_laplacian, &gradient_rhs)?;
     let gradient_component = matrix_vector(&transpose(&boundary_1), &potential);
     let curl_component = if triangles.is_empty() {
         vec![0.0; edges.len()]
     } else {
         let transpose_b2 = transpose(&boundary_2);
-        let curl_gram = multiply(&transpose_b2, &boundary_2);
+        let curl_gram = matrix_multiply(&transpose_b2, &boundary_2);
         let curl_rhs = matrix_vector(&transpose_b2, &flow);
         let curl_potential = solve(&curl_gram, &curl_rhs)?;
         matrix_vector(&boundary_2, &curl_potential)
@@ -236,16 +233,15 @@ pub fn simplicial_hodge_workflow(
             .map(|triangle| triangle.map(|index| spec.node_ids[index].clone()))
             .collect(),
     };
-    let digest = serde_json::to_vec(&serde_json::json!({
+    let complex_digest = json_digest(&serde_json::json!({
         "simplices": &simplices,
         "boundary_1": &boundary_1,
         "boundary_2": &boundary_2,
-    }))
-    .map_err(|error| GraphError::Numerical(error.to_string()))?;
+    }))?;
     Ok(SimplicialHodgeResult {
         format: "marklab.simplicial_hodge",
         version: 1,
-        complex_digest: format!("{:x}", Sha256::digest(digest)),
+        complex_digest,
         simplices,
         canonical_edges,
         boundary_1,
@@ -328,25 +324,6 @@ fn transpose(matrix: &[Vec<f64>]) -> Vec<Vec<f64>> {
         .collect()
 }
 
-fn multiply(left: &[Vec<f64>], right: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    if left.is_empty() || right.is_empty() {
-        return vec![vec![0.0; right.first().map_or(0, Vec::len)]; left.len()];
-    }
-    (0..left.len())
-        .map(|row| {
-            (0..right[0].len())
-                .map(|column| {
-                    left[row]
-                        .iter()
-                        .zip(right)
-                        .map(|(value, right_row)| value * right_row[column])
-                        .sum()
-                })
-                .collect()
-        })
-        .collect()
-}
-
 fn add(left: &[Vec<f64>], right: &[Vec<f64>]) -> Vec<Vec<f64>> {
     left.iter()
         .zip(right)
@@ -370,11 +347,4 @@ fn solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, GraphError> {
             "Hodge least-squares system is rank deficient for this specialization".into(),
         )
     })
-}
-
-fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
 }

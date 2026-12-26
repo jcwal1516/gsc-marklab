@@ -1,101 +1,56 @@
 use std::collections::HashSet;
 
 use super::{
-    inference_design::{validate_permutation_count, validate_two_group_labels, LabelPermutation},
-    neumaier_sum, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
-    MAXIMUM_PATIENTS,
+    inference_design::{
+        compile_population_independence, is_group_a, validate_permutation_count,
+        validate_two_group_labels,
+    },
+    neumaier_sum, BlockedResult, CohortInferenceError, InferenceAlternative,
+    PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
 };
 
 const FUNCTIONAL_PERMUTATION_NAMESPACE: u64 = 0x6675_6e63_5f70_6572;
 const MAXIMUM_FUNCTIONAL_EVALUATIONS: usize = 100_000_000;
 
-/// One common-axis finite curve for one independent patient.
 #[derive(Clone, Debug)]
 pub struct FunctionalCurve {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Strictly increasing common physical axis.
     pub axis: Vec<f64>,
-    /// Finite curve values aligned to `axis`.
     pub values: Vec<f64>,
 }
 
-/// Joint curve statistic used by a functional permutation test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FunctionalTestStatistic {
     /// Trapezoidal integral of the squared group-mean difference.
     L2,
 }
 
-/// Frozen independent-groups functional permutation design.
 #[derive(Clone, Debug)]
 pub struct FunctionalPermutationSpec {
-    /// First group label; differences are group A minus group B.
     pub group_a: String,
-    /// Second group label.
     pub group_b: String,
-    /// Joint statistic.
     pub statistic: FunctionalTestStatistic,
-    /// Positive bounded permutation count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
 }
 
-/// Patient-level functional two-sample permutation result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionalPermutationResult {
-    /// Exact common axis.
     pub axis: Vec<f64>,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Pointwise group A mean.
     pub group_a_mean: Vec<f64>,
-    /// Pointwise group B mean.
     pub group_b_mean: Vec<f64>,
     /// Pointwise group-A-minus-group-B difference.
     pub observed_difference: Vec<f64>,
-    /// Joint statistic.
     pub statistic: FunctionalTestStatistic,
-    /// Observed joint-statistic value.
     pub observed_statistic: f64,
-    /// Inclusive-plus-one one-sided-high p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
 }
 
-/// Functional permutation result together with its exact exchangeability design.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BlockedFunctionalPermutationResult {
-    result: FunctionalPermutationResult,
-    design: InferenceDesign,
-}
-
-impl BlockedFunctionalPermutationResult {
-    /// Functional result computed under the blocked design.
-    pub fn result(&self) -> &FunctionalPermutationResult {
-        &self.result
-    }
-
-    /// Exact patient-level exchangeability design used for every replicate.
-    pub fn design(&self) -> &InferenceDesign {
-        &self.design
-    }
-
-    /// Consume the wrapper into its result and design.
-    pub fn into_parts(self) -> (FunctionalPermutationResult, InferenceDesign) {
-        (self.result, self.design)
-    }
-}
-
-/// Compare one common-axis curve per patient using whole-patient label permutations.
 pub fn functional_two_sample_permutation(
     curves: &[FunctionalCurve],
     spec: &FunctionalPermutationSpec,
@@ -103,12 +58,11 @@ pub fn functional_two_sample_permutation(
     run(curves, None, spec).map(|test| test.result)
 }
 
-/// Compare one common-axis curve per patient within exact exchangeability blocks.
 pub fn functional_two_sample_blocked_permutation(
     curves: &[FunctionalCurve],
     assignments: &[PatientExchangeabilityBlock],
     spec: &FunctionalPermutationSpec,
-) -> Result<BlockedFunctionalPermutationResult, CohortInferenceError> {
+) -> Result<BlockedResult<FunctionalPermutationResult>, CohortInferenceError> {
     run(curves, Some(assignments), spec)
 }
 
@@ -116,7 +70,7 @@ fn run(
     curves: &[FunctionalCurve],
     assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &FunctionalPermutationSpec,
-) -> Result<BlockedFunctionalPermutationResult, CohortInferenceError> {
+) -> Result<BlockedResult<FunctionalPermutationResult>, CohortInferenceError> {
     validate_two_group_labels(&spec.group_a, &spec.group_b)?;
     validate_permutation_count(spec.permutations)?;
     let labels = validate_curves(curves, spec)?;
@@ -129,16 +83,18 @@ fn run(
     if work > MAXIMUM_FUNCTIONAL_EVALUATIONS {
         return Err(work_limit_error());
     }
-    let permutation = LabelPermutation::new(
+    let design = compile_population_independence(
         curves.iter().map(|curve| curve.patient_id.as_str()),
-        labels,
+        &labels,
         assignments,
+        "curve",
         spec.permutations,
         spec.seed,
         FUNCTIONAL_PERMUTATION_NAMESPACE,
+        InferenceAlternative::Greater,
     )?;
-    let observed = evaluate(curves, &permutation.observed, spec.statistic)?;
-    let p_value = permutation.upper_tail(observed.statistic, |labels| {
+    let observed = evaluate(curves, &labels, spec.statistic)?;
+    let p_value = design.label_p_value(&labels, observed.statistic, |labels| {
         Ok(evaluate(curves, labels, spec.statistic)?.statistic)
     })?;
     let result = FunctionalPermutationResult {
@@ -154,10 +110,7 @@ fn run(
         permutations_requested: spec.permutations,
         seed: spec.seed,
     };
-    Ok(BlockedFunctionalPermutationResult {
-        result,
-        design: permutation.design,
-    })
+    Ok(BlockedResult { result, design })
 }
 
 fn validate_curves(
@@ -187,10 +140,6 @@ fn validate_curves(
             "functional axis must be finite and strictly increasing".into(),
         ));
     }
-    let expected_axis_bits = expected_axis
-        .iter()
-        .map(|value| value.to_bits())
-        .collect::<Vec<_>>();
     let mut patients = HashSet::with_capacity(curves.len());
     let mut group_a_count = 0usize;
     let mut labels = Vec::with_capacity(curves.len());
@@ -202,24 +151,15 @@ fn validate_curves(
                 curve.patient_id
             )));
         }
-        if curve.group == spec.group_a {
-            group_a_count += 1;
-            labels.push(true);
-        } else if curve.group == spec.group_b {
-            labels.push(false);
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                curve.patient_id, curve.group
-            )));
-        }
-        if curve.values.len() != expected_axis.len()
-            || curve
-                .axis
-                .iter()
-                .map(|value| value.to_bits())
-                .ne(expected_axis_bits.iter().copied())
-        {
+        let in_group_a = is_group_a(
+            &curve.patient_id,
+            &curve.group,
+            &spec.group_a,
+            &spec.group_b,
+        )?;
+        group_a_count += usize::from(in_group_a);
+        labels.push(in_group_a);
+        if curve.values.len() != expected_axis.len() || curve.axis != *expected_axis {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} does not use the exact common axis",
                 curve.patient_id
@@ -344,6 +284,29 @@ mod tests {
         .expect("functional result");
         assert_eq!(result.observed_difference, vec![2.5, 2.5, 2.5]);
         assert_eq!(result.observed_statistic, 12.5);
+    }
+
+    #[test]
+    fn signed_zero_is_the_same_axis_point() {
+        let mut curves = vec![
+            curve("a-1", "A", 2.0),
+            curve("a-2", "A", 4.0),
+            curve("b-1", "B", 0.0),
+            curve("b-2", "B", 1.0),
+        ];
+        let spec = FunctionalPermutationSpec {
+            group_a: "A".into(),
+            group_b: "B".into(),
+            statistic: FunctionalTestStatistic::L2,
+            permutations: 9,
+            seed: 31,
+        };
+        let expected = functional_two_sample_permutation(&curves, &spec).expect("same axis");
+        curves[1].axis[0] = -0.0;
+        assert_eq!(
+            functional_two_sample_permutation(&curves, &spec),
+            Ok(expected)
+        );
     }
 
     #[test]

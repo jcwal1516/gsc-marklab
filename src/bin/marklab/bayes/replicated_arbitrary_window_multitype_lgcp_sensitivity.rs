@@ -1,28 +1,30 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_sensitivity::{
-    maximum_shift, validate_scenario, BaselineView, Output, Resources, ScenarioOutput, ScenarioView,
-};
-
+use std::iter::once;
 use std::path::PathBuf;
-use std::thread;
 
-use marklab_bayes::FitState;
-
-use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
-use super::publish_json;
-use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
-use super::replicated_arbitrary_window_multitype_lgcp;
-use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
-use super::replicated_arbitrary_window_multitype_lgcp::Output as FitOutput;
-use super::replicated_arbitrary_window_multitype_lgcp::Prepared;
-use super::replicated_arbitrary_window_multitype_lgcp::{
-    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+use marklab_bayes::cross_check::POSITIVE;
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_agreement::{
+    validate_numpyro, NumpyroView,
 };
-use super::replicated_arbitrary_window_multitype_lgcp_numpyro;
-use super::CliError;
-use super::PosteriorSamplingArgs;
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_sensitivity::{
+    standardized_shifts, Output, Resources, ScenarioOutput,
+};
+use marklab_bayes::protocol::scenario_shift::grid_fit_state;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+use serde::Deserialize;
 
+use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
+use super::cross_backend::{fit_scenarios, scale_scenarios, total_work};
+use super::numpyro_replay;
+use super::publish_json;
+use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
+use super::replicated_arbitrary_window_multitype_lgcp::{
+    prepare, Args as FitArgs, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs, Output as FitOutput,
+};
+use super::CliError;
+use super::PosteriorSamplingArgs;
+
+const LABEL: &str = "replicated multitype LGCP";
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
 
 #[derive(Debug, clap::Args)]
@@ -64,206 +66,122 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    if !(10..=14).contains(&args.numpyro_maximum_tree_depth)
+    let maximum_tree_depth = args.numpyro_maximum_tree_depth;
+    if !(10..=14).contains(&maximum_tree_depth)
         || !(1..=4).contains(&args.maximum_processes)
         || args.maximum_total_draw_node_type_work == 0
-        || !args.materiality_standard_deviations.is_finite()
-        || args.materiality_standard_deviations <= 0.0
+        || !POSITIVE.contains(&args.materiality_standard_deviations)
     {
         return Err(CliError::Input(
             "replicated multitype LGCP sensitivity controls are invalid".into(),
         ));
     }
-    let baseline_prepared = prepare(
-        &args,
-        args.priors.patient_sd_prior_scale,
-        args.priors.pattern_sd_prior_scale,
-        args.field.field_amplitude,
-        args.field.field_length_scale_um,
-    )?;
-    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+    let model = FitArgs {
+        input: args.input,
+        levels: args.levels,
+        priors: args.priors,
+        field: args.field,
+        nuts: args.nuts,
+        limits: args.limits,
+        timeout_seconds: args.timeout_seconds,
+        out: PathBuf::new(),
+    };
+    let baseline_request = prepare(model.clone())?;
+    let baseline: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
         &args.pymc_result,
         MAXIMUM_RESULT_BYTES,
         "PyMC multitype LGCP result is absent or oversized",
     )?)?;
-    baseline_prepared.validate_result(&pymc)?;
-    let baseline: BaselineView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
-    if baseline.request_sha256 != baseline_prepared.request_sha256() {
-        return Err(CliError::Input(
-            "PyMC baseline does not match exact sensitivity request".into(),
-        ));
-    }
-    let per_scenario_work = baseline_prepared.draw_node_type_work();
-    let total_work = per_scenario_work
-        .checked_mul(8)
-        .ok_or_else(|| CliError::Input("total sensitivity work overflows".into()))?;
-    if total_work > args.maximum_total_draw_node_type_work {
-        return Err(CliError::Input(format!(
-            "total sensitivity draw-node-type work exceeds maximum: {total_work} > {}",
-            args.maximum_total_draw_node_type_work
-        )));
-    }
-    let values = [
-        ("patient_scale_half", 0.5, 1.0, 1.0, 1.0),
-        ("patient_scale_double", 2.0, 1.0, 1.0, 1.0),
-        ("pattern_scale_half", 1.0, 0.5, 1.0, 1.0),
-        ("pattern_scale_double", 1.0, 2.0, 1.0, 1.0),
-        ("field_amplitude_half", 1.0, 1.0, 0.5, 1.0),
-        ("field_amplitude_double", 1.0, 1.0, 2.0, 1.0),
-        ("field_length_half", 1.0, 1.0, 1.0, 0.5),
-        ("field_length_double", 1.0, 1.0, 1.0, 2.0),
-    ];
-    let scenarios = values
-        .into_iter()
-        .map(|(name, patient, pattern, amplitude, length)| {
-            let patient_scale = args.priors.patient_sd_prior_scale * patient;
-            let pattern_scale = args.priors.pattern_sd_prior_scale * pattern;
-            let field_amplitude = args.field.field_amplitude * amplitude;
-            let field_length = args.field.field_length_scale_um * length;
-            Ok(ScenarioSpec {
-                name,
-                patient_scale,
-                pattern_scale,
-                field_amplitude,
-                field_length,
-                prepared: prepare(
-                    &args,
-                    patient_scale,
-                    pattern_scale,
-                    field_amplitude,
-                    field_length,
-                )?,
-            })
-        })
-        .collect::<Result<Vec<_>, CliError>>()?;
-    let mut outputs = Vec::with_capacity(8);
-    for wave in scenarios.chunks(args.maximum_processes) {
-        let executions = thread::scope(|scope| {
-            let handles = wave
-                .iter()
-                .map(|scenario| {
-                    scope.spawn(|| {
-                        replicated_arbitrary_window_multitype_lgcp_numpyro::execute(
-                            &scenario.prepared,
-                            args.numpyro_maximum_tree_depth,
-                            args.timeout_seconds,
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .map(|handle| {
-                    handle.join().map_err(|_| {
-                        CliError::Backend(
-                            "replicated multitype LGCP sensitivity worker panicked".into(),
-                        )
-                    })?
-                })
-                .collect::<Result<Vec<_>, CliError>>()
-        })?;
-        for (scenario, execution) in wave.iter().zip(executions) {
-            let view: ScenarioView = serde_json::from_value(execution.result.clone())?;
-            validate_scenario(
-                &view,
-                &baseline,
-                scenario.prepared.request_sha256(),
-                &execution.request_sha256,
-                &execution.backend,
-                args.numpyro_maximum_tree_depth,
-            )
-            .map_err(super::protocol_error)?;
-            let type_group = maximum_shift(
-                baseline.type_posteriors.iter().map(|row| &row.group_effect),
-                view.type_posteriors.iter().map(|row| &row.group_effect),
-            );
-            let pair = maximum_shift(
-                baseline
-                    .group_effect_differences
-                    .iter()
-                    .map(|row| &row.difference),
-                view.group_effect_differences
-                    .iter()
-                    .map(|row| &row.difference),
-            );
-            let patient = maximum_shift(
-                baseline.patient_type_effects.iter().map(|row| &row.effect),
-                view.patient_type_effects.iter().map(|row| &row.effect),
-            );
-            let hierarchy = maximum_shift(
-                baseline
-                    .type_posteriors
-                    .iter()
-                    .flat_map(|row| [&row.patient_sd, &row.pattern_sd]),
-                view.type_posteriors
-                    .iter()
-                    .flat_map(|row| [&row.patient_sd, &row.pattern_sd]),
-            );
-            let pattern_effect = maximum_shift(
-                baseline.pattern_type_effects.iter().map(|row| &row.effect),
-                view.pattern_type_effects.iter().map(|row| &row.effect),
-            );
-            let expected = maximum_shift(
-                baseline
-                    .node_type_posteriors
-                    .iter()
-                    .map(|row| &row.expected_count),
-                view.node_type_posteriors
-                    .iter()
-                    .map(|row| &row.expected_count),
-            );
-            let material = [
-                type_group,
-                pair,
-                patient,
-                pattern_effect,
-                hierarchy,
-                expected,
+    baseline_request.validate_result(&baseline)?;
+    let mut scenarios = scale_scenarios(
+        &model,
+        &[
+            "patient_scale",
+            "pattern_scale",
+            "field_amplitude",
+            "field_length",
+        ],
+        [("half", 0.5), ("double", 2.0)],
+        |model| {
+            vec![
+                &mut model.priors.patient_sd_prior_scale,
+                &mut model.priors.pattern_sd_prior_scale,
+                &mut model.field.field_amplitude,
+                &mut model.field.field_length_scale_um,
             ]
-            .into_iter()
-            .any(|value| value >= args.materiality_standard_deviations);
-            outputs.push(ScenarioOutput {
-                scenario: scenario.name,
-                patient_sd_prior_scale: scenario.patient_scale,
-                pattern_sd_prior_scale: scenario.pattern_scale,
-                field_amplitude: scenario.field_amplitude,
-                field_length_scale_um: scenario.field_length,
-                maximum_type_group_shift_sd: type_group,
-                maximum_pairwise_group_difference_shift_sd: pair,
-                maximum_patient_effect_shift_sd: patient,
-                maximum_pattern_effect_shift_sd: pattern_effect,
+        },
+    );
+    // The saved PyMC result is the baseline.
+    scenarios.remove(0);
+    let work_per_scenario = baseline_request.draw_node_type_work();
+    let total_work = total_work(
+        LABEL,
+        work_per_scenario,
+        scenarios.len(),
+        args.maximum_total_draw_node_type_work,
+    )?;
+    let fits = fit_scenarios(
+        LABEL,
+        &scenarios,
+        args.maximum_processes,
+        |model| prepare(model.clone()),
+        |prepared| prepared.input_sha256().to_owned(),
+        |prepared| {
+            let (fit, replay) = numpyro_replay::execute_replicated_multitype_lgcp(
+                &prepared,
+                maximum_tree_depth,
+                args.timeout_seconds,
+            )?;
+            let view = NumpyroView::deserialize(&fit)?;
+            validate_numpyro(&view, &baseline, &replay).map_err(super::protocol_error)?;
+            Ok((fit, view))
+        },
+    )?;
+    let fit_state =
+        grid_fit_state(once(baseline.fit_state).chain(fits.iter().map(|(_, view)| view.fit_state)));
+    let scenarios = scenarios
+        .into_iter()
+        .zip(fits)
+        .map(|((scenario, model), (fit, view))| {
+            let shifts = standardized_shifts(&baseline, &view);
+            let [group, difference, patients, patterns, hierarchy, expected_count] = shifts;
+            ScenarioOutput {
+                scenario,
+                patient_sd_prior_scale: model.priors.patient_sd_prior_scale,
+                pattern_sd_prior_scale: model.priors.pattern_sd_prior_scale,
+                field_amplitude: model.field.field_amplitude,
+                field_length_scale_um: model.field.field_length_scale_um,
+                maximum_type_group_shift_sd: group,
+                maximum_pairwise_group_difference_shift_sd: difference,
+                maximum_patient_effect_shift_sd: patients,
+                maximum_pattern_effect_shift_sd: patterns,
                 maximum_hierarchy_scale_shift_sd: hierarchy,
-                maximum_expected_count_shift_sd: expected,
-                material_sensitivity: material,
-                fit: execution.result,
-            });
-        }
-    }
-    let complete = baseline.fit_state == FitState::Complete
-        && outputs.iter().all(|row| row.fit["fit_state"] == "complete");
-    let material = outputs.iter().any(|row| row.material_sensitivity);
+                maximum_expected_count_shift_sd: expected_count,
+                material_sensitivity: shifts
+                    .iter()
+                    .any(|shift| *shift >= args.materiality_standard_deviations),
+                fit,
+            }
+        })
+        .collect::<Vec<_>>();
     publish_json(
         &args.out,
         &Output {
             format: "marklab.replicated_arbitrary_window_multitype_lgcp_prior_kernel_sensitivity",
             version: 1,
             baseline_request_sha256: baseline.request_sha256,
-            scenarios: outputs,
             materiality_standard_deviations: args.materiality_standard_deviations,
-            material_sensitivity: material,
-            fit_state: if complete {
-                FitState::Complete
-            } else {
-                FitState::Nonconverged
-            },
+            material_sensitivity: scenarios.iter().any(|row| row.material_sensitivity),
+            fit_state,
             resources: Resources {
-                scenario_count: 8,
+                scenario_count: scenarios.len(),
                 maximum_processes: args.maximum_processes,
-                per_scenario_draw_node_type_work: per_scenario_work,
+                per_scenario_draw_node_type_work: work_per_scenario,
                 total_draw_node_type_work: total_work,
                 maximum_total_draw_node_type_work: args.maximum_total_draw_node_type_work,
                 timeout_seconds_per_process: args.timeout_seconds,
             },
+            scenarios,
             statistical_unit: StatisticalUnit::Patient,
             assumptions: [
                 "same_exact_data_types_windows_seed_likelihood_and_diagnostic_thresholds",
@@ -276,43 +194,4 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             claim_status: ClaimStatus::ExperimentalFixedHierarchyKernelSensitivity,
         },
     )
-}
-
-fn prepare(
-    args: &Args,
-    patient_scale: f64,
-    pattern_scale: f64,
-    field_amplitude: f64,
-    field_length: f64,
-) -> Result<Prepared, CliError> {
-    replicated_arbitrary_window_multitype_lgcp::prepare(FitArgs {
-        input: args.input.clone(),
-        levels: args.levels.clone(),
-        priors: ReplicatedWindowPriorArgs {
-            intercept_prior_mean: args.priors.intercept_prior_mean,
-            intercept_prior_sd: args.priors.intercept_prior_sd,
-            group_effect_prior_sd: args.priors.group_effect_prior_sd,
-            covariate_effect_prior_sd: args.priors.covariate_effect_prior_sd,
-            patient_sd_prior_scale: patient_scale,
-            pattern_sd_prior_scale: pattern_scale,
-        },
-        field: LgcpFieldArgs {
-            field_amplitude,
-            field_length_scale_um: field_length,
-            jitter: args.field.jitter,
-        },
-        nuts: args.nuts.clone(),
-        limits: args.limits.clone(),
-        timeout_seconds: args.timeout_seconds,
-        out: PathBuf::new(),
-    })
-}
-
-struct ScenarioSpec {
-    name: &'static str,
-    patient_scale: f64,
-    pattern_scale: f64,
-    field_amplitude: f64,
-    field_length: f64,
-    prepared: Prepared,
 }

@@ -11,39 +11,27 @@ use super::{
     EmbeddingDistanceBin,
 };
 
-/// One embedding, biological-unit identity, split, and spatial coordinate.
 #[derive(Clone, Debug)]
 pub struct KernelEmbeddingRow {
-    /// Stable object identity.
     pub object_id: String,
     /// Biological unit used to isolate spatial pairs and prevent training/held-out leakage.
     pub biological_unit: String,
-    /// Data split (`train`, `validation` or `test`).
     pub split: String,
-    /// Object x coordinate, in micrometres.
     pub x_um: f64,
-    /// Object y coordinate, in micrometres.
     pub y_um: f64,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
-/// Positive-semidefinite similarity kernel used for embedding marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingKernelKind {
-    /// Centered linear inner-product kernel.
     Linear,
-    /// Cosine similarity of centered feature vectors.
     Cosine,
-    /// Gaussian radial-basis kernel with a training-selected scale.
     Rbf,
-    /// Exponential-distance kernel with a training-selected scale.
     Laplacian,
 }
 
 impl EmbeddingKernelKind {
-    /// Parse a kernel family from its wire spelling.
     pub fn parse(value: &str) -> Result<Self, EmbeddingKernelError> {
         match value {
             "linear" => Ok(Self::Linear),
@@ -55,50 +43,43 @@ impl EmbeddingKernelKind {
             )),
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Cosine => "cosine",
+            Self::Rbf => "rbf",
+            Self::Laplacian => "laplacian",
+        }
+    }
 }
 
-/// Embedding rows and training-split kernel specification.
 #[derive(Clone, Debug)]
 pub struct EmbeddingKernelSpec {
     /// Input rows sorted by `object_id` for mark correlation.
     pub rows: Vec<KernelEmbeddingRow>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Embedding similarity kernel family.
     pub kind: EmbeddingKernelKind,
 }
 
 /// Kernel definition and preprocessing fitted only on the training split.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingKernelArtifact {
-    /// Embedding similarity kernel family.
     pub kind: EmbeddingKernelKind,
-    /// Data split used to fit preprocessing or projection.
     pub fit_split: &'static str,
-    /// Biological units admitted to the training fit.
     pub training_biological_units: Vec<String>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Training-split feature means used for centering.
     pub center: Vec<f64>,
-    /// Training-fitted kernel scale, when the kernel requires one.
     pub scale: Option<f64>,
-    /// Recorded training-only rule for choosing the kernel scale.
     pub scale_selection: &'static str,
-    /// Mathematical kernel formula recorded for interpretation.
     pub formula: &'static str,
-    /// Whether the recorded kernel construction is positive semidefinite.
     pub positive_semidefinite: bool,
-    /// Recorded preprocessing fitted on the training split.
     pub preprocessing: &'static str,
 }
 
-/// Kernel design, distance bins, and bounds for mark-correlation evaluation.
 #[derive(Clone, Debug)]
 pub struct KernelMarkCorrelationSpec {
-    /// Training-split kernel specification.
     pub kernel_spec: EmbeddingKernelSpec,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
     /// Normalize only if the signed global reference exceeds this threshold.
     pub global_reference_tolerance: f64,
@@ -106,64 +87,43 @@ pub struct KernelMarkCorrelationSpec {
     pub maximum_pair_visits: u64,
 }
 
-/// Distance-binned kernel similarity and its normalization disposition.
 #[derive(Clone, Debug, Serialize)]
 pub struct KernelMarkCorrelationRow {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Mean pairwise kernel similarity, absent when no pairs contribute.
     pub raw_similarity: Option<f64>,
     /// Similarity divided by the usable global reference, otherwise absent.
     pub normalized_similarity: Option<f64>,
-    /// Whether the global reference supports a normalized similarity.
     pub normalization_status: &'static str,
 }
 
-/// Raw and normalized kernel similarities for one data split.
 #[derive(Clone, Debug, Serialize)]
 pub struct KernelMarkCorrelationCurve {
-    /// Data split (`train`, `validation` or `test`).
     pub split: String,
-    /// Number of input objects represented by this result.
     pub object_count: u32,
     /// Within-unit pairs for the split, excluding scale fitting.
     pub pair_visits: u64,
-    /// Split-wide reference similarity used to normalize the distance curve.
     pub global_reference: f64,
-    /// One result per distance bin, in bin order.
     pub rows: Vec<KernelMarkCorrelationRow>,
 }
 
-/// Training-fitted kernel artifact and distance curves for each split.
 #[derive(Clone, Debug, Serialize)]
 pub struct KernelMarkCorrelationResult {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Kernel artifact fitted on the training split.
     pub kernel: EmbeddingKernelArtifact,
-    /// Distance curves grouped by data split.
     pub curves: Vec<KernelMarkCorrelationCurve>,
 }
 
-/// Invalid kernel design or non-finite kernel arithmetic.
 #[derive(Debug, Error)]
 pub enum EmbeddingKernelError {
-    /// The supplied specification or data is invalid.
     #[error("invalid embedding kernel analysis: {0}")]
     Invalid(String),
-    /// A numerical contribution or accumulation is non-finite.
     #[error("embedding kernel analysis exceeded its numeric range: {0}")]
     Numeric(String),
 }
@@ -281,7 +241,45 @@ pub fn build_embedding_kernel(
     })
 }
 
-/// Evaluate within-unit spatial kernel correlations by split under a frozen training fit.
+/// Pairs visited by [`kernel_mark_correlation`].
+#[derive(Clone, Copy, Debug)]
+pub struct KernelPairVisits {
+    /// Every training pair for an RBF or Laplacian scale, zero for the other kernels.
+    pub scale_fit: u64,
+    /// `scale_fit` plus the within-unit pairs of all splits.
+    pub total: u64,
+}
+
+pub fn kernel_pair_visits(
+    spec: &EmbeddingKernelSpec,
+) -> Result<KernelPairVisits, EmbeddingKernelError> {
+    let mut units = HashMap::<(&str, &str), u64>::new();
+    for row in &spec.rows {
+        *units.entry((&row.split, &row.biological_unit)).or_default() += 1;
+    }
+    let mut splits = HashMap::<&str, (u64, u64)>::new();
+    for ((split, _), count) in units {
+        let (rows, pairs) = splits.entry(split).or_default();
+        *rows += count;
+        *pairs += count * (count - 1) / 2;
+    }
+    if splits.values().any(|(_, pairs)| *pairs == 0) {
+        return Err(EmbeddingKernelError::Invalid(
+            "every split requires at least one within-biological-unit pair".into(),
+        ));
+    }
+    let scale_fit = match spec.kind {
+        EmbeddingKernelKind::Rbf | EmbeddingKernelKind::Laplacian => splits
+            .get("train")
+            .map_or(0, |(rows, _)| rows * (rows - 1) / 2),
+        EmbeddingKernelKind::Linear | EmbeddingKernelKind::Cosine => 0,
+    };
+    Ok(KernelPairVisits {
+        scale_fit,
+        total: scale_fit + splits.values().map(|(_, pairs)| pairs).sum::<u64>(),
+    })
+}
+
 pub fn kernel_mark_correlation(
     mut spec: KernelMarkCorrelationSpec,
 ) -> Result<KernelMarkCorrelationResult, EmbeddingKernelError> {
@@ -315,42 +313,7 @@ pub fn kernel_mark_correlation(
             (!groups.is_empty()).then_some((split, groups))
         })
         .collect::<Vec<_>>();
-    let scale_fit_pairs = if matches!(
-        spec.kernel_spec.kind,
-        EmbeddingKernelKind::Rbf | EmbeddingKernelKind::Laplacian
-    ) {
-        let count = split_groups
-            .iter()
-            .find(|(split, _)| *split == "train")
-            .expect("validated training split")
-            .1
-            .values()
-            .map(|rows| rows.len() as u64)
-            .sum::<u64>();
-        count * (count - 1) / 2
-    } else {
-        0
-    };
-    let pair_visits = split_groups
-        .iter()
-        .try_fold(scale_fit_pairs, |total, (_, groups)| {
-            let pairs = groups
-                .values()
-                .map(|rows| {
-                    let count = rows.len() as u64;
-                    count * (count - 1) / 2
-                })
-                .sum::<u64>();
-            if pairs == 0 {
-                return Err(EmbeddingKernelError::Invalid(
-                    "every split requires at least one within-biological-unit pair".into(),
-                ));
-            }
-            total
-                .checked_add(pairs)
-                .ok_or_else(|| EmbeddingKernelError::Invalid("kernel pair count overflowed".into()))
-        });
-    let pair_visits = pair_visits?;
+    let pair_visits = kernel_pair_visits(&spec.kernel_spec)?.total;
     if pair_visits > spec.maximum_pair_visits
         || pair_visits
             .checked_mul(spec.kernel_spec.feature_names.len() as u64)
@@ -431,7 +394,7 @@ pub fn kernel_mark_correlation(
     })
 }
 
-fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKernelError> {
+pub fn validate_kernel_input(spec: &EmbeddingKernelSpec) -> Result<(), EmbeddingKernelError> {
     if !(8..=10_000).contains(&spec.rows.len()) || !(2..=128).contains(&spec.feature_names.len()) {
         return Err(EmbeddingKernelError::Invalid(
             "kernel object count or embedding dimension is invalid".into(),

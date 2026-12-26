@@ -1,4 +1,4 @@
-use crate::codecs::fingerprints::FingerprintInput;
+use crate::codecs::{fingerprints::FingerprintInput, patient_vectors::read_patient_vectors};
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
@@ -6,7 +6,7 @@ use marklab_cohort::{
     FunctionalCurve, PairedPatientEndpoint, PairedPatientEndpointVector, PatientEndpoint,
     PatientEndpointVector, PatientExchangeabilityBlock,
 };
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 
 use super::CohortError;
 use crate::bounded_file::{self, BoundedFileError, BoundedReader};
@@ -54,100 +54,129 @@ pub(super) struct FunctionalInput {
     pub(super) blocks: Option<Vec<PatientExchangeabilityBlock>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct MaxTCsvRecord {
-    patient_id: String,
-    group: String,
-    endpoint: String,
-    value: f64,
-    #[serde(default)]
-    block: Option<String>,
-}
-
 pub(crate) struct MaxTInput {
     pub(crate) patients: Vec<PatientEndpointVector>,
     pub(crate) blocks: Option<Vec<PatientExchangeabilityBlock>>,
 }
 
-pub(super) fn read_records(path: &Path) -> Result<Vec<PatientEndpoint>, CohortError> {
+fn csv_error(error: csv::Error) -> CohortError {
+    CohortError::Input(error.to_string())
+}
+
+fn csv_reader<S: Read>(source: S) -> Result<(csv::Reader<S>, csv::StringRecord), CohortError> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    let valid_headers = headers.iter().eq(["patient_id", "group", "endpoint"])
-        || headers
-            .iter()
-            .eq(["patient_id", "group", "endpoint", "block"]);
-    if !valid_headers {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,group,endpoint with optional trailing block"
-                .into(),
-        ));
+        .from_reader(source);
+    let headers = reader.headers().map_err(csv_error)?.clone();
+    Ok((reader, headers))
+}
+
+/// Rows are lazy, so the first error in the file is reported.
+pub(super) fn csv_rows<Row: DeserializeOwned>(
+    source: impl Read,
+    columns: &[&str],
+) -> Result<impl Iterator<Item = Result<Row, CohortError>>, CohortError> {
+    let (reader, headers) = csv_reader(source)?;
+    if !headers.iter().eq(columns.iter().copied()) {
+        return Err(CohortError::Input(format!(
+            "CSV header must be exactly {}",
+            columns.join(",")
+        )));
     }
-    reader
-        .deserialize::<CsvRecord>()
-        .map(|decoded| {
-            let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(PatientEndpoint {
-                patient_id: row.patient_id,
-                group: row.group,
-                endpoint: row.endpoint,
-                block: row.block.filter(|block| !block.is_empty()),
-            })
+    Ok(reader.into_deserialize().map(|row| row.map_err(csv_error)))
+}
+
+pub(super) fn csv_rows_with_optional_block<Row: DeserializeOwned>(
+    source: impl Read,
+    columns: &[&str],
+    header_message: &str,
+) -> Result<(bool, impl Iterator<Item = Result<Row, CohortError>>), CohortError> {
+    let (reader, headers) = csv_reader(source)?;
+    let blocked = headers.iter().eq(columns.iter().copied());
+    let unblocked = &columns[..columns.len() - 1];
+    if !blocked && !headers.iter().eq(unblocked.iter().copied()) {
+        return Err(CohortError::Input(header_message.into()));
+    }
+    let rows = reader.into_deserialize().map(|row| row.map_err(csv_error));
+    Ok((blocked, rows))
+}
+
+type GroupedCovariates<Fixed> = BTreeMap<String, (Fixed, BTreeMap<String, f64>)>;
+
+/// `split` returns the patient, the fields that every row of a patient must repeat, the covariate
+/// and its value.
+pub(super) fn group_covariates<Row, Fixed: PartialEq>(
+    rows: impl Iterator<Item = Result<Row, CohortError>>,
+    fixed_fields: &str,
+    split: impl Fn(Row) -> (String, Fixed, String, f64),
+) -> Result<GroupedCovariates<Fixed>, CohortError> {
+    let mut grouped = GroupedCovariates::<Fixed>::new();
+    for row in rows {
+        let (patient_id, fixed, covariate, value) = split(row?);
+        if grouped
+            .get(&patient_id)
+            .is_some_and(|(known, _)| *known != fixed)
+        {
+            return Err(CohortError::Input(format!(
+                "patient {patient_id} has conflicting {fixed_fields} values"
+            )));
+        }
+        let (_, covariates) = grouped
+            .entry(patient_id.clone())
+            .or_insert_with(|| (fixed, BTreeMap::new()));
+        if covariates.insert(covariate.clone(), value).is_some() {
+            return Err(CohortError::Input(format!(
+                "patient {patient_id} has duplicate covariate {covariate:?}"
+            )));
+        }
+    }
+    Ok(grouped)
+}
+
+pub(super) fn read_records(path: &Path) -> Result<Vec<PatientEndpoint>, CohortError> {
+    let (_, rows) = csv_rows_with_optional_block::<CsvRecord>(
+        open_input_file(path, None)?,
+        &["patient_id", "group", "endpoint", "block"],
+        "CSV header must be exactly patient_id,group,endpoint with optional trailing block",
+    )?;
+    rows.map(|row| {
+        let row = row?;
+        Ok(PatientEndpoint {
+            patient_id: row.patient_id,
+            group: row.group,
+            endpoint: row.endpoint,
+            block: row.block.filter(|block| !block.is_empty()),
         })
-        .collect()
+    })
+    .collect()
 }
 
 pub(super) fn read_paired_records(path: &Path) -> Result<Vec<PairedPatientEndpoint>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    if !headers.iter().eq(["patient_id", "condition", "endpoint"]) {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,condition,endpoint".into(),
-        ));
-    }
-    reader
-        .deserialize::<PairedCsvRecord>()
-        .map(|decoded| {
-            let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(PairedPatientEndpoint {
-                patient_id: row.patient_id,
-                condition: row.condition,
-                endpoint: row.endpoint,
-            })
+    csv_rows::<PairedCsvRecord>(
+        open_input_file(path, None)?,
+        &["patient_id", "condition", "endpoint"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(PairedPatientEndpoint {
+            patient_id: row.patient_id,
+            condition: row.condition,
+            endpoint: row.endpoint,
         })
-        .collect()
+    })
+    .collect()
 }
 
 pub(super) fn read_paired_max_t_records(
     path: &Path,
 ) -> Result<Vec<PairedPatientEndpointVector>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    if !headers
-        .iter()
-        .eq(["patient_id", "condition", "endpoint", "value"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,condition,endpoint,value".into(),
-        ));
-    }
+    let rows = csv_rows::<PairedMaxTCsvRecord>(
+        open_input_file(path, None)?,
+        &["patient_id", "condition", "endpoint", "value"],
+    )?;
     let mut grouped = BTreeMap::<(String, String), BTreeMap<String, f64>>::new();
-    for decoded in reader.deserialize::<PairedMaxTCsvRecord>() {
-        let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
+    for row in rows {
+        let row = row?;
         let key = (row.patient_id.clone(), row.condition.clone());
         if grouped
             .entry(key)
@@ -175,24 +204,14 @@ pub(super) fn read_paired_max_t_records(
 }
 
 pub(super) fn read_functional_curves(path: &Path) -> Result<FunctionalInput, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    let blocked = headers
-        .iter()
-        .eq(["patient_id", "group", "axis", "value", "block"]);
-    if !blocked && !headers.iter().eq(["patient_id", "group", "axis", "value"]) {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,group,axis,value or patient_id,group,axis,value,block".into(),
-        ));
-    }
+    let (blocked, rows) = csv_rows_with_optional_block::<FunctionalCsvRecord>(
+        open_input_file(path, None)?,
+        &["patient_id", "group", "axis", "value", "block"],
+        "CSV header must be exactly patient_id,group,axis,value or patient_id,group,axis,value,block",
+    )?;
     let mut grouped = BTreeMap::<String, (String, Option<String>, Vec<(f64, f64)>)>::new();
-    for decoded in reader.deserialize::<FunctionalCsvRecord>() {
-        let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
+    for row in rows {
+        let row = row?;
         if !row.axis.is_finite() || !row.value.is_finite() {
             return Err(CohortError::Input(
                 "functional CSV axis and value fields must be finite".into(),
@@ -252,70 +271,20 @@ pub(super) fn read_max_t_patients(path: &Path) -> Result<MaxTInput, CohortError>
 }
 
 pub(crate) fn decode_max_t_patients(source: impl Read) -> Result<MaxTInput, CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(source);
-    let headers = reader.headers()?.clone();
-    let blocked = headers
-        .iter()
-        .eq(["patient_id", "group", "endpoint", "value", "block"]);
-    if !blocked
-        && !headers
-            .iter()
-            .eq(["patient_id", "group", "endpoint", "value"])
-    {
-        return Err(CliError::Input(
-            "CSV header must be exactly patient_id,group,endpoint,value or patient_id,group,endpoint,value,block".into(),
-        ));
-    }
-    let mut grouped = BTreeMap::<String, (String, Option<String>, BTreeMap<String, f64>)>::new();
-    for decoded in reader.deserialize::<MaxTCsvRecord>() {
-        let row = decoded.map_err(|error| CliError::Input(error.to_string()))?;
-        if blocked && row.block.is_none() {
-            return Err(CliError::Input(format!(
-                "patient {} is missing its Max-T block",
-                row.patient_id
-            )));
-        }
-        let entry = grouped
-            .entry(row.patient_id.clone())
-            .or_insert_with(|| (row.group.clone(), row.block.clone(), BTreeMap::new()));
-        if entry.0 != row.group {
-            return Err(CliError::Input(format!(
-                "patient {} has conflicting group labels",
-                row.patient_id
-            )));
-        }
-        if entry.1 != row.block {
-            return Err(CliError::Input(format!(
-                "patient {} has conflicting Max-T blocks",
-                row.patient_id
-            )));
-        }
-        if entry.2.insert(row.endpoint.clone(), row.value).is_some() {
-            return Err(CliError::Input(format!(
-                "patient {} has duplicate endpoint {:?}",
-                row.patient_id, row.endpoint
-            )));
-        }
-    }
-    let mut patients = Vec::with_capacity(grouped.len());
-    let mut blocks = blocked.then(|| Vec::with_capacity(grouped.len()));
-    for (patient_id, (group, block, endpoints)) in grouped {
-        if let Some(assignments) = &mut blocks {
-            assignments.push(
-                PatientExchangeabilityBlock::new(patient_id.clone(), block.unwrap_or_default())
-                    .map_err(|error| CliError::Input(error.to_string()))?,
-            );
-        }
-        patients.push(PatientEndpointVector {
-            patient_id,
-            group,
-            values: endpoints.values().copied().collect(),
-            endpoints: endpoints.into_keys().collect(),
-        });
-    }
-    Ok(MaxTInput { patients, blocks })
+    let input = read_patient_vectors(source, "endpoint", "Max-T")?;
+    Ok(MaxTInput {
+        patients: input
+            .patients
+            .into_iter()
+            .map(|patient| PatientEndpointVector {
+                patient_id: patient.patient_id,
+                group: patient.group,
+                endpoints: patient.names,
+                values: patient.values,
+            })
+            .collect(),
+        blocks: input.blocks,
+    })
 }
 
 pub(super) fn read_fingerprints(path: &Path) -> Result<FingerprintInput, CohortError> {

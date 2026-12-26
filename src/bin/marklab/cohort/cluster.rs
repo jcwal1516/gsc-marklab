@@ -7,7 +7,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    open_input_file, publication::publish_json, CliAlternative, ClusterPermutationArgs, CohortError,
+    input::{csv_rows, open_input_file},
+    publication::publish_json,
+    CliAlternative, CohortError, GroupPermutationArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -19,8 +21,8 @@ struct CsvRow {
     endpoint: f64,
 }
 
-pub(super) fn run(args: ClusterPermutationArgs) -> Result<(), CohortError> {
-    let ClusterPermutationArgs {
+pub(super) fn run(args: GroupPermutationArgs) -> Result<(), CohortError> {
+    let GroupPermutationArgs {
         input,
         group_a,
         group_b,
@@ -44,31 +46,20 @@ pub(super) fn run(args: ClusterPermutationArgs) -> Result<(), CohortError> {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Vec<ClusterPatientEndpoint>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, None)?);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq(["patient_id", "cluster_id", "group", "endpoint"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,cluster_id,group,endpoint".into(),
-        ));
-    }
-    reader
-        .deserialize::<CsvRow>()
-        .map(|row| {
-            let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(ClusterPatientEndpoint {
-                patient_id: row.patient_id,
-                cluster_id: row.cluster_id,
-                group: row.group,
-                endpoint: row.endpoint,
-            })
+    csv_rows::<CsvRow>(
+        open_input_file(path, None)?,
+        &["patient_id", "cluster_id", "group", "endpoint"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(ClusterPatientEndpoint {
+            patient_id: row.patient_id,
+            cluster_id: row.cluster_id,
+            group: row.group,
+            endpoint: row.endpoint,
         })
-        .collect()
+    })
+    .collect()
 }
 
 #[derive(Debug, Serialize)]

@@ -1,6 +1,5 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array};
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
@@ -13,19 +12,19 @@ use crate::{
 
 use super::{
     super::super::{memory::decode_peak, physical::visit_row_groups},
-    super::string_column,
     preflight::{
         parquet_failure, prepare_reader, MultiscaleMatrixParquetPreflight,
         PreparedMultiscaleMatrixParquet,
     },
-    profile::{schema, COLUMN_COUNT},
+    profile::schema,
 };
 use crate::columnar::{
     admission::validate_identity,
     multiscale::{
-        enforce_file_budget, enforce_retained_budget, matrix_dependencies,
+        enforce_file_budget, enforce_retained_budget, validate_matrix_record,
         MatrixPhysicalAccumulator, MultiscaleMatrixTable,
     },
+    stock::{is_canonical_vector, EmbeddingBatch},
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
@@ -60,7 +59,6 @@ typed_reader!(
     PatchEmbeddingTable
 );
 
-/// Fully decode borrowed patch-matrix Parquet bytes and mint an exact direct-patch receipt.
 pub fn verify_patch_embedding_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -84,7 +82,6 @@ pub fn verify_patch_embedding_table_parquet_bytes(
     )
 }
 
-/// Fully decode a managed patch-matrix Parquet artifact and mint an exact direct-patch receipt.
 pub fn verify_patch_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -110,7 +107,6 @@ typed_reader!(
     RegionEmbeddingTable
 );
 
-/// Fully decode borrowed derived-region Parquet bytes and mint an exact finalization receipt.
 pub fn verify_region_embedding_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -126,7 +122,6 @@ pub fn verify_region_embedding_table_parquet_bytes(
     )
 }
 
-/// Fully decode a managed derived-region Parquet artifact and mint an exact finalization receipt.
 pub fn verify_region_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -144,7 +139,6 @@ typed_reader!(
     SlideEmbeddingTable
 );
 
-/// Fully decode borrowed derived-slide Parquet bytes and mint an exact finalization receipt.
 pub fn verify_slide_embedding_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -160,7 +154,6 @@ pub fn verify_slide_embedding_table_parquet_bytes(
     )
 }
 
-/// Fully decode a managed derived-slide Parquet artifact and mint an exact finalization receipt.
 pub fn verify_slide_embedding_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -181,7 +174,7 @@ fn validate_bytes(
 ) -> Result<MultiscaleMatrixParquetPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, table)?;
+    validate_matrix_record(record, encoded_len, SpatialPhysicalEncoding::Parquet, table)?;
     let mut source = Cursor::new(bytes);
     let prepared = prepare_reader(
         &mut source,
@@ -207,7 +200,7 @@ fn validate_from_store(
             .seek(SeekFrom::End(0))
             .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
         enforce_file_budget(encoded_len, budgets)?;
-        validate_record(record, encoded_len, table)?;
+        validate_matrix_record(record, encoded_len, SpatialPhysicalEncoding::Parquet, table)?;
         let prepared = prepare_reader(
             reader,
             encoded_len,
@@ -291,90 +284,26 @@ pub(in crate::columnar::parquet) fn visit_batch(
     global_row: &mut usize,
     mut visit: impl FnMut(usize, &str, EmbeddingStatus, &[f32]) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
-    if batch.num_columns() != COLUMN_COUNT {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    for column in batch.columns() {
-        column
-            .to_data()
-            .validate_full()
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    }
-    let ids = string_column(batch, 0)?;
-    let embeddings = batch
-        .column(1)
-        .as_any()
-        .downcast_ref::<FixedSizeListArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))?;
-    let values = embeddings
-        .values()
-        .as_any()
-        .downcast_ref::<Float32Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))?;
-    let statuses = string_column(batch, 2)?;
-    if ids.null_count() != 0
-        || embeddings.null_count() != 0
-        || values.null_count() != 0
-        || statuses.null_count() != 0
-        || embeddings.value_length()
-            != i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?
-    {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    let dimension = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
+    let rows = EmbeddingBatch::new(
+        batch,
+        dimension,
+        parquet_failure(ParquetFailure::StockDecode),
+    )?;
     for local in 0..batch.num_rows() {
-        let value_start = embeddings.value_offset_at(local);
-        let value_end = value_start
-            .checked_add(dimension)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let vector = values
-            .values()
-            .get(value_start..value_end)
+        let vector = rows
+            .vector(local)?
             .ok_or_else(|| parquet_failure(ParquetFailure::InvalidCanonicalRows))?;
-        let status = parse_embedding_status(statuses.value(local))?;
-        if vector.iter().any(|value| {
-            !value.is_finite()
-                || (*value == 0.0 && value.to_bits() != 0)
-                || (status != EmbeddingStatus::Present && value.to_bits() != 0)
-        }) {
+        let status = EmbeddingStatus::from_wire_name(rows.statuses.value(local))
+            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidCanonicalRows))?;
+        if !is_canonical_vector(status, vector) {
             return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
         }
-        visit(*global_row, ids.value(local), status, vector)?;
+        visit(*global_row, rows.ids.value(local), status, vector)?;
         *global_row = global_row
             .checked_add(1)
             .ok_or(ColumnarError::SizeOverflow)?;
     }
     Ok(())
-}
-
-pub(in crate::columnar::parquet) fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<(), ColumnarError> {
-    let profile = table.profile();
-    let row_count = u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?;
-    if !profile.record_matches_encoding(
-        record,
-        SpatialPhysicalEncoding::Parquet,
-        row_count,
-        table.dimension(),
-    ) || record.content().byte_len() != encoded_len
-        || record.dependencies() != matrix_dependencies(table)?
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
-fn parse_embedding_status(value: &str) -> Result<EmbeddingStatus, ColumnarError> {
-    match value {
-        "present" => Ok(EmbeddingStatus::Present),
-        "missing_vector" => Ok(EmbeddingStatus::MissingVector),
-        "extraction_failed" => Ok(EmbeddingStatus::ExtractionFailed),
-        "qc_rejected" => Ok(EmbeddingStatus::QcRejected),
-        _ => Err(parquet_failure(ParquetFailure::InvalidCanonicalRows)),
-    }
 }
 
 fn validate_trusted_reader<R: Read + Seek + ?Sized>(
@@ -384,7 +313,12 @@ fn validate_trusted_reader<R: Read + Seek + ?Sized>(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
     enforce_file_budget(record.content().byte_len(), budgets)?;
-    validate_record(record, record.content().byte_len(), table)?;
+    validate_matrix_record(
+        record,
+        record.content().byte_len(),
+        SpatialPhysicalEncoding::Parquet,
+        table,
+    )?;
     let prepared = prepare_reader(
         reader,
         record.content().byte_len(),

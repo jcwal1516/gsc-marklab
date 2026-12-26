@@ -3,7 +3,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::Serialize;
 
-use crate::SbiError;
+use crate::{central_interval, front_controls_are_valid, SbiError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug)]
@@ -170,11 +170,7 @@ fn check(
         / (values.len() + 1) as f64;
     let two_sided = (2.0 * lower_tail.min(upper_tail)).min(1.0);
     values.sort_by(f64::total_cmp);
-    let tail = (1.0 - interval_probability) / 2.0;
-    let lower_index = (tail * values.len() as f64).floor() as usize;
-    let upper_index = ((1.0 - tail) * values.len() as f64).ceil() as usize - 1;
-    let lower = values[lower_index.min(values.len() - 1)];
-    let upper = values[upper_index.min(values.len() - 1)];
+    let (lower, upper) = central_interval(&values, interval_probability);
     let in_interval = (lower..=upper).contains(&observed);
     PosteriorPredictiveCheck {
         summary,
@@ -194,10 +190,7 @@ fn validate(spec: &GrowthFrontPosteriorPredictiveLabSpec) -> Result<u64, SbiErro
     let numeric = [spec.carrying_capacity, spec.final_time, spec.time_step]
         .iter()
         .all(|value| value.is_finite() && *value > 0.0)
-        && spec.diffusion_um2_per_time.is_finite()
-        && spec.diffusion_um2_per_time >= 0.0
-        && spec.front_threshold_fraction.is_finite()
-        && (0.0..1.0).contains(&spec.front_threshold_fraction)
+        && front_controls_are_valid(spec.diffusion_um2_per_time, spec.front_threshold_fraction)
         && spec.observed_final_mass.is_finite()
         && spec.observed_maximum_density.is_finite()
         && (2..=1_000_000).contains(&spec.posterior_growth_rate_draws.len())

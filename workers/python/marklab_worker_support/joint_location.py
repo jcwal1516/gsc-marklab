@@ -16,9 +16,12 @@ from typing import Any
 import numpy as np
 
 from .numpyro_nuts import nuts_diagnostics, sample_nuts
-from .protocol import ContractError, sha256_hex, validate_backend
+from .nuts_contract import CONVERGENCE_LIMITS
+from .protocol import MIB, ContractError, sha256_hex, validate_backend
 from .versions import JAX, NUMPYRO
 
+INPUT_LIMIT = 65 * MIB
+"""Holds two 16 MiB CSV files as JSON strings, where a line break or a backslash takes two bytes."""
 LOCATION_FIELDS = (
     "pattern_id",
     "patient_id",
@@ -121,12 +124,12 @@ def combined_diagnostics(*parts: dict[str, float | int]) -> dict[str, float | in
 
 
 def diagnostics_complete(diagnostics: dict[str, float | int]) -> bool:
-    """Fixed convergence policy of the joint location workers."""
+    limits = CONVERGENCE_LIMITS
     return bool(
-        diagnostics["maximum_r_hat"] <= 1.01
-        and diagnostics["minimum_bulk_ess"] >= 100.0
-        and diagnostics["minimum_tail_ess"] >= 100.0
-        and diagnostics["minimum_ebfmi"] >= 0.3
-        and diagnostics["divergences"] == 0
-        and diagnostics["max_tree_depth_hits"] == 0
+        diagnostics["maximum_r_hat"] <= limits["maximum_r_hat"]
+        and diagnostics["minimum_bulk_ess"] >= limits["minimum_bulk_ess"]
+        and diagnostics["minimum_tail_ess"] >= limits["minimum_tail_ess"]
+        and diagnostics["minimum_ebfmi"] >= limits["minimum_ebfmi"]
+        and diagnostics["divergences"] <= limits["maximum_divergences"]
+        and diagnostics["max_tree_depth_hits"] <= limits["maximum_tree_depth_hits"]
     )

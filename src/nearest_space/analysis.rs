@@ -1,12 +1,13 @@
 use crate::result_vocabulary::{EdgeCorrection, NearestNeighborOwner, ProbeSamplingMethod};
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
 use crate::{
-    classical::{sample_conditional_csr, window_summary, SpatialGeometryPlan2D},
+    classical::{has_complete_rows, sample_conditional_csr, window_summary, SpatialGeometryPlan2D},
     common::seeds::{derive_seed, SeedEndpoint},
     geom::window::ObservationWindow2D,
+    mark_pair_plan::erl_workspace_bytes,
     permutation::envelopes::GlobalEnvelope,
     spatial::{ClassicalNullDesign, ClassicalSpatialLimits},
     Pattern,
@@ -35,13 +36,14 @@ struct CurveEvaluation {
     j_eligible: Vec<bool>,
 }
 
-/// Compute exact reduced-sample F/G/J curves with whole-pattern conditional-CSR inference.
 pub fn analyze_nearest_space_pattern(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     config: &NearestSpaceConfig,
 ) -> Result<NearestSpaceResult, NearestSpaceError> {
-    validate_pattern_shape(pattern)?;
+    if !has_complete_rows(pattern) {
+        return Err(NearestSpaceError::PatternShapeMismatch);
+    }
     if pattern.len() > config.limits.maximum_points {
         return Err(NearestSpaceError::PointLimitExceeded {
             observed: pattern.len(),
@@ -477,14 +479,8 @@ fn retained_byte_estimate(
     window: &ObservationWindow2D,
     config: &NearestSpaceConfig,
 ) -> Result<usize, NearestSpaceError> {
-    let plan =
-        crate::geom::spatial_index::SpatialIndex2D::estimated_storage_bytes_for_len(point_count)
-            .checked_add(
-                point_count
-                    .checked_mul(std::mem::size_of::<f64>())
-                    .ok_or(NearestSpaceError::SizeOverflow)?,
-            )
-            .ok_or(NearestSpaceError::SizeOverflow)?;
+    let plan = SpatialGeometryPlan2D::storage_bytes_for_len(point_count)
+        .ok_or(NearestSpaceError::SizeOverflow)?;
     let generated = point_count
         .checked_mul(2)
         .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
@@ -511,64 +507,38 @@ fn retained_byte_estimate(
                 + 3 * std::mem::size_of::<bool>(),
         )
         .ok_or(NearestSpaceError::SizeOverflow)?;
+    // F, G and J are ranked one after another, so one workspace is alive at a time.
+    let envelope = erl_workspace_bytes(config.simulations, config.radii_um.len())
+        .ok_or(NearestSpaceError::SizeOverflow)?;
     plan.checked_mul(2)
         .and_then(|value| value.checked_add(window.boundary_storage_bytes()))
         .and_then(|value| value.checked_add(generated))
         .and_then(|value| value.checked_add(coordinate_set_work))
         .and_then(|value| value.checked_add(probes))
         .and_then(|value| value.checked_add(matrices))
+        .and_then(|value| value.checked_add(envelope))
         .and_then(|value| value.checked_add(curve_work))
         .ok_or(NearestSpaceError::SizeOverflow)
 }
 
 pub(crate) fn configuration_digest(config: &NearestSpaceConfig) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-nearest-space-configuration-v1".to_vec(),
-        (config.radii_um.len() as u128).to_be_bytes().to_vec(),
-    ];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        (config.probe_grid[0] as u128).to_be_bytes().to_vec(),
-        (config.probe_grid[1] as u128).to_be_bytes().to_vec(),
-        (config.simulations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        config
-            .j_denominator_epsilon
-            .to_bits()
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_probes as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_nearest_queries as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_csr_draws as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
-}
-
-fn validate_pattern_shape(pattern: &Pattern) -> Result<(), NearestSpaceError> {
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
-        return Err(NearestSpaceError::PatternShapeMismatch);
-    }
-    Ok(())
+    DigestFields::new(b"marklab-nearest-space-configuration-v1")
+        .count(config.radii_um.len())
+        .floats(&config.radii_um)
+        .counts(config.probe_grid)
+        .count(config.simulations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .float(config.j_denominator_epsilon)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_probes,
+            config.limits.maximum_nearest_queries,
+            config.limits.maximum_csr_draws,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }
 
 fn charge_query(count: &mut usize, maximum: usize) -> Result<(), NearestSpaceError> {

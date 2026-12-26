@@ -1,22 +1,24 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_sensitivity::{
-    scenario, standardized_shifts, ScenarioPriors, SensitivityResult,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::FitState;
+use marklab_bayes::cross_check::POSITIVE;
+use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_sensitivity::{
+    standardized_shifts, Scenario, SensitivityResult,
+};
+use marklab_bayes::protocol::scenario_shift::GridSummary;
+use marklab_core::backend::ClaimStatus;
+use marklab_core::vocabulary::StatisticalUnit;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
-use super::cross_backend;
+use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
-use super::replicated_arbitrary_window_lgcp_fit;
 use super::replicated_arbitrary_window_lgcp_fit::{
-    ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+    execute, prepare, Arguments as FitArguments, ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs,
+    ReplicatedWindowPriorArgs,
 };
 use super::CliError;
 use super::PosteriorSamplingArgs;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
+
+const LABEL: &str = "replicated LGCP";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -45,143 +47,114 @@ pub(crate) struct Arguments {
 }
 
 pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
-    if !arguments.material_standardized_shift.is_finite()
-        || arguments.material_standardized_shift <= 0.0
-        || arguments.maximum_total_draw_node_work == 0
-        || arguments.maximum_total_draw_node_work > 1_000_000_000
+    let material_standardized_shift = arguments.material_standardized_shift;
+    if !POSITIVE.contains(&material_standardized_shift)
+        || !(1..=1_000_000_000).contains(&arguments.maximum_total_draw_node_work)
     {
         return Err(CliError::Input(
             "replicated LGCP sensitivity controls are invalid".into(),
         ));
     }
-    let definitions = cross_backend::scale_scenarios(
-        [
+    let model = FitArguments {
+        maximum_draw_node_work: arguments
+            .nuts
+            .completed_draws()
+            .saturating_mul(arguments.limits.maximum_total_nodes as u64),
+        inputs: arguments.inputs,
+        priors: arguments.priors,
+        field: arguments.field,
+        nuts: arguments.nuts,
+        limits: arguments.limits,
+        timeout_seconds: arguments.timeout_seconds,
+        out: PathBuf::new(),
+    };
+    let scenarios = scale_scenarios(
+        &model,
+        &[
             "patient_sd_prior",
             "pattern_sd_prior",
             "field_amplitude",
             "field_length_scale",
         ],
-        [
-            arguments.priors.patient_sd_prior_scale,
-            arguments.priors.pattern_sd_prior_scale,
-            arguments.field.field_amplitude,
-            arguments.field.field_length_scale_um,
-        ],
-        0.5,
-        2.0,
+        HALF_TO_DOUBLE,
+        |model| {
+            vec![
+                &mut model.priors.patient_sd_prior_scale,
+                &mut model.priors.pattern_sd_prior_scale,
+                &mut model.field.field_amplitude,
+                &mut model.field.field_length_scale_um,
+            ]
+        },
     );
-    let per_fit_work = u64::from(arguments.nuts.chains)
-        .checked_mul(u64::from(arguments.nuts.draws))
-        .and_then(|draws| draws.checked_mul(arguments.limits.maximum_total_nodes as u64))
-        .ok_or_else(|| CliError::Input("replicated LGCP sensitivity work overflows".into()))?;
-    let total_draw_node_work = per_fit_work
-        .checked_mul(definitions.len() as u64)
-        .ok_or_else(|| {
-            CliError::Input("replicated LGCP total sensitivity work overflows".into())
-        })?;
-    if total_draw_node_work > arguments.maximum_total_draw_node_work {
-        return Err(CliError::Input(format!(
-            "replicated LGCP sensitivity work exceeds maximum: {total_draw_node_work} > {}",
-            arguments.maximum_total_draw_node_work
-        )));
-    }
-    let mut fits = Vec::with_capacity(definitions.len());
-    for (name, [patient_scale, pattern_scale, amplitude, length]) in definitions {
-        let prepared = replicated_arbitrary_window_lgcp_fit::prepare(
-            crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-                inputs: arguments.inputs.clone(),
-                priors: ReplicatedWindowPriorArgs {
-                    intercept_prior_mean: arguments.priors.intercept_prior_mean,
-                    intercept_prior_sd: arguments.priors.intercept_prior_sd,
-                    group_effect_prior_sd: arguments.priors.group_effect_prior_sd,
-                    covariate_effect_prior_sd: arguments.priors.covariate_effect_prior_sd,
-                    patient_sd_prior_scale: patient_scale,
-                    pattern_sd_prior_scale: pattern_scale,
-                },
-                field: LgcpFieldArgs {
-                    field_amplitude: amplitude,
-                    field_length_scale_um: length,
-                    jitter: arguments.field.jitter,
-                },
-                nuts: arguments.nuts.clone(),
-                limits: arguments.limits.clone(),
-                maximum_draw_node_work: per_fit_work,
-                timeout_seconds: arguments.timeout_seconds,
-                out: std::path::PathBuf::new(),
-            },
-        )?;
-        fits.push((
-            name,
-            patient_scale,
-            pattern_scale,
-            amplitude,
-            length,
-            replicated_arbitrary_window_lgcp_fit::execute(&prepared)?,
-        ));
-    }
-    let baseline = &fits[0].5;
-    if fits
-        .iter()
-        .any(|fit| fit.5.input_sha256 != baseline.input_sha256)
-    {
-        return Err(CliError::Input(
-            "replicated LGCP input changed across sensitivity scenarios".into(),
-        ));
-    }
+    let total_draw_node_work = total_work(
+        LABEL,
+        model.maximum_draw_node_work,
+        scenarios.len(),
+        arguments.maximum_total_draw_node_work,
+    )?;
+    let fits = fit_scenarios(
+        LABEL,
+        &scenarios,
+        1,
+        |model| prepare(model.clone()),
+        |prepared| prepared.request.input_sha256.clone(),
+        |prepared| execute(&prepared),
+    )?;
     let shifts = fits
         .iter()
-        .map(|fit| standardized_shifts(&fit.5, baseline))
+        .map(|fit| standardized_shifts(&fits[0], fit))
         .collect::<Vec<_>>();
-    let scenarios = fits
+    let scenarios = scenarios
         .into_iter()
+        .zip(fits)
         .zip(shifts)
-        .map(
-            |((name, patient_scale, pattern_scale, amplitude, length, fit), shifts)| {
-                scenario(
-                    &name,
-                    ScenarioPriors {
-                        patient_sd_prior_scale: patient_scale,
-                        pattern_sd_prior_scale: pattern_scale,
-                        field_amplitude: amplitude,
-                        field_length_scale_um: length,
-                    },
-                    fit,
-                    shifts,
-                    arguments.material_standardized_shift,
-                )
-            },
-        )
+        .map(|(((name, model), fit), shifts)| {
+            let maximum_standardized_shift = shifts.into_iter().fold(0.0, f64::max);
+            let [intercept, group, covariate, patient_sd, pattern_sd, patients, patterns] = shifts;
+            Scenario {
+                name,
+                patient_sd_prior_scale: model.priors.patient_sd_prior_scale,
+                pattern_sd_prior_scale: model.priors.pattern_sd_prior_scale,
+                field_amplitude: model.field.field_amplitude,
+                field_length_scale_um: model.field.field_length_scale_um,
+                fit,
+                intercept_standardized_shift: intercept,
+                group_effect_standardized_shift: group,
+                covariate_effect_standardized_shift: covariate,
+                patient_sd_standardized_shift: patient_sd,
+                pattern_sd_standardized_shift: pattern_sd,
+                patient_effect_rms_standardized_shift: patients,
+                pattern_effect_rms_standardized_shift: patterns,
+                maximum_standardized_shift,
+                material_change: maximum_standardized_shift >= material_standardized_shift,
+            }
+        })
         .collect::<Vec<_>>();
-    let all_fits_complete = scenarios
-        .iter()
-        .all(|scenario| scenario.fit.fit_state == FitState::Complete);
-    let maximum_standardized_shift = scenarios
-        .iter()
-        .map(|scenario| scenario.maximum_standardized_shift)
-        .fold(0.0_f64, f64::max);
-    let material_scenarios = scenarios
-        .iter()
-        .filter(|scenario| scenario.material_change)
-        .map(|scenario| scenario.name.clone())
-        .collect();
+    let summary = GridSummary::new(
+        material_standardized_shift,
+        scenarios.iter().map(|row| {
+            (
+                &*row.name,
+                row.fit.fit_state,
+                row.maximum_standardized_shift,
+            )
+        }),
+    );
     publish_json(
         &arguments.out,
         &SensitivityResult {
-            format: "marklab.replicated_arbitrary_window_lgcp_sensitivity".into(),
+            format: "marklab.replicated_arbitrary_window_lgcp_sensitivity",
             version: 1,
             scenarios,
-            all_fits_complete,
-            maximum_standardized_shift,
-            material_standardized_shift: arguments.material_standardized_shift,
-            material_scenarios,
+            summary,
             total_draw_node_work,
             statistical_unit: StatisticalUnit::Patient,
-            assumptions: vec![
-                "fixed_prespecified_half_and_double_scale_grid".into(),
-                "same_patients_patterns_windows_and_sampling_seed_in_every_scenario".into(),
-                "patients_not_patterns_nodes_or_cells_are_population_replicates".into(),
+            assumptions: [
+                "fixed_prespecified_half_and_double_scale_grid",
+                "same_patients_patterns_windows_and_sampling_seed_in_every_scenario",
+                "patients_not_patterns_nodes_or_cells_are_population_replicates",
             ],
-            finite_result_policy: "all_scenarios_must_be_finite_and_diagnostically_complete".into(),
+            finite_result_policy: "all_scenarios_must_be_finite_and_diagnostically_complete",
             claim_status: ClaimStatus::ExperimentalHierarchyAndKernelSensitivity,
         },
     )

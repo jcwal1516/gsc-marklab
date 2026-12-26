@@ -266,28 +266,26 @@ impl PartialTransportWorkerResult {
                 "partial transport feasibility or objective differs".into(),
             ));
         }
-        for ((capacity, actual), unmatched) in request
-            .source
-            .iter()
-            .zip(&source_marginals)
-            .zip(&self.unmatched_source_mass)
-        {
-            if !relative_eq(*unmatched, capacity.mass - actual, RELATIVE_TOLERANCE) {
-                return Err(WorkerError::WorkerContract(
-                    "partial unmatched source mass differs".into(),
-                ));
-            }
-        }
-        for ((capacity, actual), unmatched) in request
-            .target
-            .iter()
-            .zip(&target_marginals)
-            .zip(&self.unmatched_target_mass)
-        {
-            if !relative_eq(*unmatched, capacity.mass - actual, RELATIVE_TOLERANCE) {
-                return Err(WorkerError::WorkerContract(
-                    "partial unmatched target mass differs".into(),
-                ));
+        for (side, capacities, marginals, unmatched) in [
+            (
+                "source",
+                &request.source,
+                &source_marginals,
+                &self.unmatched_source_mass,
+            ),
+            (
+                "target",
+                &request.target,
+                &target_marginals,
+                &self.unmatched_target_mass,
+            ),
+        ] {
+            for ((capacity, actual), unmatched) in capacities.iter().zip(marginals).zip(unmatched) {
+                if !relative_eq(*unmatched, capacity.mass - actual, RELATIVE_TOLERANCE) {
+                    return Err(WorkerError::WorkerContract(format!(
+                        "partial unmatched {side} mass differs"
+                    )));
+                }
             }
         }
         Ok(())

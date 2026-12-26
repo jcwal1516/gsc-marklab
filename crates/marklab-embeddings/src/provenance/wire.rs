@@ -13,7 +13,6 @@ const PROVENANCE_FORMAT: &str = "marklab.cell_embedding_provenance";
 const MAX_PROVENANCE_BYTES: usize = 64 * 1024;
 
 impl CellEmbeddingProvenance {
-    /// Encode deterministic strict JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, EmbeddingError> {
         let mut bytes = serde_json::to_vec(&WireProvenance::from(self))
             .map_err(|_| EmbeddingError::InvalidProvenanceJson)?;
@@ -27,7 +26,6 @@ impl CellEmbeddingProvenance {
         Ok(bytes)
     }
 
-    /// Decode strict provenance JSON and require byte-for-byte canonical equality.
     pub fn from_canonical_json(bytes: &[u8]) -> Result<Self, EmbeddingError> {
         if bytes.len() > MAX_PROVENANCE_BYTES {
             return Err(EmbeddingError::EncodedByteBudgetExceeded {

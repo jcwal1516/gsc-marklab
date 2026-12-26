@@ -7,12 +7,13 @@ use marklab_workflow::NodeError;
 use super::{
     cli_schema::{CohortMmdLimits, CohortMmdProjectArgs},
     cohort_fingerprints::{
-        invalid, memory_budget, Analysis, Method, PreparedInput, Requirements, MAXIMUM_ELEMENTS,
-        MAXIMUM_EVALUATIONS,
+        Analysis, Method, PreparedInput, Requirements, MAXIMUM_ELEMENTS, MAXIMUM_EVALUATIONS,
     },
     durable::{Codec, NodeContract},
+    result_check::invalid,
     CliError,
 };
+use crate::cli_error::memory_budget;
 use crate::cohort::{
     mmd_output,
     output::{mmd_estimator_name, mmd_kernel_bandwidth, mmd_kernel_name, MmdOutput},

@@ -195,10 +195,8 @@ impl Default for Limits {
     }
 }
 
-/// Version-one, claim-bounded scientific result of a complete multiplex cohort recipe.
-///
-/// Serialize with Serde to obtain the documented study JSON profile. This envelope is separate
-/// from the current result format. It retains every accepted slide and patient, including unavailable ones.
+/// This envelope is separate from the current result format. It retains every accepted slide and
+/// patient, including unavailable ones.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MultiplexStudyResult {

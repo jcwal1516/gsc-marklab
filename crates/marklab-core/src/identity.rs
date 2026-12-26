@@ -2,10 +2,8 @@ use std::{fmt, sync::Arc};
 
 use thiserror::Error;
 
-/// Maximum UTF-8 byte length of one identity value.
 pub const MAX_ID_BYTES: usize = 255;
 
-/// The domain kind carried by a typed hierarchy identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HierarchyKind {
     /// Cohort or enrollment site.
@@ -14,9 +12,7 @@ pub enum HierarchyKind {
     Patient,
     /// Globally unique timepoint object, not a reusable label.
     Timepoint,
-    /// Biospecimen.
     Specimen,
-    /// Tissue block.
     Block,
     /// Physical or logical slide.
     Slide,
@@ -26,7 +22,6 @@ pub enum HierarchyKind {
     Core,
     /// Spatial region; regions may be nested.
     Region,
-    /// Single cell.
     Cell,
     /// Image or feature patch.
     Patch,
@@ -57,12 +52,10 @@ macro_rules! define_id {
         pub struct $name(Arc<str>);
 
         impl $name {
-            /// Validate and retain one opaque identity value.
             pub fn new(value: impl AsRef<str>) -> Result<Self, IdentityError> {
                 validate_id(HierarchyKind::$kind, value.as_ref()).map(Self)
             }
 
-            /// Borrow the exact validated identity text.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -96,35 +89,22 @@ define_id!(RegionId, Region, "A spatial-region identity.");
 define_id!(CellId, Cell, "A single-cell identity.");
 define_id!(PatchId, Patch, "An image or feature-patch identity.");
 
-/// Any supported hierarchy identity with its kind preserved.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HierarchyId {
-    /// Site identity.
     Site(SiteId),
-    /// Patient identity.
     Patient(PatientId),
-    /// Timepoint identity.
     Timepoint(TimepointId),
-    /// Specimen identity.
     Specimen(SpecimenId),
-    /// Block identity.
     Block(BlockId),
-    /// Slide identity.
     Slide(SlideId),
-    /// Section identity.
     Section(SectionId),
-    /// Core identity.
     Core(CoreId),
-    /// Region identity.
     Region(RegionId),
-    /// Cell identity.
     Cell(CellId),
-    /// Patch identity.
     Patch(PatchId),
 }
 
 impl HierarchyId {
-    /// Return this identity's domain kind.
     pub fn kind(&self) -> HierarchyKind {
         match self {
             Self::Site(_) => HierarchyKind::Site,
@@ -141,7 +121,6 @@ impl HierarchyId {
         }
     }
 
-    /// Borrow the exact validated identity text without its kind.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Site(value) => value.as_str(),
@@ -187,35 +166,19 @@ impl_hierarchy_id_from!(RegionId, Region);
 impl_hierarchy_id_from!(CellId, Cell);
 impl_hierarchy_id_from!(PatchId, Patch);
 
-/// Rejection reasons for one opaque typed identity.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum IdentityError {
-    /// The value is empty or consists only of whitespace.
     #[error("{kind} ID must not be blank")]
-    Blank {
-        /// Rejected identity kind.
-        kind: HierarchyKind,
-    },
-    /// The value exceeds the fixed UTF-8 byte bound.
+    Blank { kind: HierarchyKind },
     #[error("{kind} ID has {byte_len} UTF-8 bytes, exceeding {MAX_ID_BYTES}")]
     TooLong {
-        /// Rejected identity kind.
         kind: HierarchyKind,
-        /// Observed UTF-8 byte length.
         byte_len: usize,
     },
-    /// The value contains at least one Unicode control character.
     #[error("{kind} ID must not contain control characters")]
-    ControlCharacter {
-        /// Rejected identity kind.
-        kind: HierarchyKind,
-    },
-    /// The value changes when surrounding Unicode whitespace is trimmed.
+    ControlCharacter { kind: HierarchyKind },
     #[error("{kind} ID must not contain surrounding whitespace")]
-    SurroundingWhitespace {
-        /// Rejected identity kind.
-        kind: HierarchyKind,
-    },
+    SurroundingWhitespace { kind: HierarchyKind },
 }
 
 /// How every rejection describes [`is_valid_identifier`]'s rule, after the field's name:

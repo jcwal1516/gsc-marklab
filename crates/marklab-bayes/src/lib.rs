@@ -24,44 +24,38 @@ mod areal_contract;
 mod sensitivity_status;
 pub use marklab_core::backend::versions as backend_versions;
 mod berman_turner;
-mod beta_binomial_group_gender_agreement;
+mod beta_binomial_group_gender_checks;
 mod beta_binomial_group_gender_regression;
 mod beta_binomial_group_gender_sbc;
-mod beta_binomial_group_gender_sensitivity;
-mod beta_binomial_group_gender_slide_agreement;
+mod beta_binomial_group_gender_slide_checks;
 mod beta_binomial_group_gender_slide_hierarchy;
 mod beta_binomial_group_gender_slide_sbc;
-mod beta_binomial_group_gender_slide_sensitivity;
 mod beta_binomial_group_regression;
-mod beta_binomial_group_regression_agreement;
+mod beta_binomial_group_regression_checks;
 mod beta_binomial_group_regression_sbc;
-mod beta_binomial_group_regression_sensitivity;
 mod beta_binomial_hierarchy;
-mod beta_binomial_hierarchy_agreement;
+mod beta_binomial_hierarchy_checks;
 mod beta_binomial_hierarchy_sbc;
-mod beta_binomial_hierarchy_sensitivity;
 mod bym;
 mod bym2;
 mod car;
+pub mod cross_check;
 mod dirichlet_multinomial_group;
-mod dirichlet_multinomial_group_agreement;
+mod dirichlet_multinomial_group_checks;
 mod dirichlet_multinomial_group_sbc;
-mod dirichlet_multinomial_group_sensitivity;
 mod distance_to_resource;
 mod gaussian_crossed_nested_hierarchy;
 mod geyer;
 mod gmrf;
 mod gp;
 mod gridded_lgcp;
-mod gridded_lgcp_agreement;
+mod gridded_lgcp_checks;
 mod gridded_lgcp_fit;
 mod gridded_lgcp_sbc;
-mod gridded_lgcp_sensitivity;
 mod gridded_lgcp_spatial_ppc;
 mod hierarchical;
-mod hierarchical_agreement;
+mod hierarchical_checks;
 mod hierarchical_sbc;
-mod hierarchical_sensitivity;
 mod hurdle_beta_binomial_group;
 mod icar;
 mod inhomogeneous_poisson;
@@ -100,16 +94,15 @@ mod strauss;
 mod strauss_gibbs;
 mod strauss_pseudolikelihood;
 mod student_t_hierarchy;
-mod student_t_hierarchy_agreement;
+mod student_t_hierarchy_checks;
 mod student_t_hierarchy_sbc;
-mod student_t_hierarchy_sensitivity;
 mod validation;
 mod variational_gp;
 mod weights;
 
 pub use agreement_metric::{
-    combined_mcse, compare_elements, compare_parameter, intervals_overlap, ElementwiseAgreement,
-    ParameterAgreement, PatientAgreement,
+    combined_mcse, compare_elements, compare_parameter, compare_scalar, intervals_overlap,
+    ElementwiseAgreement, ParameterAgreement, PatientAgreement, ScalarAgreement, VectorAgreement,
 };
 pub use anisotropic_gp3d::{
     anisotropic_matern32_covariance, AnisotropicGp3dFit, AnisotropicGp3dInputIdentity,
@@ -122,9 +115,8 @@ pub use berman_turner::{
     berman_turner_refinement, BermanTurnerError, BermanTurnerNode, BermanTurnerRefinementResult,
     BermanTurnerRefinementSpec, BermanTurnerResolution,
 };
-pub use beta_binomial_group_gender_agreement::{
-    BetaBinomialGroupGenderAgreementComparison, BetaBinomialGroupGenderAgreementPolicy,
-    BetaBinomialGroupGenderAgreementResult, BetaBinomialGroupGenderBackendSummary,
+pub use beta_binomial_group_gender_checks::{
+    BetaBinomialGroupGender, BetaBinomialGroupGenderBackendSummary,
     NumpyroBetaBinomialGroupGenderWorkerRequest, NumpyroBetaBinomialGroupGenderWorkerResult,
 };
 pub use beta_binomial_group_gender_regression::{
@@ -140,14 +132,8 @@ pub use beta_binomial_group_gender_sbc::{
     BetaBinomialGroupGenderSbcResourceLimits, BetaBinomialGroupGenderSbcResult,
     NumpyroBetaBinomialGroupGenderSbcWorkerRequest, NumpyroBetaBinomialGroupGenderSbcWorkerResult,
 };
-pub use beta_binomial_group_gender_sensitivity::{
-    BetaBinomialGroupGenderSensitivityResult, BetaBinomialGroupGenderSensitivityScenario,
-    BetaBinomialGroupGenderSensitivityScenarioResult,
-    BetaBinomialGroupGenderSensitivityScenarioRun,
-};
-pub use beta_binomial_group_gender_slide_agreement::{
-    BetaBinomialGroupGenderSlideAgreementComparison, BetaBinomialGroupGenderSlideAgreementPolicy,
-    BetaBinomialGroupGenderSlideAgreementResult, BetaBinomialGroupGenderSlideBackendSummary,
+pub use beta_binomial_group_gender_slide_checks::{
+    BetaBinomialGroupGenderSlide, BetaBinomialGroupGenderSlideBackendSummary,
     NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerRequest,
     NumpyroBetaBinomialGroupGenderSlideHierarchyWorkerResult,
 };
@@ -167,11 +153,6 @@ pub use beta_binomial_group_gender_slide_sbc::{
     NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest,
     NumpyroBetaBinomialGroupGenderSlideSbcWorkerResult,
 };
-pub use beta_binomial_group_gender_slide_sensitivity::{
-    BetaBinomialGroupGenderSlideSensitivityResult, BetaBinomialGroupGenderSlideSensitivityScenario,
-    BetaBinomialGroupGenderSlideSensitivityScenarioResult,
-    BetaBinomialGroupGenderSlideSensitivityScenarioRun,
-};
 pub use beta_binomial_group_regression::{
     BetaBinomialGroupPatientData, BetaBinomialGroupPatientPosterior,
     BetaBinomialGroupPosteriorPredictive, BetaBinomialGroupRegressionInputIdentity,
@@ -180,9 +161,8 @@ pub use beta_binomial_group_regression::{
     BetaBinomialGroupRegressionSpec, BetaBinomialGroupRegressionWorkerRequest,
     BetaBinomialGroupRegressionWorkerResult,
 };
-pub use beta_binomial_group_regression_agreement::{
-    BetaBinomialGroupAgreementComparison, BetaBinomialGroupAgreementPolicy,
-    BetaBinomialGroupAgreementResult, BetaBinomialGroupBackendSummary,
+pub use beta_binomial_group_regression_checks::{
+    BetaBinomialGroupBackendSummary, BetaBinomialGroupRegression,
     NumpyroBetaBinomialGroupRegressionWorkerRequest,
     NumpyroBetaBinomialGroupRegressionWorkerResult,
 };
@@ -191,10 +171,6 @@ pub use beta_binomial_group_regression_sbc::{
     BetaBinomialGroupSbcResourceLimits, BetaBinomialGroupSbcResult,
     NumpyroBetaBinomialGroupSbcWorkerRequest, NumpyroBetaBinomialGroupSbcWorkerResult,
 };
-pub use beta_binomial_group_regression_sensitivity::{
-    BetaBinomialGroupSensitivityResult, BetaBinomialGroupSensitivityScenario,
-    BetaBinomialGroupSensitivityScenarioResult, BetaBinomialGroupSensitivityScenarioRun,
-};
 pub use beta_binomial_hierarchy::{
     BetaBinomialHierarchyInputIdentity, BetaBinomialHierarchyModelIr,
     BetaBinomialHierarchyPosterior, BetaBinomialHierarchyResourceLimits,
@@ -202,18 +178,13 @@ pub use beta_binomial_hierarchy::{
     BetaBinomialHierarchyWorkerResult, BetaBinomialPatientData, BetaBinomialPatientPosterior,
     BetaBinomialPosteriorPredictive,
 };
-pub use beta_binomial_hierarchy_agreement::{
-    BetaBinomialAgreementComparison, BetaBinomialAgreementPolicy, BetaBinomialAgreementResult,
-    BetaBinomialBackendSummary, NumpyroBetaBinomialHierarchyWorkerRequest,
+pub use beta_binomial_hierarchy_checks::{
+    BetaBinomialBackendSummary, BetaBinomialHierarchy, NumpyroBetaBinomialHierarchyWorkerRequest,
     NumpyroBetaBinomialHierarchyWorkerResult,
 };
 pub use beta_binomial_hierarchy_sbc::{
     BetaBinomialSbcDiagnostics, BetaBinomialSbcReplicate, BetaBinomialSbcResourceLimits,
     BetaBinomialSbcResult, NumpyroBetaBinomialSbcWorkerRequest, NumpyroBetaBinomialSbcWorkerResult,
-};
-pub use beta_binomial_hierarchy_sensitivity::{
-    BetaBinomialSensitivityResult, BetaBinomialSensitivityScenario,
-    BetaBinomialSensitivityScenarioResult, BetaBinomialSensitivityScenarioRun,
 };
 pub use bym::{
     BymFitResult, BymFitSpec, BymFitWorkerRequest, BymFitWorkerResult, BymInputIdentity,
@@ -231,22 +202,15 @@ pub use dirichlet_multinomial_group::{
     DirichletMultinomialGroupSpec, DirichletMultinomialGroupWorkerRequest,
     DirichletMultinomialGroupWorkerResult, DirichletMultinomialPatientData,
 };
-pub use dirichlet_multinomial_group_agreement::{
-    DirichletMultinomialClassAgreement, DirichletMultinomialGroupAgreementComparison,
-    DirichletMultinomialGroupAgreementPolicy, DirichletMultinomialGroupAgreementResult,
-    DirichletMultinomialGroupBackendSummary, NumpyroDirichletMultinomialGroupWorkerRequest,
-    NumpyroDirichletMultinomialGroupWorkerResult,
+pub use dirichlet_multinomial_group_checks::{
+    DirichletMultinomialGroup, DirichletMultinomialGroupBackendSummary,
+    NumpyroDirichletMultinomialGroupWorkerRequest, NumpyroDirichletMultinomialGroupWorkerResult,
 };
 pub use dirichlet_multinomial_group_sbc::{
     DirichletMultinomialGroupSbcDiagnostics, DirichletMultinomialGroupSbcReplicate,
     DirichletMultinomialGroupSbcResourceLimits, DirichletMultinomialGroupSbcResult,
     NumpyroDirichletMultinomialGroupSbcWorkerRequest,
     NumpyroDirichletMultinomialGroupSbcWorkerResult,
-};
-pub use dirichlet_multinomial_group_sensitivity::{
-    DirichletMultinomialGroupSensitivityResult, DirichletMultinomialGroupSensitivityScenario,
-    DirichletMultinomialGroupSensitivityScenarioResult,
-    DirichletMultinomialGroupSensitivityScenarioRun,
 };
 pub use gaussian_crossed_nested_hierarchy::{
     GaussianCrossedNestedCounts, GaussianCrossedNestedHierarchyFit,
@@ -266,9 +230,9 @@ pub use gridded_lgcp::{
     build_gridded_lgcp, GriddedLgcpCell, GriddedLgcpError, GriddedLgcpModel, GriddedLgcpModelIr,
     GriddedLgcpSpec,
 };
-pub use gridded_lgcp_agreement::{
-    GriddedLgcpAgreementComparison, GriddedLgcpAgreementPolicy, GriddedLgcpAgreementResult,
-    GriddedLgcpBackendSummary, NumpyroGriddedLgcpWorkerRequest, NumpyroGriddedLgcpWorkerResult,
+pub use gridded_lgcp_checks::{
+    GriddedLgcp, GriddedLgcpBackendSummary, NumpyroGriddedLgcpWorkerRequest,
+    NumpyroGriddedLgcpWorkerResult,
 };
 pub use gridded_lgcp_fit::{
     GriddedLgcpCellPosterior, GriddedLgcpFitInputIdentity, GriddedLgcpFitModelIr,
@@ -279,13 +243,9 @@ pub use gridded_lgcp_fit::{
     GriddedLgcpPredictivePattern, GriddedLgcpPredictivePoint,
 };
 pub use gridded_lgcp_sbc::{
-    GriddedLgcpSbcCalibrationPolicy, GriddedLgcpSbcDiagnostics, GriddedLgcpSbcFailure,
-    GriddedLgcpSbcReplicate, GriddedLgcpSbcResourceLimits, GriddedLgcpSbcResult,
-    NumpyroGriddedLgcpSbcWorkerRequest, NumpyroGriddedLgcpSbcWorkerResult,
-};
-pub use gridded_lgcp_sensitivity::{
-    GriddedLgcpSensitivityResult, GriddedLgcpSensitivityScenario,
-    GriddedLgcpSensitivityScenarioResult, GriddedLgcpSensitivityScenarioRun,
+    GriddedLgcpSbcCalibrationPolicy, GriddedLgcpSbcDiagnostics, GriddedLgcpSbcReplicate,
+    GriddedLgcpSbcResourceLimits, GriddedLgcpSbcResult, NumpyroGriddedLgcpSbcWorkerRequest,
+    NumpyroGriddedLgcpSbcWorkerResult,
 };
 pub use gridded_lgcp_spatial_ppc::{
     gridded_lgcp_spatial_ppc, GriddedLgcpSpatialPpcResult, GriddedLgcpSpatialPpcSummaries,
@@ -296,18 +256,14 @@ pub use hierarchical::{
     GaussianHierarchyWorkerRequest, HalfNormalPrior, HierarchicalPatientData,
     HierarchicalPosteriorPredictive, HierarchicalWorkerResult, NormalPrior, PartialPoolingSummary,
 };
-pub use hierarchical_agreement::{
-    HierarchicalAgreementComparison, HierarchicalAgreementPolicy, HierarchicalAgreementResult,
-    HierarchicalBackendSummary, NumpyroHierarchyWorkerRequest, NumpyroHierarchyWorkerResult,
+pub use hierarchical_checks::{
+    HierarchicalBackendSummary, HierarchicalNormal, NumpyroHierarchyWorkerRequest,
+    NumpyroHierarchyWorkerResult,
 };
 pub use hierarchical_sbc::{
-    HierarchicalSbcCalibrationPolicy, HierarchicalSbcDiagnostics, HierarchicalSbcFailure,
-    HierarchicalSbcReplicate, HierarchicalSbcResourceLimits, HierarchicalSbcResult,
-    NumpyroHierarchySbcWorkerRequest, NumpyroHierarchySbcWorkerResult,
-};
-pub use hierarchical_sensitivity::{
-    HierarchicalPriorScenario, HierarchicalPriorScenarioResult, HierarchicalPriorScenarioRun,
-    HierarchicalPriorSensitivityResult,
+    HierarchicalSbcCalibrationPolicy, HierarchicalSbcDiagnostics, HierarchicalSbcReplicate,
+    HierarchicalSbcResourceLimits, HierarchicalSbcResult, NumpyroHierarchySbcWorkerRequest,
+    NumpyroHierarchySbcWorkerResult,
 };
 pub use hurdle_beta_binomial_group::{
     HurdleBetaBinomialGroupInputIdentity, HurdleBetaBinomialGroupModelIr,
@@ -508,18 +464,13 @@ pub use student_t_hierarchy::{
     StudentTHierarchyResult, StudentTHierarchySpec, StudentTHierarchyWorkerRequest,
     StudentTHierarchyWorkerResult, StudentTLikelihood,
 };
-pub use student_t_hierarchy_agreement::{
-    NumpyroStudentTHierarchyWorkerRequest, NumpyroStudentTHierarchyWorkerResult,
-    StudentTHierarchyAgreementComparison, StudentTHierarchyAgreementPolicy,
-    StudentTHierarchyAgreementResult, StudentTHierarchyBackendSummary,
+pub use student_t_hierarchy_checks::{
+    NumpyroStudentTHierarchyWorkerRequest, NumpyroStudentTHierarchyWorkerResult, StudentTHierarchy,
+    StudentTHierarchyBackendSummary,
 };
 pub use student_t_hierarchy_sbc::{
     NumpyroStudentTSbcWorkerRequest, NumpyroStudentTSbcWorkerResult, StudentTSbcDiagnostics,
     StudentTSbcReplicate, StudentTSbcResourceLimits, StudentTSbcResult,
-};
-pub use student_t_hierarchy_sensitivity::{
-    StudentTHierarchySensitivityResult, StudentTSensitivityScenario,
-    StudentTSensitivityScenarioResult, StudentTSensitivityScenarioRun,
 };
 pub use variational_gp::{
     VariationalGpFit, VariationalGpInputIdentity, VariationalGpSpec, VariationalGpWorkerRequest,

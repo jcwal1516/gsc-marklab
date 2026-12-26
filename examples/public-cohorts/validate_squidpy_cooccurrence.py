@@ -14,8 +14,9 @@ import subprocess
 
 import numpy as np
 
+from validation_support import REPOSITORY, external_directory, new_external_directory, report
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+
 SOURCE_FILE = "CRC_clusters_neighborhoods_markers.csv"
 SOURCE_BYTES = 222_999_273
 SOURCE_DOI = "10.17632/mpjzbtfgfr.1"
@@ -51,20 +52,8 @@ NATIVE_ABSOLUTE_TOLERANCE = 1e-12
 SQUIDPY_ULPS = 16
 
 
-def new_external_directory(path: Path) -> Path:
-    path = path.resolve()
-    if path == REPOSITORY or REPOSITORY in path.parents:
-        raise ValueError("validation output must remain outside the checkout")
-    if path.exists():
-        raise ValueError("validation output must be a new directory")
-    path.mkdir(parents=True)
-    return path
-
-
 def validate_source(directory: Path) -> Path:
-    directory = directory.resolve()
-    if directory == REPOSITORY or REPOSITORY in directory.parents:
-        raise ValueError("source data must remain outside the checkout")
+    directory = external_directory(directory, "source data")
     source_file = directory / SOURCE_FILE
     if not source_file.is_file() or source_file.stat().st_size != SOURCE_BYTES:
         raise ValueError("preserved Schürch cell table differs from its reviewed size")
@@ -361,7 +350,7 @@ def validate(
     reference_only: bool,
 ) -> None:
     source_file = validate_source(source_directory)
-    output = new_external_directory(output_directory)
+    output = new_external_directory(output_directory, "validation output")
     cells, coordinates64, labels = read_fixture(source_file)
     request = request_document(cells)
     request_path = output / "request.json"
@@ -471,10 +460,7 @@ def validate(
         },
         "native": native_summary,
     }
-    (output / "validation.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps(summary, indent=2))
+    report(output, summary)
 
 
 def main() -> None:

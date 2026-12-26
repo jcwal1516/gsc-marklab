@@ -1,8 +1,14 @@
 use rustfft::{num_complex::Complex, FftPlanner};
 use serde::{Deserialize, Serialize};
 
-use super::{time_grid::TimeGrid, SimulationError};
+use super::{
+    maximum, mean, minimum,
+    phase_field::transform_2d,
+    time_grid::{admit_work, planned_steps, TimeGrid},
+    SimulationError,
+};
 use marklab_core::backend::ClaimStatus;
+use marklab_numerics::signed_frequency;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "model", rename_all = "snake_case", deny_unknown_fields)]
@@ -209,8 +215,8 @@ pub fn simulate_reaction_diffusion(
         }
     }
     let pattern = pattern_diagnostics(&values, &spec, reference_state);
-    let minimum_value = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let maximum_value = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let minimum_value = minimum(&values);
+    let maximum_value = maximum(&values);
     let cfl = cfl(&spec);
     Ok(ReactionDiffusionResult {
         format: "marklab.reaction_diffusion",
@@ -290,25 +296,19 @@ fn validate(spec: &ReactionDiffusionSpec) -> Result<(usize, u32), SimulationErro
             ));
         }
     }
-    let maximum_steps = (spec.final_time / spec.time_step).ceil();
-    if !maximum_steps.is_finite() || maximum_steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "reaction-diffusion step count is invalid".into(),
-        ));
-    }
-    let work = maximum_steps as u64 * cells as u64;
-    if work > spec.maximum_cell_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{work} cell-steps exceed the declared resource bound"
-        )));
-    }
+    let steps = planned_steps(spec.final_time, spec.time_step, "reaction-diffusion")?;
+    admit_work(
+        u64::from(steps) * cells as u64,
+        spec.maximum_cell_steps,
+        "cell-steps",
+    )?;
     let cfl = cfl(spec);
     if !cfl.is_finite() || cfl > 0.5 + 1e-14 {
         return Err(SimulationError::Invalid(format!(
             "reaction-diffusion CFL {cfl} exceeds 0.5"
         )));
     }
-    Ok((cells, maximum_steps as u32))
+    Ok((cells, steps))
 }
 
 fn cfl(spec: &ReactionDiffusionSpec) -> f64 {
@@ -364,20 +364,15 @@ fn pattern_diagnostics(
         .collect::<Vec<_>>();
     let mut planner = FftPlanner::new();
     let row_fft = planner.plan_fft_forward(nx);
-    for row in transformed.chunks_exact_mut(nx) {
-        row_fft.process(row);
-    }
     let column_fft = planner.plan_fft_forward(ny);
-    let mut column = vec![Complex::new(0.0, 0.0); ny];
-    for x in 0..nx {
-        for y in 0..ny {
-            column[y] = transformed[y * nx + x];
-        }
-        column_fft.process(&mut column);
-        for y in 0..ny {
-            transformed[y * nx + x] = column[y];
-        }
-    }
+    transform_2d(
+        &mut transformed,
+        nx,
+        ny,
+        row_fft.as_ref(),
+        column_fft.as_ref(),
+        false,
+    );
     let total_power = transformed
         .iter()
         .enumerate()
@@ -453,15 +448,6 @@ fn pattern_diagnostics(
     }
 }
 
-fn signed_frequency(index: usize, length: usize, spacing: f64) -> f64 {
-    let signed = if index <= length / 2 {
-        index as f64
-    } else {
-        index as f64 - length as f64
-    };
-    signed / (length as f64 * spacing)
-}
-
 fn state(spec: &ReactionDiffusionSpec, values: &[f64]) -> Vec<ReactionDiffusionStateCell> {
     values
         .iter()
@@ -490,12 +476,8 @@ fn snapshot(time: f64, values: &[f64], spec: &ReactionDiffusionSpec) -> Reaction
             .map(|value| (value - mean).powi(2))
             .sum::<f64>()
             / values.len() as f64,
-        minimum: values.iter().copied().fold(f64::INFINITY, f64::min),
-        maximum: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        minimum: minimum(values),
+        maximum: maximum(values),
         spatial_integral: values.iter().sum::<f64>() * spec.spacing_x_um * spec.spacing_y_um,
     }
-}
-
-fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
 }

@@ -4,12 +4,31 @@ use sha2::{Digest, Sha256};
 
 use crate::{GraphError, GraphNodeInput};
 
+pub(crate) const SPARSE_GRAPH_RULE: &str = "uniform_cell_exact_physical_radius";
+pub(crate) const SPARSE_LAPLACIAN_KIND: &str = "combinatorial_binary_sparse";
+
 pub(crate) struct SparseRadiusGraph {
     pub(crate) nodes: Vec<GraphNodeInput>,
     pub(crate) edges: Vec<(usize, usize)>,
     pub(crate) degrees: Vec<u32>,
     pub(crate) candidate_pair_evaluations: u64,
     pub(crate) cell_count: usize,
+}
+
+pub(crate) fn radius_controls_are_valid(
+    node_count: usize,
+    radius_um: f64,
+    maximum_nodes: usize,
+    maximum_candidate_pairs: u64,
+    maximum_edges: u64,
+) -> bool {
+    node_count >= 2
+        && node_count <= maximum_nodes
+        && radius_um.is_finite()
+        && radius_um > 0.0
+        && (radius_um * radius_um).is_finite()
+        && maximum_candidate_pairs > 0
+        && maximum_edges > 0
 }
 
 pub(crate) fn build_sparse_radius_graph(
@@ -19,15 +38,13 @@ pub(crate) fn build_sparse_radius_graph(
     maximum_candidate_pairs: u64,
     maximum_edges: u64,
 ) -> Result<SparseRadiusGraph, GraphError> {
-    if nodes.len() < 2
-        || maximum_nodes < 2
-        || nodes.len() > maximum_nodes
-        || !radius_um.is_finite()
-        || radius_um <= 0.0
-        || !(radius_um * radius_um).is_finite()
-        || maximum_candidate_pairs == 0
-        || maximum_edges == 0
-    {
+    if !radius_controls_are_valid(
+        nodes.len(),
+        radius_um,
+        maximum_nodes,
+        maximum_candidate_pairs,
+        maximum_edges,
+    ) {
         return Err(GraphError::Invalid(
             "sparse radius graph controls or resource limits are invalid".into(),
         ));

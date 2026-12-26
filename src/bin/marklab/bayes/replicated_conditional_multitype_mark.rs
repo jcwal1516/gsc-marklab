@@ -10,9 +10,9 @@ use marklab_bayes::is_worker_timeout;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 
+use super::call_worker;
 use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -83,12 +83,45 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn request(&self) -> &WorkerRequest {
+        &self.request
+    }
+
     pub(crate) fn request_bytes(&self) -> &[u8] {
         &self.request_bytes
     }
 
     pub(crate) fn request_sha256(&self) -> &str {
         &self.request_sha256
+    }
+
+    /// `result` is a valid fit of exactly this request.
+    pub(crate) fn validate_result(&self, result: &Output) -> Result<(), CliError> {
+        let request = &self.request;
+        result
+            .validate_for(
+                &request.input_sha256,
+                &request.reference_group,
+                &request.reference_type,
+                request.radius_um,
+                &request.sampling,
+                &self.backend,
+            )
+            .map_err(super::protocol_error)?;
+        if result.request_sha256 != self.request_sha256 {
+            return Err(CliError::Input(
+                "PyMC result does not match the exact replicated conditional-mark request".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn input_sha256(&self) -> &str {
+        &self.request.input_sha256
+    }
+
+    pub(crate) fn draw_parameter_work(&self) -> u64 {
+        self.request.resources.draw_parameter_work
     }
 }
 
@@ -423,14 +456,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
             pattern_sd_scale: args.hierarchy.pattern_sd_prior_scale,
         },
         sampling: args.nuts.spec(),
-        diagnostic_policy: DiagnosticPolicy {
-            maximum_r_hat: 1.01,
-            minimum_bulk_ess: 400.0,
-            minimum_tail_ess: 400.0,
-            minimum_ebfmi: 0.2,
-            maximum_divergences: 0,
-            maximum_tree_depth_hits: 0,
-        },
+        diagnostic_policy: DiagnosticPolicy::default(),
         resources,
     };
     let request_bytes = serde_json::to_vec(&request)?;
@@ -450,14 +476,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 }
 
 pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_bytes = run_worker(
-        repository,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: WorkerResult = serde_json::from_slice(&worker_bytes)?;
+    let result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_result(
         &result,
         &prepared.request,
@@ -490,23 +510,7 @@ pub(crate) fn execute_prepared(prepared: &Prepared) -> Result<Output, CliError> 
         comparison: result.comparison,
         pattern_checks: result.pattern_checks,
         diagnostics: result.diagnostics,
-        resources: Resources {
-            maximum_patients: prepared.request.resources.maximum_patients,
-            maximum_patterns: prepared.request.resources.maximum_patterns,
-            maximum_points: prepared.request.resources.maximum_points,
-            maximum_types: prepared.request.resources.maximum_types,
-            maximum_neighbor_visits: prepared.request.resources.maximum_neighbor_visits,
-            neighbor_visits: prepared.request.resources.neighbor_visits,
-            maximum_edges: prepared.request.resources.maximum_edges,
-            maximum_draw_parameter_work: prepared.request.resources.maximum_draw_parameter_work,
-            draw_parameter_work: prepared.request.resources.draw_parameter_work,
-            maximum_working_bytes: prepared.request.resources.maximum_working_bytes,
-            estimated_working_bytes: prepared.request.resources.estimated_working_bytes,
-            memory_scope: prepared.request.resources.memory_scope.clone(),
-            maximum_output_bytes: prepared.request.resources.maximum_output_bytes,
-            maximum_tree_depth: prepared.request.resources.maximum_tree_depth,
-            timeout_seconds: prepared.request.resources.timeout_seconds,
-        },
+        resources: prepared.request.resources.clone(),
         statistical_unit: StatisticalUnit::Patient,
         null_model:
             NullHypothesis::ZeroPatientPopulationGroupShiftInFixedLocationConditionalMarkAffinity,

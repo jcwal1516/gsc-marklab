@@ -2,10 +2,8 @@ use serde::Serialize;
 
 use super::input::{Design, Limits, Marker, Phenotypes};
 
-/// Experimental H&E/IHC annotation profiles and within-slide spatial maps.
-///
-/// Serialize to inspect the version-one application result. Patient identity is retained;
-/// local randomization probabilities do not treat cells as independent patients.
+/// Patient identity is retained; local randomization probabilities do not treat cells as
+/// independent patients.
 #[derive(Clone, Debug, Serialize)]
 pub struct PathologyMapsResult {
     pub(super) format: &'static str,

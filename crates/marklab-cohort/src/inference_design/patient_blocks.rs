@@ -1,20 +1,32 @@
 use super::*;
 
-pub(crate) fn compile_blocked_population_independence<'id>(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_population_independence<'id>(
     patient_ids: impl ExactSizeIterator<Item = &'id str>,
     observed_labels: &[bool],
-    assignments: &[PatientExchangeabilityBlock],
+    assignments: Option<&[PatientExchangeabilityBlock]>,
+    subject: &str,
     permutations: usize,
     seed: u64,
     seed_namespace: u64,
     alternative: InferenceAlternative,
 ) -> Result<InferenceDesign, CohortInferenceError> {
+    let Some(assignments) = assignments else {
+        return InferenceDesign::population_independence(
+            observed_labels.len(),
+            permutations,
+            seed,
+            seed_namespace,
+            alternative,
+        )
+        .map_err(design_error);
+    };
     if patient_ids.len() != observed_labels.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "blocked fingerprint design requires exactly one assignment per patient".into(),
-        ));
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "blocked {subject} design requires exactly one assignment per patient"
+        )));
     }
-    let blocks = align_patient_blocks(patient_ids, assignments, "fingerprint")?;
+    let blocks = align_patient_blocks(patient_ids, assignments, subject)?;
     let design = InferenceDesign::blocked_population_independence(
         &blocks,
         permutations,
@@ -22,14 +34,23 @@ pub(crate) fn compile_blocked_population_independence<'id>(
         seed_namespace,
         alternative,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    if !design.blocks().iter().any(|indices| {
-        indices.iter().any(|index| observed_labels[*index])
-            && indices.iter().any(|index| !observed_labels[*index])
-    }) {
-        return Err(CohortInferenceError::InvalidInput(
-            "fingerprint blocks are fully confounded with group".into(),
-        ));
+    .map_err(design_error)?;
+    design.require_mixed_block(observed_labels, subject)?;
+    Ok(design)
+}
+
+pub(crate) fn compile_patient_labels(
+    blocks: &[Option<String>],
+    observed_labels: &[bool],
+    permutations: usize,
+    seed: u64,
+    alternative: InferenceAlternative,
+) -> Result<InferenceDesign, CohortInferenceError> {
+    let design =
+        InferenceDesign::patient_label_permutation(blocks, permutations, seed, alternative)
+            .map_err(design_error)?;
+    if blocks.iter().any(Option::is_some) {
+        design.require_mixed_block(observed_labels, "declared")?;
     }
     Ok(design)
 }
@@ -77,146 +98,49 @@ pub(crate) fn align_patient_blocks<'id, 'block>(
 }
 
 impl InferenceDesign {
+    /// Blocks that never mix the two groups leave no label permutation that changes the contrast.
+    fn require_mixed_block(
+        &self,
+        labels: &[bool],
+        subject: &str,
+    ) -> Result<(), CohortInferenceError> {
+        if self.blocks().iter().any(|indices| {
+            indices.iter().any(|index| labels[*index])
+                && indices.iter().any(|index| !labels[*index])
+        }) {
+            Ok(())
+        } else {
+            Err(CohortInferenceError::InvalidInput(format!(
+                "{subject} blocks are fully confounded with group"
+            )))
+        }
+    }
+
     pub(crate) fn permute_labels_into(
         &self,
         observed: &[bool],
         replicate: usize,
         labels: &mut [bool],
     ) -> Result<(), CohortInferenceError> {
-        let indices = self
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+        let indices = self.permuted_indices(replicate).map_err(design_error)?;
         for (label, &source) in labels.iter_mut().zip(indices.iter()) {
             *label = observed[source];
         }
         Ok(())
     }
-}
 
-pub(crate) struct LabelPermutation {
-    pub(crate) design: InferenceDesign,
-    pub(crate) observed: Vec<bool>,
-}
-
-impl LabelPermutation {
-    pub(crate) fn new<'id>(
-        patient_ids: impl ExactSizeIterator<Item = &'id str>,
-        observed: Vec<bool>,
-        assignments: Option<&[PatientExchangeabilityBlock]>,
-        permutations: usize,
-        seed: u64,
-        namespace: u64,
-    ) -> Result<Self, CohortInferenceError> {
-        let design = match assignments {
-            Some(assignments) => compile_blocked_population_independence(
-                patient_ids,
-                &observed,
-                assignments,
-                permutations,
-                seed,
-                namespace,
-                InferenceAlternative::Greater,
-            )?,
-            None => InferenceDesign::population_independence(
-                observed.len(),
-                permutations,
-                seed,
-                namespace,
-            )
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?,
-        };
-        Ok(Self { design, observed })
-    }
-
-    pub(crate) fn upper_tail(
+    pub(crate) fn label_p_value(
         &self,
+        observed_labels: &[bool],
         observed_statistic: f64,
         mut statistic: impl FnMut(&[bool]) -> Result<f64, CohortInferenceError>,
     ) -> Result<f64, CohortInferenceError> {
-        let mut labels = vec![false; self.observed.len()];
-        let mut exceedances = 0usize;
-        for replicate in 0..self.design.permutations() {
-            self.design
-                .permute_labels_into(&self.observed, replicate, &mut labels)?;
-            exceedances += usize::from(statistic(&labels)? >= observed_statistic);
+        let mut labels = vec![false; observed_labels.len()];
+        let mut tails = TailCounts::default();
+        for replicate in 0..self.permutations() {
+            self.permute_labels_into(observed_labels, replicate, &mut labels)?;
+            tails.record(statistic(&labels)?, observed_statistic);
         }
-        Ok((exceedances as f64 + 1.0) / (self.design.permutations() + 1) as f64)
-    }
-}
-
-pub(crate) struct PatientPermutationDesign {
-    design: InferenceDesign,
-    blocked: bool,
-}
-
-impl PatientPermutationDesign {
-    pub(crate) fn compile(
-        records: &[ValidatedRecord],
-        spec: &PatientPermutationSpec,
-    ) -> Result<Self, CohortInferenceError> {
-        let blocks = records
-            .iter()
-            .map(|record| record.block.clone())
-            .collect::<Vec<_>>();
-        let blocked = blocks
-            .iter()
-            .any(|block| block.as_deref().is_some_and(|value| !value.is_empty()));
-        let design = InferenceDesign::patient_label_permutation(
-            &blocks,
-            spec.permutations,
-            spec.seed,
-            spec.alternative,
-        )
-        .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-        if blocked
-            && !design.blocks().iter().any(|indices| {
-                indices.iter().any(|index| records[*index].is_group_a)
-                    && indices.iter().any(|index| !records[*index].is_group_a)
-            })
-        {
-            return Err(CohortInferenceError::InvalidInput(
-                "declared blocks are fully confounded with group".into(),
-            ));
-        }
-        Ok(Self { design, blocked })
-    }
-
-    pub(crate) fn blocked(&self) -> bool {
-        self.blocked
-    }
-
-    pub(crate) fn block_count(&self) -> usize {
-        self.design.block_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn blocks(&self) -> &[Vec<usize>] {
-        self.design.blocks()
-    }
-
-    pub(crate) fn permutations(&self) -> usize {
-        self.design.permutations()
-    }
-
-    pub(crate) fn seed(&self) -> u64 {
-        self.design.seed()
-    }
-
-    pub(crate) fn alternative(&self) -> PermutationAlternative {
-        self.design.alternative()
-    }
-
-    pub(crate) fn permuted_labels(
-        &self,
-        records: &[ValidatedRecord],
-        replicate: usize,
-    ) -> Result<Vec<bool>, CohortInferenceError> {
-        Ok(self
-            .design
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-            .iter()
-            .map(|source| records[*source].is_group_a)
-            .collect())
+        Ok(tails.p_value(self))
     }
 }

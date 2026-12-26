@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn graph_laplacian_spatial_matrix_factor_recovers_masked_smooth_entries() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("spatial_matrix.json");
     let rows = (0..16)
         .map(|index| {
             let u = (index as f64 - 7.5) / 4.0;
@@ -37,24 +33,8 @@ fn graph_laplacian_spatial_matrix_factor_recovers_masked_smooth_entries() {
         "seed":29,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "spatial-matrix-factor",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal spatial-matrix-factor", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.spatial_bayesian_matrix_factorization"

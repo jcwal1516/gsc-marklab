@@ -1,70 +1,48 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
-    numeric::stable_mean, CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
-    MAXIMUM_PERMUTATIONS,
+    inference_design::{design_error, validate_replicate_count},
+    numeric::{nearest_rank, stable_mean},
+    CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
 };
 
 const HIERARCHICAL_BOOTSTRAP_NAMESPACE: u64 = 0x6869_6572_5f62_6f6f;
 const MAXIMUM_BOOTSTRAP_DRAWS: usize = 100_000_000;
 
-/// One finite specimen-level endpoint nested under one patient.
 #[derive(Clone, Debug)]
 pub struct HierarchicalScalarRecord {
-    /// Exact non-empty patient identity.
     pub patient_id: String,
-    /// Globally unique non-empty specimen identity.
     pub specimen_id: String,
-    /// Finite scalar endpoint.
     pub endpoint: f64,
 }
 
-/// Frozen patient-first two-level bootstrap design.
 #[derive(Clone, Debug)]
 pub struct HierarchicalBootstrapSpec {
-    /// Positive bounded replicate count.
     pub replicates: usize,
-    /// Base deterministic seed.
     pub seed: u64,
-    /// Two-sided percentile interval alpha.
     pub alpha: f64,
 }
 
-/// Deterministic nearest-rank percentile interval.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HierarchicalBootstrapInterval {
-    /// Lower empirical bound.
     pub lower: f64,
-    /// Upper empirical bound.
     pub upper: f64,
-    /// Confidence level `1-alpha`.
     pub level: f64,
 }
 
-/// Patient-first hierarchical scalar bootstrap result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierarchicalBootstrapResult {
-    /// Exact patient-then-nested-specimen resampling design.
     pub inference_design: InferenceDesign,
-    /// Number of independent patients.
     pub patient_count: usize,
-    /// Number of nested specimens.
     pub specimen_count: usize,
-    /// Stable observed specimen-row mean.
     pub observed_mean: f64,
     /// Stored-order replicate means for oracle/reuse consumers.
     pub bootstrap_means: Vec<f64>,
-    /// Nearest-rank percentile interval.
     pub interval: HierarchicalBootstrapInterval,
-    /// Requested replicate count.
     pub replicates_requested: usize,
-    /// Attempted replicate count.
     pub replicates_attempted: usize,
-    /// Completed replicate count.
     pub replicates_completed: usize,
-    /// Base seed.
     pub seed: u64,
-    /// Interval alpha.
     pub alpha: f64,
 }
 
@@ -111,7 +89,6 @@ pub fn bootstrap_equivalence(
     })
 }
 
-/// Resample patients first and specimens within each sampled patient occurrence.
 pub fn hierarchical_bootstrap(
     records: &[HierarchicalScalarRecord],
     spec: &HierarchicalBootstrapSpec,
@@ -139,7 +116,7 @@ pub fn hierarchical_bootstrap(
         spec.seed,
         HIERARCHICAL_BOOTSTRAP_NAMESPACE,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+    .map_err(design_error)?;
     let mut bootstrap_means = Vec::with_capacity(spec.replicates);
     let mut sampled_values = Vec::with_capacity(patient_count * max_specimens);
     for replicate in 0..spec.replicates {
@@ -147,7 +124,7 @@ pub fn hierarchical_bootstrap(
         sampled_values.extend(
             inference_design
                 .hierarchical_resample_indices(replicate)
-                .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
+                .map_err(design_error)?
                 .iter()
                 .map(|index| observed_values[*index]),
         );
@@ -176,11 +153,7 @@ pub fn hierarchical_bootstrap(
 }
 
 fn validate_spec(spec: &HierarchicalBootstrapSpec) -> Result<(), CohortInferenceError> {
-    if spec.replicates == 0 || spec.replicates > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "bootstrap replicates must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
+    validate_replicate_count("bootstrap replicates", spec.replicates)?;
     if !(spec.alpha.is_finite() && spec.alpha > 0.0 && spec.alpha < 0.5) {
         return Err(CohortInferenceError::InvalidInput(
             "bootstrap alpha must be finite and strictly between zero and one half".into(),
@@ -228,11 +201,6 @@ fn validate_and_group(
         .into_values()
         .map(|specimens| specimens.into_values().collect())
         .collect())
-}
-
-fn nearest_rank(ordered: &[f64], probability: f64) -> f64 {
-    let rank = (probability * ordered.len() as f64).ceil() as usize;
-    ordered[rank.saturating_sub(1).min(ordered.len() - 1)]
 }
 
 fn draw_limit_error() -> CohortInferenceError {

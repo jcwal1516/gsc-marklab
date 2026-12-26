@@ -3,7 +3,7 @@ use marklab_graph::{
 };
 use marklab_workflow::NodeError;
 
-use super::cli_schema::GraphMotifTriangleSummaryProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_spec, Codec, NativeSpecCommand},
     CliError,
@@ -23,17 +23,10 @@ const COMMAND: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run(args: GraphMotifTriangleSummaryProjectArgs) -> Result<(), CliError> {
-    let GraphMotifTriangleSummaryProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &COMMAND,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &TypedTriangleMotifSpec| {
             typed_triangle_motif_summary_workflow(spec.clone()).map_err(NodeError::execution)
         },

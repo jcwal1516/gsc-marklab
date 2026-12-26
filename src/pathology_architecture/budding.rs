@@ -1,14 +1,12 @@
 use geo::{Area, BooleanOps, Buffer};
 use rstar::{RTree, AABB};
 
-use crate::Result;
+use crate::{geom::window::polygon_vertices, Result};
 
 use super::{
     charge,
     front::Front,
-    geometry::{
-        charge_overlay, polygon_vertices, round_style, segment_distance_2, Point, RingIndex,
-    },
+    geometry::{charge_overlay, round_style, segment_distance_2, Point, RingIndex},
     input::BuddingDesign,
     preparation::SlideGeometry,
     result::{BuddingResult, ComponentRow, Hotspot},

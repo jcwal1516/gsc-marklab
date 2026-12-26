@@ -10,7 +10,6 @@ use crate::columnar::{
     EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Write the exact deterministic Arrow IPC cell-patch assignment-table profile.
 pub fn write_cell_patch_assignment_table_arrow(
     output: &mut dyn Write,
     link: &CellPatchLink,
@@ -24,7 +23,6 @@ pub fn write_cell_patch_assignment_table_arrow(
     write_rows(output, &assignment_schema(link)?, rows, budgets)
 }
 
-/// Write the exact deterministic Arrow IPC cell-patch edge-table profile.
 pub fn write_cell_patch_edge_table_arrow(
     output: &mut dyn Write,
     link: &CellPatchLink,

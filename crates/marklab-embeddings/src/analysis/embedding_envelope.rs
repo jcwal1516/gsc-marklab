@@ -14,31 +14,23 @@ use super::{
     EmbeddingDistanceBin,
 };
 
-/// One spatial embedding row and its permitted permutation stratum.
 #[derive(Clone, Debug)]
 pub struct EmbeddingEnvelopeRow {
-    /// Stable object identity.
     pub object_id: String,
     /// Stratum for both spatial pairing and row permutations.
     pub permutation_stratum: String,
-    /// Object x coordinate, in micrometres.
     pub x_um: f64,
-    /// Object y coordinate, in micrometres.
     pub y_um: f64,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
-/// Spatial embedding statistic used by the simultaneous envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingSpatialCurveFunction {
-    /// Rotation-invariant vector semivariogram.
     VectorSemivariogram,
 }
 
 impl EmbeddingSpatialCurveFunction {
-    /// Parse a curve function from its wire spelling.
     pub fn parse(value: &str) -> Result<Self, EmbeddingEnvelopeError> {
         match value {
             "vector_semivariogram" => Ok(Self::VectorSemivariogram),
@@ -49,39 +41,26 @@ impl EmbeddingSpatialCurveFunction {
     }
 }
 
-/// Distance bins and within-stratum label-permutation design for an embedding curve.
 #[derive(Clone, Debug)]
 pub struct EmbeddingSpatialDependenceSpec {
     /// Input rows sorted by `object_id` during analysis.
     pub rows: Vec<EmbeddingEnvelopeRow>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Statistic evaluated across the distance bins.
     pub curve_function: EmbeddingSpatialCurveFunction,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Declared family-wise significance level.
     pub alpha: f64,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
     /// Maximum within-stratum pair visits across the observation and all permutations.
     pub maximum_pair_visits: u64,
 }
 
-/// Observed semivariogram and simultaneous envelope bounds for one bin.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingEnvelopeCurveRow {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Observed semivariance, absent for empty bins.
     pub observed: Option<f64>,
@@ -93,50 +72,31 @@ pub struct EmbeddingEnvelopeCurveRow {
     pub inference_eligible: bool,
 }
 
-/// Extreme-rank-length envelope and global spatial-dependence test result.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingSpatialDependenceResult {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Statistic evaluated across the distance bins.
     pub curve_function: EmbeddingSpatialCurveFunction,
-    /// Recorded unit and restrictions of the label-permutation design.
     pub permutation_policy: &'static str,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Number of input objects represented by this result.
     pub object_count: u32,
-    /// Number of permitted permutation strata.
     pub stratum_count: u32,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Declared family-wise significance level.
     pub alpha: f64,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
     /// Within-stratum pair visits across the observation and every permutation.
     pub pair_visits: u64,
-    /// Global permutation p-value for the complete observed curve.
     pub p_global: f64,
-    /// Extreme-rank-length depth of the observed curve.
     pub erl_depth: f64,
-    /// Extreme-rank-length depth defining the simultaneous envelope.
     pub critical_depth: f64,
-    /// Ordered distance-bin summaries.
     pub curve: Vec<EmbeddingEnvelopeCurveRow>,
 }
 
-/// Invalid envelope design or non-finite curve arithmetic.
 #[derive(Debug, Error)]
 pub enum EmbeddingEnvelopeError {
-    /// The supplied specification or data is invalid.
     #[error("invalid embedding spatial envelope: {0}")]
     Invalid(String),
-    /// A numerical contribution or accumulation is non-finite.
     #[error("embedding spatial envelope exceeded its numeric range: {0}")]
     Numeric(String),
 }
@@ -161,65 +121,37 @@ struct PairPlan {
     bin: Option<usize>,
 }
 
-/// Test the embedding semivariogram with a simultaneous extreme-rank-length envelope.
 pub fn test_embedding_spatial_dependence(
     mut spec: EmbeddingSpatialDependenceSpec,
 ) -> Result<EmbeddingSpatialDependenceResult, EmbeddingEnvelopeError> {
-    validate(&mut spec)?;
+    validate_envelope_input(&spec)?;
+    BinAnalysis::Envelope
+        .validate_bins(&mut spec.bins)
+        .map_err(EmbeddingEnvelopeError::Invalid)?;
     spec.rows
         .sort_by(|left, right| left.object_id.cmp(&right.object_id));
-    let mut groups = BTreeMap::<String, Vec<usize>>::new();
-    for (index, row) in spec.rows.iter().enumerate() {
-        groups
-            .entry(row.permutation_stratum.clone())
-            .or_default()
-            .push(index);
-    }
-    let pair_count = groups.values().try_fold(0_u64, |total, indices| {
-        let count = u64::try_from(indices.len())
-            .map_err(|_| EmbeddingEnvelopeError::Invalid("pair count exceeds u64".into()))?;
-        let pairs = count
-            .checked_mul(count.saturating_sub(1))
-            .and_then(|value| value.checked_div(2))
-            .ok_or_else(|| EmbeddingEnvelopeError::Invalid("pair count overflowed".into()))?;
-        total
-            .checked_add(pairs)
-            .ok_or_else(|| EmbeddingEnvelopeError::Invalid("pair count overflowed".into()))
-    })?;
-    let pair_visits = pair_count
-        .checked_mul(u64::from(spec.permutations) + 1)
-        .ok_or_else(|| EmbeddingEnvelopeError::Invalid("pair work overflowed".into()))?;
-    if pair_visits > spec.maximum_pair_visits
-        || pair_visits
-            .checked_mul(spec.feature_names.len() as u64)
-            .is_none_or(|work| work > 250_000_000)
-    {
+    let groups = strata(&spec.rows);
+    let EmbeddingEnvelopeWork {
+        unordered_pairs,
+        pair_visits,
+        component_operations,
+        ..
+    } = envelope_work(&spec);
+    if pair_visits > spec.maximum_pair_visits || component_operations > 250_000_000 {
         return Err(EmbeddingEnvelopeError::Invalid(format!(
             "{pair_visits} observed/permuted pair visits exceed the declared or fixed resource bound"
         )));
     }
-    let pair_capacity = usize::try_from(pair_count)
+    let pair_capacity = usize::try_from(unordered_pairs)
         .map_err(|_| EmbeddingEnvelopeError::Invalid("pair count exceeds usize".into()))?;
     let mut pairs = Vec::with_capacity(pair_capacity);
     let mut bin_counts = vec![0_u64; spec.bins.len()];
-    for indices in groups.values() {
-        for (position, &left) in indices.iter().enumerate() {
-            for &right in &indices[(position + 1)..] {
-                let distance = (spec.rows[left].x_um - spec.rows[right].x_um)
-                    .hypot(spec.rows[left].y_um - spec.rows[right].y_um);
-                if !distance.is_finite() {
-                    return Err(EmbeddingEnvelopeError::Numeric(
-                        "a spatial pair distance is non-finite".into(),
-                    ));
-                }
-                let bin = find_bin(distance, &spec.bins);
-                if let Some(bin) = bin {
-                    bin_counts[bin] += 1;
-                }
-                pairs.push(PairPlan { left, right, bin });
-            }
+    visit_pairs(&spec, &groups, |left, right, bin| {
+        if let Some(bin) = bin {
+            bin_counts[bin] += 1;
         }
-    }
+        pairs.push(PairPlan { left, right, bin });
+    })?;
     let identity = (0..spec.rows.len()).collect::<Vec<_>>();
     let observed = curve(&spec, &pairs, &identity, &bin_counts)?;
     let mut rng = ChaCha20Rng::seed_from_u64(spec.seed);
@@ -292,7 +224,85 @@ pub fn test_embedding_spatial_dependence(
     })
 }
 
-fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEnvelopeError> {
+/// Work of [`test_embedding_spatial_dependence`] on input that passed [`validate_envelope_input`].
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddingEnvelopeWork {
+    pub stratum_count: usize,
+    /// Within-stratum pairs visited once per curve.
+    pub unordered_pairs: u64,
+    /// Pairs over the observed and every permuted curve.
+    pub pair_visits: u64,
+    pub component_operations: u64,
+}
+
+pub fn envelope_work(spec: &EmbeddingSpatialDependenceSpec) -> EmbeddingEnvelopeWork {
+    let groups = strata(&spec.rows);
+    let unordered_pairs = groups
+        .values()
+        .map(|rows| {
+            let count = rows.len() as u64;
+            count * (count - 1) / 2
+        })
+        .sum::<u64>();
+    let pair_visits = unordered_pairs * (u64::from(spec.permutations) + 1);
+    EmbeddingEnvelopeWork {
+        stratum_count: groups.len(),
+        unordered_pairs,
+        pair_visits,
+        component_operations: pair_visits * spec.feature_names.len() as u64,
+    }
+}
+
+/// Pairs per distance bin, without retaining the pairs.
+pub fn envelope_bin_counts(
+    spec: &EmbeddingSpatialDependenceSpec,
+) -> Result<Vec<u64>, EmbeddingEnvelopeError> {
+    let mut counts = vec![0_u64; spec.bins.len()];
+    visit_pairs(spec, &strata(&spec.rows), |_, _, bin| {
+        if let Some(bin) = bin {
+            counts[bin] += 1;
+        }
+    })?;
+    Ok(counts)
+}
+
+fn strata(rows: &[EmbeddingEnvelopeRow]) -> BTreeMap<&str, Vec<usize>> {
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        groups
+            .entry(&row.permutation_stratum)
+            .or_default()
+            .push(index);
+    }
+    groups
+}
+
+fn visit_pairs(
+    spec: &EmbeddingSpatialDependenceSpec,
+    groups: &BTreeMap<&str, Vec<usize>>,
+    mut visit: impl FnMut(usize, usize, Option<usize>),
+) -> Result<(), EmbeddingEnvelopeError> {
+    for indices in groups.values() {
+        for (position, &left) in indices.iter().enumerate() {
+            for &right in &indices[(position + 1)..] {
+                let distance = (spec.rows[left].x_um - spec.rows[right].x_um)
+                    .hypot(spec.rows[left].y_um - spec.rows[right].y_um);
+                if !distance.is_finite() {
+                    return Err(EmbeddingEnvelopeError::Numeric(
+                        "a spatial pair distance is non-finite".into(),
+                    ));
+                }
+                visit(left, right, find_bin(distance, &spec.bins));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check everything except the distance bins.
+pub fn validate_envelope_input(
+    spec: &EmbeddingSpatialDependenceSpec,
+) -> Result<(), EmbeddingEnvelopeError> {
     if !(8..=10_000).contains(&spec.rows.len())
         || !(2..=128).contains(&spec.feature_names.len())
         || !(20..=10_000).contains(&spec.permutations)
@@ -344,9 +354,7 @@ fn validate(spec: &mut EmbeddingSpatialDependenceSpec) -> Result<(), EmbeddingEn
             "every permutation stratum requires at least two rows".into(),
         ));
     }
-    BinAnalysis::Envelope
-        .validate_bins(&mut spec.bins)
-        .map_err(EmbeddingEnvelopeError::Invalid)
+    Ok(())
 }
 
 fn curve(

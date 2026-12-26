@@ -1,23 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn project_command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "sparse-car-fit",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 fn sparse_car_spec(seed: u64, maximum_work: u64) -> serde_json::Value {
     serde_json::json!({
@@ -47,44 +30,11 @@ fn sparse_car_spec(seed: u64, maximum_work: u64) -> serde_json::Value {
 
 #[test]
 fn sparse_car_direct_fit_and_durable_replay_share_the_native_result() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("sparse-car.json");
-    let project = directory.path().join("project");
-    let direct = directory.path().join("direct.json");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let changed_seed = directory.path().join("changed-seed.json");
-    fs::write(
-        &input,
-        serde_json::to_vec(&sparse_car_spec(20260912, 1_000_000)).unwrap(),
-    )
-    .expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "sparse-car-fit",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            direct.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    project_command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    assert_eq!(fs::read(&direct).unwrap(), fs::read(&first).unwrap());
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+    let mut inputs =
+        InputFiles::new(&[("--input", &sparse_car_spec(20260912, 1_000_000).to_string())]);
+    let bytes = inputs.replay_bytes("sparse-car-fit");
+    assert_eq!(bytes, inputs.run_bytes("bayes sparse-car-fit"));
+    let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(result["format"], "marklab.sparse_car_fit");
     assert_eq!(result["version"], 1);
     assert_eq!(result["fit_state"], "complete");
@@ -104,34 +54,11 @@ fn sparse_car_direct_fit_and_durable_replay_share_the_native_result() {
         }
     }
 
-    fs::write(
-        &input,
-        serde_json::to_vec(&sparse_car_spec(20260913, 1_000_000)).unwrap(),
-    )
-    .expect("changed seed fixture");
-    project_command(&project, &input, &changed_seed)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    inputs.write("--input", sparse_car_spec(20260913, 1_000_000).to_string());
+    inputs.assert_executes_again("sparse-car-fit");
 
-    let rejected_input = directory.path().join("rejected.json");
-    let rejected_project = directory.path().join("rejected-project");
-    let rejected_output = directory.path().join("rejected-output.json");
     let mut rejected_spec = sparse_car_spec(20260912, 1_000_000);
     rejected_spec["memory_budget_bytes"] = serde_json::json!(1);
-    fs::write(&rejected_input, serde_json::to_vec(&rejected_spec).unwrap())
-        .expect("rejected fixture");
-    project_command(&rejected_project, &rejected_input, &rejected_output)
-        .assert()
-        .failure();
-    assert!(!rejected_project.exists());
-    assert!(!rejected_output.exists());
+    InputFiles::new(&[("--input", &rejected_spec.to_string())])
+        .assert_project_rejected("sparse-car-fit");
 }

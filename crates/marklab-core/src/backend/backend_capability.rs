@@ -1,5 +1,4 @@
 crate::vocabulary_enum! {
-    /// The inference capability a backend provides for a model.
     pub enum BackendCapability {
         AnnealedSmc => "annealed_smc",
         BoundedNonlinearLeastSquares => "bounded_nonlinear_least_squares",

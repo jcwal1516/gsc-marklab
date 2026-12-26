@@ -2,12 +2,11 @@ use std::path::PathBuf;
 
 use marklab_simulation::{
     simulate_mechanistic_tissue, Agent, AgentCompetitionSpec, MechanisticTissueSpec,
-    RectangularAgentWindow, SimulationError, SpeciesRates, UptakeCell, VascularTransportSpec,
-    VesselSource,
+    RectangularAgentWindow, SpeciesRates, UptakeCell, VascularTransportSpec, VesselSource,
 };
 use serde::Deserialize;
 
-use crate::{cli::project_output::write_new_file, MarklabError, Result};
+use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,11 +149,6 @@ pub(crate) fn run(input_path: PathBuf, output_path: PathBuf) -> Result<()> {
         maximum_reinitialization_distance_visits_per_interval: input
             .numerics
             .maximum_reinitialization_distance_visits_per_interval,
-    })
-    .map_err(map)?;
-    write_new_file(&output_path, &serde_json::to_vec_pretty(&result)?)
-}
-
-fn map(error: SimulationError) -> MarklabError {
-    MarklabError::Validation(error.to_string())
+    });
+    super::write_result(result, &output_path)
 }

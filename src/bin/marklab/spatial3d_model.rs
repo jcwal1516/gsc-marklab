@@ -17,7 +17,7 @@ use marklab_core::backend::sha256_hex;
 use super::topology::{publish_json, read_input};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
 use crate::spec_files::SpecFiles;
-use crate::worker_process::{run_python_worker, worker_assets, WorkerAssets, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerAssets, WorkerBackend};
 use marklab_core::backend::versions::GUDHI_BACKEND;
 use marklab_core::backend::versions::GUDHI_VERSION;
 use marklab_core::backend::versions::NUMPY_VERSION;
@@ -108,10 +108,7 @@ fn run_validate_advanced(seed: u64, timeout_seconds: u64, out: PathBuf) -> Resul
             "advanced 3-D validation timeout must be between 1 and 3600 seconds".into(),
         ));
     }
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_advanced3d_validation_worker.py",
-    )?;
+    let assets = installed_worker("marklab_advanced3d_validation_worker.py")?;
     let request = AdvancedValidationRequest {
         format: "marklab.advanced3d_validation_request",
         version: 1,
@@ -147,10 +144,7 @@ fn run_clone_models(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError>
     spec.clone_locations
         .sort_by(|left, right| left.clone_id.cmp(&right.clone_id));
     validate_clone_models(&spec).map_err(CliError::Input)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_clone_models_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_clone_models_worker.py")?;
     let request = CloneModelsRequest {
         format: "marklab.scipy_clone_models_request",
         version: 1,
@@ -179,10 +173,7 @@ fn run_deformation_biology(SpecFiles { input, out }: SpecFiles) -> Result<(), Cl
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
     validate_deformation_biology(&spec).map_err(CliError::Input)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_deformation_biology_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_deformation_biology_worker.py")?;
     let request = DeformationBiologyRequest {
         format: "marklab.scipy_deformation_biology_request",
         version: 1,
@@ -211,10 +202,7 @@ fn run_alpha_complex(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError
     spec.points
         .sort_by(|left, right| left.point_id.cmp(&right.point_id));
     validate_alpha_complex(&spec).map_err(CliError::Input)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_gudhi_alpha3d_worker.py",
-    )?;
+    let assets = installed_worker("marklab_gudhi_alpha3d_worker.py")?;
     let request = AlphaComplexRequest {
         format: "marklab.gudhi_alpha3d_request",
         version: 1,
@@ -248,10 +236,7 @@ fn run_serial_stack(SpecFiles { input, out }: SpecFiles) -> Result<(), CliError>
     spec.sections
         .sort_by(|left, right| left.z_um.total_cmp(&right.z_um));
     validate_serial_stack(&spec).map_err(CliError::Input)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_serial_stack_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_serial_stack_worker.py")?;
     let request = SerialStackRequest {
         format: "marklab.scipy_serial_stack_request",
         version: 1,

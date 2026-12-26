@@ -121,7 +121,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     if replicates * (observations + posterior_draws) > maximum_values:
         raise ContractError("SBC work exceeds resource limit")
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 4 * 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 4 * 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
         "prior_mean": prior_mean,
@@ -134,6 +134,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "p_minimum": p_minimum,
         "envelope_alpha": envelope_alpha,
         "seed": seed,
+        "output_limit": output_limit,
     }
 
 
@@ -259,7 +260,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(numpy=np.__version__, scipy=scipy.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

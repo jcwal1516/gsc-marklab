@@ -2,10 +2,24 @@
 #[path = "../support"]
 mod support {
     pub mod adaptive_window_spde_fixture;
+    #[allow(dead_code)]
+    pub mod bayes_inputs;
+    #[allow(dead_code)]
+    pub mod command;
+    #[allow(dead_code)]
+    pub mod input_files;
     pub mod joint_location_embedding_fixture;
     pub mod local_multivariate_moran_fixture;
+    pub mod nested_field_rows;
+    #[allow(dead_code)]
+    pub mod project_cli;
     pub mod worker_sources;
 }
+
+#[cfg(feature = "cli")]
+#[allow(dead_code)]
+#[path = "../contracts/analyze_inputs.rs"]
+mod analyze_inputs;
 
 mod durable_adaptive_window_spde_project;
 mod durable_arbitrary_window_ipp_project;

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    filter::spectral_filter_signal, graph_spectral_workflow, GraphError, GraphSpectralSpec,
-    GraphSpectrum,
+    filter::spectral_filter_signal, graph_spectral_workflow, is_increasing_positive, GraphError,
+    GraphSpectralSpec, GraphSpectrum,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -59,13 +59,7 @@ pub struct GraphScatteringResult {
 pub fn graph_scattering_workflow(
     spec: GraphScatteringSpec,
 ) -> Result<GraphScatteringResult, GraphError> {
-    if spec.scales.is_empty()
-        || spec.scales.len() > 16
-        || spec
-            .scales
-            .iter()
-            .any(|scale| !scale.is_finite() || *scale <= 0.0)
-        || spec.scales.windows(2).any(|pair| pair[0] >= pair[1])
+    if !is_increasing_positive(&spec.scales, 16)
         || spec.maximum_order > 2
         || !spec.stability_ratio_tolerance.is_finite()
         || spec.stability_ratio_tolerance <= 0.0

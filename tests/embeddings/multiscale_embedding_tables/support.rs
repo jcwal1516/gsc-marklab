@@ -9,10 +9,11 @@ pub(super) use marklab::{
         RegionEmbeddingTable, SlideEmbeddingRow, SlideEmbeddingTable,
     },
     workflow::{ArtifactId, ContentDigest},
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, RegionId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    CohortHierarchy, CoordinateFrameId, CoordinateRegistry, HierarchyId, HierarchyNode, PatchId,
+    PatientId, RegionId, ReplicationRole, SlideId, TransformId,
 };
+
+use crate::slide_domain::{pixel_registry, slide_hierarchy};
 
 pub(super) const RETAINED_BUDGET: usize = 64 * 1024;
 
@@ -29,48 +30,16 @@ pub(super) fn region(value: &str) -> RegionId {
 }
 
 pub(super) fn hierarchy() -> (CohortHierarchy, SlideId) {
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient ID"));
     let slide_id = SlideId::new("slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
-    let nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-        HierarchyNode::new(
-            HierarchyId::from(region("region-a")),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        ),
-        HierarchyNode::new(
-            HierarchyId::from(patch("patch-a")),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        ),
-        HierarchyNode::new(
-            HierarchyId::from(patch("patch-b")),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        ),
-        HierarchyNode::new(
-            HierarchyId::from(patch("patch-c")),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        ),
-        HierarchyNode::new(
-            HierarchyId::from(patch("patch-d")),
-            Some(slide),
-            ReplicationRole::Structural,
-        ),
-    ];
-    (
-        CohortHierarchy::new(nodes, Vec::new()).expect("valid multiscale hierarchy"),
-        slide_id,
-    )
+    let patches = ["patch-a", "patch-b", "patch-c", "patch-d"].map(|id| patch(id).into());
+    let hierarchy = slide_hierarchy(
+        "patient",
+        &slide_id,
+        [HierarchyId::from(region("region-a"))]
+            .into_iter()
+            .chain(patches),
+    );
+    (hierarchy, slide_id)
 }
 
 pub(super) fn coordinate_registry() -> (
@@ -90,41 +59,17 @@ pub(super) fn coordinate_registry_with_matrix(
     CoordinateFrameId,
     TransformId,
 ) {
-    let image_id = CoordinateFrameId::new("image-pixels").expect("image frame ID");
-    let physical_id = CoordinateFrameId::new("slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d(matrix).expect("affine matrix"),
-        None,
+    let frames = pixel_registry(
+        "image-pixels",
+        "slide-micrometers",
+        "pixel-to-micrometer",
+        matrix,
     );
     (
-        CoordinateRegistry::new(
-            vec![image, physical],
-            Vec::new(),
-            vec![transform],
-            Vec::new(),
-        )
-        .expect("coordinate registry"),
-        image_id,
-        physical_id,
-        transform_id,
+        frames.registry,
+        frames.image,
+        frames.physical,
+        frames.transform,
     )
 }
 

@@ -19,7 +19,6 @@ use super::{
     },
 };
 
-/// Validated structural declaration for one canonical Arrow embedding table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingArrowPreflight {
     row_count: u64,
@@ -52,27 +51,22 @@ impl CellEmbeddingArrowPreflight {
         }
     }
 
-    /// Declared canonical rows validated across every record batch.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Exact nonzero fixed-list dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Number of canonical record batches.
     pub fn record_batch_count(self) -> u32 {
         self.record_batch_count
     }
 
-    /// Exact encoded Arrow file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -223,9 +217,8 @@ mod tests {
     use std::str::FromStr;
 
     use arrow_ipc::{
-        root_as_message_with_opts, Block, BodyCompression, BodyCompressionArgs, Footer, FooterArgs,
-        KeyValue, KeyValueArgs, Message, MessageArgs, MessageHeader, MetadataVersion, RecordBatch,
-        RecordBatchArgs,
+        root_as_message_with_opts, BodyCompression, BodyCompressionArgs, KeyValue, KeyValueArgs,
+        Message, MessageArgs, MessageHeader, MetadataVersion, RecordBatch, RecordBatchArgs,
     };
     use flatbuffers::FlatBufferBuilder;
     use marklab_data::CellId;
@@ -233,6 +226,7 @@ mod tests {
 
     use super::*;
     use crate::columnar::arrow::profile::CONTINUATION_MARKER;
+    use crate::columnar::arrow::test_footer::footer_bytes;
 
     fn artifact_id(label: &[u8]) -> ArtifactId {
         ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
@@ -300,38 +294,6 @@ mod tests {
         bytes.extend_from_slice(&(footer.len() as i32).to_le_bytes());
         bytes.extend_from_slice(b"ARROW1");
         bytes
-    }
-
-    fn footer_bytes(dictionary: bool, metadata_tables: usize) -> Vec<u8> {
-        let mut builder = FlatBufferBuilder::new();
-        let dictionaries = dictionary.then(|| builder.create_vector(&[Block::new(64, 64, 0)]));
-        let empty_blocks: [Block; 0] = [];
-        let record_batches = builder.create_vector(&empty_blocks);
-        let mut entries = Vec::with_capacity(metadata_tables);
-        for index in 0..metadata_tables {
-            let key = builder.create_string(&format!("key-{index}"));
-            let value = builder.create_string("value");
-            entries.push(KeyValue::create(
-                &mut builder,
-                &KeyValueArgs {
-                    key: Some(key),
-                    value: Some(value),
-                },
-            ));
-        }
-        let custom_metadata = (!entries.is_empty()).then(|| builder.create_vector(&entries));
-        let footer = Footer::create(
-            &mut builder,
-            &FooterArgs {
-                version: MetadataVersion::V5,
-                schema: None,
-                dictionaries,
-                recordBatches: Some(record_batches),
-                custom_metadata,
-            },
-        );
-        builder.finish(footer, None);
-        builder.finished_data().to_vec()
     }
 
     #[test]

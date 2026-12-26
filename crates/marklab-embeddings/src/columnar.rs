@@ -9,6 +9,7 @@ pub use read_context::*;
 mod multiscale;
 mod parquet;
 mod resources;
+mod stock;
 
 pub(crate) use resources::estimate_materialized_table_bytes;
 
@@ -120,7 +121,6 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use crate::MultiscaleArtifactBinding;
 
-/// Caller-provided physical file, retained, row-group, and decoded-byte maxima.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmbeddingColumnarBudgets {
     maximum_file_bytes: u64,
@@ -130,7 +130,6 @@ pub struct EmbeddingColumnarBudgets {
 }
 
 impl EmbeddingColumnarBudgets {
-    /// Declare maximum encoded file, retained, row-group, and decoded bytes.
     pub fn new(
         maximum_file_bytes: u64,
         maximum_retained_bytes: usize,
@@ -145,12 +144,10 @@ impl EmbeddingColumnarBudgets {
         }
     }
 
-    /// Maximum accepted or emitted encoded bytes.
     pub fn maximum_file_bytes(self) -> u64 {
         self.maximum_file_bytes
     }
 
-    /// Maximum retained bytes for one physical operation.
     pub fn maximum_retained_bytes(self) -> usize {
         self.maximum_retained_bytes
     }
@@ -160,13 +157,11 @@ impl EmbeddingColumnarBudgets {
         self.maximum_row_group_bytes
     }
 
-    /// Maximum decoded value bytes for one operation.
     pub fn maximum_decoded_bytes(self) -> u64 {
         self.maximum_decoded_bytes
     }
 }
 
-/// Exact logical bindings required to reconstruct a canonical multiscale embedding table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingTableReadBindings {
     expected_entities: MultiscaleArtifactBinding,
@@ -175,7 +170,6 @@ pub struct MultiscaleEmbeddingTableReadBindings {
 }
 
 impl MultiscaleEmbeddingTableReadBindings {
-    /// Bind distinct expected-entity, support, and provenance artifacts to their logical identities.
     pub fn new(
         expected_entities: MultiscaleArtifactBinding,
         support: MultiscaleArtifactBinding,
@@ -194,23 +188,19 @@ impl MultiscaleEmbeddingTableReadBindings {
         })
     }
 
-    /// Expected-entity artifact identity and logical digest.
     pub fn expected_entities(self) -> MultiscaleArtifactBinding {
         self.expected_entities
     }
 
-    /// Embedding-support artifact identity and logical digest.
     pub fn support(self) -> MultiscaleArtifactBinding {
         self.support
     }
 
-    /// Embedding-provenance artifact identity and logical digest.
     pub fn provenance(self) -> MultiscaleArtifactBinding {
         self.provenance
     }
 }
 
-/// Dependency artifact IDs and logical identities in the embedding table's physical metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingTablePhysicalBindings {
     expected_cells_artifact_id: ArtifactId,
@@ -221,7 +211,6 @@ pub struct CellEmbeddingTablePhysicalBindings {
 }
 
 impl CellEmbeddingTablePhysicalBindings {
-    /// Bind distinct expected-cell, provenance, and row-link artifacts to both logical digests.
     pub fn new(
         expected_cells_artifact_id: ArtifactId,
         provenance_artifact_id: ArtifactId,
@@ -244,33 +233,27 @@ impl CellEmbeddingTablePhysicalBindings {
         })
     }
 
-    /// Expected-cell artifact ID.
     pub fn expected_cells_artifact_id(self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Provenance artifact ID.
     pub fn provenance_artifact_id(self) -> ArtifactId {
         self.provenance_artifact_id
     }
 
-    /// Physical row-link artifact ID.
     pub fn row_link_artifact_id(self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Logical row-link content identity used by the table digest.
     pub fn row_link_logical_digest(self) -> ContentDigest {
         self.row_link_logical_digest
     }
 
-    /// Expected logical embedding-table identity.
     pub fn table_logical_digest(self) -> ContentDigest {
         self.table_logical_digest
     }
 }
 
-/// Exact encoded identity emitted by one canonical physical writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColumnarWriteSummary {
     content_digest: ContentDigest,
@@ -279,7 +262,6 @@ pub struct ColumnarWriteSummary {
     dimension: u32,
 }
 
-/// Exact encoded identity emitted by one canonical row-link writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RowLinkColumnarWriteSummary {
     content_digest: ContentDigest,
@@ -300,17 +282,14 @@ impl RowLinkColumnarWriteSummary {
         }
     }
 
-    /// SHA-256 of the exact encoded bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
 
-    /// Exact encoded byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// Encoded canonical row-link rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
@@ -331,22 +310,18 @@ impl ColumnarWriteSummary {
         }
     }
 
-    /// SHA-256 of the exact encoded bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
 
-    /// Exact encoded byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// Encoded canonical table rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Encoded fixed vector dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pinned PyMC fit for independent exact-window patterns nested in patients."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -17,11 +15,7 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
-from marklab_worker_support.diagnostics import (
-    mcse_extremes,
-    pymc_sampler_diagnostics,
-    rank_convergence,
-)
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
@@ -33,6 +27,7 @@ from marklab_worker_support.protocol import (
 )
 from marklab_worker_support.replicated_lgcp import (
     HIERARCHY_PARAMETERS,
+    draws_are_valid,
     effect_summaries,
     pattern_posterior_predictive,
     prior_is_finite,
@@ -118,13 +113,12 @@ def fit(
             progressbar=False,
             compute_convergence_checks=False,
             return_inferencedata=True,
-            nuts={"max_treedepth": int(config["policy"]["maximum_tree_depth"])},
+            nuts={"max_treedepth": config["policy"]["maximum_tree_depth"]},
         )
     names = [*HIERARCHY_PARAMETERS, "patient_raw", "pattern_raw", "field_raw"]
-    r_hat, bulk, tail = rank_convergence(trace, names)
-    mcse_mean, mcse_sd = mcse_extremes(trace, names)
-    ebfmi, divergences, depth_hits = pymc_sampler_diagnostics(trace.sample_stats)
+    diagnostics = pymc_nuts_diagnostics(trace, names)
     posterior = trace.posterior
+    valid = draws_are_valid(posterior, names)
     expected_draws = np.asarray(posterior["expected_count"], dtype=np.float64).reshape(
         -1, len(config["counts"])
     )
@@ -132,29 +126,13 @@ def fit(
         "marklab-replicated-lgcp-posterior-predictive-v1", config["seed"], width=8
     )
     replicated_counts = np.random.default_rng(predictive_seed).poisson(expected_draws)
-    policy = config["policy"]
-    complete = (
-        prior_finite
-        and r_hat <= policy["maximum_r_hat"]
-        and bulk >= policy["minimum_bulk_ess"]
-        and tail >= policy["minimum_tail_ess"]
-        and ebfmi >= policy["minimum_ebfmi"]
-        and divergences <= policy["maximum_divergences"]
-        and depth_hits <= policy["maximum_tree_depth_hits"]
-    )
     return {
         "format": RESULT_FORMAT,
         "version": 2,
         "backend": backend_identity("pymc", pm.__version__, lock_digest, worker_digest),
         "input_sha256": config["request"]["input_sha256"],
         "request_sha256": request_sha256,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        **fit_summary(diagnostics, config, prior_finite, valid, valid, policy=config["policy"]),
         "posterior": {
             name: summary(posterior[name], dtype=np.float64, chains=config["chains"])
             for name in HIERARCHY_PARAMETERS
@@ -167,20 +145,6 @@ def fit(
             expected_draws,
         ),
         "pattern_posterior_predictive": pattern_posterior_predictive(config, replicated_counts),
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": True,
-            "r_hat": r_hat,
-            "ess_bulk": bulk,
-            "ess_tail": tail,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
-            "minimum_ebfmi": ebfmi,
-            "divergences": divergences,
-            "max_tree_depth_hits": depth_hits,
-            "constraints_valid": True,
-            "identifiability_checks_passed": True,
-        },
     }
 
 

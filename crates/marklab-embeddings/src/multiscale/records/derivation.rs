@@ -6,7 +6,7 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use super::codec::{
-    preflight_json_strings, require_decoded, require_retained, valid_token,
+    preflight_json_strings, require_decoded, require_encoded, require_retained, valid_token,
     MAX_RAW_SMALL_JSON_STRING_BYTES, MAX_SMALL_RECORD_BYTES,
 };
 #[cfg(feature = "parquet")]
@@ -14,7 +14,7 @@ use crate::multiscale::json::{compare_canonical_json_reader, CanonicalJsonReader
 use crate::multiscale::{
     digest::LogicalDigest,
     error::MultiscaleEmbeddingError,
-    json::{canonical_json_len, encode_canonical_json, matches_canonical_json},
+    json::{bounded_canonical_json_len, encode_canonical_json, matches_canonical_json},
 };
 
 const FORMAT: &str = "marklab.multiscale_embedding_derivation";
@@ -44,7 +44,6 @@ impl DerivationAlgorithm {
     }
 }
 
-/// Closed deterministic version-one aggregation contract for derived region or slide embeddings.
 #[derive(Clone, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingDerivationContract {
     algorithm: DerivationAlgorithm,
@@ -64,7 +63,6 @@ impl fmt::Debug for MultiscaleEmbeddingDerivationContract {
 }
 
 impl MultiscaleEmbeddingDerivationContract {
-    /// Freeze deterministic declared-fraction weighted-mean aggregation for region derivation.
     pub fn weighted_mean(
         algorithm_version: impl Into<String>,
         maximum_retained_bytes: usize,
@@ -76,7 +74,6 @@ impl MultiscaleEmbeddingDerivationContract {
         )
     }
 
-    /// Freeze deterministic unweighted arithmetic-mean aggregation for slide derivation.
     pub fn arithmetic_mean(
         algorithm_version: impl Into<String>,
         maximum_retained_bytes: usize,
@@ -88,20 +85,16 @@ impl MultiscaleEmbeddingDerivationContract {
         )
     }
 
-    /// Decode and revalidate the exact canonical JSON fixed point under caller budgets.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SMALL_JSON_STRING_BYTES)?;
         let decoded_required = size_of::<WireBorrowed<'_>>()
             .checked_add(bytes.len())
@@ -127,7 +120,6 @@ impl MultiscaleEmbeddingDerivationContract {
         Ok(derivation)
     }
 
-    /// Encode the exact canonical JSON document with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SMALL_RECORD_BYTES)
     }
@@ -145,17 +137,14 @@ impl MultiscaleEmbeddingDerivationContract {
         )
     }
 
-    /// Closed algorithm token (`weighted_mean` or `arithmetic_mean`).
     pub fn algorithm(&self) -> &'static str {
         self.algorithm.wire_name()
     }
 
-    /// Explicit bounded implementation/version token.
     pub fn algorithm_version(&self) -> &str {
         &self.algorithm_version
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
@@ -199,13 +188,7 @@ impl MultiscaleEmbeddingDerivationContract {
             logical_digest,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&derivation.wire())?;
-        if encoded_len > MAX_SMALL_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SMALL_RECORD_BYTES,
-            });
-        }
+        let encoded_len = bounded_canonical_json_len(&derivation.wire(), MAX_SMALL_RECORD_BYTES)?;
         derivation.encoded_len = encoded_len;
         Ok(derivation)
     }

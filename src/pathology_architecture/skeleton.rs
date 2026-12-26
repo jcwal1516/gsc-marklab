@@ -1,8 +1,8 @@
 use geo::Polygon;
 
-use crate::Result;
+use crate::{geom::window::polygon_rings, Result};
 
-use super::{charge, input::BranchingDesign, invalid};
+use super::{charge, geometry::exterior_bounds, input::BranchingDesign, invalid};
 
 pub(super) struct Skeleton {
     pub length_um: f64,
@@ -76,12 +76,7 @@ fn rasterize(
     remaining_work: &mut usize,
     memory_budget_bytes: usize,
 ) -> Result<Grid> {
-    let exterior = &polygon.exterior().0;
-    let (mut minimum, mut maximum) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for point in exterior {
-        minimum = [minimum[0].min(point.x), minimum[1].min(point.y)];
-        maximum = [maximum[0].max(point.x), maximum[1].max(point.y)];
-    }
+    let (minimum, maximum) = exterior_bounds(polygon);
     let span = |axis: usize| ((maximum[axis] - minimum[axis]) / pixel_um).ceil() as usize + 2;
     let (width, height) = (span(0), span(1));
     let pixels = width
@@ -93,7 +88,7 @@ fn rasterize(
     }
     let origin = [minimum[0] - pixel_um, minimum[1] - pixel_um];
     let mut crossings = vec![Vec::new(); height];
-    for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+    for ring in polygon_rings(polygon) {
         for pair in ring.0.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if a.y == b.y {

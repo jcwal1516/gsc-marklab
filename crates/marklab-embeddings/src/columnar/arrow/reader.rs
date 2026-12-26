@@ -1,20 +1,21 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array, StringArray};
 use arrow_ipc::reader::FileReaderBuilder;
 use marklab_project::{ArtifactRecord, LocalArtifactStore, TableFormat, VerifiedReaderError};
 
 use crate::{
-    table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingError,
-    EmbeddingQcSummary, EmbeddingStatus, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
+    table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingQcSummary,
+    EmbeddingStatus, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
     VerifiedCellEmbeddingTableArtifact,
 };
 
 use super::{
     super::{
         admission::{admit_cell_embedding_record, CellEmbeddingRecordProfile},
-        estimate_materialized_table_bytes, ArrowIpcFailure, CellEmbeddingTablePhysicalBindings,
-        ColumnarError, EmbeddingColumnarBudgets,
+        estimate_materialized_table_bytes,
+        stock::{visit_cell_embedding_batch, CellBatchFailures},
+        ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError,
+        EmbeddingColumnarBudgets,
     },
     preflight::{
         declared_table_logical_digest, preflight_cell_embedding_table_arrow_bytes,
@@ -29,7 +30,21 @@ use super::{
     },
 };
 
-/// Materialize a fully verified canonical Arrow table after provenance-graph validation.
+const FAILURES: CellBatchFailures = CellBatchFailures {
+    stock_decode: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::StockDecode,
+    },
+    cell_order: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::InvalidCellOrder,
+    },
+    status: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::InvalidStatus,
+    },
+    component: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::InvalidComponent,
+    },
+};
+
 pub fn read_cell_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -50,7 +65,6 @@ pub fn read_cell_embedding_table_arrow_bytes(
     )
 }
 
-/// Materialize a managed Arrow table through one pre/post-verified store descriptor.
 pub fn read_cell_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -167,7 +181,6 @@ pub fn scan_cell_embedding_table_arrow_bytes(
     )
 }
 
-/// Stream-scan a managed Arrow table through one pre/post-verified descriptor.
 pub fn scan_cell_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -259,7 +272,6 @@ fn scan_admitted_cell_embedding_table_arrow_reader<R: Read + Seek + ?Sized>(
     )
 }
 
-/// Fully verify borrowed Arrow bytes and return a receipt bound to the exact artifact record.
 pub fn verify_cell_embedding_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -280,7 +292,6 @@ pub fn verify_cell_embedding_table_arrow_bytes(
     )
 }
 
-/// Fully verify a managed Arrow table and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -370,7 +381,7 @@ fn materialize_cell_embedding_table_arrow<R: Read + Seek>(
         values,
         budgets.maximum_retained_bytes(),
     )
-    .map_err(map_table_construction_error)?;
+    .map_err(|error| FAILURES.table_construction(error))?;
     if table.qc_summary().logical_digest() != declared_logical_digest {
         return Err(arrow_failure(ArrowIpcFailure::LogicalDigestMismatch));
     }
@@ -402,7 +413,7 @@ fn scan_cell_embedding_table_arrow<R: Read + Seek>(
         dimension,
         expected.cells().len(),
     )
-    .map_err(map_table_construction_error)?;
+    .map_err(|error| FAILURES.table_construction(error))?;
     visit_cell_embedding_table_arrow(
         source,
         expected,
@@ -416,10 +427,12 @@ fn scan_cell_embedding_table_arrow<R: Read + Seek>(
                     status,
                     (status == EmbeddingStatus::Present).then_some(vector),
                 )
-                .map_err(map_table_construction_error)
+                .map_err(|error| FAILURES.table_construction(error))
         },
     )?;
-    let summary = accumulator.finish().map_err(map_table_construction_error)?;
+    let summary = accumulator
+        .finish()
+        .map_err(|error| FAILURES.table_construction(error))?;
     if summary.logical_digest() != declared_logical_digest {
         return Err(arrow_failure(ArrowIpcFailure::LogicalDigestMismatch));
     }
@@ -451,80 +464,15 @@ where
     let mut global_row = 0_usize;
     for decoded in &mut reader {
         let batch = decoded.map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        if batch.num_columns() != 3 {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        for column in batch.columns() {
-            column
-                .to_data()
-                .validate_full()
-                .map_err(|_| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        }
-        let cells = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        let embeddings = batch
-            .column(1)
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        let components = embeddings
-            .values()
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        let status_values = batch
-            .column(2)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-        if cells.null_count() != 0
-            || embeddings.null_count() != 0
-            || components.null_count() != 0
-            || status_values.null_count() != 0
-            || embeddings.value_length()
-                != i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?
-        {
-            return Err(arrow_failure(ArrowIpcFailure::StockDecode));
-        }
-        for local_row in 0..batch.num_rows() {
-            let expected_cell = expected
-                .cells()
-                .get(global_row)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidCellOrder))?;
-            let link = row_link
-                .entries()
-                .get(global_row)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidCellOrder))?;
-            if cells.value(local_row) != expected_cell.as_str() || link.cell_id() != expected_cell {
-                return Err(arrow_failure(ArrowIpcFailure::InvalidCellOrder));
-            }
-            let status = parse_embedding_status(status_values.value(local_row))?;
-            if status != link.status() {
-                return Err(arrow_failure(ArrowIpcFailure::InvalidStatus));
-            }
-            let start = embeddings.value_offset_at(local_row);
-            let end = start
-                .checked_add(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let vector = components
-                .values()
-                .get(start..end)
-                .ok_or_else(|| arrow_failure(ArrowIpcFailure::StockDecode))?;
-            if vector.iter().any(|value| {
-                !value.is_finite()
-                    || (*value == 0.0 && value.to_bits() != 0)
-                    || (status != EmbeddingStatus::Present && value.to_bits() != 0)
-            }) {
-                return Err(arrow_failure(ArrowIpcFailure::InvalidComponent));
-            }
-            visit(expected_cell, status, vector)?;
-            global_row = global_row
-                .checked_add(1)
-                .ok_or(ColumnarError::SizeOverflow)?;
-        }
+        visit_cell_embedding_batch(
+            &batch,
+            expected,
+            row_link,
+            dimension,
+            FAILURES,
+            &mut global_row,
+            &mut visit,
+        )?;
     }
     if global_row != expected.cells().len() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
@@ -554,27 +502,4 @@ fn validate_embedding_record(
     )?;
     validate_shape(expected.cells().len(), dimension)?;
     Ok(dimension)
-}
-
-fn parse_embedding_status(value: &str) -> Result<EmbeddingStatus, ColumnarError> {
-    match value {
-        "present" => Ok(EmbeddingStatus::Present),
-        "missing_vector" => Ok(EmbeddingStatus::MissingVector),
-        "extraction_failed" => Ok(EmbeddingStatus::ExtractionFailed),
-        "qc_rejected" => Ok(EmbeddingStatus::QcRejected),
-        _ => Err(arrow_failure(ArrowIpcFailure::InvalidStatus)),
-    }
-}
-
-fn map_table_construction_error(error: EmbeddingError) -> ColumnarError {
-    match error {
-        EmbeddingError::SizeOverflow => ColumnarError::SizeOverflow,
-        EmbeddingError::RetainedByteBudgetExceeded { required, maximum } => {
-            ColumnarError::RetainedByteBudgetExceeded { required, maximum }
-        }
-        EmbeddingError::AllocationFailed { requested } => {
-            ColumnarError::AllocationFailed { requested }
-        }
-        _ => arrow_failure(ArrowIpcFailure::InvalidComponent),
-    }
 }

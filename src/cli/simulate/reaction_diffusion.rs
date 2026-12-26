@@ -1,11 +1,9 @@
 use std::path::PathBuf;
 
-use marklab_simulation::{
-    simulate_reaction_diffusion, ReactionDiffusionSpec, ReactionModel, SimulationError,
-};
+use marklab_simulation::{simulate_reaction_diffusion, ReactionDiffusionSpec, ReactionModel};
 use serde::Deserialize;
 
-use crate::{cli::project_output::write_new_file, MarklabError, Result};
+use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,11 +63,6 @@ pub(crate) fn run(args: ReactionDiffusionArgs) -> Result<()> {
         time_step,
         record_every_steps,
         maximum_cell_steps,
-    })
-    .map_err(map)?;
-    write_new_file(&out, &serde_json::to_vec_pretty(&result)?)
-}
-
-fn map(error: SimulationError) -> MarklabError {
-    MarklabError::Validation(error.to_string())
+    });
+    super::write_result(result, &out)
 }

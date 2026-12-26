@@ -6,14 +6,16 @@ use marklab_embeddings::{
 use marklab_project::{ArtifactId, ContentDigest, ContentDigestWriter};
 use thiserror::Error;
 
-use crate::marks::{
-    BinaryMarkDeclaration, DeclaredScalarIdentity, DeclaredScalarPatternInput,
-    ProbabilityMarkDeclaration,
+use crate::{
+    common::{finite::canonical_zero, write_framed},
+    marks::{
+        BinaryMarkDeclaration, DeclaredScalarIdentity, DeclaredScalarPatternInput,
+        ProbabilityMarkDeclaration,
+    },
 };
 
 const BINARY_GROUPING_DIGEST_DOMAIN: &[u8] = b"marklab-declared-binary-cell-embedding-groups-v1";
 
-/// Extraction-status counts for one exact declared binary-mark group.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DeclaredBinaryCellEmbeddingGroupCounts {
     row_count: u64,
@@ -24,27 +26,22 @@ pub struct DeclaredBinaryCellEmbeddingGroupCounts {
 }
 
 impl DeclaredBinaryCellEmbeddingGroupCounts {
-    /// Total declared rows in this binary group.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Rows carrying a present embedding vector.
     pub fn present_count(self) -> u64 {
         self.present_count
     }
 
-    /// Rows explicitly missing an embedding vector.
     pub fn missing_vector_count(self) -> u64 {
         self.missing_vector_count
     }
 
-    /// Rows whose embedding extraction failed.
     pub fn extraction_failed_count(self) -> u64 {
         self.extraction_failed_count
     }
 
-    /// Rows whose embedding vector was rejected by declared QC.
     pub fn qc_rejected_count(self) -> u64 {
         self.qc_rejected_count
     }
@@ -70,16 +67,12 @@ impl DeclaredBinaryCellEmbeddingGroupCounts {
     }
 }
 
-/// Availability of a declared binary-group cell-embedding centroid discrepancy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredBinaryCellEmbeddingCentroidDiscrepancyStatus {
-    /// Both binary groups contain at least one present embedding vector.
     Available,
-    /// At least one binary group contains no present embedding vector.
     InsufficientGroups,
 }
 
-/// Descriptive centroid discrepancy over exact declared binary and verified embedding rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredBinaryCellEmbeddingCentroidDiscrepancy {
     status: DeclaredBinaryCellEmbeddingCentroidDiscrepancyStatus,
@@ -99,37 +92,30 @@ pub struct DeclaredBinaryCellEmbeddingCentroidDiscrepancy {
 }
 
 impl DeclaredBinaryCellEmbeddingCentroidDiscrepancy {
-    /// Whether the numeric discrepancy is available.
     pub fn status(&self) -> DeclaredBinaryCellEmbeddingCentroidDiscrepancyStatus {
         self.status
     }
 
-    /// Exact extraction-status counts for declared binary-marked rows.
     pub fn marked_counts(&self) -> DeclaredBinaryCellEmbeddingGroupCounts {
         self.marked_counts
     }
 
-    /// Exact extraction-status counts for declared binary-unmarked rows.
     pub fn unmarked_counts(&self) -> DeclaredBinaryCellEmbeddingGroupCounts {
         self.unmarked_counts
     }
 
-    /// Exact positive embedding dimension.
     pub fn dimension(&self) -> u32 {
         self.dimension
     }
 
-    /// Mean squared component difference between group centroids, when available.
     pub fn mean_squared_component_difference(&self) -> Option<f64> {
         self.mean_squared_component_difference
     }
 
-    /// Exact declared row, slide, frame, and declaration identity.
     pub fn scalar_identity(&self) -> &DeclaredScalarIdentity {
         &self.scalar_identity
     }
 
-    /// Required binary declaration whose exact rows select the groups.
     pub fn binary_mark(&self) -> &BinaryMarkDeclaration {
         &self.binary_mark
     }
@@ -139,89 +125,53 @@ impl DeclaredBinaryCellEmbeddingCentroidDiscrepancy {
         self.probability_mark.as_ref()
     }
 
-    /// Domain-separated identity of the exact ordered CellId-to-binary-group assignments.
     pub fn binary_grouping_logical_digest(&self) -> ContentDigest {
         self.binary_grouping_logical_digest
     }
 
-    /// Exact verified physical embedding-table artifact identity.
     pub fn embedding_artifact_id(&self) -> ArtifactId {
         self.embedding_artifact_id
     }
 
-    /// Exact verified physical row-link artifact identity.
     pub fn row_link_artifact_id(&self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Exact cell-embedding model/provenance artifact identity.
     pub fn embedding_provenance_artifact_id(&self) -> ArtifactId {
         self.embedding_provenance_artifact_id
     }
 
-    /// Factual verified embedding status, shape, zero-vector, and logical summary.
     pub fn embedding_qc_summary(&self) -> EmbeddingQcSummary {
         self.embedding_qc_summary
     }
 
-    /// Format-independent identity of the exact materialized embedding table.
     pub fn table_logical_digest(&self) -> ContentDigest {
         self.table_logical_digest
     }
 }
 
-/// Invalid artifact/row binding, caller resource limit, or bounded allocation.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum DeclaredBinaryCellEmbeddingCentroidDiscrepancyError {
-    /// The materialized table does not match the verified embedding artifact.
     #[error("declared binary cell-embedding table and verified artifact disagree")]
     EmbeddingArtifactBindingMismatch,
-    /// A typed vector-artifact mark references a different verified embedding artifact.
     #[error("declared vector mark and supplied verified embedding artifact disagree")]
     VectorArtifactReferenceMismatch,
-    /// Declared and embedding CellIds disagree at one row.
     #[error("declared binary and cell-embedding identities disagree at row {row}")]
-    CellIdBindingMismatch {
-        /// First mismatched or absent row.
-        row: usize,
-    },
-    /// The validated row traversal exceeds the caller maximum.
+    CellIdBindingMismatch { row: usize },
     #[error("declared binary cell-embedding rows {required} exceed caller maximum {maximum}")]
-    RowCountBudgetExceeded {
-        /// Exact table row count.
-        required: usize,
-        /// Caller-provided row maximum.
-        maximum: usize,
-    },
-    /// Conservative component visits exceed the caller maximum.
+    RowCountBudgetExceeded { required: usize, maximum: usize },
     #[error(
         "declared binary cell-embedding component operations {required} exceed caller maximum {maximum}"
     )]
-    ComponentOperationBudgetExceeded {
-        /// Checked present-row accumulation visits plus one final dimension pass.
-        required: u64,
-        /// Caller-provided component-operation maximum.
-        maximum: u64,
-    },
-    /// Exact two-accumulator storage exceeds the caller maximum.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error(
         "declared binary cell-embedding working bytes {required} exceed caller maximum {maximum}"
     )]
-    WorkingByteBudgetExceeded {
-        /// Exact two-accumulator byte count.
-        required: usize,
-        /// Caller-provided working-byte maximum.
-        maximum: usize,
-    },
-    /// A checked count or byte computation overflowed.
+    WorkingByteBudgetExceeded { required: usize, maximum: usize },
     #[error("declared binary cell-embedding size computation overflowed")]
     SizeOverflow,
-    /// Exact bounded accumulator allocation failed.
     #[error("declared binary cell-embedding accumulator allocation failed for {requested} bytes")]
-    AllocationFailed {
-        /// Exact requested working bytes.
-        requested: usize,
-    },
+    AllocationFailed { requested: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -441,20 +391,9 @@ pub(crate) fn bind_declared_binary_cell_embedding_centroid(
     })
 }
 
-/// Compare mean present cell-embedding vectors for exact declared binary groups.
-///
-/// The materialized table is bound to its verified artifact, row identities are bound to
-/// the declared input, and explicit row/component/working limits are checked before allocation or
-/// component arithmetic. Present components are accumulated as `f64` in canonical row/component
-/// order; all non-present statuses are counted but excluded. Runtime is `O(N*D)` when available,
-/// with exactly two `D`-component `f64` accumulators. The result is descriptive only and proves no
-/// spatial association, classification/separability, embedding quality, independent validation,
-/// patient effect, inference, real-source result, or biological meaning.
-///
-/// # Errors
-///
-/// Returns a typed category when the verified artifact/table or ordered CellIds disagree, a caller
-/// limit is insufficient, a checked size overflows, or the bounded accumulator allocation fails.
+/// The result is descriptive only and proves no spatial association,
+/// classification/separability, embedding quality, independent validation, patient effect,
+/// inference, real-source result, or biological meaning.
 pub fn declared_binary_cell_embedding_centroid_discrepancy(
     input: &DeclaredScalarPatternInput<'_>,
     table: &CellEmbeddingTable,
@@ -513,7 +452,7 @@ pub fn declared_binary_cell_embedding_centroid_discrepancy(
                 squared_difference += difference * difference;
             }
             let mean = squared_difference / f64::from(binding.dimension);
-            Some(if mean == 0.0 { 0.0 } else { mean })
+            Some(canonical_zero(mean))
         } else {
             None
         };
@@ -527,9 +466,7 @@ fn write_grouping_part(
     writer: &mut ContentDigestWriter,
     bytes: &[u8],
 ) -> Result<(), DeclaredBinaryCellEmbeddingCentroidDiscrepancyError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
+    write_framed(writer, bytes)
         .map_err(|_| DeclaredBinaryCellEmbeddingCentroidDiscrepancyError::SizeOverflow)
 }
 

@@ -1,13 +1,13 @@
 #![cfg(feature = "parquet")]
 
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/slide_domain.rs"]
+mod slide_domain;
 #[path = "support/multiscale_matrix_columnar.rs"]
 mod support;
 
-use std::{
-    fs,
-    io::{self, Write},
-    process::Command,
-};
+use std::fs;
 
 use marklab::{
     embeddings::{
@@ -42,31 +42,11 @@ use marklab::{
 };
 use tempfile::TempDir;
 
+use columnar_writers::{fresh_process_output, FragmentingWriter};
 use support::{artifact_id, matrix_fixture, patch_table_with_rows, LARGE};
 
 fn budgets() -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(LARGE as u64, LARGE, LARGE, LARGE as u64)
-}
-
-#[derive(Default)]
-struct FragmentingWriter {
-    bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = maximum.min(buffer.len());
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 struct ExpectedRecordProfile<'a> {
@@ -436,22 +416,9 @@ fn all_matrix_encodings_have_stable_golden_identities() {
 
 #[test]
 fn all_matrix_writers_are_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("test executable");
-    let first = temporary.path().join("first.bin");
-    let second = temporary.path().join("second.bin");
-    for path in [&first, &second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("multiscale_matrix_columnar_determinism_child")
-            .env("MARKLAB_MULTISCALE_MATRIX_CHILD", path)
-            .status()
-            .expect("fresh child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(first).expect("first child output"),
-        fs::read(second).expect("second child output")
+    fresh_process_output(
+        "multiscale_matrix_columnar_determinism_child",
+        "MARKLAB_MULTISCALE_MATRIX_CHILD",
     );
 }
 

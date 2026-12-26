@@ -1,5 +1,3 @@
-use std::io::Write;
-
 use geo::{Coord, LineString, MultiPolygon as GeoMultiPolygon, Polygon as GeoPolygon};
 use geojson::{GeoJson, Geometry, Value};
 use marklab_data::{
@@ -9,7 +7,7 @@ use marklab_data::{
 use marklab_project::{ContentDigest, ContentDigestWriter};
 use rstar::RTree;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{finite::canonical_zero, write_framed};
 
 use super::{
     topology::{self, Point, Polygon, TopologySummary},
@@ -20,7 +18,6 @@ use super::{
 const DIGEST_DOMAIN: &[u8] = b"marklab-observation-window-2d-v1";
 
 impl ObservationWindow2D {
-    /// Parse, bound, validate, and canonicalize one GeoJSON MultiPolygon window.
     pub fn from_geojson_str(
         text: &str,
         limits: ObservationWindowLimits,
@@ -122,7 +119,6 @@ impl ObservationWindow2D {
         })
     }
 
-    /// Bind this physical GeoJSON domain to one installed `[X,Y]` micrometre frame.
     pub fn with_coordinate_frame(
         mut self,
         registry: &CoordinateRegistry,
@@ -166,7 +162,6 @@ impl ObservationWindow2D {
         Self::from_geojson_str(text, limits)?.with_coordinate_frame(registry, frame_id)
     }
 
-    /// Exact installed frame bound to this domain, if one was declared.
     pub fn coordinate_frame_id(&self) -> Option<&CoordinateFrameId> {
         self.descriptor.coordinate_frame_id.as_ref()
     }
@@ -287,8 +282,5 @@ fn write_digest_part(
     writer: &mut ContentDigestWriter,
     bytes: &[u8],
 ) -> Result<(), ObservationWindowError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
-        .map_err(|_| ObservationWindowError::SizeOverflow)
+    write_framed(writer, bytes).map_err(|_| ObservationWindowError::SizeOverflow)
 }

@@ -3,8 +3,8 @@ use std::{io::Cursor, io::Write};
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 
 use super::{
-    manifest::parse_reader as parse_manifest_reader, CellVitCsvSummary, CellVitNpySummary,
-    ReconciliationFailure, SourceBundleBudgets, SourceBundleError,
+    enforce_retained, manifest::parse_reader as parse_manifest_reader, CellVitCsvSummary,
+    CellVitNpySummary, ReconciliationFailure, SourceBundleBudgets, SourceBundleError,
 };
 
 const RECONCILIATION_DOMAIN: &[u8] = b"marklab-source-bundle-reconciliation-v1";
@@ -15,16 +15,12 @@ const MISSING_PROMOTION_FIELDS: [MissingPromotionField; 4] = [
     MissingPromotionField::LicenseRecord,
 ];
 
-/// Closed ordered promotion prerequisites intentionally absent from source reconciliation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingPromotionField {
-    /// Reviewed source-local identifier to canonical `CellId` mapping.
     CanonicalIdentityMapping,
-    /// Complete input-normalization and inference-run configuration.
     InputNormalizationAndRunConfiguration,
     /// Reviewed source snapshot without generated-content ambiguity.
     ReviewedSourceSnapshot,
-    /// Explicit reviewed license record.
     LicenseRecord,
 }
 
@@ -59,7 +55,6 @@ pub struct SourceBundleReconciler {
 }
 
 impl SourceBundleReconciler {
-    /// Create an empty accumulator with explicit per-bundle and bundle-count maxima.
     pub fn new(budgets: SourceBundleBudgets, maximum_bundles: u32) -> Self {
         Self {
             budgets,
@@ -68,7 +63,6 @@ impl SourceBundleReconciler {
         }
     }
 
-    /// Validate and add one complete borrowed NPY/CSV/manifest bundle.
     pub fn push_bytes(
         &mut self,
         npy_bytes: &[u8],
@@ -81,7 +75,6 @@ impl SourceBundleReconciler {
         self.push_readers(&mut npy, &mut csv, &mut manifest)
     }
 
-    /// Validate and add one bundle from bounded seekable readers.
     pub fn push_readers(
         &mut self,
         npy_reader: &mut dyn ArtifactReadSeek,
@@ -103,12 +96,7 @@ impl SourceBundleReconciler {
         let retained = next_count
             .checked_mul(size_of::<BundleEvidence>())
             .ok_or(SourceBundleError::SizeOverflow)?;
-        if retained > self.budgets.maximum_retained_bytes() {
-            return Err(SourceBundleError::RetainedByteBudgetExceeded {
-                required: retained,
-                maximum: self.budgets.maximum_retained_bytes(),
-            });
-        }
+        enforce_retained(retained, self.budgets)?;
         let accumulator_bytes = self
             .bundles
             .len()
@@ -146,7 +134,6 @@ impl SourceBundleReconciler {
         Ok(())
     }
 
-    /// Finish deterministic aggregation and discard all per-bundle evidence tuples.
     pub fn finish(mut self) -> Result<SourceBundleReconciliation, SourceBundleError> {
         if self.bundles.is_empty() {
             return Err(reconciliation_error(ReconciliationFailure::Empty));
@@ -241,27 +228,22 @@ pub struct SourceBundleReconciliation {
 }
 
 impl SourceBundleReconciliation {
-    /// Number of exact validated source bundles.
     pub fn bundle_count(self) -> u64 {
         self.bundle_count
     }
 
-    /// Aggregate validated source rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Common exact embedding dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Aggregate finite NPY rows.
     pub fn present_count(self) -> u64 {
         self.present_count
     }
 
-    /// Aggregate rows satisfying the exact source QC predicate.
     pub fn qc_pass_count(self) -> u64 {
         self.qc_pass_count
     }
@@ -271,12 +253,10 @@ impl SourceBundleReconciliation {
         self.aggregate_content_digest
     }
 
-    /// Domain-framed reconciliation report identity.
     pub fn reconciliation_digest(self) -> ContentDigest {
         self.reconciliation_digest
     }
 
-    /// Exact closed ordered prerequisites that continue to prohibit promotion.
     pub fn missing_promotion_fields(&self) -> &[MissingPromotionField] {
         &self.missing_promotion_fields
     }

@@ -1,108 +1,22 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs};
-
-use assert_cmd::Command;
+use crate::support::{
+    bayes_inputs::replicated_patterns::{constant_counts, separated_groups, DESIGN, PRIORS},
+    command::run,
+    input_files::InputFiles,
+};
 
 #[test]
 fn replicated_exact_window_lgcp_keeps_patient_and_pattern_as_hierarchy_levels() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patterns.csv");
-    let output = directory.path().join("fit.json");
-    let mut csv = String::from(
-        "pattern_id,patient_id,group,cohort,node_id,x_um,y_um,weight_um2,window_area_um2,covariate,count,window_sha256,event_sha256\n",
+    let result = run(
+        &format!(
+            "bayes fit-replicated-arbitrary-window-lgcp {DESIGN} {PRIORS} --field-amplitude 0.1 \
+             --field-length-scale-um 1 --chains 2 --tune 1500 --draws 1500 --target-accept 0.95 \
+             --seed 16201 --maximum-total-events 1000 --maximum-draw-node-work 192000 \
+             --timeout-seconds 240"
+        ),
+        separated_groups(),
     );
-    for group_index in 0..2 {
-        let group = if group_index == 0 {
-            "reference"
-        } else {
-            "comparison"
-        };
-        for patient_index in 0..4 {
-            let patient = format!("{group}-p{patient_index}");
-            for pattern_index in 0..2 {
-                let pattern = format!("{patient}-s{pattern_index}");
-                for node_index in 0..4 {
-                    let ix = node_index % 2;
-                    let iy = node_index / 2;
-                    let covariate = ix * 2 - 1;
-                    let base = if group_index == 0 { 3 } else { 12 };
-                    let count = base + ix + pattern_index + patient_index * 2;
-                    writeln!(
-                        csv,
-                        "{pattern},{patient},{group},synthetic,q-{node_index},{},{},1,4,{covariate},{count},{:064x},{:064x}",
-                        ix as f64 + 0.5,
-                        iy as f64 + 0.5,
-                        group_index * 100 + patient_index * 10 + pattern_index + 1,
-                        group_index * 1000 + patient_index * 100 + pattern_index + 1,
-                    )
-                    .unwrap();
-                }
-            }
-        }
-    }
-    fs::write(&input, csv).unwrap();
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "fit-replicated-arbitrary-window-lgcp",
-            "--input",
-            input.to_str().unwrap(),
-            "--reference-group",
-            "reference",
-            "--comparison-group",
-            "comparison",
-            "--intercept-prior-mean",
-            "1",
-            "--intercept-prior-sd",
-            "1",
-            "--group-effect-prior-sd",
-            "1",
-            "--covariate-effect-prior-sd",
-            "1",
-            "--patient-sd-prior-scale",
-            "0.5",
-            "--pattern-sd-prior-scale",
-            "0.5",
-            "--field-amplitude",
-            "0.1",
-            "--field-length-scale-um",
-            "1",
-            "--jitter",
-            "0.000001",
-            "--chains",
-            "2",
-            "--tune",
-            "1500",
-            "--draws",
-            "1500",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "16201",
-            "--maximum-patients",
-            "8",
-            "--maximum-patterns",
-            "16",
-            "--maximum-nodes-per-pattern",
-            "4",
-            "--maximum-total-nodes",
-            "64",
-            "--maximum-total-events",
-            "1000",
-            "--maximum-draw-node-work",
-            "192000",
-            "--timeout-seconds",
-            "240",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
     assert_eq!(
         result["format"],
         "marklab.bayesian_replicated_arbitrary_window_lgcp_fit"
@@ -152,5 +66,56 @@ fn replicated_exact_window_lgcp_keeps_patient_and_pattern_as_hierarchy_levels() 
     assert_eq!(
         result["claim_status"],
         "experimental_replicated_pattern_hierarchy"
+    );
+}
+
+fn short_fit(chains: u32) -> String {
+    format!(
+        "bayes fit-replicated-arbitrary-window-lgcp {DESIGN} {PRIORS} --field-amplitude 0.1 \
+         --field-length-scale-um 1 --chains {chains} --tune 10 --draws 10 --target-accept 0.95 \
+         --seed 16201 --maximum-total-events 1000 --maximum-draw-node-work 1280 \
+         --timeout-seconds 60"
+    )
+}
+
+#[test]
+fn replicated_exact_window_lgcp_rejects_a_single_chain() {
+    InputFiles::new(&[("--input", &constant_counts())])
+        .assert_rejected(&short_fit(1), "NUTS requires between 2 and 8 chains");
+}
+
+#[test]
+fn replicated_exact_window_lgcp_rejects_event_totals_that_overflow() {
+    let line = short_fit(2);
+    for (huge_rows, message) in [
+        ([1, 2], "replicated LGCP event count overflows"),
+        ([1, 5], "replicated LGCP event ceiling exceeded"),
+    ] {
+        let input = constant_counts()
+            .lines()
+            .enumerate()
+            .map(|(row, line)| {
+                let mut fields = line.split(',').collect::<Vec<_>>();
+                if huge_rows.contains(&row) {
+                    fields[10] = "9223372036854775808";
+                }
+                fields.join(",") + "\n"
+            })
+            .collect::<String>();
+        InputFiles::new(&[("--input", &input)]).assert_rejected(&line, message);
+    }
+}
+
+#[test]
+fn replicated_exact_window_lgcp_sbc_rejects_sampler_settings_that_would_overflow() {
+    InputFiles::new(&[("--input", &constant_counts())]).assert_rejected(
+        &format!(
+            "bayes replicated-arbitrary-window-lgcp-sbc {DESIGN} {PRIORS} --field-amplitude 0.1 \
+             --field-length-scale-um 1 --replicates 20 --chains 4 --tune 4294967295 --draws 1 \
+             --target-accept 0.95 --seed 1 --maximum-total-events 1000 \
+             --maximum-draw-node-work 256 --minimum-rank-uniformity-p-value 0.001 \
+             --minimum-coverage-90 0.65 --maximum-coverage-90 1 --timeout-seconds 60"
+        ),
+        "tune iterations per chain must be between 100 and 100000",
     );
 }

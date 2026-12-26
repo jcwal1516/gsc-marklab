@@ -1,6 +1,6 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
 use crate::workflow_codec::invalid;
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -27,7 +27,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.piecewise-compartment-pair-correlation-result+json;version=1";
 const POLICY: &[u8] = b"serial;piecewise-constant-binary-compartment;leave-one-out-within-compartment;exact-compartment-area;epanechnikov;standard-border-radius-plus-pair-bandwidth-inverse-intensity-ratio;fixed-compartment-counts-uniform-exact-partition;erl";
 
-/// Durable typed node for piecewise-compartment intensity-reweighted pair correlation.
 pub struct PiecewiseCompartmentPairCorrelationAnalysisNode<'a> {
     node: TypedNode<PiecewiseCompartmentPairCorrelationAnalysis<'a>>,
 }
@@ -39,7 +38,6 @@ struct PiecewiseCompartmentPairCorrelationAnalysis<'a> {
 }
 
 impl<'a> PiecewiseCompartmentPairCorrelationAnalysisNode<'a> {
-    /// Bind the exact pattern, oriented partition, estimator, kernel, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -68,7 +66,6 @@ impl<'a> PiecewiseCompartmentPairCorrelationAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Bound workflow specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -144,17 +141,18 @@ fn config_artifact(
     config: &PiecewiseCompartmentPairCorrelationConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let intensity = config.intensity_config();
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: intensity.radii_um(),
-        pair_bandwidth_um: config.pair_bandwidth_um(),
-        simulations: intensity.simulations(),
-        seed: intensity.seed(),
-        alpha: intensity.alpha(),
-        limits: intensity.limits(),
-        logical_digest: piecewise_g_configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: intensity.radii_um(),
+            pair_bandwidth_um: config.pair_bandwidth_um(),
+            simulations: intensity.simulations(),
+            seed: intensity.seed(),
+            alpha: intensity.alpha(),
+            limits: intensity.limits(),
+            logical_digest: piecewise_g_configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(

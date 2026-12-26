@@ -2,21 +2,21 @@ use crate::support::declared_scalar as support;
 
 use std::collections::BTreeMap;
 
+use crate::support::{
+    durable_node::{assert_reopens, open_and_execute},
+    mark_columns::{declared_input, mark_table, mmr_loss_column, simplex_column},
+};
 use marklab::{
     marks::{
-        soft_class_composition, BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable,
-        MissingnessPolicy, ProbabilitySimplexMarkDeclaration, ScalarMarkColumn, ScalarMarkId,
-        ScalarMarkModality, ScalarMarkUnit, SoftClassCompositionAnalysisNode,
-        SoftClassCompositionError, SoftClassCompositionLimits, SoftClassCompositionResult,
+        soft_class_composition, MarkTable, MissingnessPolicy, ProbabilitySimplexMarkDeclaration,
+        ScalarMarkColumn, ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        SoftClassCompositionAnalysisNode, SoftClassCompositionError, SoftClassCompositionLimits,
+        SoftClassCompositionResult,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph, WorkflowNode,
-    },
+    workflow::{CacheStatus, NodeId, WorkflowNode},
     MeasurementStatus,
 };
-use support::{binary_metadata, fixture, publish_record, MARK_SCHEMA};
+use support::{fixture, publish_record, MARK_SCHEMA};
 
 const PYTHON_ORACLE: &str =
     include_str!("../fixtures/probability_simplex/python_composition_oracle.json");
@@ -61,68 +61,20 @@ fn table_with_rows(
     levels: &[&str],
     simplex_rows: Vec<Vec<f32>>,
 ) -> (MarkTable, ScalarMarkId) {
-    let binary_provenance = publish_record(
-        fixture,
-        b"simplex-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let simplex_provenance = publish_record(
-        fixture,
-        b"simplex-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        simplex_metadata(levels),
-    );
     let simplex_id =
         ScalarMarkId::new("cellvit_annotation_probabilities").expect("simplex mark ID");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::probability_simplex(
-                ProbabilitySimplexMarkDeclaration::new(
-                    simplex_id.clone(),
-                    "CellViT annotation probabilities",
-                    levels.iter().map(|level| (*level).into()).collect(),
-                    MeasurementStatus::MorphologyPrediction,
-                    simplex_provenance,
-                )
-                .expect("simplex declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::ProbabilitySimplex,
-                MissingnessPolicy::NotPermitted,
-                simplex_rows,
-            )
-            .expect("simplex column"),
-        ],
-        4,
-        fixture.cell_ids.iter().map(|id| id.as_str().len()).sum(),
-    )
-    .expect("mark table");
+    let columns = vec![
+        mmr_loss_column(fixture, b"simplex-binary-provenance"),
+        simplex_column(
+            fixture,
+            b"simplex-provenance",
+            &simplex_id,
+            "CellViT annotation probabilities",
+            levels,
+            simplex_rows,
+        ),
+    ];
+    let table = mark_table(fixture, columns);
     (table, simplex_id)
 }
 
@@ -140,14 +92,7 @@ fn uniform_f32_simplex_rows_preserve_raw_means_and_saturate_entropy_roundoff() {
             &level_refs,
             vec![vec![uniform; class_count]; 4],
         );
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &fixture.pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let input = declared_input(&fixture, &fixture.pattern, &table);
         let limits = SoftClassCompositionLimits::new(4, class_count, 4 * class_count, 1 << 20)
             .expect("uniform limits");
         let result =
@@ -202,36 +147,13 @@ fn uniform_f32_simplex_rows_preserve_raw_means_and_saturate_entropy_roundoff() {
     }
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes(
-            "application/vnd.marklab.executable",
-            b"soft-class-composition-test",
-        )
-        .expect("executable"),
-    )
-    .expect("runtime")
-}
-
 fn run_once(
     path: &std::path::Path,
     maximum_bytes: usize,
 ) -> (CacheStatus, SoftClassCompositionResult, usize) {
     let mut fixture = fixture();
     let (table, mark_id) = table(&mut fixture);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let limits = SoftClassCompositionLimits::new(4, 3, 12, maximum_bytes).expect("limits");
     let node = SoftClassCompositionAnalysisNode::new(
         &mut fixture.project,
@@ -241,40 +163,20 @@ fn run_once(
         &limits,
     )
     .expect("node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let durable_limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
-    let mut durable = DurableProject::open_or_create(path, durable_limits).expect("project");
-    let run = execute_algorithm_with_store(
-        &mut durable,
+    open_and_execute(
+        path,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.soft_class_composition", 1).expect("schema"),
-        runtime(),
-        &fixture.store,
+        ("marklab.soft_class_composition", 1),
+        Some(&fixture.store),
     )
-    .expect("run");
-    (run.cache_status, run.output, durable.execution_count())
 }
 
 #[test]
 fn complete_probability_rows_flow_to_soft_composition_and_entropy_without_thresholding() {
     let mut fixture = fixture();
     let (table, simplex_id) = table(&mut fixture);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let result =
         soft_class_composition(&input, &simplex_id, &limits(1 << 20)).expect("soft composition");
     let replay = soft_class_composition(&input, &simplex_id, &limits(1 << 20))
@@ -403,16 +305,5 @@ fn malformed_simplex_rows_and_actual_resource_ceilings_fail() {
 
 #[test]
 fn soft_composition_reopens_as_a_hit_and_limits_change_identity() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    let first = run_once(&path, 1 << 20);
-    assert_eq!(first.0, CacheStatus::Miss);
-    assert_eq!(first.2, 1);
-    let replay = run_once(&path, 1 << 20);
-    assert_eq!(replay.0, CacheStatus::Hit);
-    assert_eq!(replay.1, first.1);
-    assert_eq!(replay.2, 1);
-    let changed = run_once(&path, (1 << 20) + 1);
-    assert_eq!(changed.0, CacheStatus::Miss);
-    assert_eq!(changed.2, 2);
+    assert_reopens(run_once, 1 << 20, [(1 << 20) + 1]);
 }

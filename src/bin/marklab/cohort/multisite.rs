@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_cohort::{
     multisite_covariate_patient_contrast, multisite_patient_contrast, multisite_spatial_inference,
@@ -9,10 +9,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::{open_input_file, read_input_file},
+    input::{csv_rows, group_covariates, open_input_file, read_input_file},
     publication::publish_json,
-    CohortError, MultisiteCovariateContrastArgs, MultisiteInferenceArgs,
-    MultisitePatientContrastArgs,
+    CohortError, MultisiteContrastArgs, MultisiteInferenceArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -98,8 +97,8 @@ pub(super) fn run(args: MultisiteInferenceArgs) -> Result<(), CohortError> {
     publish_json(&out, &Output::from(result))
 }
 
-pub(super) fn run_patient_contrast(args: MultisitePatientContrastArgs) -> Result<(), CohortError> {
-    let MultisitePatientContrastArgs {
+pub(super) fn run_patient_contrast(args: MultisiteContrastArgs) -> Result<(), CohortError> {
+    let MultisiteContrastArgs {
         input,
         group_a,
         group_b,
@@ -120,10 +119,8 @@ pub(super) fn run_patient_contrast(args: MultisitePatientContrastArgs) -> Result
     publish_json(&out, &PatientContrastOutput::from_result(input, result))
 }
 
-pub(super) fn run_covariate_contrast(
-    args: MultisiteCovariateContrastArgs,
-) -> Result<(), CohortError> {
-    let MultisiteCovariateContrastArgs {
+pub(super) fn run_covariate_contrast(args: MultisiteContrastArgs) -> Result<(), CohortError> {
+    let MultisiteContrastArgs {
         input,
         group_a,
         group_b,
@@ -182,61 +179,39 @@ impl From<MultisiteInferenceResult> for Output {
 }
 
 fn read_sites(path: &std::path::Path) -> Result<Vec<SiteEffect>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("multisite input"))?);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq(["site_id", "effect", "standard_error", "patient_count"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly site_id,effect,standard_error,patient_count".into(),
-        ));
-    }
-    reader
-        .deserialize::<CsvRow>()
-        .map(|row| {
-            let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(SiteEffect {
-                site_id: row.site_id,
-                effect: row.effect,
-                standard_error: row.standard_error,
-                patient_count: row.patient_count,
-            })
+    csv_rows::<CsvRow>(
+        open_input_file(path, Some("multisite input"))?,
+        &["site_id", "effect", "standard_error", "patient_count"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(SiteEffect {
+            site_id: row.site_id,
+            effect: row.effect,
+            standard_error: row.standard_error,
+            patient_count: row.patient_count,
         })
-        .collect()
+    })
+    .collect()
 }
 
 fn read_patient_records(
     path: &std::path::Path,
 ) -> Result<Vec<MultisitePatientEndpoint>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("multisite patient input"))?);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq(["patient_id", "site_id", "group", "endpoint"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,site_id,group,endpoint".into(),
-        ));
-    }
-    reader
-        .deserialize::<PatientCsvRow>()
-        .map(|row| {
-            let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-            Ok(MultisitePatientEndpoint {
-                patient_id: row.patient_id,
-                site_id: row.site_id,
-                group: row.group,
-                endpoint: row.endpoint,
-            })
+    csv_rows::<PatientCsvRow>(
+        open_input_file(path, Some("multisite patient input"))?,
+        &["patient_id", "site_id", "group", "endpoint"],
+    )?
+    .map(|row| {
+        let row = row?;
+        Ok(MultisitePatientEndpoint {
+            patient_id: row.patient_id,
+            site_id: row.site_id,
+            group: row.group,
+            endpoint: row.endpoint,
         })
-        .collect()
+    })
+    .collect()
 }
 
 fn read_covariate_records(
@@ -249,59 +224,30 @@ fn read_covariate_records(
 pub(crate) fn read_covariate_records_from_bytes(
     bytes: &[u8],
 ) -> Result<Vec<MultisiteCovariatePatientRecord>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq([
-            "patient_id",
-            "site_id",
-            "group",
-            "endpoint",
-            "covariate",
-            "value",
-        ])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,site_id,group,endpoint,covariate,value".into(),
-        ));
-    }
-    let mut grouped = BTreeMap::<String, (String, String, f64, BTreeMap<String, f64>)>::new();
-    for row in reader.deserialize::<CovariateCsvRow>() {
-        let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-        let entry = grouped.entry(row.patient_id.clone()).or_insert_with(|| {
-            (
-                row.site_id.clone(),
-                row.group.clone(),
-                row.endpoint,
-                BTreeMap::new(),
-            )
-        });
-        if entry.0 != row.site_id
-            || entry.1 != row.group
-            || entry.2.to_bits() != row.endpoint.to_bits()
-        {
-            return Err(CohortError::Input(format!(
-                "patient {} has conflicting site, group, or endpoint values",
-                row.patient_id
-            )));
-        }
-        if entry.3.insert(row.covariate.clone(), row.value).is_some() {
-            return Err(CohortError::Input(format!(
-                "patient {} has duplicate covariate {:?}",
-                row.patient_id, row.covariate
-            )));
-        }
-    }
+    let columns = [
+        "patient_id",
+        "site_id",
+        "group",
+        "endpoint",
+        "covariate",
+        "value",
+    ];
+    let grouped = group_covariates(
+        csv_rows::<CovariateCsvRow>(bytes, &columns)?,
+        "site, group, or endpoint",
+        |row| {
+            let fixed = (row.site_id, row.group, row.endpoint.to_bits());
+            (row.patient_id, fixed, row.covariate, row.value)
+        },
+    )?;
     Ok(grouped
         .into_iter()
-        .map(|(patient_id, (site_id, group, endpoint, covariates))| {
+        .map(|(patient_id, ((site_id, group, endpoint), covariates))| {
             MultisiteCovariatePatientRecord {
                 patient_id,
                 site_id,
                 group,
-                endpoint,
+                endpoint: f64::from_bits(endpoint),
                 covariates: covariates.values().copied().collect(),
                 covariate_names: covariates.into_keys().collect(),
             }

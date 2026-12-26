@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{
     compartments::{BinaryCompartmentPartition2D, CompartmentPartitionLimits},
@@ -14,6 +14,7 @@ use crate::{
 
 use super::{
     project_runtime::{read_bounded_utf8, source_artifact},
+    spatial_args::SimulationArgs,
     spatial_project::{
         load_cells_within_budget, memory_budget_bytes, SpatialCommand, SpatialProject,
     },
@@ -28,7 +29,7 @@ const SOURCE_POSITIVE_KIND: &str =
 const FRAME_ID: &str = "piecewise-compartment-spatial-physical-xy-um";
 
 #[derive(clap::Args, Debug)]
-pub struct Request {
+pub struct PiecewiseSourceArgs {
     /// Durable project directory that caches results.
     #[arg(long)]
     pub project: PathBuf,
@@ -56,18 +57,12 @@ pub struct Request {
     /// Comma-separated radii in µm.
     #[arg(long, value_delimiter = ',')]
     pub radii_um: Vec<f64>,
-    /// Number of simulated null patterns.
-    #[arg(long)]
-    pub simulations: usize,
-    /// Random seed; the same seed gives the same result.
-    #[arg(long)]
-    pub seed: u64,
-    /// Significance level.
-    #[arg(long)]
-    pub alpha: f64,
-    /// Memory budget in MiB.
-    #[arg(long)]
-    pub memory_budget_mib: usize,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PiecewiseNullArgs {
+    #[command(flatten)]
+    pub simulation: SimulationArgs,
     /// Upper bound on boundary segments.
     #[arg(long = "max-boundary-segments", value_name = "MAX_BOUNDARY_SEGMENTS")]
     pub maximum_boundary_segments: usize,
@@ -85,55 +80,57 @@ pub struct Request {
     pub maximum_null_draws: usize,
 }
 
-pub(super) struct PrepareRequest<'a> {
-    pub project: &'a Path,
-    pub cells: &'a Path,
-    pub observation_mask: &'a Path,
-    pub negative_mask: &'a Path,
-    pub positive_mask: &'a Path,
-    pub negative_compartment_id: &'a str,
-    pub positive_compartment_id: &'a str,
-    pub memory_budget_mib: usize,
-    pub maximum_boundary_segments: usize,
-    pub store_id: &'static str,
+impl PiecewiseNullArgs {
+    pub(super) fn config(
+        &self,
+        radii_um: Vec<f64>,
+        maximum_points: usize,
+        maximum_retained_bytes: usize,
+    ) -> Result<PiecewiseCompartmentSpatialConfig> {
+        let limits = PiecewiseCompartmentSpatialLimits {
+            maximum_points,
+            maximum_radii: radii_um.len(),
+            maximum_compartment_queries: self.maximum_compartment_queries,
+            maximum_pair_visits: self.maximum_pair_visits,
+            maximum_null_draws: self.maximum_null_draws,
+            maximum_retained_bytes,
+        }
+        .checked()
+        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+        PiecewiseCompartmentSpatialConfig::new(
+            radii_um,
+            self.simulation.simulations,
+            self.simulation.seed,
+            self.simulation.alpha,
+            limits,
+        )
+        .map_err(|error| MarklabError::Validation(error.to_string()))
+    }
+}
+
+#[derive(clap::Args, Debug)]
+pub struct Request {
+    #[command(flatten)]
+    pub source: PiecewiseSourceArgs,
+    #[command(flatten)]
+    pub null: PiecewiseNullArgs,
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let (mut project, pattern, partition) = prepare(PrepareRequest {
-        project: &request.project,
-        cells: &request.cells,
-        observation_mask: &request.observation_mask,
-        negative_mask: &request.negative_mask,
-        positive_mask: &request.positive_mask,
-        negative_compartment_id: &request.negative_compartment_id,
-        positive_compartment_id: &request.positive_compartment_id,
-        memory_budget_mib: request.memory_budget_mib,
-        maximum_boundary_segments: request.maximum_boundary_segments,
-        store_id: "piecewise-compartment-spatial-store",
-    })?;
-    let limits = PiecewiseCompartmentSpatialLimits {
-        maximum_points: pattern.len(),
-        maximum_radii: request.radii_um.len(),
-        maximum_compartment_queries: request.maximum_compartment_queries,
-        maximum_pair_visits: request.maximum_pair_visits,
-        maximum_null_draws: request.maximum_null_draws,
-        maximum_retained_bytes: project.memory_bytes,
-    }
-    .checked()
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let config = PiecewiseCompartmentSpatialConfig::new(
-        request.radii_um,
-        request.simulations,
-        request.seed,
-        request.alpha,
-        limits,
-    )
-    .map_err(|error| MarklabError::Validation(error.to_string()))?;
+    let (mut project, pattern, partition) = prepare(
+        &request.source,
+        &request.null,
+        "piecewise-compartment-spatial-store",
+    )?;
+    let config =
+        request
+            .null
+            .config(request.source.radii_um, pattern.len(), project.memory_bytes)?;
     project.run(
         SpatialCommand {
             name: "piecewise-compartment-spatial",
             schema: ("marklab.piecewise_compartment_spatial", 1),
-            out: &request.out,
+            out: &request.source.out,
         },
         &pattern,
         &partition,
@@ -144,22 +141,23 @@ pub(super) fn run_project(request: Request) -> Result<()> {
 }
 
 pub(super) fn prepare(
-    request: PrepareRequest<'_>,
+    source: &PiecewiseSourceArgs,
+    null: &PiecewiseNullArgs,
+    store_id: &str,
 ) -> Result<(SpatialProject, Pattern, BinaryCompartmentPartition2D)> {
-    let sources_before = source_identities(&request)?;
-    let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
+    let sources_before = source_identities(source)?;
+    let memory_bytes = memory_budget_bytes(null.simulation.memory_budget_mib)?;
     let window_limits = ObservationWindowLimits::default();
     let observation_text =
-        read_bounded_utf8(request.observation_mask, window_limits.maximum_input_bytes)?;
+        read_bounded_utf8(&source.observation_mask, window_limits.maximum_input_bytes)?;
     let negative_text =
-        read_bounded_utf8(request.negative_mask, window_limits.maximum_input_bytes)?;
+        read_bounded_utf8(&source.negative_mask, window_limits.maximum_input_bytes)?;
     let positive_text =
-        read_bounded_utf8(request.positive_mask, window_limits.maximum_input_bytes)?;
-    let mask = TumorMask::from_geojson_str(&observation_text)
-        .map_err(|error| MarklabError::Geometry(error.to_string()))?;
+        read_bounded_utf8(&source.positive_mask, window_limits.maximum_input_bytes)?;
+    let mask = TumorMask::from_geojson_str(&observation_text)?;
     // Both piecewise analyses report their retained-byte excess as an inhomogeneous error.
     let pattern =
-        load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
+        load_cells_within_budget(&mask, &source.cells, memory_bytes, |required, maximum| {
             InhomogeneousSpatialError::RetainedByteLimitExceeded { required, maximum }.to_string()
         })?;
     let frame_id = CoordinateFrameId::new(FRAME_ID)
@@ -177,28 +175,28 @@ pub(super) fn prepare(
     };
     let partition = BinaryCompartmentPartition2D::new(
         parse_window(&observation_text)?,
-        request.negative_compartment_id,
+        &source.negative_compartment_id,
         parse_window(&negative_text)?,
-        request.positive_compartment_id,
+        &source.positive_compartment_id,
         parse_window(&positive_text)?,
-        CompartmentPartitionLimits::new(request.maximum_boundary_segments)
+        CompartmentPartitionLimits::new(null.maximum_boundary_segments)
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    if sources_before != source_identities(&request)? {
+    if sources_before != source_identities(source)? {
         return Err(MarklabError::Validation(
             "piecewise compartment source changed while its durable input was prepared".into(),
         ));
     }
-    let project = SpatialProject::open(request.project, request.store_id, memory_bytes)?;
+    let project = SpatialProject::open(&source.project, store_id, memory_bytes)?;
     Ok((project, pattern, partition))
 }
 
-fn source_identities(request: &PrepareRequest<'_>) -> Result<[crate::workflow::ArtifactRef; 4]> {
+fn source_identities(source: &PiecewiseSourceArgs) -> Result<[crate::workflow::ArtifactRef; 4]> {
     Ok([
-        source_artifact(request.cells, SOURCE_CELLS_KIND)?,
-        source_artifact(request.observation_mask, SOURCE_OBSERVATION_KIND)?,
-        source_artifact(request.negative_mask, SOURCE_NEGATIVE_KIND)?,
-        source_artifact(request.positive_mask, SOURCE_POSITIVE_KIND)?,
+        source_artifact(&source.cells, SOURCE_CELLS_KIND)?,
+        source_artifact(&source.observation_mask, SOURCE_OBSERVATION_KIND)?,
+        source_artifact(&source.negative_mask, SOURCE_NEGATIVE_KIND)?,
+        source_artifact(&source.positive_mask, SOURCE_POSITIVE_KIND)?,
     ])
 }

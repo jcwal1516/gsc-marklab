@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for patient-level proportional-odds group regression."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -127,15 +125,10 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         },
         "resources",
     )
-    if len(patients) > integer(resources["maximum_patients"], "resources.patients", 8, 512):
-        raise ContractError("patient limit exceeded")
+    pymc_request.check_patient_limit(resources, len(patients), 8)
     if len(levels) > integer(resources["maximum_levels"], "resources.levels", 2, 8):
         raise ContractError("level limit exceeded")
-    iterations = sampling["chains"] * (sampling["tune"] + sampling["draws"])
-    if iterations > integer(
-        resources["maximum_total_iterations"], "resources.iterations", 1, 400_000
-    ):
-        raise ContractError("iteration limit exceeded")
+    pymc_request.check_iteration_limit(resources, sampling)
     output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 2 * MIB)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
@@ -154,21 +147,12 @@ seed_for = seeder("marklab-pymc-ordinal-group-v1", indexed=True)
 
 
 def prior_predictive_is_finite(config: dict[str, Any], initial: np.ndarray) -> bool:
-    """Simulate prior level probabilities with NumPy and check that they are valid."""
     rng = np.random.default_rng(seed_for(config["seed"], "prior"))
-    raw = rng.normal(initial, config["cutpoint_sd"], size=(config["prior_draws"], len(initial)))
-    cutpoints = np.sort(raw, axis=1)
+    cutpoints = ordinal.prior_cutpoints(rng, initial, config["cutpoint_sd"], config["prior_draws"])
     effects = rng.normal(0.0, config["group_sd"], size=config["prior_draws"])
     reference = ordinal.category_probabilities(cutpoints, np.zeros(config["prior_draws"]))
     comparison = ordinal.category_probabilities(cutpoints, effects)
-    return bool(
-        np.isfinite(reference).all()
-        and np.isfinite(comparison).all()
-        and np.all(reference >= 0.0)
-        and np.all(comparison >= 0.0)
-        and np.allclose(reference.sum(axis=1), 1.0)
-        and np.allclose(comparison.sum(axis=1), 1.0)
-    )
+    return ordinal.probabilities_are_valid(reference, comparison)
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:

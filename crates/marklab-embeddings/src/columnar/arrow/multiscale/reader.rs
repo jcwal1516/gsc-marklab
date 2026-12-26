@@ -28,7 +28,6 @@ use crate::{
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
 };
 
-/// Fully decode and validate borrowed canonical footprint Arrow bytes.
 pub fn validate_patch_footprint_set_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -68,7 +67,6 @@ pub fn validate_patch_footprint_set_arrow_bytes(
     Ok(preflight)
 }
 
-/// Fully decode and validate borrowed canonical overlap Arrow bytes.
 pub fn validate_patch_overlap_graph_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -110,7 +108,6 @@ pub fn validate_patch_overlap_graph_arrow_bytes(
     Ok(preflight)
 }
 
-/// Fully decode a managed footprint Arrow artifact inside one integrity envelope.
 pub fn validate_patch_footprint_set_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -171,7 +168,6 @@ pub(crate) fn validate_patch_footprint_set_arrow_reader<R: Read + Seek + ?Sized>
     Ok(PatchFootprintArrowPreflight::from_common(common))
 }
 
-/// Fully decode a managed overlap Arrow artifact inside one integrity envelope.
 pub fn validate_patch_overlap_graph_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -234,7 +230,6 @@ pub(crate) fn validate_patch_overlap_graph_arrow_reader<R: Read + Seek + ?Sized>
     Ok(PatchOverlapArrowPreflight::from_common(common))
 }
 
-/// Verify borrowed footprint Arrow bytes and mint a graph-bound runtime receipt.
 pub fn verify_patch_footprint_set_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -259,7 +254,6 @@ pub fn verify_patch_footprint_set_arrow_bytes(
     )
 }
 
-/// Verify a managed footprint Arrow artifact and mint a graph-bound runtime receipt.
 pub fn verify_patch_footprint_set_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -283,7 +277,6 @@ pub fn verify_patch_footprint_set_arrow_from_store(
     })
 }
 
-/// Verify borrowed overlap Arrow bytes and mint a footprint- and graph-bound receipt.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_patch_overlap_graph_arrow_bytes(
     bytes: &[u8],
@@ -313,7 +306,6 @@ pub fn verify_patch_overlap_graph_arrow_bytes(
     )
 }
 
-/// Verify a managed overlap Arrow artifact and mint a footprint- and graph-bound receipt.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_patch_overlap_graph_arrow_from_store(
     store: &LocalArtifactStore,

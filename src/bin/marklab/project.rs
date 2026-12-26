@@ -8,17 +8,6 @@ use marklab::{
     ResultDocument,
 };
 use marklab_bayes::BackendContract;
-use marklab_graph::{
-    graph_sparse_radius_basis_workflow, graph_sparse_radius_diffusion_wavelet_workflow,
-    graph_sparse_radius_fourier_energy_workflow, graph_sparse_radius_heat_stability_workflow,
-    graph_sparse_radius_heat_workflow, graph_sparse_radius_scattering_workflow,
-    GraphSparseRadiusBasisResult, GraphSparseRadiusBasisSpec,
-    GraphSparseRadiusDiffusionWaveletResult, GraphSparseRadiusDiffusionWaveletSpec,
-    GraphSparseRadiusFourierEnergyResult, GraphSparseRadiusFourierEnergySpec,
-    GraphSparseRadiusHeatResult, GraphSparseRadiusHeatSpec, GraphSparseRadiusHeatStabilityResult,
-    GraphSparseRadiusHeatStabilitySpec, GraphSparseRadiusScatteringResult,
-    GraphSparseRadiusScatteringSpec,
-};
 use marklab_project::{ArtifactRef, ContentDigest};
 use marklab_topology::{
     WitnessPersistenceBottleneckStabilityResult, WitnessPersistenceResult,
@@ -38,9 +27,7 @@ mod cli_schema;
 mod durable;
 
 pub(crate) use cli_schema::ProjectCommand;
-use cli_schema::{
-    ArbitraryWindowIppSpatialPpcProjectArgs, InProject, SmcAbcGrowthFrontProjectArgs,
-};
+use cli_schema::{ArbitraryWindowIppSpatialPpcProjectArgs, InProject};
 use marklab_bayes::backend_versions::{PYMC_VERSION, PYTHON_VERSION};
 
 use cli_schema::{
@@ -48,11 +35,7 @@ use cli_schema::{
     ArbitraryWindowLgcpFitProjectArgs, FusedGromovWassersteinProjectArgs,
     HierarchicalNormalProjectArgs, MarkedPrepostProjectArgs, NormalMeanProjectArgs,
     ReplicatedArbitraryWindowLgcpFitProjectArgs,
-    ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, SparseRadiusBasisProjectArgs,
-    SparseRadiusDiffusionWaveletProjectArgs, SparseRadiusFourierEnergyProjectArgs,
-    SparseRadiusHeatProjectArgs, SparseRadiusHeatStabilityProjectArgs,
-    SparseRadiusScatteringProjectArgs, WitnessPersistenceBottleneckStabilityProjectArgs,
-    WitnessPersistenceProjectArgs, WitnessPersistenceStabilityProjectArgs,
+    ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, SpecProjectArgs,
 };
 pub(super) use durable::native_runtime_provenance;
 use durable::{
@@ -96,6 +79,7 @@ mod ordinal_site_heldout;
 mod patient_nested_fields;
 mod projected_embedding_variograms;
 mod region_retrieval;
+mod result_check;
 mod smc_abc;
 mod sparse_car;
 mod spatial3d_k;
@@ -107,7 +91,9 @@ mod vector_semivariogram;
 
 const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_RESULT_BYTES: usize = 1024 * 1024;
-const MAXIMUM_WITNESS_RESULT_BYTES: usize = 32 * 1024 * 1024;
+/// A worker replies with at most 16 MiB of compact JSON. Storing the exact bits of each number,
+/// indented, takes about four times as much.
+const MAXIMUM_PYTHON_RESULT_BYTES: usize = 128 * 1024 * 1024;
 const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
 
 mod worker_contract;
@@ -159,6 +145,19 @@ fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>
             path.display()
         ),
     )
+}
+
+fn require_within_budget(
+    analysis: &str,
+    retained: usize,
+    memory_bytes: usize,
+) -> Result<(), CliError> {
+    if retained > memory_bytes {
+        return Err(CliError::Input(format!(
+            "{analysis} retained-memory estimate {retained} exceeds budget {memory_bytes}"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {

@@ -1,21 +1,12 @@
 use marklab_transport::{
-    FgwPlanEntry, FgwSupport, PartialFusedGromovWassersteinSpec,
-    PartialFusedGromovWassersteinWorkerRequest, PartialFusedGromovWassersteinWorkerResult,
+    FgwPlanEntry, PartialFusedGromovWassersteinSpec, PartialFusedGromovWassersteinWorkerRequest,
+    PartialFusedGromovWassersteinWorkerResult,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::cli_schema::PartialFgwArgs;
 use super::worker_identity;
-use super::{embedding_spatial, publish_json, run_worker, CliError};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    source: Vec<FgwSupport>,
-    target: Vec<FgwSupport>,
-    source_structure_row_major: Vec<f64>,
-    target_structure_row_major: Vec<f64>,
-}
+use super::{embedding_spatial, fused_gromov::Input, CliError, Prepared};
 
 pub(super) fn run(args: PartialFgwArgs) -> Result<(), CliError> {
     let PartialFgwArgs {
@@ -53,14 +44,12 @@ pub(super) fn run(args: PartialFgwArgs) -> Result<(), CliError> {
         identity.environment_lock_sha256,
         identity.worker_sha256,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, worker_name, &request_bytes, timeout_seconds)?;
-    let result: PartialFusedGromovWassersteinWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(
+    Prepared::new(request, (), timeout_seconds)?.publish_fit(
+        repository,
+        worker_name,
         &out,
-        &Output {
+        PartialFusedGromovWassersteinWorkerResult::validate,
+        |result, _, ()| Output {
             format: "marklab.partial_fused_gromov_wasserstein",
             version: 1,
             input_sha256: marklab_bayes::sha256_hex(&input_bytes),

@@ -14,12 +14,13 @@ mod patch_region;
 
 pub(crate) use crate::multiscale::physical::MatrixPhysicalProfile;
 pub(crate) use cell_patch::{
-    cell_patch_dependencies, cell_patch_metadata, validate_cell_patch_domain,
+    cell_patch_dependencies, cell_patch_metadata, validate_cell_patch_domain, CellPatchTable,
     CELL_PATCH_METADATA_KEYS,
 };
 pub(crate) use matrix::{
     matrix_decoded_bytes, matrix_dependencies, matrix_metadata, matrix_schema_fields,
-    validate_matrix_domain, MatrixPhysicalAccumulator, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
+    matrix_table_decoded_bytes, validate_matrix_domain, validate_matrix_record,
+    MatrixPhysicalAccumulator, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
 };
 pub(crate) use patch_region::{
     patch_region_dependencies, patch_region_metadata, validate_patch_region_domain,
@@ -66,7 +67,6 @@ pub(crate) fn overlap_dependencies(
     dependencies
 }
 
-/// Exact encoded identity emitted by one canonical spatial-table writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpatialColumnarWriteSummary {
     content_digest: ContentDigest,
@@ -87,17 +87,14 @@ impl SpatialColumnarWriteSummary {
         }
     }
 
-    /// SHA-256 of the exact encoded bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
 
-    /// Exact encoded byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// Number of encoded canonical rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }

@@ -1,31 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "sparse-radius-scattering",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn sparse_scattering_replays_across_processes_without_recomputation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("scattering.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let signals = [1.0, -0.5, 2.0, 0.25, -1.0];
     let spec = serde_json::json!({
         "nodes": (0..5).map(|index| serde_json::json!({
@@ -47,26 +25,9 @@ fn sparse_scattering_replays_across_processes_without_recomputation() {
         "maximum_total_candidate_pairs": 80,
         "maximum_total_matrix_vector_work": 80_000
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[("--input", &spec.to_string())]);
+    let result = inputs.assert_replays("sparse-radius-scattering");
     assert_eq!(result["format"], "marklab.graph_sparse_radius_scattering");
     assert_eq!(result["first_order"].as_array().unwrap().len(), 3);
     assert_eq!(result["second_order"].as_array().unwrap().len(), 3);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }

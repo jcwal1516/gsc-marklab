@@ -1,7 +1,10 @@
 use crate::is_worker_timeout;
-use crate::validation::all_finite as finite;
 use crate::validation::position_key;
 use crate::validation::require_identifier;
+use crate::validation::{
+    all_finite as finite, differs_from_observed, mean_and_sample_sd, validate_scalar_summary,
+    SummarySupport,
+};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -11,7 +14,7 @@ use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
     model::{
-        BackendContract, MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION, WORKER_REQUEST_FORMAT,
+        pymc_contract, BackendContract, MODEL_FORMAT, MODEL_VERSION, WORKER_REQUEST_FORMAT,
         WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, GpObservation, GpPredictionCoordinate, WorkerBackend,
@@ -177,12 +180,7 @@ impl VariationalGpWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: VariationalGpModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -318,18 +316,11 @@ impl VariationalGpWorkerResult {
             &self.posterior.length_scale_um,
             &self.posterior.noise_sd,
         ] {
-            if !finite(&[
-                summary.mean,
-                summary.sd,
-                summary.interval_lower,
-                summary.interval_upper,
-            ]) || summary.sd <= 0.0
-                || summary.interval_lower > summary.interval_upper
-            {
-                return Err(BayesError::WorkerContract(
-                    "invalid variational hyperparameter summary".into(),
-                ));
-            }
+            validate_scalar_summary(
+                summary,
+                SummarySupport::Real,
+                "invalid variational hyperparameter summary",
+            )?;
         }
         if !self
             .inducing_locations_um
@@ -362,6 +353,19 @@ impl VariationalGpWorkerResult {
         {
             return Err(BayesError::WorkerContract(
                 "invalid variational posterior predictive result".into(),
+            ));
+        }
+        let (observed_mean, observed_sd) = mean_and_sample_sd(
+            request
+                .observations
+                .iter()
+                .map(|observation| observation.value),
+        );
+        if differs_from_observed(self.posterior_predictive.observed_mean, observed_mean)
+            || differs_from_observed(self.posterior_predictive.observed_sd, observed_sd)
+        {
+            return Err(BayesError::WorkerContract(
+                "variational posterior predictive changed observed summaries".into(),
             ));
         }
         for (index, start) in self.diagnostics.starts.iter().enumerate() {

@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
 
 use marklab_data::CoordinateFrameId;
+use marklab_numerics::summation::NeumaierSum;
 use marklab_project::ContentDigest;
 use rstar::RTree;
 use thiserror::Error;
 
 use crate::common::finite::canonical_zero;
 
-use super::{topology::BoundarySegment, ObservationWindow2D};
+use super::{
+    topology::{signed_area, BoundarySegment, Polygon},
+    ObservationWindow2D,
+};
 
 /// Fixed work ceiling for validating one exact binary compartment partition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,17 +133,12 @@ impl BinaryCompartmentPartition2D {
             &negative_segments,
             &positive_segments,
         )?;
-        let area_sum = negative.area_um2() + positive.area_um2();
-        if !area_sum.is_finite()
-            || area_sum
-                .to_bits()
-                .abs_diff(observation.area_um2().to_bits())
-                > 16
-        {
-            return Err(not_exact(
-                "compartment areas do not cover the analyzed domain",
-            ));
-        }
+        validate_area_coverage(
+            &observation,
+            &negative,
+            &positive,
+            validated_boundary_segment_count,
+        )?;
 
         let interface_keys = negative_segments
             .intersection(&positive_segments)
@@ -169,14 +168,14 @@ impl BinaryCompartmentPartition2D {
         let positive_outer_boundary_length_um =
             boundary_length_for_keys(&positive, &observation_segments);
         validate_boundary_decomposition(
-            negative.perimeter_um(),
+            &negative,
             negative_outer_boundary_length_um,
             interface_length_um,
         )?;
         let negative_component_areas_um2 = negative.component_areas_um2();
         let positive_component_areas_um2 = positive.component_areas_um2();
         validate_boundary_decomposition(
-            positive.perimeter_um(),
+            &positive,
             positive_outer_boundary_length_um,
             interface_length_um,
         )?;
@@ -297,30 +296,84 @@ fn boundary_length_for_keys(window: &ObservationWindow2D, keys: &BTreeSet<Segmen
 }
 
 fn segment_key_length_sum<'a>(keys: impl Iterator<Item = &'a SegmentKey>) -> f64 {
-    let mut sum = 0.0;
-    let mut correction = 0.0;
+    let mut sum = NeumaierSum::new();
     for key in keys {
         let start = [f64::from_bits(key[0]), f64::from_bits(key[1])];
         let end = [f64::from_bits(key[2]), f64::from_bits(key[3])];
-        let length = (end[0] - start[0]).hypot(end[1] - start[1]);
-        let corrected = length - correction;
-        let next = sum + corrected;
-        correction = (next - sum) - corrected;
-        sum = next;
+        sum.add((end[0] - start[0]).hypot(end[1] - start[1]));
     }
-    sum + correction
+    sum.total()
+}
+
+const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
+
+impl ObservationWindow2D {
+    /// Largest relative gap that rounding can leave between the plain perimeter sum of n lengths
+    /// and compensated sums of the same lengths: (n-1)*u for the plain sum in any order (Higham
+    /// 2002, section 4.2) and 2*u for two compensated sums and their addition.
+    pub(crate) fn relative_perimeter_rounding(&self) -> f64 {
+        (self.boundary.size() + 2) as f64 * UNIT_ROUNDOFF
+    }
+
+    /// The same gap for the area, where subtracting holes magnifies the rounding of every ring.
+    pub(crate) fn relative_area_rounding(&self) -> f64 {
+        let rings = self.polygons.iter().flat_map(Polygon::rings);
+        let gross = rings.map(|ring| signed_area(ring).abs()).sum::<f64>();
+        self.relative_perimeter_rounding() * gross / self.area_um2()
+    }
+
+    /// Largest gap between `area_um2`, a plain shoelace sum over absolute coordinates, and the
+    /// exact area: u for each product and each difference, and (n-1)*u for the sum of n terms.
+    pub(crate) fn area_rounding_um2(&self) -> f64 {
+        let mut products = 0.0;
+        let mut terms = 0.0;
+        for BoundarySegment { start, end, .. } in &self.boundary {
+            let (left, right) = (start[0] * end[1], end[0] * start[1]);
+            products += left.abs() + right.abs();
+            terms += (left - right).abs();
+        }
+        0.5 * UNIT_ROUNDOFF * (products + self.boundary.size() as f64 * terms)
+    }
+}
+
+fn validate_area_coverage(
+    observation: &ObservationWindow2D,
+    negative: &ObservationWindow2D,
+    positive: &ObservationWindow2D,
+    segment_count: usize,
+) -> Result<(), CompartmentPartitionError> {
+    let mut twice_uncovered = NeumaierSum::new();
+    let mut magnitude = 0.0;
+    for (window, sign) in [(observation, 1.0), (negative, -1.0), (positive, -1.0)] {
+        for segment in window.boundary.iter() {
+            let term = segment.start[0] * segment.end[1] - segment.end[0] * segment.start[1];
+            twice_uncovered.add(sign * term);
+            magnitude += term.abs();
+        }
+    }
+    // The rounded shoelace terms of an exact partition cancel bit for bit, so only summation error
+    // is left: at most (n*u)^2 * sum|term| for compensated summation (Ogita, Rump & Oishi 2005,
+    // Prop. 4.5). Plain window areas carry n*u * sum|term|, which can hide a one-pixel overlap.
+    let tolerance = (segment_count as f64 * UNIT_ROUNDOFF).powi(2) * magnitude;
+    if !magnitude.is_finite() || twice_uncovered.total().abs() > tolerance {
+        return Err(not_exact(
+            "compartment areas do not cover the analyzed domain",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_boundary_decomposition(
-    perimeter: f64,
+    window: &ObservationWindow2D,
     outer: f64,
     interface: f64,
 ) -> Result<(), CompartmentPartitionError> {
     let decomposed = outer + interface;
+    let perimeter = window.perimeter_um();
     if !outer.is_finite()
         || outer < 0.0
         || !decomposed.is_finite()
-        || decomposed.to_bits().abs_diff(perimeter.to_bits()) > 16
+        || (decomposed - perimeter).abs() > window.relative_perimeter_rounding() * perimeter
     {
         return Err(not_exact(
             "shared and outer segments do not reconstruct compartment perimeter",

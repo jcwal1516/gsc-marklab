@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, io::Cursor};
 use adversarial_support::{
     arrow_buffer_location, arrow_node_location, first_arrow_block_descriptor, one_byte_validity,
     parquet_format::{CompressionCodec, Encoding, Statistics},
-    rewrite_parquet_footer, swapped_arrow_columns, trusted_parquet_metadata,
+    rewrite_parquet_footer, swapped_arrow_columns,
 };
 use arrow::ipc::reader::FileReader;
 use marklab::embeddings::{
@@ -21,6 +21,10 @@ use marklab::embeddings::{
     ParquetFailure,
 };
 use support::{cell_patch_fixture, CellPatchFixtureMode};
+
+use crate::support::parquet_file::{
+    flat_page_v2_layout, parquet_column_start, parquet_metadata_pairs,
+};
 
 fn budgets() -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(
@@ -82,69 +86,6 @@ fn expected_metadata(
     ])
 }
 
-fn read_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
-    let mut value = 0_u64;
-    for shift in (0..35).step_by(7) {
-        let byte = bytes[*cursor];
-        *cursor += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return value;
-        }
-    }
-    panic!("oversized fixture varint")
-}
-
-fn read_compact_i32(bytes: &[u8], cursor: &mut usize) -> i32 {
-    let encoded = read_varint(bytes, cursor);
-    ((encoded >> 1) as i64 ^ -((encoded & 1) as i64)) as i32
-}
-
-fn expect_field(bytes: &[u8], cursor: &mut usize, delta: u8, compact_type: u8) {
-    let header = bytes[*cursor];
-    *cursor += 1;
-    assert_eq!(header >> 4, delta);
-    assert_eq!(header & 0x0f, compact_type);
-}
-
-fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize) {
-    let mut cursor = start;
-    for _ in 0..3 {
-        expect_field(bytes, &mut cursor, 1, 5);
-        read_compact_i32(bytes, &mut cursor);
-    }
-    expect_field(bytes, &mut cursor, 5, 12);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let null_count_at = cursor;
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let definition_length =
-        usize::try_from(read_compact_i32(bytes, &mut cursor)).expect("definition length");
-    expect_field(bytes, &mut cursor, 1, 5);
-    assert_eq!(read_compact_i32(bytes, &mut cursor), 0);
-    expect_field(bytes, &mut cursor, 1, 2);
-    assert_eq!(bytes[cursor], 0, "nested stop");
-    cursor += 1;
-    assert_eq!(bytes[cursor], 0, "page-header stop");
-    cursor += 1;
-    (null_count_at, cursor, definition_length)
-}
-
-fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
-    usize::try_from(
-        trusted_parquet_metadata(bytes).row_groups()[0]
-            .column(column)
-            .data_page_offset(),
-    )
-    .expect("column offset")
-}
-
 #[test]
 fn cell_patch_application_metadata_is_exact_in_both_formats_and_modes() {
     for mode in [
@@ -198,16 +139,8 @@ fn cell_patch_application_metadata_is_exact_in_both_formats_and_modes() {
                 write_cell_patch_edge_table_parquet(&mut bytes, &fixture.link, budgets())
                     .expect("edge Parquet");
             }
-            let entries = trusted_parquet_metadata(&bytes)
-                .key_value_metadata()
-                .expect("application metadata")
-                .iter()
-                .map(|entry| {
-                    (
-                        entry.key.clone(),
-                        entry.value.clone().expect("metadata value"),
-                    )
-                })
+            let entries = parquet_metadata_pairs(&bytes)
+                .into_iter()
                 .collect::<BTreeMap<_, _>>();
             assert_eq!(entries, expected_metadata(&fixture.link, encoding, schema));
         }
@@ -475,7 +408,7 @@ fn cell_patch_parquet_preflight_rejects_levels_null_counts_and_rows() {
 
         for column in [2, 3] {
             let start = parquet_column_start(&edges, column);
-            let (null_count, body, definitions) = page_v2_layout(&edges, start);
+            let (null_count, body, definitions) = flat_page_v2_layout(&edges, start);
             assert!(definitions > 0);
             let mut wrong_nulls = edges.clone();
             assert_eq!(wrong_nulls[null_count] & 0x80, 0);
@@ -539,7 +472,7 @@ fn cell_patch_parquet_preflight_rejects_levels_null_counts_and_rows() {
 
         let assignment_start = parquet_column_start(&assignments, 4);
         let (_, assignment_body, definition_length) =
-            page_v2_layout(&assignments, assignment_start);
+            flat_page_v2_layout(&assignments, assignment_start);
         assert_eq!(definition_length, 0);
         let mut wrong_prefix = assignments.clone();
         wrong_prefix[assignment_body] = 1;
@@ -555,7 +488,7 @@ fn cell_patch_parquet_preflight_rejects_levels_null_counts_and_rows() {
         ));
 
         let edge_start = parquet_column_start(&edges, 0);
-        let (_, edge_body, definition_length) = page_v2_layout(&edges, edge_start);
+        let (_, edge_body, definition_length) = flat_page_v2_layout(&edges, edge_start);
         assert_eq!(definition_length, 0);
         let mut wrong_assignment_row = edges.clone();
         wrong_assignment_row[edge_body] = 1;

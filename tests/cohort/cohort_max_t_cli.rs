@@ -1,15 +1,14 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
+use std::{fs, path::Path};
 
-use assert_cmd::Command;
+use super::cohort_max_t_project_cli::table;
+use crate::support::command::{command, run, MARKLAB};
 
 #[test]
 fn max_t_cli_matches_observed_hand_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("endpoints.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort max-t --group-a A --group-b B --permutations 99 --seed 41 --alpha 0.05",
         "patient_id,group,endpoint,value\n\
 a-1,A,e1,8\n\
 a-1,A,e2,4\n\
@@ -19,35 +18,7 @@ b-1,B,e1,1\n\
 b-1,B,e2,2\n\
 b-2,B,e1,2\n\
 b-2,B,e2,3\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "max-t",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "99",
-            "--seed",
-            "41",
-            "--alpha",
-            "0.05",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_max_t");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");
@@ -78,50 +49,10 @@ b-2,B,e2,3\n",
 
 #[test]
 fn max_t_cli_accepts_complete_patient_blocks_for_the_endpoint_family() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("blocked-endpoints.csv");
-    let mut rows = String::from("patient_id,group,endpoint,value,block\n");
-    for (patient, group, e1, e2, block) in [
-        ("a-1", "A", 8, 4, "north"),
-        ("a-2", "A", 9, 7, "north"),
-        ("b-1", "B", 1, 2, "north"),
-        ("b-2", "B", 2, 3, "north"),
-        ("a-3", "A", 7, 5, "south"),
-        ("a-4", "A", 10, 8, "south"),
-        ("b-3", "B", 2, 1, "south"),
-        ("b-4", "B", 3, 4, "south"),
-    ] {
-        rows.push_str(&format!("{patient},{group},e1,{e1},{block}\n"));
-        rows.push_str(&format!("{patient},{group},e2,{e2},{block}\n"));
-    }
-    fs::write(&input, rows).expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "max-t",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "99",
-            "--seed",
-            "41",
-            "--alpha",
-            "0.05",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(
+        "cohort max-t --group-a A --group-b B --permutations 99 --seed 41 --alpha 0.05",
+        table(),
+    );
     assert_eq!(result["format"], "marklab.cohort_max_t");
     assert_eq!(result["design"]["randomization_unit"], "patient");
     assert_eq!(result["design"]["null_family"], "population_independence");
@@ -134,11 +65,8 @@ fn max_t_cli_accepts_complete_patient_blocks_for_the_endpoint_family() {
 
 #[test]
 fn max_t_cli_exposes_step_down_adjustment_for_the_complete_endpoint_family() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("endpoints.csv");
-    fs::write(
-        &input,
-        "patient_id,group,endpoint,value\n\
+    let line = "cohort max-t --group-a A --group-b B --permutations 199 --seed 41 --alpha 0.05";
+    let csv = "patient_id,group,endpoint,value\n\
 a-1,A,strong,8\n\
 a-1,A,middle,4\n\
 a-1,A,weak,2\n\
@@ -150,45 +78,9 @@ b-1,B,middle,2\n\
 b-1,B,weak,3\n\
 b-2,B,strong,2\n\
 b-2,B,middle,3\n\
-b-2,B,weak,4\n",
-    )
-    .expect("fixture");
-    let single_step_output = directory.path().join("single-step.json");
-    let step_down_output = directory.path().join("step-down.json");
-
-    for (output, step_down) in [(&single_step_output, false), (&step_down_output, true)] {
-        let mut command = Command::cargo_bin("marklab").expect("binary");
-        command.args([
-            "cohort",
-            "max-t",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "199",
-            "--seed",
-            "41",
-            "--alpha",
-            "0.05",
-        ]);
-        if step_down {
-            command.arg("--step-down");
-        }
-        command
-            .args(["--out", output.to_str().expect("output path")])
-            .assert()
-            .success();
-    }
-
-    let single_step: serde_json::Value =
-        serde_json::from_slice(&fs::read(single_step_output).expect("single-step result"))
-            .expect("single-step JSON");
-    let step_down: serde_json::Value =
-        serde_json::from_slice(&fs::read(step_down_output).expect("step-down result"))
-            .expect("step-down JSON");
+b-2,B,weak,4\n";
+    let single_step = run(line, csv);
+    let step_down = run(&format!("{line} --step-down"), csv);
 
     assert_eq!(step_down["design"]["correction"], "step_down_max_t");
     assert_eq!(step_down["design"]["randomization_unit"], "patient");
@@ -239,32 +131,14 @@ b-2,B,weak,4\n",
 #[test]
 fn max_t_cli_reads_tables_up_to_512_mib() {
     let directory = tempfile::tempdir().expect("tempdir");
-    let run = |input: &std::path::Path| {
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "cohort",
-                "max-t",
-                "--input",
-                input.to_str().expect("input path"),
-                "--group-a",
-                "A",
-                "--group-b",
-                "B",
-                "--permutations",
-                "9",
-                "--seed",
-                "41",
-                "--alpha",
-                "0.05",
-                "--out",
-                directory
-                    .path()
-                    .join("result.json")
-                    .to_str()
-                    .expect("output path"),
-            ])
-            .assert()
+    let output = directory.path().join("result.json");
+    let max_t = |input: &Path| {
+        command(
+            MARKLAB,
+            "cohort max-t --group-a A --group-b B --permutations 9 --seed 41 --alpha 0.05",
+            &[("--input", input), ("--out", &output)],
+        )
+        .assert()
     };
 
     let patients = 300_000;
@@ -281,10 +155,9 @@ fn max_t_cli_reads_tables_up_to_512_mib() {
     assert!(table.len() > 17 * 1024 * 1024);
     let large = directory.path().join("large.csv");
     fs::write(&large, table).expect("large table");
-    run(&large).success();
+    max_t(&large).success();
     let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(directory.path().join("result.json")).expect("result"))
-            .expect("JSON");
+        serde_json::from_slice(&fs::read(&output).expect("result")).expect("JSON");
     assert_eq!(result["groups"]["group_a_patients"], patients / 2);
     assert_eq!(result["endpoints"].as_array().expect("endpoints").len(), 2);
 
@@ -293,7 +166,9 @@ fn max_t_cli_reads_tables_up_to_512_mib() {
         .expect("oversized table")
         .set_len(512 * 1024 * 1024 + 1)
         .expect("sparse length");
-    run(&oversized).failure().stderr(predicates::str::contains(
-        "input exceeds the 536870912-byte limit",
-    ));
+    max_t(&oversized)
+        .failure()
+        .stderr(predicates::str::contains(
+            "input exceeds the 536870912-byte limit",
+        ));
 }

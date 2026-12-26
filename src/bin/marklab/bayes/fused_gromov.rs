@@ -8,17 +8,17 @@ use serde::{Deserialize, Serialize};
 
 use super::cli_schema::FgwArgs;
 use super::worker_identity;
-use super::{embedding_spatial, publish_json, run_worker, CliError};
+use super::{call_worker, embedding_spatial, publish_json, CliError};
 
 const WORKER: &str = "marklab_pot_fused_gromov_worker.py";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
-    source: Vec<FgwSupport>,
-    target: Vec<FgwSupport>,
-    source_structure_row_major: Vec<f64>,
-    target_structure_row_major: Vec<f64>,
+pub(super) struct Input {
+    pub(super) source: Vec<FgwSupport>,
+    pub(super) target: Vec<FgwSupport>,
+    pub(super) source_structure_row_major: Vec<f64>,
+    pub(super) target_structure_row_major: Vec<f64>,
 }
 
 pub(super) fn run(args: FgwArgs) -> Result<(), CliError> {
@@ -110,14 +110,11 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedFusedGromovWasse
 pub(crate) fn execute(
     prepared: &PreparedFusedGromovWasserstein,
 ) -> Result<FusedGromovWassersteinWorkerResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
+    let result: FusedGromovWassersteinWorkerResult = call_worker(
         WORKER,
         &prepared.request_bytes,
         prepared.request.resources.timeout_seconds,
     )?;
-    let result: FusedGromovWassersteinWorkerResult = serde_json::from_slice(&result_bytes)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     Ok(result)
 }

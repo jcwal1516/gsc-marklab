@@ -19,13 +19,13 @@ use marklab_bayes::MidpointQuadratureValue;
 use marklab_bayes::NutsSamplingSpec;
 use marklab_bayes::RectangularWindow;
 
-use super::arbitrary_window_ipp::prepare as prepare_inputs;
+use super::arbitrary_window_ipp::prepare_sorted;
 use super::arbitrary_window_ipp::PreparedArbitraryWindowIpp;
 use super::arbitrary_window_ipp::{
     ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
 };
+use super::call_worker;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -54,20 +54,14 @@ pub(crate) struct FitArguments {
 }
 
 pub(super) fn run(arguments: FitArguments) -> Result<(), CliError> {
-    let prepared = prepare(crate::bayes::ArbitraryWindowIppFitParameters {
-        events_path: arguments.inputs.events,
-        quadrature_path: arguments.inputs.quadrature,
-        window_path: arguments.inputs.window,
-        intercept_prior_mean: arguments.priors.intercept_prior_mean,
-        intercept_prior_sd: arguments.priors.intercept_prior_sd,
-        coefficient_prior_mean: arguments.priors.coefficient_prior_mean,
-        coefficient_prior_sd: arguments.priors.coefficient_prior_sd,
-        sampling: arguments.nuts.spec(),
-        maximum_events: arguments.limits.maximum_events,
-        maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
-        maximum_draw_node_work: arguments.maximum_draw_node_work,
-        timeout_seconds: arguments.timeout_seconds,
-    })?;
+    let prepared = prepare(Parameters::from_groups(
+        arguments.inputs,
+        arguments.priors,
+        arguments.nuts.spec(),
+        &arguments.limits,
+        arguments.maximum_draw_node_work,
+        arguments.timeout_seconds,
+    ))?;
     let result = execute(&prepared)?;
     publish_json(&arguments.out, &result)
 }
@@ -81,6 +75,7 @@ pub(crate) struct PreparedArbitraryWindowIppFit {
     pub(crate) maximum_draw_node_work: u64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Parameters {
     pub(crate) events_path: PathBuf,
     pub(crate) quadrature_path: PathBuf,
@@ -94,6 +89,32 @@ pub(crate) struct Parameters {
     pub(crate) maximum_quadrature_nodes: usize,
     pub(crate) maximum_draw_node_work: u64,
     pub(crate) timeout_seconds: u64,
+}
+
+impl Parameters {
+    pub(crate) fn from_groups(
+        inputs: ArbitraryWindowInputArgs,
+        priors: ArbitraryWindowPriorArgs,
+        sampling: NutsSamplingSpec,
+        limits: &ArbitraryWindowLimitArgs,
+        maximum_draw_node_work: u64,
+        timeout_seconds: u64,
+    ) -> Self {
+        Self {
+            events_path: inputs.events,
+            quadrature_path: inputs.quadrature,
+            window_path: inputs.window,
+            intercept_prior_mean: priors.intercept_prior_mean,
+            intercept_prior_sd: priors.intercept_prior_sd,
+            coefficient_prior_mean: priors.coefficient_prior_mean,
+            coefficient_prior_sd: priors.coefficient_prior_sd,
+            sampling,
+            maximum_events: limits.maximum_events,
+            maximum_quadrature_nodes: limits.maximum_quadrature_nodes,
+            maximum_draw_node_work,
+            timeout_seconds,
+        }
+    }
 }
 
 pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowIppFit, CliError> {
@@ -117,31 +138,14 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
                 .into(),
         ));
     }
-    let maximum_work = maximum_events
-        .checked_add(maximum_quadrature_nodes)
-        .ok_or_else(|| CliError::Input("arbitrary-window fit work overflows".into()))?;
-    let mut input = prepare_inputs(
+    let (input, identity) = prepare_sorted(
         events_path,
         quadrature_path,
         window_path,
-        0.0,
-        0.0,
-        marklab::spatial::ArbitraryWindowIppLimits {
-            maximum_events,
-            maximum_quadrature_nodes,
-            maximum_work,
-            maximum_retained_bytes: 16 * 1024 * 1024,
-        },
+        maximum_events,
+        maximum_quadrature_nodes,
+        "arbitrary-window fit work overflows",
     )?;
-    input
-        .spec
-        .events
-        .sort_by(|left, right| left.event_id.cmp(&right.event_id));
-    input
-        .spec
-        .quadrature
-        .sort_by(|left, right| left.node_id.cmp(&right.node_id));
-    let identity = super::arbitrary_window_ipp::execute(&input)?;
     let nodes = input.spec.quadrature.len();
     let draw_node_work = u64::from(sampling.chains)
         .checked_mul(u64::from(sampling.draws_per_chain))
@@ -217,14 +221,11 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedArbitraryWindowI
 pub(crate) fn execute(
     prepared: &PreparedArbitraryWindowIppFit,
 ) -> Result<ArbitraryWindowIppFitResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
+    let worker: InhomogeneousPoissonFitWorkerResult = call_worker(
         "marklab_pymc_inhomogeneous_poisson_worker.py",
         &prepared.request_bytes,
         prepared.request.resources.timeout_seconds,
     )?;
-    let worker: InhomogeneousPoissonFitWorkerResult = serde_json::from_slice(&bytes)?;
     worker.validate(&prepared.request, &prepared.request_sha256)?;
     let fit = worker.into_fit(
         prepared.request.clone(),

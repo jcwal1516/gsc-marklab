@@ -12,16 +12,17 @@ use crate::{
 
 use super::{
     project_output::write_output,
-    project_runtime::{native_runtime_provenance, read_bounded_utf8, run_cached, source_artifact},
+    project_runtime::{
+        native_runtime_provenance, read_bounded_utf8, report_recovery, run_cached, source_artifact,
+    },
+    spatial_args::ProjectSourceArgs,
 };
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.point-table;version=1";
 const SOURCE_WINDOW_KIND: &str = "application/vnd.marklab.source.observation-window;version=1";
 
 pub(super) struct PrepareRequest<'a> {
-    pub project: &'a Path,
-    pub cells: &'a Path,
-    pub mask: &'a Path,
+    pub source: &'a ProjectSourceArgs,
     pub memory_budget_mib: usize,
     pub store_id: &'static str,
     pub analysis: SpatialAnalysis,
@@ -83,34 +84,34 @@ pub(super) fn memory_budget_bytes(memory_budget_mib: usize) -> Result<usize> {
     Ok(memory_bytes)
 }
 
-fn point_sources(cells: &Path, mask: &Path) -> Result<[ArtifactRef; 2]> {
+fn point_sources(source: &ProjectSourceArgs) -> Result<[ArtifactRef; 2]> {
     Ok([
-        source_artifact(cells, SOURCE_CELLS_KIND)?,
-        source_artifact(mask, SOURCE_WINDOW_KIND)?,
+        source_artifact(&source.cells, SOURCE_CELLS_KIND)?,
+        source_artifact(&source.mask, SOURCE_WINDOW_KIND)?,
     ])
 }
 
 pub(super) fn prepare(
     request: PrepareRequest<'_>,
 ) -> Result<(SpatialProject, Pattern, ObservationWindow2D)> {
-    let sources = point_sources(request.cells, request.mask)?;
+    let source = request.source;
+    let sources = point_sources(source)?;
     let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
     let window_limits = ObservationWindowLimits::default();
-    let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
-    let mask = TumorMask::from_geojson_str(&window_text)
-        .map_err(|error| MarklabError::Geometry(error.to_string()))?;
+    let window_text = read_bounded_utf8(&source.mask, window_limits.maximum_input_bytes)?;
+    let mask = TumorMask::from_geojson_str(&window_text)?;
     let pattern =
-        load_cells_within_budget(&mask, request.cells, memory_bytes, |required, maximum| {
+        load_cells_within_budget(&mask, &source.cells, memory_bytes, |required, maximum| {
             request.analysis.over_budget_message(required, maximum)
         })?;
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    if sources != point_sources(request.cells, request.mask)? {
+    if sources != point_sources(source)? {
         return Err(MarklabError::Validation(
             request.source_change_message.into(),
         ));
     }
-    let project = SpatialProject::open(request.project, request.store_id, memory_bytes)?;
+    let project = SpatialProject::open(&source.project, request.store_id, memory_bytes)?;
     Ok((project, pattern, window))
 }
 
@@ -120,6 +121,7 @@ impl SpatialProject {
             .map_err(|error| MarklabError::Validation(error.to_string()))?;
         let durable = DurableProject::open_or_create(project_path, durable_limits)
             .map_err(|error| MarklabError::Compute(error.to_string()))?;
+        report_recovery(&durable);
         let store_path = project_path.join(store_id);
         fs::create_dir_all(&store_path).map_err(|source| MarklabError::io(&store_path, source))?;
         let store = LocalArtifactStore::open(
@@ -165,7 +167,7 @@ impl SpatialProject {
         &mut self,
         command: SpatialCommand<'_>,
         (pattern, window): (&'a Pattern, &'a ObservationWindow2D),
-        (cells, mask): (&Path, &Path),
+        source: &ProjectSourceArgs,
         config: &'a C,
         build: impl FnOnce(
             &mut MarklabProject,
@@ -178,7 +180,7 @@ impl SpatialProject {
         encode: impl FnOnce(N::Output) -> Result<String>,
     ) -> Result<()> {
         let runtime = native_runtime_provenance()?;
-        let sources = point_sources(cells, mask)?;
+        let sources = point_sources(source)?;
         let id = command.node_id()?;
         let node = build(
             &mut self.catalog,

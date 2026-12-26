@@ -6,9 +6,9 @@ use std::{
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{HierarchicalFactorSpec, MatrixFactorSpec, MofaSpec};
-use super::{check_feature_matrix, require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
+use super::{check_feature_matrix, require_identifiers, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -184,7 +184,7 @@ pub(super) fn run_matrix_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
     spec.rows
         .sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     validate_matrix_factor(&spec)?;
-    let assets = worker_assets::load("marklab_mofapy2_matrix_factor_worker.py")?;
+    let assets = installed_worker("marklab_mofapy2_matrix_factor_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.mofapy2_matrix_factor_request",
         "version": 1,
@@ -256,7 +256,7 @@ pub(super) fn run_mofa(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.rows
         .sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     validate_mofa(&spec)?;
-    let assets = worker_assets::load("marklab_mofapy2_multiview_worker.py")?;
+    let assets = installed_worker("marklab_mofapy2_multiview_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.mofapy2_multiview_request",
         "version": 1,

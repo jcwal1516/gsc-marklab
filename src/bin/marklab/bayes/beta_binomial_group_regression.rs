@@ -6,6 +6,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::{BetaBinomialGroupArgs, Fit, GroupContrast};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -36,6 +37,18 @@ const WORKER: &str = "marklab_pymc_beta_binomial_group_regression_worker.py";
 
 pub(crate) type PreparedBetaBinomialGroupRegression =
     Prepared<BetaBinomialGroupRegressionWorkerRequest, BetaBinomialGroupRegressionInputIdentity>;
+
+checked_model_args!(
+    BetaBinomialGroupArgs,
+    BetaBinomialGroupRegression,
+    PreparedBetaBinomialGroupRegression,
+    |self| prepare(self),
+    {
+        "intercept_sd" => intercept_prior_sd,
+        "group_effect_sd" => group_effect_prior_sd,
+        "concentration_sd" => concentration_prior_sd,
+    }
+);
 
 pub(crate) fn prepare(
     model: BetaBinomialGroupArgs,

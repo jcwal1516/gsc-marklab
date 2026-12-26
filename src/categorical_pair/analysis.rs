@@ -4,7 +4,7 @@ use crate::result_vocabulary::{
 use marklab_cohort::{InferenceAlternative, InferenceDesign};
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
 use crate::{
     classical::window_summary,
@@ -25,7 +25,6 @@ struct Evaluation {
     cross_k_eligible: Vec<bool>,
 }
 
-/// Estimate directed categorical mark connection and standard-border cross-K/L with random labeling.
 pub fn categorical_mark_connection_cross_k(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -365,31 +364,21 @@ fn attach_envelope(
 }
 
 pub(crate) fn configuration_digest(config: &CategoricalPairConfig) -> ContentDigest {
-    let mut fields = vec![b"marklab-categorical-pair-config-v1".to_vec()];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        config.source_level.as_bytes().to_vec(),
-        config.target_level.as_bytes().to_vec(),
-        (config.permutations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_directed_pairs as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_permutation_pair_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-categorical-pair-config-v1")
+        .floats(&config.radii_um)
+        .bytes(config.source_level.as_bytes())
+        .bytes(config.target_level.as_bytes())
+        .count(config.permutations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_directed_pairs,
+            config.limits.maximum_permutation_pair_evaluations,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }
 
 fn resolve_level(levels: &[String], requested: &str) -> Result<u32, CategoricalPairError> {

@@ -1,30 +1,11 @@
 use super::*;
 
+use crate::slide_domain::{half_micron_registry, patch_context, slide_hierarchy};
+
 pub(crate) fn hierarchy(entity_count: usize) -> (CohortHierarchy, SlideId) {
-    let patient = HierarchyId::from(PatientId::new("graph-patient").expect("patient ID"));
     let slide_id = SlideId::new("graph-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend((0..entity_count).map(|index| {
-        HierarchyNode::new(
-            HierarchyId::from(patch_at(index)),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    (
-        CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy"),
-        slide_id,
-    )
+    let hierarchy = slide_hierarchy("graph-patient", &slide_id, (0..entity_count).map(patch_at));
+    (hierarchy, slide_id)
 }
 
 pub(crate) fn context(
@@ -32,56 +13,19 @@ pub(crate) fn context(
     slide: SlideId,
     entity_count: usize,
 ) -> PatchEmbeddingContext {
-    let image_id = CoordinateFrameId::new("graph-image-pixels").expect("image frame ID");
-    let physical_id = CoordinateFrameId::new("graph-slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("graph-pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("coordinate registry");
     let final_origin = u64::try_from(entity_count.saturating_sub(1)).expect("entity count") * 192;
-    PatchEmbeddingContext::new(
+    patch_context(
         hierarchy,
-        &registry,
         slide,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
+        half_micron_registry(
+            "graph-image-pixels",
+            "graph-slide-micrometers",
+            "graph-pixel-to-micrometer",
+        ),
         [final_origin + 224, 224],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
         PatchBoundaryPolicy::FullyContainedOnly,
         BUDGET,
     )
-    .expect("patch context")
 }
 
 pub(crate) fn footprint_manifest(

@@ -44,7 +44,6 @@ pub(super) use footer::{
     prepare_cell_embedding_row_link_parquet_reader,
 };
 
-/// Validated structural declaration for one canonical row-link Parquet file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingRowLinkParquetPreflight {
     row_count: u64,
@@ -60,22 +59,18 @@ pub(super) struct PreparedCellEmbeddingRowLinkParquet {
 }
 
 impl CellEmbeddingRowLinkParquetPreflight {
-    /// Declared canonical rows.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Number of canonical Parquet row groups.
     pub fn row_group_count(self) -> u32 {
         self.row_group_count
     }
 
-    /// Exact encoded Parquet byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }

@@ -2,10 +2,9 @@
 
 use std::collections::HashSet;
 
-use marklab_core::backend::ClaimStatus;
+use marklab_core::backend::{is_worker_timeout, sha256_hex, ClaimStatus};
 use marklab_core::vocabulary::StatisticalUnit;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const GUDHI_VERSION: &str = "3.13.0";
@@ -322,7 +321,6 @@ pub struct WitnessBottleneckDimensionResult {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether a bottleneck distance is finite for one homology dimension.
     pub enum BottleneckStatus {
         Finite => "finite",
         InfiniteEssentialCountMismatch => "infinite_essential_count_mismatch",
@@ -369,6 +367,28 @@ pub enum TopologyError {
     Backend(String),
 }
 
+impl TopologyBackendContract {
+    fn gudhi(environment_lock_sha256: String, worker_sha256: String) -> Self {
+        Self {
+            name: "gudhi".into(),
+            version: GUDHI_VERSION.into(),
+            python_version: "3.12".into(),
+            license: "MIT_with_GPLv3_CGAL_alpha_complex_dependency".into(),
+            environment_lock_sha256,
+            worker_sha256,
+        }
+    }
+
+    fn differs_from(&self, requested: &Self) -> bool {
+        self.name != requested.name
+            || self.version != requested.version
+            || self.python_version != requested.python_version
+            || self.license != requested.license
+            || self.environment_lock_sha256 != requested.environment_lock_sha256
+            || self.worker_sha256 != requested.worker_sha256
+    }
+}
+
 impl AlphaPersistenceWorkerRequest {
     pub fn new(
         mut spec: AlphaPersistenceSpec,
@@ -380,14 +400,7 @@ impl AlphaPersistenceWorkerRequest {
         Ok(Self {
             format: "marklab.gudhi_alpha_persistence_request",
             version: 1,
-            backend: TopologyBackendContract {
-                name: "gudhi".into(),
-                version: GUDHI_VERSION.into(),
-                python_version: "3.12".into(),
-                license: "MIT_with_GPLv3_CGAL_alpha_complex_dependency".into(),
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: TopologyBackendContract::gudhi(environment_lock_sha256, worker_sha256),
             points: spec.points,
             max_alpha_square: spec.max_alpha_um.powi(2),
             maximum_dimension: spec.maximum_dimension,
@@ -418,7 +431,7 @@ impl WitnessPersistenceWorkerRequest {
             || spec.max_scale_um <= 0.0
             || !matches!(spec.coefficient_field, 2 | 3 | 5 | 7 | 11 | 13 | 17 | 19)
             || !(3..=1_000_000).contains(&spec.maximum_simplices)
-            || !(1..=3_600).contains(&spec.timeout_seconds)
+            || !is_worker_timeout(spec.timeout_seconds)
         {
             return Err(TopologyError::Invalid(
                 "witness dimensions, landmark count, nu, field, scale, bounds, or timeout are invalid"
@@ -427,16 +440,8 @@ impl WitnessPersistenceWorkerRequest {
         }
         require_point_ids(&spec.points, "witness point id")?;
         let coordinate_dimension = spec.points[0].coordinates_um.len();
-        let mut ids = HashSet::new();
-        let mut coordinates = HashSet::new();
-        if coordinate_dimension == 0
-            || coordinate_dimension > 3
-            || spec.points.iter().any(|point| {
-                !ids.insert(point.id.as_str())
-                    || point.coordinates_um.len() != coordinate_dimension
-                    || point.coordinates_um.iter().any(|value| !value.is_finite())
-                    || !coordinates.insert(canonical_coordinate_bits(&point.coordinates_um))
-            })
+        if !(1..=3).contains(&coordinate_dimension)
+            || !points_are_distinct_and_finite(&spec.points, coordinate_dimension)
         {
             return Err(TopologyError::Invalid(
                 "witness points require unique exact IDs and unique finite one-to-three-dimensional coordinates"
@@ -447,14 +452,7 @@ impl WitnessPersistenceWorkerRequest {
         Ok(Self {
             format: "marklab.gudhi_witness_persistence_request",
             version: 1,
-            backend: TopologyBackendContract {
-                name: "gudhi".into(),
-                version: GUDHI_VERSION.into(),
-                python_version: "3.12".into(),
-                license: "MIT_with_GPLv3_CGAL_alpha_complex_dependency".into(),
-                environment_lock_sha256,
-                worker_sha256,
-            },
+            backend: TopologyBackendContract::gudhi(environment_lock_sha256, worker_sha256),
             points: spec.points,
             landmark_method: spec.landmark_method,
             landmark_count: spec.landmark_count,
@@ -477,12 +475,7 @@ impl AlphaPersistenceResult {
             .map_err(|error| TopologyError::Backend(error.to_string()))?;
         if result.format != "marklab.alpha_persistence"
             || result.version != 1
-            || result.backend.name != request.backend.name
-            || result.backend.version != request.backend.version
-            || result.backend.python_version != request.backend.python_version
-            || result.backend.license != request.backend.license
-            || result.backend.environment_lock_sha256 != request.backend.environment_lock_sha256
-            || result.backend.worker_sha256 != request.backend.worker_sha256
+            || result.backend.differs_from(&request.backend)
             || result.request_sha256 != sha256_hex(request_bytes)
             || result.filtration.validation_status != ValidationStatus::Passed
             || result.filtration.coefficient_field != request.coefficient_field
@@ -548,12 +541,7 @@ impl WitnessPersistenceResult {
             .collect::<HashSet<_>>();
         if self.format != "marklab.witness_persistence"
             || self.version != 1
-            || self.backend.name != request.backend.name
-            || self.backend.version != request.backend.version
-            || self.backend.python_version != request.backend.python_version
-            || self.backend.license != request.backend.license
-            || self.backend.environment_lock_sha256 != request.backend.environment_lock_sha256
-            || self.backend.worker_sha256 != request.backend.worker_sha256
+            || self.backend.differs_from(&request.backend)
             || self.request_sha256 != sha256_hex(request_bytes)
             || self.landmark_ids.len() != request.landmark_count
             || self
@@ -575,10 +563,6 @@ impl WitnessPersistenceResult {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn validate_spec(spec: &AlphaPersistenceSpec) -> Result<(), TopologyError> {
     if !(3..=10_000).contains(&spec.points.len())
         || !spec.max_alpha_um.is_finite()
@@ -588,7 +572,7 @@ fn validate_spec(spec: &AlphaPersistenceSpec) -> Result<(), TopologyError> {
         || !matches!(spec.coefficient_field, 2 | 3 | 5 | 7 | 11 | 13 | 17 | 19)
         || !(1..=8).contains(&spec.landscape_max_k)
         || !(7..=1_000_000).contains(&spec.maximum_simplices)
-        || !(1..=3_600).contains(&spec.timeout_seconds)
+        || !is_worker_timeout(spec.timeout_seconds)
         || !spec.image_kernel_bandwidth_alpha_squared.is_finite()
         || spec.image_kernel_bandwidth_alpha_squared <= 0.0
     {
@@ -597,17 +581,7 @@ fn validate_spec(spec: &AlphaPersistenceSpec) -> Result<(), TopologyError> {
         ));
     }
     require_point_ids(&spec.points, "alpha point id")?;
-    let coordinate_dimension = spec.points[0].coordinates_um.len();
-    let mut ids = HashSet::new();
-    let mut coordinates = HashSet::new();
-    if coordinate_dimension != spec.maximum_dimension
-        || spec.points.iter().any(|point| {
-            !ids.insert(point.id.as_str())
-                || point.coordinates_um.len() != coordinate_dimension
-                || point.coordinates_um.iter().any(|value| !value.is_finite())
-                || !coordinates.insert(canonical_coordinate_bits(&point.coordinates_um))
-        })
-    {
+    if !points_are_distinct_and_finite(&spec.points, spec.maximum_dimension) {
         return Err(TopologyError::Invalid(
             "alpha points require unique exact IDs and unique finite coordinates matching maximum_dimension"
                 .into(),
@@ -631,6 +605,17 @@ fn validate_spec(spec: &AlphaPersistenceSpec) -> Result<(), TopologyError> {
         }
     }
     Ok(())
+}
+
+fn points_are_distinct_and_finite(points: &[TopologyPointInput], dimension: usize) -> bool {
+    let mut ids = HashSet::new();
+    let mut coordinates = HashSet::new();
+    points.iter().all(|point| {
+        ids.insert(point.id.as_str())
+            && point.coordinates_um.len() == dimension
+            && point.coordinates_um.iter().all(|value| value.is_finite())
+            && coordinates.insert(canonical_coordinate_bits(&point.coordinates_um))
+    })
 }
 
 fn canonical_coordinate_bits(coordinates: &[f64]) -> Vec<u64> {

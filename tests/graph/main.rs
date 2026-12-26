@@ -1,9 +1,15 @@
 #[cfg(feature = "cli")]
 #[path = "../support"]
 mod support {
+    #[allow(dead_code)]
+    pub mod command;
+    #[allow(dead_code)]
+    pub mod project_cli;
     pub mod runtime_features;
 }
 
+#[cfg(feature = "cli")]
+mod fixtures;
 mod graph_cellular_complex_cli;
 mod graph_chebyshev_heat_cli;
 mod graph_diffusion_wavelet_cli;

@@ -1,3 +1,10 @@
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    #[allow(dead_code)]
+    pub mod command;
+}
+
 mod longitudinal_kalman_smooth_cli;
 mod longitudinal_nonlinear_filter_cli;
 mod longitudinal_particle_smooth_cli;

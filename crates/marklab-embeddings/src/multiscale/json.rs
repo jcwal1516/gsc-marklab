@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 
 use serde::{de::DeserializeSeed, Serialize};
 
-use super::error::MultiscaleEmbeddingError;
+use super::{error::MultiscaleEmbeddingError, records::codec::require_encoded};
 use crate::canonical_reader::CanonicalComparator;
 pub(super) use crate::canonical_reader::CanonicalReaderError as CanonicalJsonReaderError;
 
@@ -16,6 +16,15 @@ pub(super) fn canonical_json_len<T: Serialize>(
         .length
         .checked_add(1)
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
+}
+
+pub(super) fn bounded_canonical_json_len<T: Serialize>(
+    wire: &T,
+    hard_maximum: usize,
+) -> Result<usize, MultiscaleEmbeddingError> {
+    let encoded_len = canonical_json_len(wire)?;
+    require_encoded(encoded_len, hard_maximum)?;
+    Ok(encoded_len)
 }
 
 pub(super) fn deserialize_canonical_json<'de, S: DeserializeSeed<'de>>(
@@ -37,12 +46,7 @@ pub(super) fn encode_canonical_json<T: Serialize>(
     encoded_len: usize,
     hard_maximum: usize,
 ) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
-    if encoded_len > hard_maximum {
-        return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-            observed: encoded_len,
-            maximum: hard_maximum,
-        });
-    }
+    require_encoded(encoded_len, hard_maximum)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(encoded_len).map_err(|_| {
         MultiscaleEmbeddingError::AllocationFailed {

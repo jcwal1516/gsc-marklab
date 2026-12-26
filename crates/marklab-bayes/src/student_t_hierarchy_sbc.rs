@@ -1,88 +1,31 @@
-use serde::{Deserialize, Serialize};
-
 use crate::sbc::{
-    nuts_sampler_row, scalar_sbc_diagnostics, source_sbc_request, source_sbc_result, NumpyroSbc,
-    SbcReplicateRow,
+    scalar_sbc_diagnostics, scalar_sbc_replicate, source_sbc_request, source_sbc_result, NumpyroSbc,
 };
-use crate::{StudentTHierarchyModelIr, StudentTHierarchyWorkerRequest};
+use crate::{SbcCalibrationPolicy, StudentTHierarchyModelIr, StudentTHierarchyWorkerRequest};
 
 const SBC: NumpyroSbc = NumpyroSbc {
     label: "Student-t",
     request_format: "marklab.numpyro_student_t_hierarchy_sbc_worker_request",
     result_format: "marklab.numpyro_student_t_hierarchy_sbc_worker_result",
-    maximum_simulated: 10_000_000,
-    work_overflow: "Student-t SBC work overflow",
-    iterations_overflow: "Student-t SBC iterations overflow",
-    over_limit: "Student-t SBC exceeds observation or iteration limits",
 };
 
 source_sbc_request! {
     spec: SBC,
     request: NumpyroStudentTSbcWorkerRequest,
     source: StudentTHierarchyWorkerRequest,
+    calibration: SbcCalibrationPolicy,
     resources: StudentTSbcResourceLimits,
-    maximum_simulated_observations: |source| Ok(source.observation_count() as u64),
+    maximum_simulated_observations: 10_000_000, |source| source.observation_count() as u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StudentTSbcReplicate {
-    pub replicate: u32,
-    pub true_global_mean: f64,
-    pub true_between_patient_sd: f64,
-    pub true_observation_sd: f64,
-    pub true_degrees_of_freedom: f64,
-    pub global_mean_rank: u32,
-    pub between_patient_sd_rank: u32,
-    pub observation_sd_rank: u32,
-    pub degrees_of_freedom_rank: u32,
-    pub global_mean_covered: bool,
-    pub between_patient_sd_covered: bool,
-    pub observation_sd_covered: bool,
-    pub degrees_of_freedom_covered: bool,
-    pub r_hat: f64,
-    pub ess_bulk: f64,
-    pub ess_tail: f64,
-    pub minimum_ebfmi: f64,
-    pub divergences: u64,
-    pub max_tree_depth_hits: u64,
-}
-
-impl SbcReplicateRow for StudentTSbcReplicate {
-    fn replicate(&self) -> u32 {
-        self.replicate
+scalar_sbc_replicate! {
+    StudentTSbcReplicate {
+        true_global_mean, global_mean_rank, global_mean_covered;
+        true_between_patient_sd, between_patient_sd_rank, between_patient_sd_covered;
+        true_observation_sd, observation_sd_rank, observation_sd_covered;
+        true_degrees_of_freedom, degrees_of_freedom_rank, degrees_of_freedom_covered;
     }
-
-    fn ranks(&self) -> Vec<(u32, bool)> {
-        vec![
-            (self.global_mean_rank, self.global_mean_covered),
-            (
-                self.between_patient_sd_rank,
-                self.between_patient_sd_covered,
-            ),
-            (self.observation_sd_rank, self.observation_sd_covered),
-            (
-                self.degrees_of_freedom_rank,
-                self.degrees_of_freedom_covered,
-            ),
-        ]
-    }
-
-    fn truths_valid(&self) -> bool {
-        [
-            self.true_global_mean,
-            self.true_between_patient_sd,
-            self.true_observation_sd,
-            self.true_degrees_of_freedom,
-        ]
-        .iter()
-        .all(|value| value.is_finite())
-            && self.true_between_patient_sd > 0.0
-            && self.true_observation_sd > 0.0
-            && self.true_degrees_of_freedom > 2.0
-    }
-
-    nuts_sampler_row!();
+    valid: |row| row.true_between_patient_sd > 0.0 && row.true_observation_sd > 0.0 && row.true_degrees_of_freedom > 2.0
 }
 
 scalar_sbc_diagnostics! {
@@ -102,7 +45,8 @@ source_sbc_result! {
     reply: NumpyroStudentTSbcWorkerResult,
     result: StudentTSbcResult,
     format: "marklab.bayesian_student_t_hierarchy_sbc",
-    model: StudentTHierarchyModelIr,
+    source: { model: StudentTHierarchyModelIr },
+    calibration: SbcCalibrationPolicy,
     resources: StudentTSbcResourceLimits,
     replicate: StudentTSbcReplicate,
     diagnostics: StudentTSbcDiagnostics,

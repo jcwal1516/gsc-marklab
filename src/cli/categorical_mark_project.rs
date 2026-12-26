@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use crate::{
     geom::window::single_frame_registry,
@@ -21,6 +21,7 @@ use crate::{
 };
 
 use super::project_runtime::{read_bounded_utf8, source_artifact};
+use super::spatial_args::ProjectSourceArgs;
 use super::spatial_project::{load_cells_within_budget, memory_budget_bytes, SpatialProject};
 
 const SOURCE_CELLS_KIND: &str = "application/vnd.marklab.source.categorical-cell-table;version=1";
@@ -29,9 +30,7 @@ const MARK_SCHEMA: &str = "marklab.scalar_mark_provenance";
 const FRAME_ID: &str = "categorical-pair-physical-xy-um";
 
 pub(super) struct PrepareRequest<'a> {
-    pub project: &'a Path,
-    pub cells: &'a Path,
-    pub mask: &'a Path,
+    pub source: &'a ProjectSourceArgs,
     pub memory_budget_mib: usize,
     pub store_id: &'static str,
     pub analysis: CategoricalAnalysis,
@@ -108,19 +107,24 @@ fn prepare_with_nucleus_area(
     request: PrepareRequest<'_>,
     include_nucleus_area: bool,
 ) -> Result<(SpatialProject, PreparedMarks)> {
-    let cells_before = source_artifact(request.cells, SOURCE_CELLS_KIND)?;
-    let window_before = source_artifact(request.mask, SOURCE_WINDOW_KIND)?;
+    let source = request.source;
+    let cells_before = source_artifact(&source.cells, SOURCE_CELLS_KIND)?;
+    let window_before = source_artifact(&source.mask, SOURCE_WINDOW_KIND)?;
     let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
     let window_limits = ObservationWindowLimits::default();
-    let window_text = read_bounded_utf8(request.mask, window_limits.maximum_input_bytes)?;
-    let mask = TumorMask::from_geojson_str(&window_text)
-        .map_err(|error| MarklabError::Geometry(error.to_string()))?;
-    let pattern = load_cells_within_budget(
+    let window_text = read_bounded_utf8(&source.mask, window_limits.maximum_input_bytes)?;
+    let mask = TumorMask::from_geojson_str(&window_text)?;
+    let mut pattern = load_cells_within_budget(
         &mask,
-        request.cells,
+        &source.cells,
         memory_bytes,
         request.analysis.over_budget_message(),
     )?;
+    // The input check requires the pattern to hold exactly the columns that the mark table declares.
+    pattern.mark_prob = None;
+    if !include_nucleus_area {
+        pattern.nucleus_area_um2 = None;
+    }
     let cell_ids = pattern
         .typed_cell_ids()?
         .ok_or_else(|| {
@@ -161,15 +165,15 @@ fn prepare_with_nucleus_area(
     let window = ObservationWindow2D::from_geojson_str(&window_text, window_limits)
         .map_err(|error| MarklabError::Geometry(error.to_string()))?;
 
-    let cells_after = source_artifact(request.cells, SOURCE_CELLS_KIND)?;
-    let window_after = source_artifact(request.mask, SOURCE_WINDOW_KIND)?;
+    let cells_after = source_artifact(&source.cells, SOURCE_CELLS_KIND)?;
+    let window_after = source_artifact(&source.mask, SOURCE_WINDOW_KIND)?;
     if cells_before != cells_after || window_before != window_after {
         return Err(MarklabError::Validation(
             "categorical mark source changed while its durable input was prepared".into(),
         ));
     }
 
-    let mut session = SpatialProject::open(request.project, request.store_id, memory_bytes)?;
+    let mut session = SpatialProject::open(&source.project, request.store_id, memory_bytes)?;
     let project = &mut session.catalog;
     let store = &session.store;
     project

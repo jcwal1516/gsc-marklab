@@ -6,6 +6,7 @@ use crate::common::{
     bounded_label,
     finite::{canonical_zero, coordinate_key},
     identifier_error,
+    seeds::{splitmix64, unit_interval},
 };
 
 use crate::{geom::spatial_index::SpatialIndex2D, ObservationWindow2D, Pattern};
@@ -627,13 +628,10 @@ fn fixed_probe_cdf(
     Ok((cdf, total, fixed_grid))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn sample_fixed_grid_pattern(
     window: &ObservationWindow2D,
     point_count: usize,
-    grid: &Grid,
-    cdf: &[f64],
-    total: f64,
+    fitted: &FittedIntensity,
     seed: u64,
     config: &InhomogeneousSpatialConfig,
     counters: &mut Counters,
@@ -647,15 +645,16 @@ pub(super) fn sample_fixed_grid_pattern(
     let mut state = seed;
     while x.len() < point_count {
         counters.charge_null_draw(config)?;
-        state = crate::common::seeds::splitmix64(state);
-        let mass = unit_interval(state) * total;
+        state = splitmix64(state);
+        let mass = unit_interval(state) * fitted.fixed_grid_total_mass;
+        let cdf = &fitted.probe_cdf;
         let cell = cdf
             .partition_point(|value| *value <= mass)
             .min(cdf.len() - 1);
-        let probe = grid.probes[cell];
-        state = crate::common::seeds::splitmix64(state);
+        let probe = fitted.grid.probes[cell];
+        state = splitmix64(state);
         let x_um = probe.min_x_um + unit_interval(state) * (probe.max_x_um - probe.min_x_um);
-        state = crate::common::seeds::splitmix64(state);
+        state = splitmix64(state);
         let y_um = probe.min_y_um + unit_interval(state) * (probe.max_y_um - probe.min_y_um);
         let key = coordinate_key(x_um, y_um);
         if window.contains(x_um, y_um) && unique.insert(key) {
@@ -698,8 +697,4 @@ pub(super) fn probe_storage_bytes(probe_count: usize) -> Option<usize> {
             + std::mem::size_of::<f64>()
             + std::mem::size_of::<InhomogeneousIntensityGridPoint>(),
     )
-}
-
-fn unit_interval(value: u64) -> f64 {
-    (value >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64))
 }

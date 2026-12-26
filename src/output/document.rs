@@ -59,44 +59,28 @@ impl ResultDocument {
     pub fn into_marked_pattern(self) -> Result<MarkedPatternResult> {
         match self.analysis {
             AnalysisResult::MarkedPattern(result) => Ok(result),
-            AnalysisResult::Multimodal(_)
-            | AnalysisResult::MarkedPrePost(_)
-            | AnalysisResult::MultimodalPrePost(_) => Err(MarklabError::Validation(
-                "expected a marked_pattern result document".into(),
-            )),
+            _ => Err(unexpected_kind("marked_pattern")),
         }
     }
 
     pub fn into_multimodal(self) -> Result<MultimodalResult> {
         match self.analysis {
             AnalysisResult::Multimodal(result) => Ok(result),
-            AnalysisResult::MarkedPattern(_)
-            | AnalysisResult::MarkedPrePost(_)
-            | AnalysisResult::MultimodalPrePost(_) => Err(MarklabError::Validation(
-                "expected a multimodal result document".into(),
-            )),
+            _ => Err(unexpected_kind("multimodal")),
         }
     }
 
     pub fn into_marked_prepost(self) -> Result<PrePostResult> {
         match self.analysis {
             AnalysisResult::MarkedPrePost(result) => Ok(result),
-            AnalysisResult::MarkedPattern(_)
-            | AnalysisResult::Multimodal(_)
-            | AnalysisResult::MultimodalPrePost(_) => Err(MarklabError::Validation(
-                "expected a marked_prepost result document".into(),
-            )),
+            _ => Err(unexpected_kind("marked_prepost")),
         }
     }
 
     pub fn into_multimodal_prepost(self) -> Result<PrePostResult> {
         match self.analysis {
             AnalysisResult::MultimodalPrePost(result) => Ok(result),
-            AnalysisResult::MarkedPattern(_)
-            | AnalysisResult::Multimodal(_)
-            | AnalysisResult::MarkedPrePost(_) => Err(MarklabError::Validation(
-                "expected a multimodal_prepost result document".into(),
-            )),
+            _ => Err(unexpected_kind("multimodal_prepost")),
         }
     }
 
@@ -125,6 +109,10 @@ impl ResultDocument {
         })?;
         Ok(json)
     }
+}
+
+fn unexpected_kind(expected: &str) -> MarklabError {
+    MarklabError::Validation(format!("expected a {expected} result document"))
 }
 
 #[cfg(feature = "cli")]

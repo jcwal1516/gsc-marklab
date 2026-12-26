@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     cli_schema::{GraphSignalLimits, LocalEmbeddingRoughnessProjectArgs},
     durable::{Codec, NodeContract},
-    graph_signal::{invalid, Analysis, GraphProject, Prepared},
+    graph_signal::{Analysis, GraphProject, Prepared},
+    result_check::invalid,
     CliError,
 };
 use crate::codecs::graph_signal::GraphInput;

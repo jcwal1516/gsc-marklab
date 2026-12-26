@@ -16,9 +16,9 @@ use super::cli_schema::{
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
-use crate::cli_error::require_identifier;
+use crate::cli_error::{memory_budget, require_identifier};
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.multisite-covariate-patient-rows-csv;version=1";
@@ -59,9 +59,7 @@ pub(super) fn run(args: CohortMultisiteCovariateContrastProjectArgs) -> Result<(
         maximum_ols_work,
         memory_budget_mib,
     )?;
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
@@ -71,11 +69,7 @@ pub(super) fn run(args: CohortMultisiteCovariateContrastProjectArgs) -> Result<(
         .map_err(|error| CliError::Input(error.to_string()))?;
     let requirements = preflight(&records, &group_a, &group_b, alpha, limits)?;
     let retained = retained_bytes(input_bytes.len(), &requirements)?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "multisite-covariate retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("multisite-covariate", retained, memory_bytes)?;
     source.ensure_unchanged(LABEL)?;
 
     let analysis = Analysis {
@@ -104,17 +98,12 @@ pub(super) fn run(args: CohortMultisiteCovariateContrastProjectArgs) -> Result<(
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-multisite-covariate-contrast",
         &project_path,
         &node,
         ("marklab.cohort_multisite_covariate_contrast", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "cohort-multisite-covariate-contrast",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 

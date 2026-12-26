@@ -9,11 +9,10 @@
 //! HalfNormal(pattern_sd_scale)`. Effects are non-centred; pattern effects sum to zero within
 //! each patient and fields within each pattern. Each type has an independent field `L z` with
 //! the fixed Matern-3/2 factor (marginal SD `field_amplitude`, length `field_length_scale_um`,
-//! `jitter` added to the variance), block-diagonal by pattern. A fit is complete when draws are
-//! finite, centring holds and the NUTS policy passes; it then claims
-//! `experimental_replicated_multitype_point_process`, otherwise `diagnostic_only_nonconverged`.
+//! `jitter` added to the variance), block-diagonal by pattern.
 
-use super::posterior_validation::{diagnostics_pass, summary_valid};
+use super::posterior_validation::{fit_state_valid, replicated_counts_valid, summary_valid};
+pub use super::replicated_arbitrary_window_lgcp_fit::{Patient, Pattern, Priors};
 use crate::BackendContract;
 use crate::BayesError;
 use crate::DiagnosticPolicy;
@@ -28,26 +27,7 @@ use marklab_core::vocabulary::NullHypothesis;
 use marklab_core::vocabulary::StatisticalUnit;
 use serde::Deserialize;
 use serde::Serialize;
-
-#[derive(Debug, Serialize)]
-pub struct Patient {
-    pub patient_id: String,
-    pub group: String,
-    pub group_index: u8,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Pattern {
-    pub pattern_id: String,
-    pub patient_id: String,
-    pub patient_index: usize,
-    pub cohort: String,
-    pub window_sha256: String,
-    pub window_area_um2: f64,
-    pub event_sha256: String,
-    pub event_count: u64,
-    pub node_count: usize,
-}
+use std::collections::BTreeSet;
 
 #[derive(Debug, Serialize)]
 pub struct Node {
@@ -66,20 +46,6 @@ pub struct NodeTypeCount {
     pub node_index: usize,
     pub type_index: usize,
     pub count: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Priors {
-    pub intercept_mean: f64,
-    pub intercept_sd: f64,
-    pub group_effect_sd: f64,
-    pub covariate_effect_sd: f64,
-    pub patient_sd_scale: f64,
-    pub pattern_sd_scale: f64,
-    pub field_amplitude: f64,
-    pub field_length_scale_um: f64,
-    pub jitter: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -172,6 +138,21 @@ pub struct PatternTypePredictive {
     pub node_variance_two_sided_tail_probability: f64,
 }
 
+impl PatternTypePredictive {
+    pub(super) fn replicates_valid(&self) -> bool {
+        replicated_counts_valid([
+            self.replicated_total_count_mean,
+            self.replicated_total_count_sd,
+            self.replicated_total_count_interval_lower,
+            self.replicated_total_count_interval_upper,
+            self.total_count_two_sided_tail_probability,
+            self.observed_node_count_variance,
+            self.replicated_node_count_variance_mean,
+            self.node_variance_two_sided_tail_probability,
+        ])
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerResult {
@@ -228,79 +209,88 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+impl WorkerRequest {
+    fn hierarchy_valid(&self, patients: &[HierarchyEffect], patterns: &[HierarchyEffect]) -> bool {
+        hierarchy_effects_valid(
+            patients,
+            self.patients.iter().map(|row| row.patient_id.as_str()),
+            &self.type_ids,
+        ) && hierarchy_effects_valid(
+            patterns,
+            self.patterns.iter().map(|row| row.pattern_id.as_str()),
+            &self.type_ids,
+        )
+    }
+
+    fn nodes_valid(&self, rows: &[NodeTypePosterior]) -> bool {
+        rows.len() == self.node_type_counts.len()
+            && rows.iter().zip(&self.node_type_counts).all(|(row, count)| {
+                let node = &self.nodes[count.node_index];
+                row.pattern_id == node.pattern_id
+                    && row.node_id == node.node_id
+                    && row.type_id == self.type_ids[count.type_index]
+                    && summary_valid(&row.latent_effect)
+                    && summary_valid(&row.expected_count)
+                    && row.expected_count.mean > 0.0
+            })
+    }
+}
+
+macro_rules! fit_matches {
+    ($fit:expr, $request:expr, $request_sha256:expr) => {{
+        let (fit, request) = ($fit, $request);
+        fit.format == "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit"
+            && fit.version == 1
+            && fit.backend.matches(&request.backend)
+            && fit.input_sha256 == request.input_sha256
+            && fit.request_sha256 == $request_sha256
+            && fit.sampling.matches(&request.sampling)
+            && type_posteriors_valid(&fit.type_posteriors, &request.type_ids)
+            && pair_differences_valid(&fit.group_effect_differences, &request.type_ids)
+            && request.hierarchy_valid(&fit.patient_type_effects, &fit.pattern_type_effects)
+            && request.nodes_valid(&fit.node_type_posteriors)
+            && predictive_valid(
+                &fit.pattern_type_posterior_predictive,
+                request,
+                fit.sampling.completed_draws,
+            )
+            && fit_state_valid(fit.fit_state, &fit.diagnostics, &request.diagnostic_policy)
+    }};
+}
+
 impl Output {
     pub fn validate_for(
         &self,
         request: &WorkerRequest,
         request_sha256: &str,
     ) -> Result<(), BayesError> {
-        let policy = &request.diagnostic_policy;
-        let diagnostics_pass = diagnostics_pass(&self.diagnostics, policy);
-        let type_rows_valid = type_posteriors_valid(&self.type_posteriors, &request.type_ids);
-        let pairs_valid = pair_differences_valid(&self.group_effect_differences, &request.type_ids);
-        let hierarchy_valid = hierarchy_effects_valid(
-            &self.patient_type_effects,
-            request.patients.iter().map(|row| row.patient_id.as_str()),
-            &request.type_ids,
-        ) && hierarchy_effects_valid(
-            &self.pattern_type_effects,
-            request.patterns.iter().map(|row| row.pattern_id.as_str()),
-            &request.type_ids,
-        );
-        let nodes_valid = self.node_type_posteriors.len() == request.node_type_counts.len()
-            && self
-                .node_type_posteriors
-                .iter()
-                .zip(&request.node_type_counts)
-                .all(|(row, count)| {
-                    let node = &request.nodes[count.node_index];
-                    row.pattern_id == node.pattern_id
-                        && row.node_id == node.node_id
-                        && row.type_id == request.type_ids[count.type_index]
-                        && summary_valid(&row.latent_effect)
-                        && summary_valid(&row.expected_count)
-                        && row.expected_count.mean > 0.0
-                });
-        if self.format != "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit"
-            || self.version != 1
-            || !self.backend.matches(&request.backend)
-            || self.input_sha256 != request.input_sha256
-            || self.request_sha256 != request_sha256
+        let event_count = request
+            .node_type_counts
+            .iter()
+            .map(|row| row.count)
+            .sum::<u64>();
+        let cohorts = request
+            .patterns
+            .iter()
+            .map(|pattern| pattern.cohort.as_str())
+            .collect::<BTreeSet<_>>();
+        if !fit_matches!(self, request, request_sha256)
             || self.patient_count != request.patients.len()
             || self.pattern_count != request.patterns.len()
             || self.type_count != request.type_ids.len()
             || self.total_node_count != request.nodes.len()
             || self.total_node_type_row_count != request.node_type_counts.len()
-            || self.total_event_count
-                != request
-                    .node_type_counts
-                    .iter()
-                    .map(|row| row.count)
-                    .sum::<u64>()
-            || self.groups
-                != [
-                    request.reference_group.clone(),
-                    request.comparison_group.clone(),
-                ]
+            || self.total_event_count != event_count
+            || self.groups[0] != request.reference_group
+            || self.groups[1] != request.comparison_group
             || self.reference_type != request.reference_type
+            || self.cohort_count != cohorts.len()
             || self.priors != request.priors
             || self.resources != request.resources
-            || self.sampling.completed_draws
-                != u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain)
             || self.statistical_unit != StatisticalUnit::Patient
             || self.pattern_unit != "slide_pattern_nested_in_patient"
             || self.likelihood
                 != "independent_type_specific_poisson_intensities_over_one_shared_exact_window"
-            || !type_rows_valid
-            || !pairs_valid
-            || !hierarchy_valid
-            || !nodes_valid
-            || !predictive_valid(
-                &self.pattern_type_posterior_predictive,
-                request,
-                self.sampling.completed_draws,
-            )
-            || (self.fit_state == FitState::Complete) != diagnostics_pass
         {
             return Err(BayesError::WorkerContract(
                 "durable replicated multitype LGCP result differs".into(),
@@ -315,52 +305,7 @@ pub fn validate_result(
     request: &WorkerRequest,
     request_sha256: &str,
 ) -> Result<(), BayesError> {
-    let policy = &request.diagnostic_policy;
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, policy);
-    let types_valid = type_posteriors_valid(&result.type_posteriors, &request.type_ids);
-    let pairs_valid = pair_differences_valid(&result.group_effect_differences, &request.type_ids);
-    let hierarchy_valid = hierarchy_effects_valid(
-        &result.patient_type_effects,
-        request.patients.iter().map(|row| row.patient_id.as_str()),
-        &request.type_ids,
-    ) && hierarchy_effects_valid(
-        &result.pattern_type_effects,
-        request.patterns.iter().map(|row| row.pattern_id.as_str()),
-        &request.type_ids,
-    );
-    let nodes_valid = result.node_type_posteriors.len() == request.node_type_counts.len()
-        && result
-            .node_type_posteriors
-            .iter()
-            .zip(&request.node_type_counts)
-            .all(|(row, count)| {
-                let node = &request.nodes[count.node_index];
-                row.pattern_id == node.pattern_id
-                    && row.node_id == node.node_id
-                    && row.type_id == request.type_ids[count.type_index]
-                    && summary_valid(&row.latent_effect)
-                    && summary_valid(&row.expected_count)
-                    && row.expected_count.mean > 0.0
-            });
-    let predictive_valid = predictive_valid(
-        &result.pattern_type_posterior_predictive,
-        request,
-        result.sampling.completed_draws,
-    );
-    if result.format != "marklab.bayesian_replicated_arbitrary_window_multitype_lgcp_fit"
-        || result.version != 1
-        || !result.backend.matches(&request.backend)
-        || result.input_sha256 != request.input_sha256
-        || result.request_sha256 != request_sha256
-        || result.sampling.completed_draws
-            != u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain)
-        || !types_valid
-        || !pairs_valid
-        || !hierarchy_valid
-        || !nodes_valid
-        || !predictive_valid
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
-    {
+    if !fit_matches!(result, request, request_sha256) {
         return Err(BayesError::WorkerContract(
             "replicated multitype LGCP result differs".into(),
         ));
@@ -430,29 +375,10 @@ fn predictive_valid(
             })
             .map(|count| count.count)
             .sum::<u64>();
-        let finite = [
-            row.replicated_total_count_mean,
-            row.replicated_total_count_sd,
-            row.replicated_total_count_interval_lower,
-            row.replicated_total_count_interval_upper,
-            row.total_count_two_sided_tail_probability,
-            row.observed_node_count_variance,
-            row.replicated_node_count_variance_mean,
-            row.node_variance_two_sided_tail_probability,
-        ]
-        .into_iter()
-        .all(f64::is_finite);
         row.pattern_id == request.patterns[pattern_index].pattern_id
             && row.type_id == request.type_ids[type_index]
             && row.observed_total_count == observed
             && row.replicate_count == completed_draws
-            && finite
-            && row.replicated_total_count_sd >= 0.0
-            && row.replicated_total_count_interval_lower
-                <= row.replicated_total_count_interval_upper
-            && row.observed_node_count_variance >= 0.0
-            && row.replicated_node_count_variance_mean >= 0.0
-            && (0.0..=1.0).contains(&row.total_count_two_sided_tail_probability)
-            && (0.0..=1.0).contains(&row.node_variance_two_sided_tail_probability)
+            && row.replicates_valid()
     })
 }

@@ -1,15 +1,14 @@
 use geo::{Area, BooleanOps, Buffer, MultiPolygon, Polygon};
-use rstar::{
-    primitives::{GeomWithData, Rectangle},
-    RTree, AABB,
+use rstar::{RTree, AABB};
+
+use crate::{
+    geom::{band_index, window::polygon_vertices},
+    Result,
 };
 
-use crate::Result;
-
 use super::{
-    components::band_index,
     front::Front,
-    geometry::{charge_overlay, polygon_vertices, round_style, Point, RingIndex},
+    geometry::{charge_overlay, polygon_boxes, round_style, IndexedBox, Point, RingIndex},
     input::Spot,
     preparation::SlideGeometry,
     result::SpotRow,
@@ -17,28 +16,15 @@ use super::{
 
 struct Coverage<'a> {
     polygons: &'a [Polygon<f64>],
-    boxes: RTree<GeomWithData<Rectangle<Point>, usize>>,
+    boxes: RTree<IndexedBox>,
     rings: RingIndex,
 }
 
 impl<'a> Coverage<'a> {
     fn new(geometry: &'a MultiPolygon<f64>) -> Self {
-        let boxes = geometry
-            .0
-            .iter()
-            .enumerate()
-            .map(|(index, polygon)| {
-                let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-                for point in &polygon.exterior().0 {
-                    low = [low[0].min(point.x), low[1].min(point.y)];
-                    high = [high[0].max(point.x), high[1].max(point.y)];
-                }
-                GeomWithData::new(Rectangle::from_corners(low, high), index)
-            })
-            .collect();
         Self {
             polygons: &geometry.0,
-            boxes: RTree::bulk_load(boxes),
+            boxes: RTree::bulk_load(polygon_boxes(&geometry.0)),
             rings: RingIndex::from_polygons(geometry, |_| 0),
         }
     }

@@ -58,7 +58,6 @@ impl TableScalarType {
 }
 
 impl TableColumn {
-    /// Build a column after validating its stable name and type bounds.
     pub fn new(
         name: impl Into<String>,
         column_type: TableColumnType,
@@ -81,24 +80,20 @@ impl TableColumn {
         })
     }
 
-    /// Column name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Declared column type.
     pub fn column_type(&self) -> &TableColumnType {
         &self.column_type
     }
 
-    /// Whether null values are permitted.
     pub fn nullable(&self) -> bool {
         self.nullable
     }
 }
 
 impl TableManifest {
-    /// Build and validate an exact ordered table declaration.
     pub fn new(
         format: TableFormat,
         encoding_version: impl Into<String>,
@@ -169,22 +164,18 @@ impl TableManifest {
         })
     }
 
-    /// Declared file format.
     pub fn format(&self) -> TableFormat {
         self.format
     }
 
-    /// Explicit writer/encoding contract version.
     pub fn encoding_version(&self) -> &str {
         &self.encoding_version
     }
 
-    /// Exact row count.
     pub fn row_count(&self) -> u64 {
         self.row_count
     }
 
-    /// Ordered columns.
     pub fn columns(&self) -> &[TableColumn] {
         &self.columns
     }
@@ -194,7 +185,6 @@ impl TableManifest {
         &self.primary_key
     }
 
-    /// Require an observed declaration to match every semantic field exactly.
     pub fn require_exact(&self, observed: &Self) -> Result<(), TableManifestError> {
         let field = if self.format != observed.format {
             "format"

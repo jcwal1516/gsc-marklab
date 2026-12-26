@@ -9,22 +9,22 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
 import numpy as np
 import pymc as pm
 
-from marklab_worker_support import versions
+from marklab_worker_support import pymc_nuts, versions
 from marklab_worker_support.normal_models import PYMC_REQUEST_FORMAT, normal_mean_model
 from marklab_worker_support.nuts_contract import (
-    convergence_passes,
+    fit_summary,
     nuts_policy,
     nuts_resources,
     nuts_sampling,
     pymc_nuts_diagnostics,
 )
+from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
@@ -36,7 +36,6 @@ from marklab_worker_support.protocol import (
     seeder,
     serve,
 )
-from marklab_worker_support.pymc_nuts import sample_nuts
 
 RESULT_FORMAT = "marklab.pymc_worker_result"
 CONTRACT_VERSION = 1
@@ -103,18 +102,11 @@ def fit_normal_mean(
     observed mean.
     Normal scale arguments are standard deviations.
     """
-    chain_seeds = [
-        derived_seed(config["seed"], "chain", index) for index in range(config["chains"])
-    ]
     with pm.Model():
         mu = pm.Normal("mu", mu=config["prior_mean"], sigma=config["prior_sd"])
         pm.Normal("y", mu=mu, sigma=config["known_sigma"], observed=config["observations"])
-        prior = pm.sample_prior_predictive(
-            draws=config["prior_draws"],
-            random_seed=derived_seed(config["seed"], "prior"),
-            return_inferencedata=True,
-        )
-        fit = sample_nuts(config, chain_seeds)
+        prior = pymc_nuts.prior_predictive(config, derived_seed)
+        fit = pymc_nuts.nuts(config, derived_seed)
         posterior_predictive = pm.sample_posterior_predictive(
             fit,
             var_names=["y"],
@@ -137,32 +129,15 @@ def fit_normal_mean(
     diagnostics = pymc_nuts_diagnostics(fit, ["mu"])
     replicated_means = predictive_draws.mean(axis=-1)
     observed_mean = float(config["observations"].mean())
-    complete = prior_finite and posterior_finite and convergence_passes(config, diagnostics)
     return {
         "format": RESULT_FORMAT,
         "version": CONTRACT_VERSION,
         "backend": backend_identity("pymc", pm.__version__, lock_digest, worker_digest),
         "request_sha256": request_sha256,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        **fit_summary(diagnostics, config, prior_finite, posterior_finite, True),
         "posterior": {
             "parameter": "mu",
-            "mean": float(posterior_draws.mean()),
-            "sd": float(posterior_draws.std(ddof=1)),
-            "interval_lower": float(np.quantile(posterior_draws, 0.025)),
-            "interval_upper": float(np.quantile(posterior_draws, 0.975)),
-        },
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": True,
-            "identifiability_checks_passed": True,
+            **summary(posterior_draws, flatten=False),
         },
         "posterior_predictive": {
             "observed_mean": observed_mean,

@@ -1,5 +1,4 @@
 crate::vocabulary_enum! {
-    /// How far a model's implementation and validation have progressed.
     pub enum ModelMaturity {
         Experimental => "experimental",
         ExperimentalApproximation => "experimental_approximation",

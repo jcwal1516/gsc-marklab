@@ -17,34 +17,25 @@ use crate::Result;
 
 const MAXIMUM_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// Complete the study or stop at a reproducible boundary in its canonical slide order.
 #[derive(Clone, Copy, Debug)]
 pub enum MultiplexStudyTarget {
-    /// Restore/execute all slides and patient inference.
     Complete,
     /// Restore/execute the first positive number of slides, then return without a final report.
     ThroughSlides(usize),
 }
 
-/// Scientific output and honest execution dispositions from a resumable study invocation.
 pub struct MultiplexStudyRun {
     /// Present only after every slide and the patient node completes (including diagnostic output).
     pub result: Option<MultiplexStudyResult>,
-    /// Slide statistics actually executed during this invocation.
     pub executed_slides: usize,
-    /// Slide statistics restored from verified durable artifacts.
     pub restored_slides: usize,
     /// Append-only successful node executions, including any collection and patient nodes.
     pub durable_execution_count: usize,
 }
 
-/// Execute a recipe through the durable scheduler and exact-float codecs.
-///
-/// The root is one local project; no new worktree or external runtime is created. Sources and
-/// design are validated before project mutation. Work is serial. Up to 1,024 slides are reduced
-/// through concrete batches of at most 64 dependencies, preserving the durable input bound.
-/// Resume verifies all inputs and dependency outputs; completed statistics and Max-T are restored,
-/// not refitted. Publication is a separate operation so partial runs never masquerade as reports.
+/// Up to 1,024 slides are reduced through concrete batches of at most 64 dependencies, preserving
+/// the durable input bound. Publication is a separate operation so partial runs never masquerade
+/// as reports.
 /// A version 2 recipe's file-backed slides need absolute paths here (see
 /// [`execute_multiplex_study_file`]); their tables and masks are hashed into each slide's source
 /// identity, so a changed file is a cache miss.

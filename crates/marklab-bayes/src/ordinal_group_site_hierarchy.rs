@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
-    model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
+    model::{pymc_contract, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     ordinal_group::{
         OrdinalChecks, OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive,
     },
-    validation::{diagnostics_satisfy_policy, is_sha256, SummarySupport},
+    validation::{claim_if_complete, is_sha256, validate_fit_state, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -99,6 +99,53 @@ pub struct OrdinalGroupSiteHierarchyWorkerRequest {
     pub diagnostic_policy: DiagnosticPolicy,
 }
 
+/// `groups` lists the reference group first. Returns the patients and the site IDs, both sorted.
+pub(crate) fn validate_site_design(
+    model: &str,
+    requirements: &str,
+    groups: [&str; 2],
+    ordered_levels: &[String],
+    mut patients: Vec<OrdinalGroupSitePatientData>,
+) -> Result<(Vec<OrdinalGroupSitePatientData>, Vec<String>), BayesError> {
+    let [reference_group, comparison_group] = groups;
+    for level in ordered_levels {
+        require_identifier(format_args!("{model} level"), level)?;
+    }
+    if ordered_levels.iter().collect::<BTreeSet<_>>().len() != ordered_levels.len() {
+        return Err(BayesError::InvalidSpec(format!(
+            "{model} levels are invalid"
+        )));
+    }
+    patients.sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
+    let mut patient_ids = BTreeSet::new();
+    let mut site_groups = BTreeMap::<String, [usize; 2]>::new();
+    let mut level_counts = vec![0_usize; ordered_levels.len()];
+    for patient in &patients {
+        require_identifier(format_args!("{model} patient_id"), &patient.patient_id)?;
+        require_identifier(format_args!("{model} site_id"), &patient.site_id)?;
+        if !patient_ids.insert(patient.patient_id.as_str())
+            || (patient.group != reference_group && patient.group != comparison_group)
+            || patient.outcome_code as usize >= ordered_levels.len()
+        {
+            return Err(BayesError::InvalidSpec(format!(
+                "{model} patient rows are invalid"
+            )));
+        }
+        let group_index = usize::from(patient.group == comparison_group);
+        site_groups.entry(patient.site_id.clone()).or_default()[group_index] += 1;
+        level_counts[patient.outcome_code as usize] += 1;
+    }
+    if !(8..=64).contains(&site_groups.len())
+        || site_groups
+            .values()
+            .any(|counts| counts[0] < 2 || counts[1] < 2)
+        || level_counts.contains(&0)
+    {
+        return Err(BayesError::InvalidSpec(requirements.into()));
+    }
+    Ok((patients, site_groups.into_keys().collect()))
+}
+
 impl OrdinalGroupSiteHierarchyWorkerRequest {
     pub fn new(
         spec: OrdinalGroupSiteHierarchySpec,
@@ -136,64 +183,23 @@ impl OrdinalGroupSiteHierarchyWorkerRequest {
                 "ordinal site hierarchy controls or identities are invalid".into(),
             ));
         }
-        for level in &spec.ordered_levels {
-            require_identifier("ordinal site hierarchy level", level)?;
-        }
-        if spec.ordered_levels.iter().collect::<BTreeSet<_>>().len() != spec.ordered_levels.len() {
-            return Err(BayesError::InvalidSpec(
-                "ordinal site hierarchy levels are invalid".into(),
-            ));
-        }
-        let mut patients = spec.patients;
-        patients.sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
-        let mut patient_ids = BTreeSet::new();
-        let mut site_groups = BTreeMap::<String, [usize; 2]>::new();
-        let mut level_counts = vec![0_usize; spec.ordered_levels.len()];
-        for patient in &patients {
-            require_identifier("ordinal site hierarchy patient_id", &patient.patient_id)?;
-            require_identifier("ordinal site hierarchy site_id", &patient.site_id)?;
-            if !patient_ids.insert(patient.patient_id.as_str())
-                || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
-                || patient.outcome_code as usize >= spec.ordered_levels.len()
-            {
-                return Err(BayesError::InvalidSpec(
-                    "ordinal site hierarchy patient rows are invalid".into(),
-                ));
-            }
-            let group_index = usize::from(patient.group == spec.comparison_group);
-            site_groups.entry(patient.site_id.clone()).or_default()[group_index] += 1;
-            level_counts[patient.outcome_code as usize] += 1;
-        }
-        if !(8..=64).contains(&site_groups.len())
-            || site_groups
-                .values()
-                .any(|counts| counts[0] < 2 || counts[1] < 2)
-            || level_counts.contains(&0)
-        {
-            return Err(BayesError::InvalidSpec(
-                "ordinal site hierarchy requires 8-64 sites, two patients per group per site, and every level"
-                    .into(),
-            ));
-        }
+        let (patients, site_ids) = validate_site_design(
+            "ordinal site hierarchy",
+            "ordinal site hierarchy requires 8-64 sites, two patients per group per site, and every level",
+            [&spec.reference_group, &spec.comparison_group],
+            &spec.ordered_levels,
+            spec.patients,
+        )?;
         let maximum_total_iterations = 400_000;
-        if u64::from(sampling.chains)
-            * (u64::from(sampling.tune_per_chain) + u64::from(sampling.draws_per_chain))
-            > maximum_total_iterations
-        {
+        if sampling.total_iterations() > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "ordinal site hierarchy exceeds 400000 NUTS iterations".into(),
             ));
         }
-        let site_ids = site_groups.into_keys().collect();
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: OrdinalGroupSiteHierarchyModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -358,14 +364,12 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
             &self.posterior.levels,
             &self.posterior_predictive.levels,
         )?;
-        let diagnostics_pass =
-            diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != diagnostics_pass {
-            return Err(BayesError::WorkerContract(
-                "ordinal site hierarchy fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "ordinal site hierarchy fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_result(
@@ -385,11 +389,10 @@ impl OrdinalGroupSiteHierarchyWorkerResult {
             diagnostics: self.diagnostics,
             posterior_predictive: self.posterior_predictive,
             seed: request.sampling.seed,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalPatientOrdinalSiteVaryingGroupAssociation
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalPatientOrdinalSiteVaryingGroupAssociation,
+            ),
             request_sha256: self.request_sha256,
         }
     }

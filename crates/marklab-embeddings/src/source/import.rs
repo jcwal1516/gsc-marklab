@@ -4,8 +4,8 @@ use marklab_data::CohortHierarchy;
 use marklab_project::{ArtifactId, ArtifactRecord, ContentDigest};
 
 use crate::{
-    CellEmbeddingRowLink, CellEmbeddingTable, CellIdentityMap, ExpectedCellSet,
-    VerifiedCellEmbeddingArtifactGraph,
+    digest::sort_distinct, CellEmbeddingRowLink, CellEmbeddingTable, CellIdentityMap,
+    ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
 };
 
 use self::validation::{domain_error, import_error, require_record, require_schema};
@@ -26,7 +26,6 @@ pub use orchestration::{
 
 const MAX_NPY_HEADER_RETAINED_BYTES: usize = 64 * 1024 + 12;
 
-/// Exact artifact records bound to one CellViT H&E source import candidate.
 #[derive(Clone, Eq, PartialEq)]
 pub struct CellVitHeArtifactBindings {
     source_cells: ArtifactRecord,
@@ -37,7 +36,6 @@ pub struct CellVitHeArtifactBindings {
 }
 
 impl CellVitHeArtifactBindings {
-    /// Bind the source cells, source vectors, expected cells, identity map and converter records.
     pub fn from_records(
         source_cells: ArtifactRecord,
         source_vectors: ArtifactRecord,
@@ -52,29 +50,28 @@ impl CellVitHeArtifactBindings {
             identity_map.id(),
             converter.id(),
         ];
-        identifiers.sort_unstable();
-        if identifiers.windows(2).any(|pair| pair[0] == pair[1]) {
+        if !sort_distinct(&mut identifiers) {
             return Err(import_error(ImportFailure::ArtifactBindingMismatch));
         }
         require_record(
             &source_cells,
             "marklab.cell_embedding_source_cells",
-            Some("text/csv;profile=marklab-cellvit-he-bundle-v1"),
+            "text/csv;profile=marklab-cellvit-he-bundle-v1",
         )?;
         require_record(
             &source_vectors,
             "marklab.cell_embedding_source_npy",
-            Some("application/x-npy;profile=marklab-cellvit-he-f4-v1"),
+            "application/x-npy;profile=marklab-cellvit-he-f4-v1",
         )?;
         require_record(
             &expected_cells,
             "marklab.cell_embedding_expected_cells",
-            Some("application/vnd.marklab.embedding-expected-cells.v1"),
+            "application/vnd.marklab.embedding-expected-cells.v1",
         )?;
         require_record(
             &identity_map,
             "marklab.cell_embedding_identity_map",
-            Some("application/vnd.marklab.embedding-identity-map.v1"),
+            "application/vnd.marklab.embedding-identity-map.v1",
         )?;
         require_schema(&converter, "marklab.converter_manifest")?;
         let mut expected_identity_dependencies = [source_cells.id(), expected_cells.id()];
@@ -91,27 +88,22 @@ impl CellVitHeArtifactBindings {
         })
     }
 
-    /// Source-cell CSV artifact.
     pub fn source_cells_artifact_id(&self) -> ArtifactId {
         self.source_cells.id()
     }
 
-    /// Source-vector NPY artifact.
     pub fn source_vectors_artifact_id(&self) -> ArtifactId {
         self.source_vectors.id()
     }
 
-    /// Canonical expected-cell-set artifact.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells.id()
     }
 
-    /// Explicit source-local identity-map artifact.
     pub fn identity_map_artifact_id(&self) -> ArtifactId {
         self.identity_map.id()
     }
 
-    /// Reviewed converter-manifest artifact.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.converter.id()
     }
@@ -130,7 +122,6 @@ impl fmt::Debug for CellVitHeArtifactBindings {
     }
 }
 
-/// Borrowed domain inputs and explicit resource budgets for one promoted source import.
 #[derive(Clone, Copy)]
 pub struct CellVitHeImportRequest<'a> {
     expected: &'a ExpectedCellSet,
@@ -141,7 +132,6 @@ pub struct CellVitHeImportRequest<'a> {
 }
 
 impl<'a> CellVitHeImportRequest<'a> {
-    /// Declare the exact expected set, identity map, hierarchy, artifact roles, and budgets.
     pub fn new(
         expected: &'a ExpectedCellSet,
         identity_map: &'a CellIdentityMap,
@@ -159,7 +149,6 @@ impl<'a> CellVitHeImportRequest<'a> {
     }
 }
 
-/// Canonical source values and row linkage awaiting row-link publication and graph validation.
 pub struct CellVitHeImportCandidate {
     values: Vec<f32>,
     dimension: u32,
@@ -184,39 +173,32 @@ impl fmt::Debug for CellVitHeImportCandidate {
 }
 
 impl CellVitHeImportCandidate {
-    /// Number of canonical present source rows.
     pub fn row_count(&self) -> usize {
         self.row_link.entries().len()
     }
 
-    /// Fixed raw CellViT vector dimension.
     pub fn dimension(&self) -> u32 {
         self.dimension
     }
 
-    /// One canonical cell-sorted vector before provenance-gated table finalization.
     pub fn canonical_vector(&self, row: usize) -> Option<&[f32]> {
         let dimension = self.dimension as usize;
         let start = row.checked_mul(dimension)?;
         self.values.get(start..start.checked_add(dimension)?)
     }
 
-    /// All canonical cell-sorted contiguous source values.
     pub fn canonical_values(&self) -> &[f32] {
         &self.values
     }
 
-    /// Candidate source-row correspondence to encode and publish before provenance.
     pub fn row_link(&self) -> &CellEmbeddingRowLink {
         &self.row_link
     }
 
-    /// Aggregate-only exact NPY source facts.
     pub fn npy_summary(&self) -> CellVitNpySummary {
         self.npy_summary
     }
 
-    /// Aggregate-only exact CSV source facts.
     pub fn csv_summary(&self) -> CellVitCsvSummary {
         self.csv_summary
     }
@@ -258,7 +240,6 @@ impl CellVitHeImportCandidate {
     }
 }
 
-/// Provenance-gated canonical embedding table plus exact source-row correspondence.
 pub struct ImportedCellVitHeBundle {
     table: CellEmbeddingTable,
     row_link: CellEmbeddingRowLink,
@@ -280,22 +261,18 @@ impl fmt::Debug for ImportedCellVitHeBundle {
 }
 
 impl ImportedCellVitHeBundle {
-    /// Canonical cell-sorted contiguous embedding table.
     pub fn table(&self) -> &CellEmbeddingTable {
         &self.table
     }
 
-    /// Canonical cell-sorted source-row correspondence.
     pub fn row_link(&self) -> &CellEmbeddingRowLink {
         &self.row_link
     }
 
-    /// Aggregate-only exact NPY source facts.
     pub fn npy_summary(&self) -> CellVitNpySummary {
         self.npy_summary
     }
 
-    /// Aggregate-only exact CSV source facts.
     pub fn csv_summary(&self) -> CellVitCsvSummary {
         self.csv_summary
     }

@@ -11,6 +11,8 @@ use marklab::{
     CellId, CohortHierarchy, HierarchyId, HierarchyNode, PatientId, ReplicationRole, SlideId,
 };
 
+use crate::slide_domain::cell_hierarchy;
+
 fn artifact_id(label: &[u8]) -> ArtifactId {
     ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
 }
@@ -27,29 +29,6 @@ fn expected() -> ExpectedCellSet {
     .expect("expected cells")
 }
 
-fn hierarchy(expected: &ExpectedCellSet) -> CohortHierarchy {
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient ID"));
-    let slide = HierarchyId::from(SlideId::new("slide").expect("slide ID"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy")
-}
-
 fn link() -> CellEmbeddingRowLink {
     let expected = expected();
     CellEmbeddingRowLink::new(
@@ -59,7 +38,7 @@ fn link() -> CellEmbeddingRowLink {
         artifact_id(b"identity-map"),
         artifact_id(b"converter"),
         &expected,
-        &hierarchy(&expected),
+        &cell_hierarchy(&expected),
         vec![
             CellEmbeddingRowLinkEntry::present(cell("cell-a"), 2, 1),
             CellEmbeddingRowLinkEntry::missing_vector(cell("cell-b"), 0),
@@ -143,7 +122,7 @@ fn row_link_binds_exact_rows_statuses_hierarchy_and_dependencies() {
 #[test]
 fn row_link_rejects_gaps_duplicates_wrong_status_rows_and_non_cells() {
     let expected = expected();
-    let expected_hierarchy = hierarchy(&expected);
+    let expected_hierarchy = cell_hierarchy(&expected);
     let build = |entries| {
         CellEmbeddingRowLink::new(
             artifact_id(b"source-cells"),
@@ -213,7 +192,7 @@ fn row_link_rejects_gaps_duplicates_wrong_status_rows_and_non_cells() {
         artifact_id(b"identity-map"),
         artifact_id(b"converter"),
         &singleton,
-        &hierarchy(&singleton),
+        &cell_hierarchy(&singleton),
         vec![CellEmbeddingRowLinkEntry::extraction_failed(
             cell("cell-a"),
             0,
@@ -261,7 +240,7 @@ fn row_link_rejects_gaps_duplicates_wrong_status_rows_and_non_cells() {
         artifact_id(b"identity-map"),
         artifact_id(b"converter"),
         &singleton,
-        &hierarchy(&singleton),
+        &cell_hierarchy(&singleton),
         vec![CellEmbeddingRowLinkEntry::present(cell("cell-a"), 0, 0)],
         4_096,
     )
@@ -274,7 +253,7 @@ fn row_link_rejects_gaps_duplicates_wrong_status_rows_and_non_cells() {
         artifact_id(b"identity-map"),
         artifact_id(b"converter"),
         &singleton,
-        &hierarchy(&singleton),
+        &cell_hierarchy(&singleton),
         vec![CellEmbeddingRowLinkEntry::present(cell("cell-a"), 0, 0)],
         0,
     )

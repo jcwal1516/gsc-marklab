@@ -1,21 +1,23 @@
-pub(crate) use marklab_bayes::protocol::conditional_multitype_mark_sensitivity::{
-    Output, Scenario, View,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::FitState;
+use marklab_bayes::cross_check::POSITIVE;
+use marklab_bayes::protocol::conditional_multitype_mark_sensitivity::{Output, Scenario};
+use marklab_bayes::protocol::scenario_shift::{grid_fit_state, maximum_shift, mean_shift};
+use marklab_bayes::{FitState, SensitivityStatus};
+use marklab_core::backend::ClaimStatus;
+use marklab_core::vocabulary::StatisticalUnit;
 
-use super::conditional_multitype_mark;
-use super::conditional_multitype_mark::Args as FitArgs;
-use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
-use super::cross_backend;
+use super::conditional_multitype_mark::{
+    execute_prepared, prepare, Args as FitArgs, ConditionalMarkLimitArgs, ConditionalMarkModelArgs,
+    Output as FitOutput,
+};
+use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
 use super::CliError;
 use super::PosteriorSamplingArgs;
-use marklab_bayes::SensitivityStatus;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
+
+const LABEL: &str = "conditional multitype";
+const MINIMUM_SD: f64 = 1e-12;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -49,136 +51,93 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    if !args.materiality_threshold_sd.is_finite() || args.materiality_threshold_sd <= 0.0 {
+    let materiality_threshold_sd = args.materiality_threshold_sd;
+    if !POSITIVE.contains(&materiality_threshold_sd) {
         return Err(CliError::Input(
             "conditional multitype sensitivity threshold is invalid".into(),
         ));
     }
-    let conservative_parameters = args
-        .limits
-        .maximum_types
-        .checked_sub(1)
-        .and_then(|value| {
-            args.limits
-                .maximum_types
-                .checked_mul(args.limits.maximum_types + 1)
-                .and_then(|pairs| pairs.checked_div(2))
-                .and_then(|pairs| value.checked_add(pairs.checked_sub(1)?))
-        })
-        .ok_or_else(|| CliError::Input("sensitivity parameter work overflows".into()))?;
-    let total_work = u64::from(args.nuts.chains)
-        .checked_mul(u64::from(args.nuts.draws))
-        .and_then(|value| value.checked_mul(conservative_parameters as u64))
-        .and_then(|value| value.checked_mul(5))
-        .ok_or_else(|| CliError::Input("sensitivity total work overflows".into()))?;
-    if total_work > args.maximum_total_draw_parameter_work {
-        return Err(CliError::Input(format!(
-            "sensitivity total work exceeds maximum: {total_work} > {}",
-            args.maximum_total_draw_parameter_work
-        )));
-    }
-    let specifications = cross_backend::scale_scenarios(
-        ["intercept_sd", "interaction_sd"],
-        [
-            args.model.intercept_prior_sd,
-            args.model.interaction_prior_sd,
-        ],
-        0.5,
-        2.0,
+    // The fit refuses fewer than 3 or more than 8 types.
+    let types = args.limits.maximum_types.clamp(3, 8) as u64;
+    let parameters = types - 1 + types * (types + 1) / 2 - 1;
+    let work_per_fit = args.nuts.completed_draws().saturating_mul(parameters);
+    let model = FitArgs {
+        input: args.input,
+        model: args.model,
+        nuts: args.nuts,
+        limits: args.limits,
+        maximum_working_bytes: args.maximum_working_bytes,
+        maximum_tree_depth: args.maximum_tree_depth,
+        timeout_seconds: args.timeout_seconds,
+        out: PathBuf::new(),
+    };
+    let scenarios = scale_scenarios(
+        &model,
+        &["intercept_sd", "interaction_sd"],
+        HALF_TO_DOUBLE,
+        |model| {
+            vec![
+                &mut model.model.intercept_prior_sd,
+                &mut model.model.interaction_prior_sd,
+            ]
+        },
     );
-    let mut fitted = Vec::with_capacity(specifications.len());
-    for (name, [intercept_sd, interaction_sd]) in specifications {
-        let result = conditional_multitype_mark::execute(FitArgs {
-            input: args.input.clone(),
-            model: ConditionalMarkModelArgs {
-                reference_type: args.model.reference_type.clone(),
-                radius_um: args.model.radius_um,
-                intercept_prior_sd: intercept_sd,
-                interaction_prior_sd: interaction_sd,
-            },
-            nuts: args.nuts.clone(),
-            limits: args.limits.clone(),
-            maximum_working_bytes: args.maximum_working_bytes,
-            maximum_tree_depth: args.maximum_tree_depth,
-            timeout_seconds: args.timeout_seconds,
-            out: PathBuf::new(),
-        })?;
-        let view: View = serde_json::from_value(serde_json::to_value(&result)?)?;
-        fitted.push((name, intercept_sd, interaction_sd, result, view));
-    }
-    let baseline_affinities = fitted[0]
-        .4
-        .pair_affinity_contrasts
+    total_work(
+        LABEL,
+        work_per_fit,
+        scenarios.len(),
+        args.maximum_total_draw_parameter_work,
+    )?;
+    let fits = fit_scenarios(
+        LABEL,
+        &scenarios,
+        1,
+        |model| prepare(model.clone()),
+        |prepared| prepared.input_sha256().to_owned(),
+        |prepared| execute_prepared(&prepared),
+    )?;
+    let shifts = fits
         .iter()
-        .map(|row| {
-            (
-                row.type_a.clone(),
-                row.type_b.clone(),
-                row.contrast.mean,
-                row.contrast.sd,
-            )
-        })
-        .collect::<Vec<_>>();
-    let baseline_score_mean = fitted[0].4.comparison.spatial_composite_log_score.mean;
-    let baseline_score_sd = fitted[0].4.comparison.spatial_composite_log_score.sd;
-    let mut scenarios = Vec::with_capacity(fitted.len());
-    let mut any_material = false;
-    let mut all_complete = true;
-    for (name, intercept_sd, interaction_sd, result, view) in fitted {
-        let maximum_affinity_shift_sd = baseline_affinities
-            .iter()
-            .zip(&view.pair_affinity_contrasts)
-            .map(|((type_a, type_b, mean, sd), current)| {
-                if type_a != &current.type_a || type_b != &current.type_b {
-                    f64::INFINITY
-                } else {
-                    (current.contrast.mean - *mean).abs() / sd.max(1e-12)
-                }
-            })
-            .fold(0.0_f64, f64::max);
-        let composite_log_score_shift_sd =
-            (view.comparison.spatial_composite_log_score.mean - baseline_score_mean).abs()
-                / baseline_score_sd.max(1e-12);
-        let material = maximum_affinity_shift_sd > args.materiality_threshold_sd
-            || composite_log_score_shift_sd > args.materiality_threshold_sd;
-        any_material |= material;
-        all_complete &= view.fit_state == FitState::Complete;
-        scenarios.push(Scenario {
-            scenario: name,
-            intercept_prior_sd: intercept_sd,
-            interaction_prior_sd: interaction_sd,
-            maximum_affinity_shift_sd,
-            composite_log_score_shift_sd,
-            material,
-            result,
-        });
+        .map(|fit| standardized_shifts(&fits[0], fit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut fit_state = grid_fit_state(fits.iter().map(|fit| fit.fit_state));
+    if !shifts.iter().flatten().all(|shift| shift.is_finite()) {
+        fit_state = FitState::Nonconverged;
     }
-    let complete = all_complete
-        && scenarios.iter().all(|row| {
-            row.maximum_affinity_shift_sd.is_finite()
-                && row.composite_log_score_shift_sd.is_finite()
-        });
+    let scenarios = scenarios
+        .into_iter()
+        .zip(fits)
+        .zip(shifts)
+        .map(
+            |(((scenario, model), result), [affinity, log_score])| Scenario {
+                scenario,
+                intercept_prior_sd: model.model.intercept_prior_sd,
+                interaction_prior_sd: model.model.interaction_prior_sd,
+                maximum_affinity_shift_sd: affinity,
+                composite_log_score_shift_sd: log_score,
+                material: affinity.max(log_score) > materiality_threshold_sd,
+                result,
+            },
+        )
+        .collect::<Vec<_>>();
+    let sensitivity_status = if fit_state != FitState::Complete {
+        SensitivityStatus::DiagnosticOnlyNonconverged
+    } else if scenarios.iter().any(|row| row.material) {
+        SensitivityStatus::MaterialPriorSensitivity
+    } else {
+        SensitivityStatus::StableBelowDeclaredThreshold
+    };
     publish_json(
         &args.out,
         &Output {
             format: "marklab.conditional_multitype_mark_prior_sensitivity",
             version: 1,
             baseline_scenario: "baseline",
-            materiality_threshold_sd: args.materiality_threshold_sd,
+            materiality_threshold_sd,
             maximum_total_draw_parameter_work: args.maximum_total_draw_parameter_work,
             scenarios,
-            fit_state: if complete {
-                FitState::Complete
-            } else {
-                FitState::Nonconverged
-            },
-            sensitivity_status: if !complete {
-                SensitivityStatus::DiagnosticOnlyNonconverged
-            } else if any_material {
-                SensitivityStatus::MaterialPriorSensitivity
-            } else {
-                SensitivityStatus::StableBelowDeclaredThreshold
-            },
+            fit_state,
+            sensitivity_status,
             statistical_unit: StatisticalUnit::OneFixedLocationPattern,
             assumptions: [
                 "fixed_half_base_double_one_at_a_time_prior_grid",
@@ -190,4 +149,29 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             claim_status: ClaimStatus::ExperimentalPriorSensitivity,
         },
     )
+}
+
+/// Largest affinity shift and shift of the composite log score.
+fn standardized_shifts(baseline: &FitOutput, fit: &FitOutput) -> Result<[f64; 2], CliError> {
+    let (before, after) = (
+        &baseline.pair_affinity_contrasts,
+        &fit.pair_affinity_contrasts,
+    );
+    if !before
+        .iter()
+        .map(|row| (&row.type_a, &row.type_b))
+        .eq(after.iter().map(|row| (&row.type_a, &row.type_b)))
+    {
+        return Err(CliError::Backend(
+            "conditional multitype sensitivity type pairs differ".into(),
+        ));
+    }
+    Ok([
+        maximum_shift(before, after, MINIMUM_SD, |row| &row.contrast),
+        mean_shift(
+            &baseline.comparison.spatial_composite_log_score,
+            &fit.comparison.spatial_composite_log_score,
+            MINIMUM_SD,
+        ),
+    ])
 }

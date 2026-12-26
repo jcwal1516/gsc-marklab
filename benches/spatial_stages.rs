@@ -1,16 +1,21 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use marklab::{
     AnalysisConfig, AnalysisEngine, ArtifactStatus, ComponentMode, HeCell, IhcCell, LandmarkPair,
-    MultimodalEngine, MultimodalInput, OutputSection, OutputWriter, Pattern, PatternMeta,
-    RegistrationTransform, ResultDocument, ThreadSetting, TimingStage,
+    MultimodalEngine, MultimodalInput, OutputSection, OutputWriter, Pattern, RegistrationTransform,
+    ResultDocument, TimingStage,
 };
 use std::{
     hint::black_box,
     time::{Duration, Instant},
 };
 
+#[path = "support/binary_marks.rs"]
+mod binary_marks;
+
+use binary_marks::{full_profile, lattice, minimal_config};
+
 fn bench_spatial_stages(c: &mut Criterion) {
-    let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
+    let full = full_profile();
     let sizes: &[usize] = if full { &[256, 512, 1_024] } else { &[256] };
     let mut group = c.benchmark_group("spatial_stages");
     group.sample_size(10);
@@ -168,48 +173,20 @@ fn assert_rank_probability(p: f64) {
 
 fn lattice_pattern(n: usize) -> Pattern {
     let side = (n as f64).sqrt().ceil() as usize;
-    let mut pattern = Pattern::from_arrays(
-        (0..n).map(|i| (i % side) as f64).collect(),
-        (0..n).map(|i| (i / side) as f64).collect(),
-        (0..n).map(|i| u8::from(i % 7 == 0)).collect(),
-        PatternMeta {
-            case_id: "bench".into(),
-            timepoint: "post".into(),
-            protein: "MSH6".into(),
-            slide_id: None,
-            section_id: None,
-            stain_batch: None,
-            block_id: None,
-            region_id: None,
-        },
-    )
-    .expect("unit-lattice pattern");
+    let mut pattern = lattice(n, 7);
     pattern.window.area_um2 = (side * side) as f64;
-    pattern.window.analysis_effective_length_um = side as f64;
-    pattern.window.d_nn_mean_um = 1.0;
     pattern
 }
 
 fn base_config(n: usize) -> AnalysisConfig {
-    let mut config = AnalysisConfig::default();
+    let mut config = minimal_config(n);
     config.analysis.analyze_components = ComponentMode::Pooled;
-    config.validation.n_min = n;
-    config.validation.n_marked_min = 1;
-    config.validation.n_unmarked_min = 1;
-    config.validation.area_min_um2 = 1.0;
-    config.validation.k_shell_min = 1;
     config.spectrum.k_shells = 1;
-    config.spectrum.low_k_shells = 1;
-    config.spectrum.anisotropy_low_k_shells = 1;
     config.spectrum.fit_low_k_alpha = false;
     config.permutation.b = 19;
     config.permutation.seed = 123;
-    config.permutation.stratified = false;
     // The public configuration requires B + 1 >= 2 / alpha.
     config.inference.family_wise_alpha = 0.10;
-    config.periodogram.enabled = false;
-    config.multiscale_residual.enabled = false;
-    config.performance.threads = ThreadSetting::Count(1);
     config
 }
 
@@ -265,7 +242,7 @@ fn configure_multimodal(config: &mut AnalysisConfig) {
 }
 
 fn bench_complete_marked_and_output(c: &mut Criterion) {
-    let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
+    let full = full_profile();
     let n = if full { 1_024 } else { 256 };
     let side = (n as f64).sqrt() as usize;
     let mut pattern = lattice_pattern(n);
@@ -350,7 +327,7 @@ fn bench_complete_marked_and_output(c: &mut Criterion) {
 }
 
 fn bench_complete_multimodal(c: &mut Criterion) {
-    let full = std::env::var("MARKLAB_BENCH_PROFILE").as_deref() == Ok("full");
+    let full = full_profile();
     let radius_sizes: &[usize] = if full {
         &[1_024, 2_048, 4_096, 8_192]
     } else {

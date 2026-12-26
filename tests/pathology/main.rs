@@ -1,5 +1,8 @@
 #[path = "../support"]
 mod support {
+    #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod command;
     pub mod multiplex_study;
 }
 

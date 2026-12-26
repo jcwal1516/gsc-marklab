@@ -2,7 +2,14 @@ use marklab_cohort::{
     max_t_multiple_endpoint_blocked_permutation,
     max_t_multiple_endpoint_blocked_step_down_permutation, max_t_multiple_endpoint_permutation,
     max_t_multiple_endpoint_step_down_permutation, InferenceAlternative, InferenceMultiplicity,
-    InferenceNullFamily, MaxTPermutationSpec, PatientEndpointVector, PatientExchangeabilityBlock,
+    InferenceNullFamily, MaxTCorrection, MaxTPermutationSpec, PatientEndpointVector,
+};
+
+mod support;
+
+use support::{
+    endpoint_welch, max_t_adjustment, north_south_assignments, north_south_blocks, one_block,
+    Shuffles,
 };
 
 const NAMESPACE: u64 = 0x6d61_785f_745f_7065;
@@ -31,7 +38,12 @@ fn max_t_adjustment_and_critical_value_match_a_slow_reference() {
         alpha: 0.05,
     };
     let result = max_t_multiple_endpoint_permutation(&patients, &spec).expect("Max-T result");
-    let (adjusted, critical) = slow_reference(&patients, &spec);
+    let (adjusted, critical) = slow_reference(
+        &patients,
+        &spec,
+        &one_block(patients.len()),
+        MaxTCorrection::SingleStep,
+    );
     assert_eq!(
         result
             .endpoints
@@ -63,19 +75,7 @@ fn blocked_max_t_matches_a_patient_id_keyed_slow_reference() {
         values: values.into(),
     })
     .collect::<Vec<_>>();
-    let assignments = [
-        ("b-4", "south"),
-        ("b-3", "south"),
-        ("a-4", "south"),
-        ("a-3", "south"),
-        ("b-2", "north"),
-        ("b-1", "north"),
-        ("a-2", "north"),
-        ("a-1", "north"),
-    ]
-    .into_iter()
-    .map(|(patient, block)| PatientExchangeabilityBlock::new(patient, block).expect("assignment"))
-    .collect::<Vec<_>>();
+    let assignments = north_south_assignments();
     let spec = MaxTPermutationSpec {
         group_a: "A".into(),
         group_b: "B".into(),
@@ -85,7 +85,12 @@ fn blocked_max_t_matches_a_patient_id_keyed_slow_reference() {
     };
     let result = max_t_multiple_endpoint_blocked_permutation(&patients, &assignments, &spec)
         .expect("blocked Max-T");
-    let (adjusted, critical) = slow_blocked_reference(&patients, &spec);
+    let (adjusted, critical) = slow_reference(
+        &patients,
+        &spec,
+        &north_south_blocks(),
+        MaxTCorrection::SingleStep,
+    );
     assert_eq!(
         result
             .endpoints
@@ -130,19 +135,7 @@ fn step_down_max_t_matches_slow_unblocked_and_blocked_references() {
         values: values.into(),
     })
     .collect::<Vec<_>>();
-    let assignments = [
-        ("b-4", "south"),
-        ("b-3", "south"),
-        ("a-4", "south"),
-        ("a-3", "south"),
-        ("b-2", "north"),
-        ("b-1", "north"),
-        ("a-2", "north"),
-        ("a-1", "north"),
-    ]
-    .into_iter()
-    .map(|(patient, block)| PatientExchangeabilityBlock::new(patient, block).expect("assignment"))
-    .collect::<Vec<_>>();
+    let assignments = north_south_assignments();
     let spec = MaxTPermutationSpec {
         group_a: "A".into(),
         group_b: "B".into(),
@@ -158,11 +151,23 @@ fn step_down_max_t_matches_slow_unblocked_and_blocked_references() {
             .expect("blocked step-down Max-T");
     assert_eq!(
         endpoint_p_values(&unblocked.endpoints),
-        slow_step_down_reference(&patients, &spec, false)
+        slow_reference(
+            &patients,
+            &spec,
+            &one_block(patients.len()),
+            MaxTCorrection::StepDown
+        )
+        .0
     );
     assert_eq!(
         endpoint_p_values(&blocked.endpoints),
-        slow_step_down_reference(&patients, &spec, true)
+        slow_reference(
+            &patients,
+            &spec,
+            &north_south_blocks(),
+            MaxTCorrection::StepDown
+        )
+        .0
     );
     assert_eq!(blocked.inference_design.block_count(), 2);
 }
@@ -174,186 +179,30 @@ fn endpoint_p_values(endpoints: &[marklab_cohort::MaxTEndpointResult]) -> Vec<f6
         .collect()
 }
 
-fn slow_step_down_reference(
-    patients: &[PatientEndpointVector],
-    spec: &MaxTPermutationSpec,
-    blocked: bool,
-) -> Vec<f64> {
-    let observed_labels = patients
-        .iter()
-        .map(|patient| patient.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = statistics(patients, &observed_labels);
-    let mut order = (0..observed.len()).collect::<Vec<_>>();
-    order.sort_by(|left, right| {
-        observed[*right]
-            .abs()
-            .total_cmp(&observed[*left].abs())
-            .then_with(|| left.cmp(right))
-    });
-    let mut exceedances = vec![0usize; observed.len()];
-    for replicate in 0..spec.permutations {
-        let mut labels = observed_labels.clone();
-        let mut state = derive_seed(spec.seed, replicate);
-        let blocks: &[&[usize]] = if blocked {
-            &[&[0, 1, 2, 3], &[4, 5, 6, 7]]
-        } else {
-            &[&[0, 1, 2, 3, 4, 5, 6, 7]]
-        };
-        for block in blocks {
-            let mut sources = block.to_vec();
-            for index in (1..sources.len()).rev() {
-                state = splitmix64(state ^ index as u64);
-                let other = (state % (index as u64 + 1)) as usize;
-                sources.swap(index, other);
-            }
-            for (position, source) in block.iter().zip(sources) {
-                labels[*position] = observed_labels[source];
-            }
-        }
-        let null = statistics(patients, &labels);
-        for (rank, endpoint_index) in order.iter().enumerate() {
-            let maximum = order[rank..]
-                .iter()
-                .map(|remaining| null[*remaining].abs())
-                .fold(0.0_f64, f64::max);
-            exceedances[*endpoint_index] += usize::from(maximum >= observed[*endpoint_index].abs());
-        }
-    }
-    let mut adjusted = exceedances
-        .into_iter()
-        .map(|count| (count as f64 + 1.0) / (spec.permutations + 1) as f64)
-        .collect::<Vec<_>>();
-    let mut previous = 0.0_f64;
-    for endpoint_index in order {
-        previous = previous.max(adjusted[endpoint_index]);
-        adjusted[endpoint_index] = previous;
-    }
-    adjusted
-}
-
-fn slow_blocked_reference(
-    patients: &[PatientEndpointVector],
-    spec: &MaxTPermutationSpec,
-) -> (Vec<f64>, f64) {
-    let observed_labels = patients
-        .iter()
-        .map(|patient| patient.group == spec.group_a)
-        .collect::<Vec<_>>();
-    let observed = statistics(patients, &observed_labels);
-    let mut maxima = Vec::with_capacity(spec.permutations);
-    for replicate in 0..spec.permutations {
-        let mut labels = observed_labels.clone();
-        let mut state = derive_seed(spec.seed, replicate);
-        for block in [[0, 1, 2, 3], [4, 5, 6, 7]] {
-            let mut sources = block;
-            for index in (1..sources.len()).rev() {
-                state = splitmix64(state ^ index as u64);
-                let other = (state % (index as u64 + 1)) as usize;
-                sources.swap(index, other);
-            }
-            for (position, source) in block.into_iter().zip(sources) {
-                labels[position] = observed_labels[source];
-            }
-        }
-        maxima.push(
-            statistics(patients, &labels)
-                .into_iter()
-                .map(f64::abs)
-                .fold(0.0_f64, f64::max),
-        );
-    }
-    let adjusted = observed
-        .iter()
-        .map(|statistic| {
-            (maxima
-                .iter()
-                .filter(|maximum| **maximum >= statistic.abs())
-                .count() as f64
-                + 1.0)
-                / (spec.permutations + 1) as f64
-        })
-        .collect();
-    maxima.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
-    let critical = maxima[rank.saturating_sub(1).min(maxima.len() - 1)];
-    (adjusted, critical)
-}
-
 fn slow_reference(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
+    blocks: &[Vec<usize>],
+    correction: MaxTCorrection,
 ) -> (Vec<f64>, f64) {
     let observed_labels = patients
         .iter()
         .map(|patient| patient.group == spec.group_a)
         .collect::<Vec<_>>();
-    let observed = statistics(patients, &observed_labels);
-    let mut maxima = Vec::with_capacity(spec.permutations);
-    for replicate in 0..spec.permutations {
-        let mut labels = observed_labels.clone();
-        let mut state = derive_seed(spec.seed, replicate);
-        for index in (1..labels.len()).rev() {
-            state = splitmix64(state ^ index as u64);
-            let other = (state % (index as u64 + 1)) as usize;
-            labels.swap(index, other);
-        }
-        maxima.push(
-            statistics(patients, &labels)
-                .into_iter()
-                .map(f64::abs)
-                .fold(0.0_f64, f64::max),
-        );
-    }
-    let adjusted = observed
-        .iter()
-        .map(|statistic| {
-            (maxima
-                .iter()
-                .filter(|maximum| **maximum >= statistic.abs())
-                .count() as f64
-                + 1.0)
-                / (spec.permutations + 1) as f64
-        })
-        .collect();
-    maxima.sort_by(f64::total_cmp);
-    let rank = ((1.0 - spec.alpha) * (spec.permutations + 1) as f64).ceil() as usize;
-    let critical = maxima[rank.saturating_sub(1).min(maxima.len() - 1)];
-    (adjusted, critical)
-}
-
-fn statistics(patients: &[PatientEndpointVector], labels: &[bool]) -> Vec<f64> {
-    (0..patients[0].values.len())
-        .map(|endpoint| {
-            let a = patients
-                .iter()
-                .zip(labels)
-                .filter_map(|(patient, label)| label.then_some(patient.values[endpoint]))
-                .collect::<Vec<_>>();
-            let b = patients
-                .iter()
-                .zip(labels)
-                .filter_map(|(patient, label)| (!label).then_some(patient.values[endpoint]))
-                .collect::<Vec<_>>();
-            let mean_a = a.iter().sum::<f64>() / a.len() as f64;
-            let mean_b = b.iter().sum::<f64>() / b.len() as f64;
-            let variance_a =
-                a.iter().map(|value| (value - mean_a).powi(2)).sum::<f64>() / (a.len() - 1) as f64;
-            let variance_b =
-                b.iter().map(|value| (value - mean_b).powi(2)).sum::<f64>() / (b.len() - 1) as f64;
-            (mean_a - mean_b) / (variance_a / a.len() as f64 + variance_b / b.len() as f64).sqrt()
-        })
-        .collect()
-}
-
-fn derive_seed(base_seed: u64, replicate: usize) -> u64 {
-    splitmix64(splitmix64(base_seed ^ NAMESPACE) ^ replicate as u64)
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
+    let shuffles = Shuffles {
+        namespace: NAMESPACE,
+        seed: spec.seed,
+        permutations: spec.permutations,
+        blocks,
+    };
+    let null_rows = shuffles
+        .labels(&observed_labels)
+        .map(|labels| endpoint_welch(patients, &labels))
+        .collect::<Vec<_>>();
+    max_t_adjustment(
+        &endpoint_welch(patients, &observed_labels),
+        &null_rows,
+        correction,
+        spec.alpha,
+    )
 }

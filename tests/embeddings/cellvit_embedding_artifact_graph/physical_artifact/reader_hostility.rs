@@ -1,61 +1,8 @@
 use super::*;
 
-fn first_embedding_buffer_offset(bytes: &[u8], buffer_index: usize) -> usize {
-    let footer_length_offset = bytes.len() - 10;
-    let footer_length = i32::from_le_bytes(
-        bytes[footer_length_offset..footer_length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    ) as usize;
-    let footer_start = bytes.len() - 10 - footer_length;
-    let footer = arrow::ipc::root_as_footer(&bytes[footer_start..footer_start + footer_length])
-        .expect("footer");
-    let block = footer.recordBatches().expect("batches").get(0);
-    let message_start = block.offset() as usize;
-    let body_start = message_start + block.metaDataLength() as usize;
-    let message = arrow::ipc::root_as_message(
-        &bytes[message_start + 8..message_start + block.metaDataLength() as usize],
-    )
-    .expect("message");
-    let buffer = message
-        .header_as_record_batch()
-        .expect("batch")
-        .buffers()
-        .expect("buffers")
-        .get(buffer_index);
-    body_start + buffer.offset() as usize
-}
-
-fn first_footer_record_block_offset(bytes: &[u8]) -> usize {
-    let footer_length_offset = bytes.len() - 10;
-    let footer_length = i32::from_le_bytes(
-        bytes[footer_length_offset..footer_length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    ) as usize;
-    let footer_start = bytes.len() - 10 - footer_length;
-    let footer_bytes = &bytes[footer_start..footer_start + footer_length];
-    let footer = arrow::ipc::root_as_footer(footer_bytes).expect("footer");
-    let raw = footer.recordBatches().expect("batches").get(0).0;
-    footer_start
-        + footer_bytes
-            .windows(raw.len())
-            .position(|window| window == raw)
-            .expect("record block")
-}
-
-fn replace_all_same_length(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
-    assert_eq!(from.len(), to.len());
-    let offsets = bytes
-        .windows(from.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == from).then_some(index))
-        .collect::<Vec<_>>();
-    for offset in &offsets {
-        bytes[*offset..*offset + to.len()].copy_from_slice(to);
-    }
-    offsets.len()
-}
+use crate::support::arrow_ipc::{
+    body_buffer_range, footer_block_location, replace_all_same_length,
+};
 
 #[test]
 fn borrowed_and_managed_parquet_paths_reject_the_same_hostile_page_header() {
@@ -246,7 +193,7 @@ fn verified_store_and_borrowed_arrow_paths_reject_the_same_hostile_block() {
         &fixture,
         CellEmbeddingRow::present(cell("cell-a"), vec![0.25; 1_280]),
     );
-    let block_offset = first_footer_record_block_offset(&bytes);
+    let block_offset = footer_block_location(&bytes, 0).0;
     bytes[block_offset..block_offset + 8].copy_from_slice(&(-1_i64).to_le_bytes());
     let draft = embedding_table_record(&fixture, &bytes);
     let record = fixture
@@ -254,16 +201,7 @@ fn verified_store_and_borrowed_arrow_paths_reject_the_same_hostile_block() {
         .publish(&draft, |writer| writer.write_all(&bytes))
         .expect("publish hostile fixture")
         .into_record();
-    let expected_record = record_with_schema(&fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(&fixture, "marklab.cell_embedding_row_link");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    let bindings = physical_bindings(&fixture, &table);
     let borrowed_error = preflight_cell_embedding_table_arrow_bytes(
         &bytes,
         &fixture.expected,
@@ -321,7 +259,7 @@ fn arrow_reader_rejects_nonfinite_negative_zero_status_link_and_logical_drift() 
         &fixture,
         CellEmbeddingRow::present(cell("cell-a"), vec![0.25; 1_280]),
     );
-    let value_offset = first_embedding_buffer_offset(&canonical, 5);
+    let value_offset = body_buffer_range(&canonical, 0, 5).start;
 
     let mut nonfinite = canonical.clone();
     nonfinite[value_offset..value_offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
@@ -358,7 +296,7 @@ fn arrow_reader_rejects_nonfinite_negative_zero_status_link_and_logical_drift() 
     ));
 
     let mut invalid_status = canonical.clone();
-    let status_offset = first_embedding_buffer_offset(&invalid_status, 8);
+    let status_offset = body_buffer_range(&invalid_status, 0, 8).start;
     invalid_status[status_offset..status_offset + 7].copy_from_slice(b"invalid");
     let invalid_status_record = embedding_table_record(&fixture, &invalid_status);
     let error = read_cell_embedding_table_arrow_bytes(
@@ -453,7 +391,7 @@ fn arrow_reader_rejects_hidden_nonzero_and_malformed_string_offsets() {
     )
     .expect("canonical missing row");
     assert_eq!(decoded, expected_table);
-    let value_offset = first_embedding_buffer_offset(&hidden_nonzero, 5);
+    let value_offset = body_buffer_range(&hidden_nonzero, 0, 5).start;
     hidden_nonzero[value_offset..value_offset + 4].copy_from_slice(&1.0_f32.to_le_bytes());
     let hidden_record = embedding_table_record(&missing, &hidden_nonzero);
     assert!(matches!(
@@ -476,7 +414,7 @@ fn arrow_reader_rejects_hidden_nonzero_and_malformed_string_offsets() {
         &present,
         CellEmbeddingRow::present(cell("cell-a"), vec![0.25; 1_280]),
     );
-    let offsets_start = first_embedding_buffer_offset(&malformed_offsets, 1);
+    let offsets_start = body_buffer_range(&malformed_offsets, 0, 1).start;
     malformed_offsets[offsets_start + 4..offsets_start + 8]
         .copy_from_slice(&i32::MAX.to_le_bytes());
     let malformed_record = embedding_table_record(&present, &malformed_offsets);

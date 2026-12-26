@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{sparse_radius_graph::build_sparse_radius_graph, GraphError, GraphNodeInput};
+use crate::{
+    sparse_radius_graph::{build_sparse_radius_graph, radius_controls_are_valid},
+    GraphError, GraphNodeInput,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -221,15 +224,13 @@ pub fn graph_group_centrality_workflow(
 }
 
 fn validate_controls(spec: &GraphGroupCentralitySpec) -> Result<(), GraphError> {
-    if spec.nodes.len() < 2
-        || spec.maximum_nodes < 2
-        || spec.nodes.len() > spec.maximum_nodes
-        || !spec.radius_um.is_finite()
-        || spec.radius_um <= 0.0
-        || !(spec.radius_um * spec.radius_um).is_finite()
-        || spec.maximum_candidate_pairs == 0
-        || spec.maximum_edges == 0
-        || spec.maximum_group_distance_work == 0
+    if !radius_controls_are_valid(
+        spec.nodes.len(),
+        spec.radius_um,
+        spec.maximum_nodes,
+        spec.maximum_candidate_pairs,
+        spec.maximum_edges,
+    ) || spec.maximum_group_distance_work == 0
         || spec.maximum_clustering_wedges == 0
         || spec.maximum_working_bytes == 0
     {

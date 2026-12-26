@@ -24,11 +24,7 @@ impl ObservationWindow2D {
         angles
             .try_reserve_exact(self.translation_segment_count().saturating_mul(2))
             .map_err(|_| ObservationWindowError::VisibleCircleAllocationFailed)?;
-        for ring in self
-            .polygons
-            .iter()
-            .flat_map(|polygon| std::iter::once(&polygon.exterior).chain(polygon.holes.iter()))
-        {
+        for ring in self.polygons.iter().flat_map(|polygon| polygon.rings()) {
             for segment in ring.windows(2) {
                 circle_segment_intersection_angles(
                     [center_x_um, center_y_um],

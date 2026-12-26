@@ -56,22 +56,18 @@ macro_rules! preflight_summary {
                 }
             }
 
-            /// Exact canonical row count.
             pub fn row_count(self) -> u64 {
                 self.row_count
             }
 
-            /// Number of canonical row groups.
             pub fn row_group_count(self) -> u32 {
                 self.row_group_count
             }
 
-            /// Exact encoded Parquet file length.
             pub fn encoded_byte_len(self) -> u64 {
                 self.encoded_byte_len
             }
 
-            /// SHA-256 of the exact preflighted bytes.
             pub fn content_digest(self) -> ContentDigest {
                 self.content_digest
             }
@@ -99,7 +95,6 @@ pub(super) struct CommonParquetPreflight {
     pub(super) metadata: ParquetMetaData,
 }
 
-/// Raw-preflight borrowed canonical footprint Parquet bytes.
 pub fn preflight_patch_footprint_set_parquet_bytes(
     bytes: &[u8],
     expected: &ExpectedPatchSet,
@@ -123,7 +118,6 @@ pub fn preflight_patch_footprint_set_parquet_bytes(
     Ok(PatchFootprintParquetPreflight::from_common(&prepared))
 }
 
-/// Raw-preflight borrowed canonical overlap Parquet bytes.
 pub fn preflight_patch_overlap_graph_parquet_bytes(
     bytes: &[u8],
     expected: &ExpectedPatchSet,

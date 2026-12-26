@@ -1,9 +1,12 @@
 use marklab_project::{ArtifactCatalog, ArtifactId, LocalArtifactStore};
 
 use super::{
-    derived_region::require_patch_region_profile,
     managed::{require_available, require_canonical_payload},
-    record::{require_dependencies, require_record_profile, required_record},
+    record::{
+        require_dependencies_for, require_patch_region_profile, require_record_profile,
+        required_record,
+    },
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
 };
 use crate::{
@@ -21,11 +24,6 @@ impl MultiscaleEmbeddingSupport {
     ///
     /// This receipt preserves producer-declared support lineage. It does not establish region
     /// geometry, a tissue mask, or a complete observation window.
-    ///
-    /// # Errors
-    ///
-    /// Returns a redacted graph error for variant, binding, role, record, canonical-payload, or
-    /// managed-availability drift.
     pub fn verify_region_from_patches_artifact(
         &self,
         support_artifact_id: ArtifactId,
@@ -40,7 +38,7 @@ impl MultiscaleEmbeddingSupport {
                 role: MultiscaleEmbeddingArtifactRole::RegionSupport,
             },
         )?;
-        let patch_bindings = patch_support.bindings();
+        let patch_bindings = patch_support;
         let nonzero_relation_count =
             u64::try_from(link.nonzero_relation_count()).map_err(|_| {
                 MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch {
@@ -53,7 +51,6 @@ impl MultiscaleEmbeddingSupport {
             || support_bindings.patch_region_link.artifact_id() != verified_link.artifact_id()
             || support_bindings.patch_region_link.logical_digest() != verified_link.logical_digest()
             || verified_link.artifact_id() == patch_bindings.artifact_id
-            || verified_link.artifact_id() != support_bindings.patch_region_link.artifact_id()
             || verified_link.logical_digest() != link.logical_digest()
             || verified_link.assessed_pair_count() != link.assessed_pair_count()
             || verified_link.row_count() != nonzero_relation_count
@@ -97,38 +94,34 @@ impl MultiscaleEmbeddingSupport {
         )?;
         require_patch_region_profile(link_record, verified_link.row_count())?;
 
-        let mut region_support_dependencies =
-            [patch_bindings.artifact_id, verified_link.artifact_id()];
-        region_support_dependencies.sort_unstable();
-        require_dependencies(
-            region_support_record,
+        require_dependencies_for(
+            catalog,
             MultiscaleEmbeddingArtifactRole::RegionSupport,
-            &region_support_dependencies,
+            support_artifact_id,
+            [patch_bindings.artifact_id, verified_link.artifact_id()],
         )?;
-        let mut patch_support_dependencies = [
-            patch_bindings.patch_context_artifact_id,
-            patch_bindings.patch_footprints_artifact_id,
-            patch_bindings.patch_overlap_artifact_id,
-        ];
-        patch_support_dependencies.sort_unstable();
-        require_dependencies(
-            patch_support_record,
+        require_dependencies_for(
+            catalog,
             MultiscaleEmbeddingArtifactRole::PatchSupport,
-            &patch_support_dependencies,
+            patch_bindings.artifact_id,
+            [
+                patch_bindings.patch_context_artifact_id,
+                patch_bindings.patch_footprints_artifact_id,
+                patch_bindings.patch_overlap_artifact_id,
+            ],
         )?;
-        let mut link_dependencies = [
-            link.expected_patches_artifact_id(),
-            link.expected_regions_artifact_id(),
-            link.patch_context_artifact_id(),
-            link.patch_footprints_artifact_id(),
-            link.converter_artifact_id(),
-            link.assessment_artifact_id(),
-        ];
-        link_dependencies.sort_unstable();
-        require_dependencies(
-            link_record,
+        require_dependencies_for(
+            catalog,
             MultiscaleEmbeddingArtifactRole::PatchRegionLink,
-            &link_dependencies,
+            verified_link.artifact_id(),
+            [
+                link.expected_patches_artifact_id(),
+                link.expected_regions_artifact_id(),
+                link.patch_context_artifact_id(),
+                link.patch_footprints_artifact_id(),
+                link.converter_artifact_id(),
+                link.assessment_artifact_id(),
+            ],
         )?;
 
         require_canonical_payload(
@@ -157,10 +150,4 @@ impl MultiscaleEmbeddingSupport {
             nonzero_relation_count,
         ))
     }
-}
-
-fn binding_mismatch<T>(
-    role: MultiscaleEmbeddingArtifactRole,
-) -> Result<T, MultiscaleEmbeddingArtifactGraphError> {
-    Err(MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch { role })
 }

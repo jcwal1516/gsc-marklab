@@ -6,7 +6,7 @@ use marklab_cohort::{
 };
 use marklab_policy::{determine_result_maturity, ExecutionModeKind, Maturity, ResultMaturitySpec};
 
-use crate::Result;
+use crate::{common::finite::canonical_zero, Result};
 
 use super::{
     invalid,
@@ -213,5 +213,5 @@ fn equal_slide_mean(values: &[f64]) -> Result<f64> {
     if !mean.is_finite() {
         return Err(invalid("patient slide mean is nonfinite"));
     }
-    Ok(if mean == 0.0 { 0.0 } else { mean })
+    Ok(canonical_zero(mean))
 }

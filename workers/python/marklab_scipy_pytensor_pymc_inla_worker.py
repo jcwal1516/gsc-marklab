@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Nested-Laplace (INLA-style) worker for a Poisson-lognormal model, with a PyMC NUTS check."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -178,7 +176,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     if sampling["chains"] * (sampling["tune"] + sampling["draws"]) > maximum_total:
         raise ContractError("NUTS iterations exceed resource limit")
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
 
     policy = nuts_policy(
@@ -201,6 +199,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "mode_tolerance": mode_tolerance,
         "maximum_mode_iterations": maximum_mode_iterations,
         "rmse_limit": rmse_limit,
+        "output_limit": output_limit,
         **sampling,
         **policy,
     }
@@ -516,7 +515,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(scipy=scipy.__version__, pytensor=pytensor.__version__, pymc=pm.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

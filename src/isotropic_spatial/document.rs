@@ -1,8 +1,9 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
+use crate::edge_corrected::document::{
+    self, valid_digest, Analysis, DocumentTexts, Limits, Point, Statistic, StoredAnalysis,
+};
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::errors::{MarklabError, Result};
 
@@ -11,107 +12,22 @@ use super::{
     IsotropicSpatialStatus,
 };
 
-/// Stable format identifier for isotropic spatial results.
 pub const ISOTROPIC_SPATIAL_FORMAT: &str = "marklab.isotropic_spatial";
-/// Current standalone isotropic result version.
 pub const ISOTROPIC_SPATIAL_FORMAT_VERSION: &str = "1";
 
-/// Strict standalone document for one isotropic K/L analysis.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct IsotropicSpatialResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<IsotropicWorkflowIdentity>,
-    analysis: IsotropicSpatialResult,
-}
+impl StoredAnalysis for IsotropicSpatialResult {
+    const FORMAT: &'static str = ISOTROPIC_SPATIAL_FORMAT;
+    const FORMAT_VERSION: &'static str = ISOTROPIC_SPATIAL_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "isotropic spatial result",
+        encoded: "isotropic result",
+        normalized: Some("isotropic"),
+        format_error: "isotropic result format differs",
+        workflow_error: "isotropic workflow identity is invalid",
+    };
 
-/// Durable cache disposition attached by the project CLI.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IsotropicCacheStatus {
-    /// The node executed and committed canonical output.
-    Miss,
-    /// Verified canonical output was replayed.
-    Hit,
-}
-
-/// Exact scheduler/cache identity attached to a standalone result.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct IsotropicWorkflowIdentity {
-    /// Scheduler cache key.
-    pub cache_key: String,
-    /// Hit or miss disposition.
-    pub cache_status: IsotropicCacheStatus,
-    /// Canonical node-output artifact digest.
-    pub output_artifact_digest: String,
-    /// Exact node-output bytes.
-    pub output_artifact_bytes: u64,
-}
-
-impl IsotropicSpatialResultDocument {
-    /// Wrap and validate one typed isotropic analysis.
-    pub fn new(analysis: IsotropicSpatialResult) -> Result<Self> {
-        let document = Self {
-            format: ISOTROPIC_SPATIAL_FORMAT.into(),
-            format_version: ISOTROPIC_SPATIAL_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Decode and semantically validate strict version-one JSON.
-    pub fn from_json(text: &str) -> Result<Self> {
-        document::decode(text, "isotropic spatial result", Self::validate)
-    }
-
-    /// Borrow the typed analysis.
-    pub fn analysis(&self) -> &IsotropicSpatialResult {
-        &self.analysis
-    }
-
-    /// Consume the wrapper and return the typed analysis.
-    pub fn into_analysis(self) -> IsotropicSpatialResult {
-        self.analysis
-    }
-
-    /// Attach exact durable workflow identity.
-    pub fn with_workflow_identity(mut self, workflow: IsotropicWorkflowIdentity) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-
-    /// Borrow durable workflow identity when present.
-    pub fn workflow(&self) -> Option<&IsotropicWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-
-    /// Encode deterministic human-readable JSON.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        document::stable_pretty_json(self, "isotropic result", "isotropic")
-    }
-
-    fn validate(&self) -> Result<()> {
-        document::validate_header(
-            (&self.format, &self.format_version),
-            (ISOTROPIC_SPATIAL_FORMAT, ISOTROPIC_SPATIAL_FORMAT_VERSION),
-            self.workflow.as_ref().map(|workflow| {
-                (
-                    workflow.cache_key.as_str(),
-                    workflow.output_artifact_digest.as_str(),
-                    workflow.output_artifact_bytes,
-                )
-            }),
-            "isotropic result format differs",
-            "isotropic workflow identity is invalid",
-        )?;
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 

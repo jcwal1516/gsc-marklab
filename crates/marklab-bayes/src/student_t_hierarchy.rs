@@ -2,7 +2,8 @@ use crate::is_worker_timeout;
 use crate::validation::is_sha256;
 use crate::validation::require_identifier;
 use crate::validation::{
-    all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
+    all_finite as finite, claim_if_complete, diagnostics_in_range, differs_from_observed,
+    validate_fit_state, validate_mcse_summary, SummarySupport,
 };
 
 use serde::{Deserialize, Serialize};
@@ -10,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::ClaimStatus;
 use crate::{
     hierarchical::{
-        GaussianHierarchyInputIdentity, HalfNormalPrior, HierarchicalPatientData, NormalPrior,
-        PartialPoolingSummary,
+        check_result_size, declared_output_bytes, GaussianHierarchyInputIdentity, HalfNormalPrior,
+        HierarchicalPatientData, NormalPrior, ObservedPatientMeans, PartialPoolingSummary,
     },
     model::{
-        BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT, MODEL_VERSION,
-        PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT,
+        MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, McseScalarSummary, NutsSamplingSpec, PosteriorDiagnostics,
     SamplingSummary, WorkerBackend,
@@ -136,23 +137,16 @@ impl StudentTHierarchyWorkerRequest {
         }
         sampling.validate()?;
         let maximum_total_iterations = 800_000;
-        if u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain)
-            > maximum_total_iterations
-        {
+        if sampling.total_iterations() > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "Student-t hierarchy exceeds 800000 NUTS iterations".into(),
             ));
         }
+        let maximum_output_bytes = declared_output_bytes(&spec.patients);
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: StudentTHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -201,11 +195,16 @@ impl StudentTHierarchyWorkerRequest {
             resources: WorkerResourceLimits {
                 maximum_observations: 100_000,
                 maximum_total_iterations,
-                maximum_output_bytes: 1_048_576,
+                maximum_output_bytes,
                 timeout_seconds,
             },
             diagnostic_policy: DiagnosticPolicy::default(),
         })
+    }
+
+    /// Fails if this request's result could pass the worker output limit.
+    pub fn check_result_size(&self) -> Result<(), BayesError> {
+        check_result_size(&self.patients)
     }
 
     pub fn observation_count(&self) -> usize {
@@ -307,33 +306,13 @@ impl StudentTHierarchyWorkerResult {
             ));
         }
         for (summary, patient) in self.partial_pooling.iter().zip(&request.patients) {
-            let raw_mean =
-                patient.observations.iter().sum::<f64>() / patient.observations.len() as f64;
-            if summary.patient_id != patient.patient_id
-                || summary.observation_count != patient.observations.len()
-                || (summary.raw_mean - raw_mean).abs() > 1e-12 * raw_mean.abs().max(1.0)
-                || !finite(&[
-                    summary.posterior_mean,
-                    summary.posterior_sd,
-                    summary.mcse_mean,
-                    summary.interval_lower,
-                    summary.interval_upper,
-                    summary.shrinkage,
-                ])
-                || summary.posterior_sd <= 0.0
-                || summary.mcse_mean < 0.0
-                || summary.warning != "shrinkage_is_model_dependent_not_a_quality_score"
-            {
+            if !summary.matches(patient) {
                 return Err(BayesError::WorkerContract(
                     "Student-t partial-pooling summary is invalid".into(),
                 ));
             }
         }
         if !finite(&[
-            self.diagnostics.r_hat,
-            self.diagnostics.ess_bulk,
-            self.diagnostics.ess_tail,
-            self.diagnostics.minimum_ebfmi,
             self.posterior_predictive.observed_global_mean,
             self.posterior_predictive.replicated_global_mean_mean,
             self.posterior_predictive.replicated_global_mean_sd,
@@ -344,39 +323,22 @@ impl StudentTHierarchyWorkerResult {
                 .replicated_maximum_absolute_residual_mean,
             self.posterior_predictive
                 .probability_replicated_maximum_absolute_residual_at_least_observed,
-        ]) || !(0.0..=1.0).contains(
-            &self
-                .posterior_predictive
-                .probability_replicated_maximum_absolute_residual_at_least_observed,
-        ) {
+        ]) || !diagnostics_in_range(&self.diagnostics)
+            || !(0.0..=1.0).contains(
+                &self
+                    .posterior_predictive
+                    .probability_replicated_maximum_absolute_residual_at_least_observed,
+            )
+        {
             return Err(BayesError::WorkerContract(
                 "Student-t diagnostics or posterior predictive result is invalid".into(),
             ));
         }
-        let observations = request
-            .patients
-            .iter()
-            .flat_map(|patient| patient.observations.iter().copied())
-            .collect::<Vec<_>>();
-        let observed_global_mean = observations.iter().sum::<f64>() / observations.len() as f64;
-        let patient_means = request
-            .patients
-            .iter()
-            .map(|patient| {
-                patient.observations.iter().sum::<f64>() / patient.observations.len() as f64
-            })
-            .collect::<Vec<_>>();
-        let patient_mean = patient_means.iter().sum::<f64>() / patient_means.len() as f64;
-        let observed_patient_mean_sd = (patient_means
-            .iter()
-            .map(|value| (value - patient_mean).powi(2))
-            .sum::<f64>()
-            / (patient_means.len() - 1) as f64)
-            .sqrt();
+        let observed = ObservedPatientMeans::new(&request.patients);
         let observed_maximum_absolute_residual = request
             .patients
             .iter()
-            .zip(&patient_means)
+            .zip(&observed.patient_means)
             .flat_map(|(patient, mean)| {
                 patient
                     .observations
@@ -384,26 +346,26 @@ impl StudentTHierarchyWorkerResult {
                     .map(move |value| (value - mean).abs())
             })
             .fold(0.0_f64, f64::max);
-        if (self.posterior_predictive.observed_global_mean - observed_global_mean).abs()
-            > 1e-12 * observed_global_mean.abs().max(1.0)
-            || (self.posterior_predictive.observed_patient_mean_sd - observed_patient_mean_sd).abs()
-                > 1e-12 * observed_patient_mean_sd.abs().max(1.0)
-            || (self.posterior_predictive.observed_maximum_absolute_residual
-                - observed_maximum_absolute_residual)
-                .abs()
-                > 1e-12 * observed_maximum_absolute_residual.abs().max(1.0)
-        {
+        if differs_from_observed(
+            self.posterior_predictive.observed_global_mean,
+            observed.global_mean,
+        ) || differs_from_observed(
+            self.posterior_predictive.observed_patient_mean_sd,
+            observed.patient_mean_sd,
+        ) || differs_from_observed(
+            self.posterior_predictive.observed_maximum_absolute_residual,
+            observed_maximum_absolute_residual,
+        ) {
             return Err(BayesError::WorkerContract(
                 "Student-t posterior predictive changed observed summaries".into(),
             ));
         }
-        let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "Student-t fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "Student-t fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_result(
@@ -424,11 +386,10 @@ impl StudentTHierarchyWorkerResult {
             diagnostics: self.diagnostics,
             posterior_predictive: self.posterior_predictive,
             seed: request.sampling.seed,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalRobustHierarchy
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalRobustHierarchy,
+            ),
             request_sha256: self.request_sha256,
         }
     }

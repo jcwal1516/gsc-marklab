@@ -1,32 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
 use marklab_project::ContentDigest;
 
-fn command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "witness-persistence",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn witness_persistence_replays_without_a_second_gudhi_execution() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("witness.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let mut spec = serde_json::json!({
         "points":[
             {"id":"a","coordinates_um":[0.0]},
@@ -44,22 +23,9 @@ fn witness_persistence_replays_without_a_second_gudhi_execution() {
         "maximum_simplices":100,
         "timeout_seconds":30
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-    let input_digest = ContentDigest::from_bytes(&fs::read(&input).unwrap());
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    let first_bytes = fs::read(&first).expect("first result");
-    assert_eq!(first_bytes, fs::read(&second).expect("second result"));
-    let result: serde_json::Value = serde_json::from_slice(&first_bytes).expect("result JSON");
+    let request = spec.to_string();
+    let mut inputs = InputFiles::new(&[("--input", &request)]);
+    let result = inputs.assert_replays("witness-persistence");
     assert_eq!(result["format"], "marklab.witness_persistence");
     assert_eq!(result["backend"]["name"], "gudhi");
     assert_eq!(result["backend"]["version"], "3.13.0");
@@ -67,41 +33,41 @@ fn witness_persistence_replays_without_a_second_gudhi_execution() {
     assert_eq!(result["landmark_ids"], serde_json::json!(["a", "e", "c"]));
 
     spec["max_scale_um"] = serde_json::json!(1.5);
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("changed fixture");
-    command(&project, &input, &directory.path().join("changed.json"))
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "external backend execution is disabled",
-        ));
-
-    let ledger = fs::read_to_string(project.join("executions.jsonl")).expect("ledger");
-    let records = ledger.lines().collect::<Vec<_>>();
-    assert_eq!(records.len(), 1, "a replay must not append an execution");
-    let record: serde_json::Value = serde_json::from_str(records[0]).expect("ledger JSON");
-    assert_eq!(
-        record["identity"]["node"]["id"],
-        "gudhi-witness-persistence"
+    inputs.write("--input", spec.to_string());
+    inputs.assert_needs_backend("witness-persistence");
+    let identity = inputs.assert_execution(
+        "gudhi-witness-persistence",
+        "marklab.gudhi_witness_persistence_result",
     );
     assert_eq!(
-        record["identity"]["inputs"][0]["digest"],
-        input_digest.to_string()
-    );
-    assert_eq!(
-        record["identity"]["result_schema"]["id"],
-        "marklab.gudhi_witness_persistence_result"
+        identity["inputs"][0]["digest"],
+        ContentDigest::from_bytes(request.as_bytes()).to_string()
     );
 }
 
 #[test]
 fn dense_witness_result_above_one_mib_replays_without_a_second_gudhi_execution() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("dense-witness.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let points = (0..512)
+    let spec = serde_json::json!({
+        "points":dense_field(),
+        "landmark_method":"farthest_point",
+        "landmark_count":64,
+        "maximum_dimension":2,
+        "nu":0,
+        "max_scale_um":200.0,
+        "coefficient_field":2,
+        "maximum_simplices":500000,
+        "timeout_seconds":180
+    });
+    let inputs = InputFiles::new(&[("--input", &spec.to_string())]);
+    let result = inputs.replay_bytes("witness-persistence");
+    assert!(
+        result.len() > 1024 * 1024,
+        "the regression must exercise a result above the former one-MiB ceiling"
+    );
+}
+
+pub fn dense_field() -> Vec<serde_json::Value> {
+    (0..512)
         .map(|index| {
             let column = index % 32;
             let row = index / 32;
@@ -113,39 +79,5 @@ fn dense_witness_result_above_one_mib_replays_without_a_second_gudhi_execution()
                 ]
             })
         })
-        .collect::<Vec<_>>();
-    let spec = serde_json::json!({
-        "points":points,
-        "landmark_method":"farthest_point",
-        "landmark_count":64,
-        "maximum_dimension":2,
-        "nu":0,
-        "max_scale_um":200.0,
-        "coefficient_field":2,
-        "maximum_simplices":500000,
-        "timeout_seconds":180
-    });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    assert!(
-        fs::metadata(&first).unwrap().len() > 1024 * 1024,
-        "the regression must exercise a result above the former one-MiB ceiling"
-    );
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+        .collect()
 }

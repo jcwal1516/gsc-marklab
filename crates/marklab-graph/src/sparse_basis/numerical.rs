@@ -3,7 +3,10 @@ use rand_chacha::ChaCha20Rng;
 
 use super::{model::SparseRadiusBasisMode, planning::ComponentGraph};
 use crate::{
-    sparse_radius_graph::laplacian_product, symmetric_eigendecomposition_with_limit, GraphError,
+    eigendecomposition::orient_mode,
+    filter::{dot, linear_combination},
+    sparse_radius_graph::laplacian_product,
+    symmetric_eigendecomposition_with_limit, GraphError,
 };
 
 const SUBSPACE_STEP: f64 = 0.99;
@@ -142,32 +145,6 @@ fn subtract_mean(values: &mut [f64]) {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     for value in values {
         *value -= mean;
-    }
-}
-
-fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter().zip(right).map(|(a, b)| a * b).sum()
-}
-
-fn linear_combination(columns: &[Vec<f64>], coefficients: &[f64]) -> Vec<f64> {
-    let mut result = vec![0.0; columns[0].len()];
-    for (column, coefficient) in columns.iter().zip(coefficients) {
-        for (value, basis) in result.iter_mut().zip(column) {
-            *value += coefficient * basis;
-        }
-    }
-    result
-}
-
-pub(super) fn orient_mode(values: &mut [f64]) {
-    if values
-        .iter()
-        .find(|value| value.abs() > 1e-12)
-        .is_some_and(|value| *value < 0.0)
-    {
-        for value in values {
-            *value = -*value;
-        }
     }
 }
 

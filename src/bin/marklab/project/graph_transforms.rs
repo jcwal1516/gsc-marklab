@@ -1,17 +1,16 @@
-use super::{
+use marklab_graph::{
     graph_sparse_radius_basis_workflow, graph_sparse_radius_diffusion_wavelet_workflow,
     graph_sparse_radius_fourier_energy_workflow, graph_sparse_radius_heat_stability_workflow,
-    graph_sparse_radius_heat_workflow, graph_sparse_radius_scattering_workflow, run_native_spec,
-    CliError, Codec, GraphSparseRadiusBasisResult, GraphSparseRadiusBasisSpec,
+    graph_sparse_radius_heat_workflow, graph_sparse_radius_scattering_workflow,
+    GraphSparseRadiusBasisResult, GraphSparseRadiusBasisSpec,
     GraphSparseRadiusDiffusionWaveletResult, GraphSparseRadiusDiffusionWaveletSpec,
     GraphSparseRadiusFourierEnergyResult, GraphSparseRadiusFourierEnergySpec,
     GraphSparseRadiusHeatResult, GraphSparseRadiusHeatSpec, GraphSparseRadiusHeatStabilityResult,
     GraphSparseRadiusHeatStabilitySpec, GraphSparseRadiusScatteringResult,
-    GraphSparseRadiusScatteringSpec, NativeSpecCommand, NodeError, SparseRadiusBasisProjectArgs,
-    SparseRadiusDiffusionWaveletProjectArgs, SparseRadiusFourierEnergyProjectArgs,
-    SparseRadiusHeatProjectArgs, SparseRadiusHeatStabilityProjectArgs,
-    SparseRadiusScatteringProjectArgs,
+    GraphSparseRadiusScatteringSpec,
 };
+
+use super::{run_native_spec, CliError, Codec, NativeSpecCommand, NodeError, SpecProjectArgs};
 
 const SPARSE_RADIUS_HEAT: NativeSpecCommand = NativeSpecCommand {
     name: "sparse-radius-heat",
@@ -27,17 +26,10 @@ const SPARSE_RADIUS_HEAT: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_heat(args: SparseRadiusHeatProjectArgs) -> Result<(), CliError> {
-    let SparseRadiusHeatProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_heat(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_HEAT,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusHeatSpec| {
             graph_sparse_radius_heat_workflow(spec.clone()).map_err(NodeError::execution)
         },
@@ -61,17 +53,10 @@ const SPARSE_RADIUS_BASIS: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_basis(args: SparseRadiusBasisProjectArgs) -> Result<(), CliError> {
-    let SparseRadiusBasisProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_basis(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_BASIS,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusBasisSpec| {
             graph_sparse_radius_basis_workflow(spec.clone()).map_err(NodeError::execution)
         },
@@ -95,19 +80,10 @@ const SPARSE_RADIUS_FOURIER_ENERGY: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_fourier_energy(
-    args: SparseRadiusFourierEnergyProjectArgs,
-) -> Result<(), CliError> {
-    let SparseRadiusFourierEnergyProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_fourier_energy(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_FOURIER_ENERGY,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusFourierEnergySpec| {
             graph_sparse_radius_fourier_energy_workflow(spec.clone()).map_err(NodeError::execution)
         },
@@ -131,19 +107,10 @@ const SPARSE_RADIUS_HEAT_STABILITY: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_heat_stability(
-    args: SparseRadiusHeatStabilityProjectArgs,
-) -> Result<(), CliError> {
-    let SparseRadiusHeatStabilityProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_heat_stability(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_HEAT_STABILITY,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusHeatStabilitySpec| {
             graph_sparse_radius_heat_stability_workflow(spec.clone()).map_err(NodeError::execution)
         },
@@ -169,19 +136,10 @@ const SPARSE_RADIUS_DIFFUSION_WAVELET: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_diffusion_wavelet(
-    args: SparseRadiusDiffusionWaveletProjectArgs,
-) -> Result<(), CliError> {
-    let SparseRadiusDiffusionWaveletProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_diffusion_wavelet(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_DIFFUSION_WAVELET,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusDiffusionWaveletSpec| {
             graph_sparse_radius_diffusion_wavelet_workflow(spec.clone())
                 .map_err(NodeError::execution)
@@ -206,19 +164,10 @@ const SPARSE_RADIUS_SCATTERING: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::ExactFloatJson,
 };
 
-pub(super) fn run_sparse_radius_scattering(
-    args: SparseRadiusScatteringProjectArgs,
-) -> Result<(), CliError> {
-    let SparseRadiusScatteringProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_sparse_radius_scattering(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &SPARSE_RADIUS_SCATTERING,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |spec: &GraphSparseRadiusScatteringSpec| {
             graph_sparse_radius_scattering_workflow(spec.clone()).map_err(NodeError::execution)
         },

@@ -22,7 +22,6 @@ use super::{
     profile::row_link_schema,
 };
 
-/// Write the exact deterministic Arrow IPC profile for a canonical row link.
 pub fn write_cell_embedding_row_link_arrow(
     output: &mut dyn Write,
     row_link: &CellEmbeddingRowLink,

@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 fn dropout_request(row_count: usize) -> serde_json::Value {
     let rows = (0..row_count)
@@ -43,46 +41,18 @@ fn dropout_request(row_count: usize) -> serde_json::Value {
     })
 }
 
-fn train(
-    directory: &std::path::Path,
-    fixture: &serde_json::Value,
-    output: &std::path::Path,
-) -> assert_cmd::assert::Assert {
-    let input = directory.join("dropout.json");
-    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "dropout-robust",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-}
-
 #[test]
 fn modality_dropout_rejects_more_patient_rows_than_the_sibling_factor_models_accept() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let output = directory.path().join("result.json");
-    train(directory.path(), &dropout_request(10_001), &output)
-        .code(1)
-        .stderr(predicates::str::contains(
-            "modality dropout requires measured patient Gaussian views",
-        ));
-    assert!(!output.exists());
+    reject(
+        "multimodal dropout-robust",
+        dropout_request(10_001).to_string(),
+        "modality dropout requires measured patient Gaussian views",
+    );
 }
 
 #[test]
 fn modality_dropout_training_recovers_each_missing_view_on_heldout_patients() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let output = directory.path().join("result.json");
-    train(directory.path(), &dropout_request(24), &output).success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal dropout-robust", dropout_request(24).to_string());
     assert_eq!(result["format"], "marklab.modality_robust_inference_model");
     assert_eq!(result["pattern_validation"].as_array().unwrap().len(), 2);
     assert!(result["pattern_validation"]

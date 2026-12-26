@@ -2,20 +2,9 @@
 
 use std::{fs, path::Path};
 
-use assert_cmd::Command;
+use crate::support::command::{command, MARKLAB};
 use predicates::prelude::*;
 use serde_json::{json, Value};
-
-fn marklab(args: &[&str]) -> assert_cmd::assert::Assert {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args(args)
-        .assert()
-}
-
-fn path(path: &Path) -> &str {
-    path.to_str().unwrap()
-}
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
@@ -70,16 +59,12 @@ fn write_spectrum_with(
     )
     .unwrap();
     let out = dir.join(spectra).join(format!("{id}.json"));
-    marklab(&[
-        "spectrum",
-        "preprocess",
-        "--text",
-        path(&text),
-        "--config",
-        path(&config),
-        "--out",
-        path(&out),
-    ])
+    command(
+        MARKLAB,
+        "spectrum preprocess",
+        &[("--text", &text), ("--config", &config), ("--out", &out)],
+    )
+    .assert()
     .success();
 }
 
@@ -94,18 +79,13 @@ fn feature_table_as(
     modality: &str,
     unit: &str,
 ) -> assert_cmd::assert::Assert {
-    marklab(&[
-        "spectrum",
-        "feature-table",
-        "--spectra",
-        path(&dir.join(spectra)),
-        "--modality",
-        modality,
-        "--unit",
-        unit,
-        "--out",
-        path(&dir.join(out)),
-    ])
+    command(
+        MARKLAB,
+        "spectrum feature-table",
+        &[("--spectra", &dir.join(spectra)), ("--out", &dir.join(out))],
+    )
+    .args(["--modality", modality, "--unit", unit])
+    .assert()
 }
 
 /// With five bins only columns 0 and 3 vary. Both columns vary with two bins.
@@ -152,33 +132,31 @@ fn fit(dir: &Path, labels: &str) -> assert_cmd::assert::Assert {
     fs::write(&table, labels).unwrap();
     let config = dir.join("fit.json");
     fs::write(&config, fit_config().to_string()).unwrap();
-    marklab(&[
-        "classifier",
-        "fit",
-        "--features",
-        path(&dir.join("table.parquet")),
-        "--labels",
-        path(&table),
-        "--config",
-        path(&config),
-        "--model",
-        path(&dir.join("model.json")),
-        "--report",
-        path(&dir.join("report.json")),
-    ])
+    command(
+        MARKLAB,
+        "classifier fit",
+        &[
+            ("--features", &dir.join("table.parquet")),
+            ("--labels", &table),
+            ("--config", &config),
+            ("--model", &dir.join("model.json")),
+            ("--report", &dir.join("report.json")),
+        ],
+    )
+    .assert()
 }
 
 fn predict(dir: &Path, table: &str) -> assert_cmd::assert::Assert {
-    marklab(&[
-        "classifier",
-        "predict",
-        "--model",
-        path(&dir.join("model.json")),
-        "--features",
-        path(&dir.join(table)),
-        "--out",
-        path(&dir.join("predictions.json")),
-    ])
+    command(
+        MARKLAB,
+        "classifier predict",
+        &[
+            ("--model", &dir.join("model.json")),
+            ("--features", &dir.join(table)),
+            ("--out", &dir.join("predictions.json")),
+        ],
+    )
+    .assert()
 }
 
 #[test]

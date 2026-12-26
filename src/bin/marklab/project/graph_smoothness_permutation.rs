@@ -13,8 +13,9 @@ use super::{
     cli_schema::{GraphSignalLimits, GraphSmoothnessPermutationTestProjectArgs},
     durable::{Codec, NodeContract},
     graph_signal::{
-        check_degrees, check_variation, invalid, laplacian_name, Analysis, GraphProject, Prepared,
+        check_degrees, check_variation, laplacian_name, Analysis, GraphProject, Prepared,
     },
+    result_check::{invalid, positive_unit_interval},
     CliError,
 };
 use crate::codecs::graph_signal::{map_error, GraphInput};
@@ -317,8 +318,4 @@ fn positive_finite(value: f64) -> bool {
 
 fn nonnegative_finite(value: f64) -> bool {
     value.is_finite() && value >= 0.0
-}
-
-fn positive_unit_interval(value: f64) -> bool {
-    positive_finite(value) && value <= 1.0
 }

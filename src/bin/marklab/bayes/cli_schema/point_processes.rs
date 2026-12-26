@@ -1,3 +1,4 @@
+use super::super::cross_backend::tolerance_values;
 use super::{Agreement, Args, Fit, NutsArgs, PathBuf, Sbc, Sensitivity, Subcommand};
 
 #[derive(Debug, Subcommand)]
@@ -822,3 +823,5 @@ pub(crate) struct LgcpTolerances {
     #[arg(long)]
     pub(in crate::bayes) minimum_field_tolerance: f64,
 }
+
+tolerance_values!(LgcpTolerances: minimum_parameter_tolerance, minimum_field_tolerance);

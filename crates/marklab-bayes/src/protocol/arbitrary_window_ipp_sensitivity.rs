@@ -1,5 +1,3 @@
-//! Prior sensitivity results and standardized shifts for the arbitrary-window Poisson process.
-
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitInputIdentity;
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitPosterior;
 use crate::FitState;
@@ -31,7 +29,7 @@ pub struct SensitivityScenario {
 
 #[derive(Debug, Serialize)]
 pub struct SensitivityResult {
-    pub format: String,
+    pub format: &'static str,
     pub version: u32,
     pub scenarios: Vec<SensitivityScenario>,
     pub all_fits_complete: bool,

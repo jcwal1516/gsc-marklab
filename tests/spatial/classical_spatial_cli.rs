@@ -3,7 +3,9 @@
 use std::{fs, path::Path};
 
 use assert_cmd::Command;
-use marklab::spatial::ClassicalSpatialResultDocument;
+use marklab::spatial::{ClassicalSpatialResult, SpatialResultDocument};
+
+type Document = SpatialResultDocument<ClassicalSpatialResult>;
 
 fn write_window(path: &Path) {
     fs::write(
@@ -76,7 +78,7 @@ fn classical_cli_writes_one_atomic_claim_bounded_result_bundle() {
     assert_eq!(artifacts, ["report.md", "result.json", "run_manifest.json"]);
 
     let result_text = fs::read_to_string(out.join("result.json")).expect("result");
-    let document = ClassicalSpatialResultDocument::from_json(&result_text).expect("strict result");
+    let document = Document::from_json(&result_text).expect("strict result");
     assert_eq!(document.analysis().case_id, "classical_cli");
     assert_eq!(document.analysis().timepoint, "baseline");
     assert_eq!(document.analysis().curve.len(), 2);
@@ -146,10 +148,9 @@ fn classical_cli_preserves_typed_empty_and_singleton_results() {
         .expect("cells");
 
         classical_command(&cells, &mask, &out).assert().success();
-        let document = ClassicalSpatialResultDocument::from_json(
-            &fs::read_to_string(out.join("result.json")).expect("result"),
-        )
-        .expect("document");
+        let document =
+            Document::from_json(&fs::read_to_string(out.join("result.json")).expect("result"))
+                .expect("document");
         assert_eq!(document.analysis().geometry.point_count, expected_count);
         assert_eq!(
             document.analysis().status,
@@ -226,11 +227,10 @@ fn classical_cli_csv_and_parquet_inputs_produce_the_same_analysis() {
         .assert()
         .success();
 
-    let csv_result = ClassicalSpatialResultDocument::from_json(
-        &fs::read_to_string(csv_out.join("result.json")).expect("CSV result"),
-    )
-    .expect("CSV document");
-    let parquet_result = ClassicalSpatialResultDocument::from_json(
+    let csv_result =
+        Document::from_json(&fs::read_to_string(csv_out.join("result.json")).expect("CSV result"))
+            .expect("CSV document");
+    let parquet_result = Document::from_json(
         &fs::read_to_string(parquet_out.join("result.json")).expect("Parquet result"),
     )
     .expect("Parquet document");

@@ -1,38 +1,22 @@
-use std::{io, io::Write, str::FromStr};
+use std::str::FromStr;
 
 use marklab::{
     embeddings::{
-        EffectiveReceptiveField, ExpectedPatchSet, PatchBoundaryPolicy, PatchEmbeddingContext,
-        PatchFootprint, PatchFootprintSet, PatchOverlapGraph, PositiveRational,
+        ExpectedPatchSet, PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint,
+        PatchFootprintSet, PatchOverlapGraph,
     },
     workflow::{ArtifactId, ContentDigest},
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    PatchId, SlideId,
 };
 
+#[path = "columnar_writers.rs"]
+pub(crate) mod columnar_writers;
+#[path = "slide_domain.rs"]
+pub(crate) mod slide_domain;
+
+use slide_domain::{half_micron_registry, patch_context, slide_hierarchy};
+
 const DOMAIN_BUDGET: usize = 256 * 1024 * 1024;
-
-#[derive(Default)]
-pub(crate) struct FragmentingWriter {
-    pub(crate) bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = buffer.len().min(maximum);
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 pub(crate) struct SpatialFixture {
     pub(crate) expected: ExpectedPatchSet,
@@ -60,30 +44,11 @@ pub(crate) fn reflecting_fixture() -> SpatialFixture {
 
 fn fixture_with_origins(origins: Vec<i64>, boundary_policy: PatchBoundaryPolicy) -> SpatialFixture {
     let row_count = origins.len();
-    let patient = HierarchyId::from(PatientId::new("physical-patient").expect("patient ID"));
     let slide_id = SlideId::new("physical-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let patch_ids = (0..row_count)
         .map(|index| PatchId::new(format!("patch-{index:08}")).expect("patch ID"))
         .collect::<Vec<_>>();
-    let mut hierarchy_nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    hierarchy_nodes.extend(patch_ids.iter().cloned().map(|patch_id| {
-        HierarchyNode::new(
-            HierarchyId::from(patch_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(hierarchy_nodes, Vec::new()).expect("hierarchy");
+    let hierarchy = slide_hierarchy("physical-patient", &slide_id, patch_ids.iter().cloned());
 
     let expected_artifact_id = artifact(b"physical-expected-patches");
     let expected = ExpectedPatchSet::new(
@@ -95,7 +60,28 @@ fn fixture_with_origins(origins: Vec<i64>, boundary_policy: PatchBoundaryPolicy)
     )
     .expect("expected patches");
     let context_artifact_id = artifact(b"physical-patch-context");
-    let context = context(&hierarchy, slide_id, &origins, boundary_policy);
+    let source_width = origins
+        .iter()
+        .try_fold(224_i64, |maximum, origin| {
+            origin
+                .checked_add(224)
+                .map(|end| maximum.max(end))
+                .ok_or("source width overflow")
+        })
+        .and_then(|width| u64::try_from(width).map_err(|_| "negative source width"))
+        .expect("source image width");
+    let context = patch_context(
+        &hierarchy,
+        slide_id,
+        half_micron_registry(
+            "physical-image-pixels",
+            "physical-slide-micrometers",
+            "physical-pixel-to-micrometer",
+        ),
+        [source_width, 224],
+        boundary_policy,
+        DOMAIN_BUDGET,
+    );
     let footprint_rows = patch_ids
         .into_iter()
         .zip(origins)
@@ -129,72 +115,4 @@ fn fixture_with_origins(origins: Vec<i64>, boundary_policy: PatchBoundaryPolicy)
         footprints,
         overlap,
     }
-}
-
-fn context(
-    hierarchy: &CohortHierarchy,
-    slide_id: SlideId,
-    origins: &[i64],
-    boundary_policy: PatchBoundaryPolicy,
-) -> PatchEmbeddingContext {
-    let image_id = CoordinateFrameId::new("physical-image-pixels").expect("image frame ID");
-    let physical_id =
-        CoordinateFrameId::new("physical-slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("physical-pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("coordinate registry");
-    let source_width = origins
-        .iter()
-        .try_fold(224_i64, |maximum, origin| {
-            origin
-                .checked_add(224)
-                .map(|end| maximum.max(end))
-                .ok_or("source width overflow")
-        })
-        .and_then(|width| u64::try_from(width).map_err(|_| "negative source width"))
-        .expect("source image width");
-    PatchEmbeddingContext::new(
-        hierarchy,
-        &registry,
-        slide_id,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
-        [source_width, 224],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
-        boundary_policy,
-        DOMAIN_BUDGET,
-    )
-    .expect("patch context")
 }

@@ -5,15 +5,17 @@ pub(crate) use marklab_bayes::protocol::joint_replicated_location_mark::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use marklab_bayes::is_worker_timeout;
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 use serde::Deserialize;
 
+use super::call_worker;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
+use super::PosteriorSamplingArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -63,21 +65,8 @@ pub(crate) struct Args {
     /// Prior scale for interaction.
     #[arg(long)]
     pub(crate) interaction_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(crate) seed: u64,
+    #[command(flatten)]
+    pub(crate) nuts: PosteriorSamplingArgs,
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
@@ -163,8 +152,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
                 .and_then(|work| total.checked_add(work))
         })
         .ok_or_else(|| CliError::Input("neighbor work overflows".into()))?;
-    let draw_observation_work = u64::from(args.chains)
-        .checked_mul(u64::from(args.draws))
+    let draw_observation_work = u64::from(args.nuts.chains)
+        .checked_mul(u64::from(args.nuts.draws))
         .and_then(|value| value.checked_mul((location_rows + mark_rows) as u64))
         .and_then(|value| value.checked_mul(3))
         .ok_or_else(|| CliError::Input("joint draw work overflows".into()))?;
@@ -183,12 +172,13 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         mark_loading_sd: args.mark_loading_prior_sd,
         interaction_sd: args.interaction_prior_sd,
     };
+    args.nuts.spec().validate()?;
     let sampling = Sampling {
-        chains: args.chains,
-        tune: args.tune,
-        draws: args.draws,
-        target_accept: args.target_accept,
-        seed: args.seed,
+        chains: args.nuts.chains,
+        tune: args.nuts.tune,
+        draws: args.nuts.draws,
+        target_accept: args.nuts.target_accept,
+        seed: args.nuts.seed,
     };
     if priors
         .clone()
@@ -203,6 +193,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         || draw_observation_work > args.maximum_draw_observation_work
         || estimated_working_bytes > args.maximum_working_bytes
         || !(10..=14).contains(&args.maximum_tree_depth)
+        || !is_worker_timeout(args.timeout_seconds)
     {
         return Err(CliError::Input(
             "joint location-mark controls or resources differ".into(),
@@ -260,13 +251,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 }
 
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
-    let bytes = run_worker(
-        &marklab::backend::python_backend_assets_root()?,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: WorkerResult = serde_json::from_slice(&bytes)?;
+    let result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_worker(&result, &prepared.validation_context()).map_err(super::protocol_error)?;
     Ok(Output {
         format: "marklab.joint_replicated_location_mark_fit".into(),

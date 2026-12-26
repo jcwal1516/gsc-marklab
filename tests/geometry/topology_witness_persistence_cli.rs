@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn farthest_point_witness_tree_matches_line_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("witness.json");
-    fs::write(
-        &input,
+    let result = run(
+        "topology witness-persistence",
         r#"{
   "points":[
     {"id":"a","coordinates_um":[0.0]},
@@ -27,25 +23,7 @@ fn farthest_point_witness_tree_matches_line_oracle() {
   "maximum_simplices":100,
   "timeout_seconds":30
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "witness-persistence",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.witness_persistence");
     assert_eq!(result["backend"]["version"], "3.13.0");
     assert_eq!(result["landmark_ids"], serde_json::json!(["a", "e", "c"]));

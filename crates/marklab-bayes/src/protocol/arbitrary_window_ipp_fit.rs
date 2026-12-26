@@ -7,12 +7,10 @@
 //! `intercept ~ Normal(intercept_prior_mean, intercept_prior_sd)` and
 //! `coefficient ~ Normal(coefficient_prior_mean, coefficient_prior_sd)` (standard deviations);
 //! there is no latent field. The PyMC and NumPyro workers receive each node as a unit-area cell
-//! whose offset includes `ln(w_k)`. `fit_state` is complete only when prior and posterior draws
-//! are finite and R-hat, bulk and tail ESS, E-BFMI, divergences and tree-depth hits meet the
-//! request policy; the claim is then `experimental_single_pattern_association`, otherwise
-//! `diagnostic_only_nonconverged`.
+//! whose offset includes `ln(w_k)`.
 
-use super::posterior_validation::diagnostics_pass;
+use super::posterior_validation::{equal, fit_state_valid};
+use crate::validation::{scalar_summary_valid, SummarySupport};
 use crate::BayesError;
 use crate::FitState;
 use crate::InhomogeneousPoissonFitWorkerRequest;
@@ -38,7 +36,7 @@ pub struct ValidationContext<'a> {
     pub maximum_draw_node_work: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArbitraryWindowIppFitInputIdentity {
     pub events_digest: String,
@@ -126,11 +124,9 @@ impl ArbitraryWindowIppFitResult {
                         && equal(result.weight_um2, input.weight_um2)
                         && equal(result.covariate, input.covariate)
                         && equal(result.offset, input.offset)
-                        && scalar_valid(&result.intensity_per_um2, true)
-                        && scalar_valid(&result.expected_count, true)
+                        && scalar_summary_valid(&result.intensity_per_um2, SummarySupport::Positive)
+                        && scalar_summary_valid(&result.expected_count, SummarySupport::Positive)
                 });
-        let diagnostics_pass =
-            diagnostics_pass(&self.diagnostics, &expected.request.diagnostic_policy);
         if self.format != "marklab.bayesian_arbitrary_window_ipp_fit"
             || self.version != 1
             || !self.backend.matches(&expected.request.backend)
@@ -146,8 +142,8 @@ impl ArbitraryWindowIppFitResult {
             || !self.sampling.matches(&expected.request.sampling)
             || self.seed != expected.request.sampling.seed
             || self.maximum_draw_node_work != expected.maximum_draw_node_work
-            || !scalar_valid(&self.posterior.intercept, false)
-            || !scalar_valid(&self.posterior.coefficient, false)
+            || !scalar_summary_valid(&self.posterior.intercept, SummarySupport::Real)
+            || !scalar_summary_valid(&self.posterior.coefficient, SummarySupport::Real)
             || !node_identity_matches
             || ![
                 self.posterior_predictive.total_expected_count_mean,
@@ -159,7 +155,11 @@ impl ArbitraryWindowIppFitResult {
             || self.posterior_predictive.total_expected_count_mean <= 0.0
             || self.posterior_predictive.replicated_total_mean < 0.0
             || self.posterior_predictive.replicated_total_sd < 0.0
-            || (self.fit_state == FitState::Complete) != diagnostics_pass
+            || !fit_state_valid(
+                self.fit_state,
+                &self.diagnostics,
+                &expected.request.diagnostic_policy,
+            )
             || self.statistical_unit != StatisticalUnit::OneObservedPointPattern
             || self.finite_result_policy != "nonconverged_is_diagnostic_only_reject_non_finite"
             || (self.fit_state == FitState::Complete
@@ -182,22 +182,4 @@ pub fn divide_summary(value: ScalarSummary, divisor: f64) -> ScalarSummary {
         interval_lower: value.interval_lower / divisor,
         interval_upper: value.interval_upper / divisor,
     }
-}
-
-fn scalar_valid(value: &ScalarSummary, positive: bool) -> bool {
-    [
-        value.mean,
-        value.sd,
-        value.interval_lower,
-        value.interval_upper,
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-        && value.sd > 0.0
-        && value.interval_lower <= value.interval_upper
-        && (!positive || (value.mean > 0.0 && value.interval_lower >= 0.0))
-}
-
-fn equal(left: f64, right: f64) -> bool {
-    (left - right).abs() <= 1e-12 * left.abs().max(right.abs()).max(1.0)
 }

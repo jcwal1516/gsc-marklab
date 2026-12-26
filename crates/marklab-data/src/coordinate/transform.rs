@@ -17,31 +17,26 @@ enum AffineCoefficients {
 pub struct TransformMatrix(AffineCoefficients);
 
 impl TransformMatrix {
-    /// Validate a row-major two-dimensional affine matrix.
     pub fn affine_2d(coefficients: [f64; 6]) -> Result<Self, CoordinateError> {
         validate_coefficients(&coefficients)?;
         Ok(Self(AffineCoefficients::Two(coefficients)))
     }
 
-    /// Validate a row-major three-dimensional affine matrix.
     pub fn affine_3d(coefficients: [f64; 12]) -> Result<Self, CoordinateError> {
         validate_coefficients(&coefficients)?;
         Ok(Self(AffineCoefficients::Three(coefficients)))
     }
 
-    /// Construct a two-dimensional identity matrix.
     pub fn identity_2d() -> Self {
         Self(AffineCoefficients::Two([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]))
     }
 
-    /// Construct a three-dimensional identity matrix.
     pub fn identity_3d() -> Self {
         Self(AffineCoefficients::Three([
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
         ]))
     }
 
-    /// Matrix input and output dimension.
     pub fn dimension(&self) -> SpatialDimension {
         match &self.0 {
             AffineCoefficients::Two(_) => SpatialDimension::Two,
@@ -49,7 +44,6 @@ impl TransformMatrix {
         }
     }
 
-    /// Row-major affine coefficients.
     pub fn coefficients(&self) -> &[f64] {
         match &self.0 {
             AffineCoefficients::Two(coefficients) => coefficients,
@@ -79,7 +73,6 @@ impl TransformMatrix {
     }
 }
 
-/// One directed, explicitly named transform between registered frames.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameTransform {
     id: TransformId,
@@ -107,22 +100,18 @@ impl FrameTransform {
         }
     }
 
-    /// Transform identity.
     pub fn id(&self) -> &TransformId {
         &self.id
     }
 
-    /// Source-frame identity.
     pub fn source(&self) -> &CoordinateFrameId {
         &self.source
     }
 
-    /// Target-frame identity.
     pub fn target(&self) -> &CoordinateFrameId {
         &self.target
     }
 
-    /// Same-dimensional affine matrix.
     pub fn matrix(&self) -> &TransformMatrix {
         &self.matrix
     }
@@ -158,17 +147,14 @@ impl UncertaintyReference {
         })
     }
 
-    /// Uncertainty identity.
     pub fn id(&self) -> &UncertaintyId {
         &self.id
     }
 
-    /// Frame in which the uncertainty is expressed.
     pub fn frame(&self) -> &CoordinateFrameId {
         &self.frame
     }
 
-    /// Conservative scalar radius, when the artifact supplies one.
     pub fn conservative_radius(&self) -> Option<f64> {
         self.conservative_radius
     }

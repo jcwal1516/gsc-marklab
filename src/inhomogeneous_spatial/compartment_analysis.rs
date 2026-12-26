@@ -11,7 +11,10 @@ use crate::{
 };
 
 use super::{
-    analysis::{dependency, null_envelope, Counters},
+    analysis::{
+        check_pattern, check_retained_bytes, dependency, null_envelope, Counters, EnvelopePoint,
+        Evaluation, TestedCurve,
+    },
     compartment_identity::{
         piecewise_configuration_digest, piecewise_intensity_digest, retained_bytes,
     },
@@ -24,24 +27,21 @@ use super::{
     InhomogeneousSpatialError, InhomogeneousSpatialInference,
 };
 
-pub(super) struct FittedPiecewiseIntensity {
-    pub(super) roles: Vec<PiecewiseCompartmentRole>,
-    pub(super) intensities: Vec<f64>,
-    pub(super) negative_count: usize,
-    pub(super) positive_count: usize,
-    pub(super) negative_intensity: f64,
-    pub(super) positive_intensity: f64,
-    pub(super) point_values: Vec<PiecewiseCompartmentIntensityPoint>,
+struct FittedPiecewiseIntensity {
+    intensities: Vec<f64>,
+    negative_count: usize,
+    positive_count: usize,
+    negative_intensity: f64,
+    positive_intensity: f64,
+    point_values: Vec<PiecewiseCompartmentIntensityPoint>,
 }
 
-pub(super) struct SampledPiecewisePattern {
-    pub(super) x: Vec<f64>,
-    pub(super) y: Vec<f64>,
-    pub(super) intensities: Vec<f64>,
+struct SampledPiecewisePattern {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    intensities: Vec<f64>,
 }
 
-/// Estimate leave-one-out binary-compartment intensity and standard-border K/L.
-///
 /// The location null fixes the observed count in each exact compartment and
 /// samples uniformly inside the corresponding polygonal window. Observed
 /// events on the shared interface and compartments with fewer than two events
@@ -60,50 +60,66 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
     config: &PiecewiseCompartmentSpatialConfig,
     capture: Option<&mut super::NullCurveCapture>,
 ) -> Result<PiecewiseCompartmentSpatialResult, InhomogeneousSpatialError> {
-    if pattern.len() < 2 {
-        return Err(InhomogeneousSpatialError::InsufficientPoints);
-    }
-    if pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-        || pattern.len() > config.limits.maximum_points
-    {
-        return Err(InhomogeneousSpatialError::Dependency(
-            "pattern shape, validity, or point limit is invalid".into(),
-        ));
-    }
+    check_pattern(pattern, config.limits.maximum_points)?;
     let required_bytes = retained_bytes(pattern.len(), partition, config)?;
-    if required_bytes > config.limits.maximum_retained_bytes {
-        return Err(InhomogeneousSpatialError::RetainedByteLimitExceeded {
-            required: required_bytes,
-            maximum: config.limits.maximum_retained_bytes,
-        });
-    }
-    let mut counters = Counters {
-        intensity_evaluations: 0,
-        pair_visits: 0,
-        null_draws: 0,
-    };
-    let fitted = fit_piecewise_intensity(pattern, partition, config, &mut counters)?;
-    let geometry_limits = geometry_limits(config.limits)?;
-    let observed_plan = SpatialGeometryPlan2D::new(
-        &pattern.x_um,
-        &pattern.y_um,
-        partition.observation_window(),
-        geometry_limits,
-    )
-    .map_err(dependency)?;
-    let mut observed = evaluate_curve(
-        &observed_plan,
-        &fitted.intensities,
-        &config.radii_um,
-        config.limits.maximum_pair_visits,
+    check_retained_bytes(required_bytes, config.limits.maximum_retained_bytes)?;
+    let mut counters = Counters::default();
+    let tested = test_piecewise_curve(
+        pattern,
+        partition,
+        config,
         &mut counters,
+        capture,
+        |plan, intensities, counters| {
+            evaluate_curve(
+                plan,
+                intensities,
+                &config.radii_um,
+                config.limits.maximum_pair_visits,
+                counters,
+            )
+        },
     )?;
-    let observed_pair_visits = observed.pair_visits;
-    drop(observed_plan);
+    Ok(PiecewiseCompartmentSpatialResult {
+        case_id: pattern.meta.case_id.clone(),
+        timepoint: pattern.meta.timepoint.clone(),
+        window: window_summary(partition.observation_window().descriptor()),
+        intensity: tested.intensity,
+        edge_correction: EdgeCorrection::StandardBorderInverseIntensityRatio,
+        configuration_digest: piecewise_configuration_digest(config).to_string(),
+        compartment_queries: pattern.len(),
+        observed_pair_visits: tested.observed_pair_visits,
+        total_pair_visits: counters.pair_visits,
+        estimated_storage_bytes: required_bytes,
+        limits: config.limits,
+        curve: tested.curve,
+        inference: tested.inference,
+    })
+}
 
+pub(super) fn test_piecewise_curve<P: EnvelopePoint>(
+    pattern: &Pattern,
+    partition: &BinaryCompartmentPartition2D,
+    config: &PiecewiseCompartmentSpatialConfig,
+    counters: &mut Counters,
+    capture: Option<&mut super::NullCurveCapture>,
+    evaluate: impl Fn(
+        &SpatialGeometryPlan2D,
+        &[f64],
+        &mut Counters,
+    ) -> Result<Evaluation<P>, InhomogeneousSpatialError>,
+) -> Result<TestedCurve<P, PiecewiseCompartmentIntensitySummary>, InhomogeneousSpatialError> {
+    let fitted = fit_piecewise_intensity(pattern, partition, config, counters)?;
+    let geometry_limits = geometry_limits(config.limits)?;
+    let plan = |x: &[f64], y: &[f64]| {
+        SpatialGeometryPlan2D::new(x, y, partition.observation_window(), geometry_limits)
+            .map_err(dependency)
+    };
+    let mut observed = evaluate(
+        &plan(&pattern.x_um, &pattern.y_um)?,
+        &fitted.intensities,
+        counters,
+    )?;
     let envelope = null_envelope(
         &mut observed,
         config.simulations,
@@ -117,39 +133,19 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
                 &fitted,
                 config,
                 simulation,
-                &mut counters,
+                counters,
             )?;
-            let plan = SpatialGeometryPlan2D::new(
-                &sampled.x,
-                &sampled.y,
-                partition.observation_window(),
-                geometry_limits,
-            )
-            .map_err(dependency)?;
-            evaluate_curve(
-                &plan,
+            evaluate(
+                &plan(&sampled.x, &sampled.y)?,
                 &sampled.intensities,
-                &config.radii_um,
-                config.limits.maximum_pair_visits,
-                &mut counters,
+                counters,
             )
         },
     )?;
-    let compartment_queries = fitted.roles.len();
-    let intensity = into_piecewise_intensity_summary(pattern, partition, fitted);
-    Ok(PiecewiseCompartmentSpatialResult {
-        case_id: pattern.meta.case_id.clone(),
-        timepoint: pattern.meta.timepoint.clone(),
-        window: window_summary(partition.observation_window().descriptor()),
-        intensity,
-        edge_correction: EdgeCorrection::StandardBorderInverseIntensityRatio,
-        configuration_digest: piecewise_configuration_digest(config).to_string(),
-        compartment_queries,
-        observed_pair_visits,
-        total_pair_visits: counters.pair_visits,
-        estimated_storage_bytes: required_bytes,
-        limits: config.limits,
+    Ok(TestedCurve {
+        intensity: into_piecewise_intensity_summary(pattern, partition, fitted),
         curve: observed.points,
+        observed_pair_visits: observed.pair_visits,
         inference: InhomogeneousSpatialInference {
             null_model:
                 InhomogeneousNullModel::FixedBinaryCompartmentCountsUniformWithinExactPartition,
@@ -163,12 +159,12 @@ pub(crate) fn analyze_piecewise_compartment_spatial_pattern_capturing(
             seed: config.seed,
             alpha: config.alpha,
             null_draws: counters.null_draws,
-            support_redraws: None,
+            support_redraws: envelope.support_redraws,
         },
     })
 }
 
-pub(super) fn into_piecewise_intensity_summary(
+fn into_piecewise_intensity_summary(
     pattern: &Pattern,
     partition: &BinaryCompartmentPartition2D,
     fitted: FittedPiecewiseIntensity,
@@ -210,7 +206,7 @@ pub(super) fn into_piecewise_intensity_summary(
     }
 }
 
-pub(super) fn fit_piecewise_intensity(
+fn fit_piecewise_intensity(
     pattern: &Pattern,
     partition: &BinaryCompartmentPartition2D,
     config: &PiecewiseCompartmentSpatialConfig,
@@ -294,7 +290,6 @@ pub(super) fn fit_piecewise_intensity(
         });
     }
     Ok(FittedPiecewiseIntensity {
-        roles,
         intensities,
         negative_count,
         positive_count,
@@ -314,7 +309,7 @@ fn require_two(compartment_id: &str, observed: usize) -> Result<(), Inhomogeneou
     Ok(())
 }
 
-pub(super) fn sample_compartment(
+fn sample_compartment(
     window: &crate::ObservationWindow2D,
     point_count: usize,
     seed: u64,
@@ -330,7 +325,7 @@ pub(super) fn sample_compartment(
     }
 }
 
-pub(super) fn sample_piecewise_null_pattern(
+fn sample_piecewise_null_pattern(
     point_count: usize,
     partition: &BinaryCompartmentPartition2D,
     fitted: &FittedPiecewiseIntensity,

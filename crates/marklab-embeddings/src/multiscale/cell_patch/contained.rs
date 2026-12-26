@@ -1,32 +1,11 @@
-use std::{cmp::Ordering, mem::size_of};
-
 use super::{
     resources::{increment_edge_count, try_vec_capacity},
     types::{CellPatchAnchor, CellPatchAssignment, CellPatchAssignmentStatus, CellPatchEdge},
 };
 use crate::multiscale::{
     context::PatchEmbeddingContext, error::MultiscaleEmbeddingError, footprint::PatchFootprintSet,
+    patch_buckets::PatchBuckets,
 };
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct BucketEntry {
-    key: [i64; 2],
-    patch_index: usize,
-}
-
-impl Ord for BucketEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key
-            .cmp(&other.key)
-            .then_with(|| self.patch_index.cmp(&other.patch_index))
-    }
-}
-
-impl PartialOrd for BucketEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 pub(super) struct ContainedPass {
     pub(super) candidate_checks: usize,
@@ -39,7 +18,7 @@ pub(super) struct ContainedPass {
 
 pub(super) fn scratch_bytes(patch_count: usize) -> Result<usize, MultiscaleEmbeddingError> {
     patch_count
-        .checked_mul(size_of::<BucketEntry>())
+        .checked_mul(PatchBuckets::ENTRY_BYTES)
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
 }
 
@@ -51,18 +30,7 @@ pub(super) fn run(
     materialize_edge_count: Option<usize>,
 ) -> Result<ContainedPass, MultiscaleEmbeddingError> {
     let extent = context.patch_px().map(i64::from);
-    let mut bucket_entries = try_vec_capacity::<BucketEntry>(footprints.footprints().len())?;
-    for (patch_index, footprint) in footprints.footprints().iter().enumerate() {
-        let origin = footprint.origin_px();
-        bucket_entries.push(BucketEntry {
-            key: [
-                origin[1].div_euclid(extent[1]),
-                origin[0].div_euclid(extent[0]),
-            ],
-            patch_index,
-        });
-    }
-    bucket_entries.sort_unstable();
+    let buckets = PatchBuckets::new(footprints.footprints(), extent)?;
 
     let mut assignments = match materialize_edge_count {
         Some(_) => Some(try_vec_capacity::<CellPatchAssignment>(anchors.len())?),
@@ -83,10 +51,7 @@ pub(super) fn run(
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
         let edge_start = edge_count;
         if let Some(point) = floor_anchor(anchor.anchor_px) {
-            let bucket = [
-                point[1].div_euclid(extent[1]),
-                point[0].div_euclid(extent[0]),
-            ];
+            let bucket = buckets.key(point);
             for dy in -1_i64..=0 {
                 for dx in -1_i64..=0 {
                     let Some(y) = bucket[0].checked_add(dy) else {
@@ -95,10 +60,7 @@ pub(super) fn run(
                     let Some(x) = bucket[1].checked_add(dx) else {
                         continue;
                     };
-                    let key = [y, x];
-                    let start = bucket_entries.partition_point(|entry| entry.key < key);
-                    let end = bucket_entries.partition_point(|entry| entry.key <= key);
-                    for entry in &bucket_entries[start..end] {
+                    for patch_index in buckets.patches_in([y, x]) {
                         candidate_checks = candidate_checks
                             .checked_add(1)
                             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
@@ -110,7 +72,7 @@ pub(super) fn run(
                                 },
                             );
                         }
-                        let footprint = &footprints.footprints()[entry.patch_index];
+                        let footprint = &footprints.footprints()[patch_index];
                         if !contains_integer_point(footprint.origin_px(), extent, point)? {
                             continue;
                         }

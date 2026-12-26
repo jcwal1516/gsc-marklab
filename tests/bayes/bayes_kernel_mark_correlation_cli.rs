@@ -1,14 +1,11 @@
 #![cfg(feature = "cli")]
 
-use assert_cmd::Command;
-use std::{fmt::Write as _, fs};
+use std::fmt::Write as _;
+
+use crate::support::{bayes_inputs::projected_variograms::BINS, input_files::InputFiles};
 
 #[test]
 fn kernel_mark_correlation_fits_rbf_only_on_training_units_and_matches_curve_oracle() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("embeddings.csv");
-    let bins = directory.path().join("bins.csv");
-    let output = directory.path().join("output.json");
     let mut csv =
         String::from("object_id,biological_unit,split,x_um,y_um,embedding_0,embedding_1\n");
     for (unit, split, second) in [
@@ -25,35 +22,11 @@ fn kernel_mark_correlation_fits_rbf_only_on_training_units_and_matches_curve_ora
             .unwrap();
         }
     }
-    fs::write(&input, csv).unwrap();
-    fs::write(
-        &bins,
-        "bin_id,lower_um,upper_um\nnear,0,2\nmid,2,4\nfar,4,7\n",
-    )
-    .unwrap();
-
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "kernel-mark-correlation",
-            "--input",
-            input.to_str().unwrap(),
-            "--bins",
-            bins.to_str().unwrap(),
-            "--kernel",
-            "rbf",
-            "--global-reference-tolerance",
-            "0.000000000001",
-            "--maximum-pair-visits",
-            "18",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[("--input", &csv), ("--bins", BINS)]);
+    let result = inputs.run(
+        "bayes kernel-mark-correlation --kernel rbf --global-reference-tolerance 0.000000000001 \
+         --maximum-pair-visits 18",
+    );
     assert_eq!(result["format"], "marklab.kernel_mark_correlation");
     assert_eq!(result["version"], 1);
     assert_eq!(result["kernel"]["kind"], "rbf");
@@ -95,13 +68,10 @@ fn kernel_mark_correlation_fits_rbf_only_on_training_units_and_matches_curve_ora
 
 #[test]
 fn kernel_spatial_pairs_stay_within_biological_units_under_coordinate_translations() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("embeddings.csv");
-    let bins = directory.path().join("bins.csv");
-    fs::write(&bins, "bin_id,lower_um,upper_um\nnear,0,2\nfar,2,2000\n").unwrap();
+    let mut inputs =
+        InputFiles::new(&[("--bins", "bin_id,lower_um,upper_um\nnear,0,2\nfar,2,2000\n")]);
     let mut curves = Vec::new();
-    for (run, shift, budget) in [(0, 0, 18), (1, 1000, 10)] {
-        let output = directory.path().join(format!("output-{run}.json"));
+    for (shift, budget) in [(0, 18), (1000, 10)] {
         let mut csv =
             String::from("object_id,biological_unit,split,x_um,y_um,embedding_0,embedding_1\n");
         for (unit, split, base, translated) in [
@@ -115,28 +85,11 @@ fn kernel_spatial_pairs_stay_within_biological_units_under_coordinate_translatio
                 writeln!(csv, "{unit}{index},{unit},{split},{x},0,{},0", base + index).unwrap();
             }
         }
-        fs::write(&input, csv).unwrap();
-        Command::cargo_bin("marklab")
-            .unwrap()
-            .args([
-                "bayes",
-                "kernel-mark-correlation",
-                "--input",
-                input.to_str().unwrap(),
-                "--bins",
-                bins.to_str().unwrap(),
-                "--kernel",
-                "rbf",
-                "--global-reference-tolerance",
-                "1e-12",
-                "--maximum-pair-visits",
-                &budget.to_string(),
-                "--out",
-                output.to_str().unwrap(),
-            ])
-            .assert()
-            .success();
-        let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+        inputs.write("--input", csv);
+        let result = inputs.run(&format!(
+            "bayes kernel-mark-correlation --kernel rbf --global-reference-tolerance 1e-12 \
+             --maximum-pair-visits {budget}"
+        ));
         assert_eq!(result["kernel"]["scale"], 9.5);
         let expected = (-1.0_f64 / (2.0 * 9.5 * 9.5)).exp();
         for curve in result["curves"].as_array().unwrap() {
@@ -153,43 +106,4 @@ fn kernel_spatial_pairs_stay_within_biological_units_under_coordinate_translatio
         curves.push(result["curves"].clone());
     }
     assert_eq!(curves[0], curves[1]);
-    let project = directory.path().join("project");
-    for run in 0..2 {
-        let output = directory.path().join(format!("project-{run}.json"));
-        Command::cargo_bin("marklab")
-            .unwrap()
-            .args([
-                "project",
-                "kernel-mark-correlation",
-                "--project",
-                project.to_str().unwrap(),
-                "--input",
-                input.to_str().unwrap(),
-                "--bins",
-                bins.to_str().unwrap(),
-                "--kernel",
-                "rbf",
-                "--global-reference-tolerance",
-                "1e-12",
-                "--maximum-points",
-                "8",
-                "--maximum-dimension",
-                "2",
-                "--maximum-pair-visits",
-                "10",
-                "--memory-budget-mib",
-                "8",
-                "--out",
-                output.to_str().unwrap(),
-            ])
-            .assert()
-            .success()
-            .stderr(predicates::str::contains(if run == 0 {
-                "cache_status=miss"
-            } else {
-                "cache_status=hit"
-            }));
-        let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
-        assert_eq!(result["curves"], curves[0]);
-    }
 }

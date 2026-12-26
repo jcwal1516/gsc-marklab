@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 fn registered_volume(
     patient_id: &str,
@@ -91,29 +89,10 @@ fn fixture(patient_id: &str) -> serde_json::Value {
 
 #[test]
 fn paired_registered_volumes_separate_change_from_registration_sensitivity() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("longitudinal.json");
-    let output = directory.path().join("result.json");
-    fs::write(
-        &input,
-        serde_json::to_vec_pretty(&fixture("patient-1")).unwrap(),
-    )
-    .expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "registered-longitudinal-voxel-k-change",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = run(
+        "spatial3d registered-longitudinal-voxel-k-change",
+        fixture("patient-1").to_string(),
+    );
     assert_eq!(
         result["format"],
         "marklab.registered_longitudinal_voxel_k_change"
@@ -155,27 +134,10 @@ fn paired_registered_volumes_separate_change_from_registration_sensitivity() {
     null_change["follow_up"]["sections"][0]["points"][1]["coordinates_um"] =
         serde_json::json!([2.5, 0.5]);
     null_change["independent_change_delta_k_um3"] = serde_json::json!([0.0]);
-    let null_input = directory.path().join("null.json");
-    let null_output = directory.path().join("null-result.json");
-    fs::write(
-        &null_input,
-        serde_json::to_vec_pretty(&null_change).unwrap(),
-    )
-    .unwrap();
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "registered-longitudinal-voxel-k-change",
-            "--input",
-            null_input.to_str().unwrap(),
-            "--out",
-            null_output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let null_result: serde_json::Value =
-        serde_json::from_slice(&fs::read(null_output).unwrap()).unwrap();
+    let null_result = run(
+        "spatial3d registered-longitudinal-voxel-k-change",
+        null_change.to_string(),
+    );
     assert_eq!(null_result["curve"][0]["observed_delta_k_um3"], 0.0);
     assert_eq!(
         null_result["curve"][0]["adjusted_interval_excludes_zero"],
@@ -186,29 +148,9 @@ fn paired_registered_volumes_separate_change_from_registration_sensitivity() {
         false
     );
 
-    let mismatched = directory.path().join("mismatched.json");
-    fs::write(
-        &mismatched,
-        serde_json::to_vec_pretty(&fixture("patient-foreign")).unwrap(),
-    )
-    .unwrap();
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "registered-longitudinal-voxel-k-change",
-            "--input",
-            mismatched.to_str().unwrap(),
-            "--out",
-            directory
-                .path()
-                .join("must-not-exist.json")
-                .to_str()
-                .unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "baseline and follow-up must belong to the declared patient",
-        ));
+    reject(
+        "spatial3d registered-longitudinal-voxel-k-change",
+        fixture("patient-foreign").to_string(),
+        "baseline and follow-up must belong to the declared patient",
+    );
 }

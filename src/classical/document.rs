@@ -1,10 +1,8 @@
+use crate::edge_corrected::document::{valid_digest, valid_window, DocumentTexts, StoredAnalysis};
 use crate::result_vocabulary::{
     BoundaryDistanceOwner, DuplicatePointPolicy, PairTraversal, SpatialExecutionMode,
-    WindowCoordinateFrame, WindowCoordinateUnit, WindowMembershipPolicy,
 };
 use crate::workflow_codec::unit_interval;
-use marklab_core::backend::is_sha256 as valid_digest;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::{MarklabError, Result},
@@ -13,136 +11,27 @@ use crate::{
 
 use super::analysis::classical_configuration_digest;
 
-/// Stable format identifier for standalone classical spatial results.
 pub const CLASSICAL_SPATIAL_FORMAT: &str = "marklab.classical_spatial";
-/// Current standalone classical spatial result version.
 pub const CLASSICAL_SPATIAL_FORMAT_VERSION: &str = "1";
 
-/// Strict standalone document for one classical spatial analysis.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClassicalSpatialResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<ClassicalWorkflowIdentity>,
-    analysis: ClassicalSpatialResult,
-}
+impl StoredAnalysis for ClassicalSpatialResult {
+    const FORMAT: &'static str = CLASSICAL_SPATIAL_FORMAT;
+    const FORMAT_VERSION: &'static str = CLASSICAL_SPATIAL_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "classical spatial result",
+        encoded: "classical result",
+        normalized: None,
+        format_error: "classical result format is not marklab.classical_spatial",
+        workflow_error: "classical workflow identity is invalid",
+    };
 
-/// Cache disposition recorded in a standalone project-workflow result.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClassicalCacheStatus {
-    /// The node executed and committed canonical output bytes.
-    Miss,
-    /// Verified canonical output bytes were replayed.
-    Hit,
-}
-
-/// Project/cache identity attached after a scheduler execution or replay.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClassicalWorkflowIdentity {
-    /// Deterministic scheduler cache key.
-    pub cache_key: String,
-    /// Hit or miss disposition.
-    pub cache_status: ClassicalCacheStatus,
-    /// Canonical private node-output artifact digest.
-    pub output_artifact_digest: String,
-    /// Exact private node-output artifact byte length.
-    pub output_artifact_bytes: u64,
-}
-
-impl ClassicalSpatialResultDocument {
-    /// Wrap and validate one typed classical analysis result.
-    pub fn new(analysis: ClassicalSpatialResult) -> Result<Self> {
-        let document = Self {
-            format: CLASSICAL_SPATIAL_FORMAT.into(),
-            format_version: CLASSICAL_SPATIAL_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Parse and semantically validate one strict version-one document.
-    pub fn from_json(text: &str) -> Result<Self> {
-        let document: Self = serde_json::from_str(text).map_err(|error| {
-            MarklabError::Schema(format!("invalid classical spatial result JSON: {error}"))
-        })?;
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Borrow the typed analysis payload.
-    pub fn analysis(&self) -> &ClassicalSpatialResult {
-        &self.analysis
-    }
-
-    /// Attach exact scheduler/cache identity to a standalone workflow result.
-    pub fn with_workflow_identity(mut self, workflow: ClassicalWorkflowIdentity) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-
-    /// Borrow scheduler/cache identity when produced through a project workflow.
-    pub fn workflow(&self) -> Option<&ClassicalWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-
-    /// Consume the document and return the typed analysis payload.
-    pub fn into_analysis(self) -> ClassicalSpatialResult {
-        self.analysis
-    }
-
-    /// Serialize a deterministic, human-readable version-one document.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        serde_json::to_string_pretty(self).map_err(|error| {
-            MarklabError::Compute(format!("classical result encoding failed: {error}"))
-        })
-    }
-
-    fn validate(&self) -> Result<()> {
-        if self.format != CLASSICAL_SPATIAL_FORMAT {
-            return schema("classical result format is not marklab.classical_spatial");
-        }
-        if self.format_version != CLASSICAL_SPATIAL_FORMAT_VERSION {
-            return Err(MarklabError::UnsupportedFormatVersion {
-                found: self.format_version.clone(),
-                supported: CLASSICAL_SPATIAL_FORMAT_VERSION.into(),
-            });
-        }
-        if self.workflow.as_ref().is_some_and(|workflow| {
-            !valid_digest(&workflow.cache_key)
-                || !valid_digest(&workflow.output_artifact_digest)
-                || workflow.output_artifact_bytes == 0
-        }) {
-            return schema("classical workflow identity is invalid");
-        }
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 
 fn validate_analysis(analysis: &ClassicalSpatialResult) -> Result<()> {
-    let window = &analysis.window;
-    if window.coordinate_unit != WindowCoordinateUnit::Micrometre
-        || window.coordinate_frame != WindowCoordinateFrame::ExistingPatternPhysicalXy
-        || window.membership_policy != WindowMembershipPolicy::ClosedWindow
-        || !window.area_um2.is_finite()
-        || window.area_um2 <= 0.0
-        || !window.perimeter_um.is_finite()
-        || window.perimeter_um <= 0.0
-        || window.bounds_um.iter().any(|value| !value.is_finite())
-        || window.bounds_um[0] >= window.bounds_um[2]
-        || window.bounds_um[1] >= window.bounds_um[3]
-        || window.component_count == 0
-        || window.ring_count != window.component_count.saturating_add(window.hole_count)
-        || window.vertex_count < window.ring_count.saturating_mul(4)
-        || !valid_digest(&window.logical_digest)
-    {
+    if !valid_window(&analysis.window, true) {
         return schema("classical result has an invalid observation-window summary");
     }
     let geometry = &analysis.geometry;
@@ -213,8 +102,8 @@ fn validate_analysis(analysis: &ClassicalSpatialResult) -> Result<()> {
                     .ok_or_else(|| {
                         MarklabError::Schema("classical result count overflow".into())
                     })?;
-                let expected_k =
-                    window.area_um2 * point.ordered_pairs as f64 / expected_denominator as f64;
+                let expected_k = analysis.window.area_um2 * point.ordered_pairs as f64
+                    / expected_denominator as f64;
                 let maximum_pairs = point
                     .eligible_centers
                     .checked_mul(geometry.point_count.saturating_sub(1))

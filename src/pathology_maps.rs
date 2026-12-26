@@ -12,11 +12,8 @@ pub use result::PathologyMapsResult;
 
 use crate::{MarklabError, Result};
 
-/// Analyze strict version-one pathology-map JSON with bounded native computations.
-///
-/// Produces annotation-relative profiles, descriptive composition maps, and a single-marker
-/// local random-labeling family per slide. The combined location/slide family uses
-/// within-slide Max-absolute adjustment and Bonferroni across slides. No filesystem I/O.
+/// The combined location/slide family uses within-slide Max-absolute adjustment and Bonferroni
+/// across slides.
 pub fn analyze_pathology_maps(recipe_json: &[u8]) -> Result<PathologyMapsResult> {
     let prepared = preparation::prepare(recipe_json)?;
     let recipe = prepared.recipe;

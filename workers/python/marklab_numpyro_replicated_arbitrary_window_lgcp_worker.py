@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pinned NumPyro agreement worker for the replicated exact-window patient LGCP."""
 
 from __future__ import annotations
 
@@ -13,25 +12,16 @@ import jax
 jax.config.update("jax_enable_x64", True)
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import arviz as az
 import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import NUTS
 
-from marklab_worker_support.diagnostics import (
-    divergence_count,
-    mcse_extremes,
-    minimum_ebfmi,
-    rank_convergence,
-    tree_depth_hits,
-)
-from marklab_worker_support.numpyro_nuts import run_chains
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, sample_nuts
+from marklab_worker_support.nuts_contract import sampling_record
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
-    backend_identity,
     read_request,
     require_versions,
     run_worker,
@@ -85,17 +75,7 @@ def model(
     cholesky: jnp.ndarray,
     priors: dict[str, float],
 ) -> None:
-    """Fixed-kernel replicated patient LGCP (NumPyro twin of the PyMC model).
-
-    Likelihood: node counts ``y ~ Poisson(weight * exp(eta))`` with
-    ``eta = intercept + group_effect * group + covariate_effect * covariate
-    + patient_effect + pattern_effect + latent``.
-    Priors: ``intercept ~ Normal(intercept_mean, intercept_sd)``, group and covariate effects
-    ``~ Normal(0, sd)``, ``patient_sd, pattern_sd ~ HalfNormal(scale)``.
-    Parameterization: non-centred; ``patient_effect = patient_sd * z_patient``,
-    ``pattern_effect = pattern_sd * (z_pattern - mean within patient)``, and
-    ``latent = cholesky @ z_field`` centred within each pattern.
-    """
+    """NumPyro twin of the PyMC model."""
     patient_count = group.shape[0]
     pattern_count = pattern_patient_index.shape[0]
     node_count = counts.shape[0]
@@ -146,7 +126,6 @@ def model(
 
 
 def model_data(config: dict[str, Any], counts: np.ndarray) -> dict[str, Any]:
-    """Keyword arguments of ``model`` for the request design and the given node counts."""
     return {
         "patient_index": jnp.asarray(config["patient_index"]),
         "pattern_index": jnp.asarray(config["pattern_index"]),
@@ -168,13 +147,11 @@ def fit(
     worker_digest: str,
 ) -> dict[str, Any]:
     maximum_tree_depth = config["numpyro_maximum_tree_depth"]
-    kernel = NUTS(
-        model, target_accept_prob=config["target_accept"], max_tree_depth=maximum_tree_depth
-    )
-    sampler, samples = run_chains(
-        kernel,
+    samples, extra = sample_nuts(
+        model,
         config,
-        jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
+        maximum_tree_depth,
+        seed_for(config["seed"], "nuts"),
         model_data(config, config["counts"]),
     )
     patient_effect = samples["patient_sd"][..., None] * samples["patient_raw"]
@@ -194,13 +171,7 @@ def fit(
         pattern_effect,
         latent,
     )
-    posterior = az.from_dict({"posterior": {name: samples[name] for name in MONITORED}})
-    r_hat, bulk, tail = rank_convergence(posterior, MONITORED)
-    mcse_mean, mcse_sd = mcse_extremes(posterior, MONITORED)
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    ebfmi = minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64))
-    divergences = divergence_count(extra["diverging"])
-    depth_hits = tree_depth_hits(extra["num_steps"], maximum_tree_depth)
+    convergence = nuts_diagnostics(samples, MONITORED, extra, maximum_tree_depth, mcse=True)
     prior_finite = prior_is_finite(config)
     posterior_finite = bool(
         all(np.isfinite(value).all() for value in samples.values())
@@ -210,35 +181,22 @@ def fit(
         and np.isfinite(expected).all()
         and np.all(expected > 0.0)
     )
-    policy = config["policy"]
-    convergence = {
-        "r_hat": r_hat,
-        "ess_bulk": bulk,
-        "ess_tail": tail,
-        "minimum_ebfmi": ebfmi,
-        "divergences": divergences,
-        "max_tree_depth_hits": depth_hits,
-    }
-    complete = _fit_is_complete(prior_finite, posterior_finite, policy, convergence)
+    complete = _fit_is_complete(prior_finite, posterior_finite, config["policy"], convergence)
     flat_expected = expected.reshape(-1, expected.shape[-1])
     predictive_rng = np.random.default_rng(seed_for(config["seed"], "posterior_predictive"))
     replicated = predictive_rng.poisson(flat_expected)
     return {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_digest, worker_digest),
-        "jax_version": jax.__version__,
-        "input_sha256": config["request"]["input_sha256"],
-        "request_sha256": request_sha256,
-        "source_request_sha256": source_request_sha256,
-        "maximum_tree_depth": maximum_tree_depth,
+        **result_header(
+            RESULT_FORMAT,
+            lock_digest,
+            worker_digest,
+            request_sha256,
+            source_request_sha256,
+            input_sha256=config["request"]["input_sha256"],
+            maximum_tree_depth=maximum_tree_depth,
+        ),
         "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        "sampling": sampling_record(config),
         "posterior": {
             name: summary(samples[name], dtype=np.float64, chains=config["chains"])
             for name in HIERARCHY_PARAMETERS
@@ -249,8 +207,6 @@ def fit(
             "prior_predictive_finite": prior_finite,
             "posterior_finite": posterior_finite,
             **convergence,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
             "constraints_valid": posterior_finite,
             "identifiability_checks_passed": True,
         },

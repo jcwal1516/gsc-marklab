@@ -6,7 +6,7 @@ use marklab_project::ContentDigest;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
 use crate::{
     classical::window_summary,
@@ -18,7 +18,6 @@ use crate::{
 
 use super::types::*;
 
-/// Estimate positive-positive binary mark connection from exact expected probability contributions.
 pub fn probability_mark_connection(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -179,7 +178,8 @@ fn evaluate(
     Ok(curve)
 }
 
-fn effective_masses(probabilities: &[f32]) -> (f64, f64, f64) {
+/// Positive mass, negative mass and the positive mass of all ordered pairs of distinct rows.
+pub(crate) fn effective_masses(probabilities: &[f32]) -> (f64, f64, f64) {
     let mut positive = NeumaierSum::new();
     let mut negative = NeumaierSum::new();
     let mut unordered_pairs = NeumaierSum::new();
@@ -199,30 +199,18 @@ fn effective_masses(probabilities: &[f32]) -> (f64, f64, f64) {
 }
 
 pub(crate) fn configuration_digest(config: &ProbabilityPairConfig) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-probability-pair-config-v1".to_vec(),
-        config.mark_id.as_str().as_bytes().to_vec(),
-    ];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        (config.permutations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_directed_pairs as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_permutation_pair_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-probability-pair-config-v1")
+        .bytes(config.mark_id.as_str().as_bytes())
+        .floats(&config.radii_um)
+        .count(config.permutations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_directed_pairs,
+            config.limits.maximum_permutation_pair_evaluations,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }

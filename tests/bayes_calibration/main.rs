@@ -1,8 +1,19 @@
 #[cfg(feature = "cli")]
 #[path = "../support"]
 mod support {
+    #[allow(dead_code)]
+    pub mod bayes_inputs;
+    #[allow(dead_code)]
+    pub mod command;
+    #[allow(dead_code)]
+    pub mod input_files;
+    #[allow(dead_code)]
+    pub mod project_cli;
     pub mod worker_sources;
 }
+
+#[cfg(feature = "cli")]
+mod sbc_diagnostics;
 
 mod bayes_arbitrary_window_ipp_agreement_cli;
 mod bayes_arbitrary_window_ipp_quadrature_sensitivity_cli;

@@ -17,36 +17,54 @@ pub fn extreme_rank_length_envelope(
     permutations: &[Vec<f64>],
     alpha: f64,
 ) -> Result<ExtremeRankLengthEnvelope, NumericsError> {
+    extreme_rank_length_envelope_with_eligibility(
+        observed,
+        permutations,
+        alpha,
+        &vec![true; observed.len()],
+    )
+}
+
+/// Envelope whose depths rank only the eligible points; its bounds still cover every point.
+pub fn extreme_rank_length_envelope_with_eligibility<C: AsRef<[f64]>>(
+    observed: &[f64],
+    permutations: &[C],
+    alpha: f64,
+    eligible: &[bool],
+) -> Result<ExtremeRankLengthEnvelope, NumericsError> {
+    let curves = || std::iter::once(observed).chain(permutations.iter().map(AsRef::as_ref));
     if observed.is_empty()
         || permutations.is_empty()
         || !alpha.is_finite()
         || alpha <= 0.0
         || alpha >= 1.0
-        || observed.iter().any(|value| !value.is_finite())
-        || permutations.iter().any(|curve| {
-            curve.len() != observed.len() || curve.iter().any(|value| !value.is_finite())
-        })
+        || curves().any(|curve| curve.len() != observed.len() || !crate::all_finite(curve))
     {
         return Err(NumericsError::Invalid(
             "ERL requires finite nonempty equal-length curves and alpha in (0,1)".into(),
         ));
     }
-    let mut curves = Vec::with_capacity(permutations.len() + 1);
-    curves.push(observed.to_vec());
-    curves.extend_from_slice(permutations);
-    let curve_count = curves.len();
-    let mut rank_vectors = vec![vec![0.0; observed.len()]; curve_count];
-    for point in 0..observed.len() {
-        let values = curves.iter().map(|curve| curve[point]).collect::<Vec<_>>();
-        let ranks = average_ranks(&values);
-        for (curve, rank) in ranks.into_iter().enumerate() {
-            rank_vectors[curve][point] = rank.min(curve_count as f64 + 1.0 - rank);
+    if eligible.len() != observed.len() || !eligible.contains(&true) {
+        return Err(NumericsError::Invalid(
+            "ERL eligibility must match the curve length and select at least one point".into(),
+        ));
+    }
+    let eligible_points = (0..observed.len())
+        .filter(|point| eligible[*point])
+        .collect::<Vec<_>>();
+    let curve_count = permutations.len() + 1;
+    let mut rank_vectors = vec![0.0; curve_count * eligible_points.len()];
+    for (column, point) in eligible_points.iter().enumerate() {
+        let values = curves().map(|curve| curve[*point]).collect::<Vec<_>>();
+        let rows = rank_vectors.chunks_exact_mut(eligible_points.len());
+        for (row, rank) in rows.zip(average_ranks(&values)) {
+            row[column] = rank.min(curve_count as f64 + 1.0 - rank);
         }
     }
-    for ranks in &mut rank_vectors {
-        ranks.sort_by(f64::total_cmp);
+    for row in rank_vectors.chunks_exact_mut(eligible_points.len()) {
+        row.sort_by(f64::total_cmp);
     }
-    let depths = normalized_depths(&rank_vectors);
+    let depths = normalized_depths(&rank_vectors, curve_count);
     let observed_depth = depths[0];
     let p_global = (1 + depths
         .iter()
@@ -57,8 +75,10 @@ pub fn extreme_rank_length_envelope(
     let mut ascending = depths.clone();
     ascending.sort_by(f64::total_cmp);
     // Exclude at most floor(alpha * n) curves, retaining cutoff ties.
+    // Flooring the retained count can exclude one extra curve.
     let mut critical_index = ((alpha * curve_count as f64).floor() as usize).min(curve_count - 1);
-    // Keep the cutoff consistent with p-values at floating-point grid boundaries.
+    // Compare integer counts with the same division used by p_global;
+    // e.g. 0.58 * 100 rounds below 58 even though 58 / 100 <= 0.58.
     while critical_index > 0 && critical_index as f64 / curve_count as f64 > alpha {
         critical_index -= 1;
     }
@@ -70,7 +90,7 @@ pub fn extreme_rank_length_envelope(
     let critical_depth = ascending[critical_index];
     let mut lower = vec![f64::INFINITY; observed.len()];
     let mut upper = vec![f64::NEG_INFINITY; observed.len()];
-    for (curve, depth) in curves.iter().zip(depths) {
+    for (curve, depth) in curves().zip(depths) {
         if depth < critical_depth {
             continue;
         }
@@ -107,17 +127,20 @@ fn average_ranks(values: &[f64]) -> Vec<f64> {
     ranks
 }
 
-fn normalized_depths(rank_vectors: &[Vec<f64>]) -> Vec<f64> {
-    let mut order = (0..rank_vectors.len()).collect::<Vec<_>>();
-    order.sort_by(|left, right| lexicographic_cmp(&rank_vectors[*left], &rank_vectors[*right]));
-    let mut depths = vec![0.0; rank_vectors.len()];
+fn normalized_depths(rank_vectors: &[f64], curve_count: usize) -> Vec<f64> {
+    let rows = rank_vectors
+        .chunks_exact(rank_vectors.len() / curve_count)
+        .collect::<Vec<_>>();
+    let mut order = (0..curve_count).collect::<Vec<_>>();
+    order.sort_by(|left, right| lexicographic_cmp(rows[*left], rows[*right]));
+    let mut depths = vec![0.0; curve_count];
     let mut start = 0;
     while start < order.len() {
         let mut end = start + 1;
-        while end < order.len() && rank_vectors[order[end]] == rank_vectors[order[start]] {
+        while end < order.len() && rows[order[end]] == rows[order[start]] {
             end += 1;
         }
-        let depth = (start + 1 + end) as f64 / 2.0 / rank_vectors.len() as f64;
+        let depth = (start + 1 + end) as f64 / 2.0 / curve_count as f64;
         for index in &order[start..end] {
             depths[*index] = depth;
         }
@@ -150,5 +173,11 @@ mod tests {
         assert_eq!(envelope.p_global, 1.0);
         assert_eq!(envelope.observed_depth, 0.625);
         assert_eq!(envelope.critical_depth, 0.625);
+    }
+
+    #[test]
+    fn erl_pointwise_ties() {
+        assert_eq!(average_ranks(&[1.0, 1.0, 3.0, 4.0]), [1.5, 1.5, 3.0, 4.0]);
+        assert_eq!(average_ranks(&[2.0, 2.0, 2.0]), [2.0, 2.0, 2.0]);
     }
 }

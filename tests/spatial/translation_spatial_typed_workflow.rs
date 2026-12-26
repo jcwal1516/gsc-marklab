@@ -1,36 +1,18 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, L_SHAPE, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
-        analyze_translation_spatial_pattern, TranslationSpatialConfig, TranslationSpatialError,
-        TranslationSpatialLimits, TranslationSpatialResultDocument, TranslationSpatialStatus,
+        analyze_translation_spatial_pattern, SpatialResultDocument, TranslationSpatialConfig,
+        TranslationSpatialError, TranslationSpatialLimits, TranslationSpatialResult,
+        TranslationSpatialStatus,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    Pattern,
 };
 
-fn window(geojson: &str) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        geojson,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
-}
+type Document = SpatialResultDocument<TranslationSpatialResult>;
 
 fn pattern(x: [f64; 2], y: [f64; 2]) -> Pattern {
-    Pattern::from_arrays(
-        x.to_vec(),
-        y.to_vec(),
-        vec![0, 0],
-        pattern_meta(
-            "translation-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("translation-slide".into()),
-        ),
-    )
-    .expect("pattern")
+    unmarked_pattern("translation-case", &x, &y)
 }
 
 fn config(radius_um: f64) -> TranslationSpatialConfig {
@@ -71,8 +53,7 @@ fn limits(
 
 #[test]
 fn rectangle_and_concave_polygon_match_independent_translation_overlap_oracles() {
-    let rectangle =
-        window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#);
+    let rectangle = window(SQUARE);
     let rectangle_result = analyze_translation_spatial_pattern(
         &pattern([2.0, 3.0], [2.0, 2.0]),
         &rectangle,
@@ -100,9 +81,7 @@ fn rectangle_and_concave_polygon_match_independent_translation_overlap_oracles()
 
     // W is a seven-square-unit L. W intersect (W + [1, 0]) is the
     // three-square-unit horizontal rectangle [1,4] x [0,1].
-    let concave = window(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[4,0],[4,1],[1,1],[1,4],[0,4],[0,0]]]]}"#,
-    );
+    let concave = window(L_SHAPE);
     let concave_result = analyze_translation_spatial_pattern(
         &pattern([0.5, 1.5], [0.5, 0.5]),
         &concave,
@@ -151,10 +130,10 @@ fn translated_public_rectangle_avoids_absolute_coordinate_cancellation() {
     let observed_k = result.curve[0].k.expect("public rectangle K");
     let expected_k = public_rectangle.area_um2().powi(2) / expected_overlap;
     assert!((observed_k - expected_k).abs() / expected_k <= 1e-15);
-    let document = TranslationSpatialResultDocument::new(result.clone()).expect("document");
+    let document = Document::new(result.clone()).expect("document");
     let encoded = document.to_json_pretty().expect("JSON");
     assert_eq!(
-        TranslationSpatialResultDocument::from_json(&encoded)
+        Document::from_json(&encoded)
             .expect("public rectangle result must survive JSON")
             .analysis(),
         &result
@@ -201,8 +180,7 @@ fn holed_multipolygon_agrees_with_the_static_geos_intersection_oracle() {
 
 #[test]
 fn exact_work_memory_and_zero_measure_overlap_boundaries_fail_explicitly() {
-    let window =
-        window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#);
+    let window = window(SQUARE);
     let points = pattern([2.0, 3.0], [2.0, 2.0]);
 
     let exact = analyze_translation_spatial_pattern(

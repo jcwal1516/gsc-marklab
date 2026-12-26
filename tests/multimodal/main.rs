@@ -1,3 +1,10 @@
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    #[allow(dead_code)]
+    pub mod command;
+}
+
 mod multimodal_bayesian_pcca_cli;
 mod multimodal_cli;
 mod multimodal_dropout_robust_cli;

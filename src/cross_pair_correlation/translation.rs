@@ -18,7 +18,6 @@ use super::{
     CategoricalCrossPairCorrelationError, CategoricalCrossPairCorrelationInference,
 };
 
-/// Standard categorical cross-g controls plus exact polygon-translation ceilings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranslationCategoricalCrossPairCorrelationConfig {
     base: super::CategoricalCrossPairCorrelationConfig,
@@ -26,7 +25,6 @@ pub struct TranslationCategoricalCrossPairCorrelationConfig {
 }
 
 impl TranslationCategoricalCrossPairCorrelationConfig {
-    /// Bind an already validated directed categorical design to exact translation work limits.
     pub fn new(
         base: super::CategoricalCrossPairCorrelationConfig,
         translation_limits: TranslationSpatialLimits,
@@ -55,7 +53,6 @@ impl TranslationCategoricalCrossPairCorrelationConfig {
     }
 }
 
-/// One radius of exact translation-corrected directed categorical cross-g.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranslationCategoricalCrossPairCorrelationPoint {
@@ -72,7 +69,6 @@ pub struct TranslationCategoricalCrossPairCorrelationPoint {
     pub upper_cross_g: Option<f64>,
 }
 
-/// Complete exact translation-corrected directed categorical cross-g result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranslationCategoricalCrossPairCorrelationResult {
@@ -101,7 +97,6 @@ pub struct TranslationCategoricalCrossPairCorrelationResult {
     pub inference: CategoricalCrossPairCorrelationInference,
 }
 
-/// Estimate exact polygon translation-corrected directed categorical cross-g.
 pub fn translation_categorical_cross_pair_correlation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,

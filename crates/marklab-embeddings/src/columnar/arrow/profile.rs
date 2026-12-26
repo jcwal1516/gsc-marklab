@@ -3,10 +3,16 @@ use std::{collections::HashMap, sync::Arc};
 use arrow::datatypes::{DataType, Field, Schema};
 use flatbuffers::VerifierOptions;
 
+pub(super) use super::super::driver::{
+    CELL_TABLE_METADATA_KEYS as METADATA_KEYS, CELL_TABLE_SCHEMA_ID as SCHEMA_ID,
+};
+use super::super::{
+    driver::cell_table_metadata, ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError,
+};
 pub(super) use super::super::{
     enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
 };
-use super::super::{ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError};
+pub(super) use super::physical::validity_bytes;
 use super::{
     columns::{
         schema_fields, validate_embedding_field, validate_schema_features, validate_schema_metadata,
@@ -27,26 +33,7 @@ const MAXIMUM_ROWS: usize = 100_000_000;
 pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const RECORD_BATCH_ROWS: usize = 8_192;
 
-pub(super) const SCHEMA_ID: &str = "marklab.cell_embedding_table";
-const SCHEMA_VERSION: &str = "1";
 pub(super) const ENCODING_VERSION: &str = "marklab.arrow-ipc.embedding-table.v1";
-
-pub(super) const METADATA_KEYS: [&str; 7] = [
-    "marklab.encoding_version",
-    "marklab.expected_cells_artifact_id",
-    "marklab.logical_digest",
-    "marklab.provenance_artifact_id",
-    "marklab.row_link_artifact_id",
-    "marklab.schema_id",
-    "marklab.schema_version",
-];
-
-pub(super) fn validity_bytes(bit_count: usize) -> Result<usize, ColumnarError> {
-    bit_count
-        .checked_add(7)
-        .map(|value| value / 8)
-        .ok_or(ColumnarError::SizeOverflow)
-}
 
 pub(super) fn validate_all_valid_bitmap(
     bytes: &[u8],
@@ -94,24 +81,10 @@ pub(super) fn embedding_schema(
     Ok(Schema::new_with_metadata(fields, metadata))
 }
 
-fn metadata_entries(bindings: CellEmbeddingTablePhysicalBindings) -> Vec<(String, String)> {
-    METADATA_KEYS
-        .iter()
-        .zip(metadata_values(bindings))
-        .map(|(key, value)| ((*key).to_owned(), value))
-        .collect()
-}
-
-pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [String; 7] {
-    [
-        ENCODING_VERSION.to_owned(),
-        bindings.expected_cells_artifact_id().to_string(),
-        bindings.table_logical_digest().to_string(),
-        bindings.provenance_artifact_id().to_string(),
-        bindings.row_link_artifact_id().to_string(),
-        SCHEMA_ID.to_owned(),
-        SCHEMA_VERSION.to_owned(),
-    ]
+pub(super) fn metadata_entries(
+    bindings: CellEmbeddingTablePhysicalBindings,
+) -> Vec<(String, String)> {
+    cell_table_metadata(ENCODING_VERSION, bindings)
 }
 
 pub(super) fn validate_shape(row_count: usize, dimension: u32) -> Result<(), ColumnarError> {

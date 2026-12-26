@@ -12,7 +12,6 @@ use super::{
     CellPatchLink, PatchEmbeddingContext, PatchFootprintSet, PatchOverlapGraph, PatchRegionLink,
 };
 
-/// Runtime-only proof of one fully decoded physical patch-footprint artifact.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedPatchFootprintArtifact {
     pub(crate) artifact_id: ArtifactId,
@@ -58,23 +57,19 @@ impl VerifiedPatchFootprintArtifact {
         })
     }
 
-    /// Exact physical footprint artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Format-independent logical footprint identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Exact validated footprint row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 }
 
-/// Runtime-only proof of one fully decoded physical patch-overlap artifact.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedPatchOverlapArtifact {
     pub(crate) artifact_id: ArtifactId,
@@ -129,17 +124,14 @@ impl VerifiedPatchOverlapArtifact {
         })
     }
 
-    /// Exact physical overlap artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Format-independent logical overlap identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Exact validated overlap-edge row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
@@ -192,22 +184,8 @@ impl VerifiedCellPatchBindings {
             edge_count,
         })
     }
-
-    #[cfg(feature = "parquet")]
-    fn matches(self, other: Self) -> bool {
-        self.mode == other.mode
-            && self.expected_cells_artifact_id == other.expected_cells_artifact_id
-            && self.expected_patches_artifact_id == other.expected_patches_artifact_id
-            && self.patch_context_artifact_id == other.patch_context_artifact_id
-            && self.patch_footprints_artifact_id == other.patch_footprints_artifact_id
-            && self.producer_artifact_id == other.producer_artifact_id
-            && self.logical_digest == other.logical_digest
-            && self.assignment_count == other.assignment_count
-            && self.edge_count == other.edge_count
-    }
 }
 
-/// Runtime-only proof of one fully decoded physical cell-patch assignment artifact.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedCellPatchAssignmentArtifact {
     artifact_id: ArtifactId,
@@ -237,23 +215,19 @@ impl VerifiedCellPatchAssignmentArtifact {
         })
     }
 
-    /// Exact physical assignment artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Format-independent cell-patch logical identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.bindings.logical_digest
     }
 
-    /// Exact validated assignment row count.
     pub fn row_count(self) -> u64 {
         self.bindings.assignment_count
     }
 }
 
-/// Runtime-only proof of one fully decoded physical cell-patch edge artifact.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedCellPatchEdgeArtifact {
     artifact_id: ArtifactId,
@@ -283,23 +257,19 @@ impl VerifiedCellPatchEdgeArtifact {
         })
     }
 
-    /// Exact physical edge artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Format-independent cell-patch logical identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.bindings.logical_digest
     }
 
-    /// Exact validated edge row count.
     pub fn row_count(self) -> u64 {
         self.bindings.edge_count
     }
 }
 
-/// Runtime-only proof that independently decoded assignment and edge artifacts form one link.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedCellPatchLinkArtifact {
     assignment_artifact_id: ArtifactId,
@@ -320,18 +290,12 @@ impl fmt::Debug for VerifiedCellPatchLinkArtifact {
 
 impl VerifiedCellPatchLinkArtifact {
     /// Pair independently verified physical halves regardless of their Arrow/Parquet formats.
-    ///
-    /// # Errors
-    ///
-    /// Returns an artifact-binding error when the receipts prove different logical links or when
-    /// the two role-specific receipts unexpectedly name one physical artifact.
     #[cfg(feature = "parquet")]
     pub fn from_verified_halves(
         assignment: VerifiedCellPatchAssignmentArtifact,
         edge: VerifiedCellPatchEdgeArtifact,
     ) -> Result<Self, crate::columnar::ColumnarError> {
-        if assignment.artifact_id == edge.artifact_id || !assignment.bindings.matches(edge.bindings)
-        {
+        if assignment.artifact_id == edge.artifact_id || assignment.bindings != edge.bindings {
             return Err(crate::columnar::ColumnarError::ArtifactBindingMismatch);
         }
         Ok(Self {
@@ -341,33 +305,27 @@ impl VerifiedCellPatchLinkArtifact {
         })
     }
 
-    /// Exact physical assignment artifact identity.
     pub fn assignment_artifact_id(self) -> ArtifactId {
         self.assignment_artifact_id
     }
 
-    /// Exact physical edge artifact identity.
     pub fn edge_artifact_id(self) -> ArtifactId {
         self.edge_artifact_id
     }
 
-    /// Format-independent cell-patch logical identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.bindings.logical_digest
     }
 
-    /// Exact validated assignment row count.
     pub fn assignment_count(self) -> u64 {
         self.bindings.assignment_count
     }
 
-    /// Exact validated edge row count.
     pub fn edge_count(self) -> u64 {
         self.bindings.edge_count
     }
 }
 
-/// Runtime-only proof of one fully decoded producer-declared exhaustive patch-region link.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedPatchRegionLinkArtifact {
     artifact_id: ArtifactId,
@@ -417,22 +375,18 @@ impl VerifiedPatchRegionLinkArtifact {
         })
     }
 
-    /// Exact physical patch-region artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Format-independent patch-region link identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Exact producer-declared Cartesian pair count.
     pub fn assessed_pair_count(self) -> u64 {
         self.assessed_pair_count
     }
 
-    /// Exact stored nonzero relation row count.
     pub fn row_count(self) -> u64 {
         self.nonzero_relation_count
     }

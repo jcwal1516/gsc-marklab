@@ -1,12 +1,12 @@
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::{borrow::Cow, io, str::FromStr};
 
-use marklab_data::{CoordinateFrameId, MeasurementStatus};
+use marklab_data::CoordinateFrameId;
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeRun, NodeSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::measurement_status_wire::{name as status_name, parse as parse_measurement_status};
+use crate::measurement_status_wire::name as status_name;
 use crate::{
     autocorrelation::{
         global_moran_permutation, GlobalMoranAlternative, GlobalMoranConditioning,
@@ -16,6 +16,7 @@ use crate::{
     marked_workflow::pattern_artifact,
     scalar_mark::COMPARTMENT_MARK_ID,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
+    workflow_codec::{invalid, parse_status},
 };
 
 const WINDOW_KIND: &str = "application/vnd.marklab.observation-window-ref;version=1";
@@ -24,7 +25,6 @@ const MORAN_PREPOST_KIND: &str = "application/vnd.marklab.global-moran-prepost+j
 const MORAN_ADAPTER_REVISION: &str = "global-moran-workflow-v3";
 const MORAN_PREPOST_REVISION: &str = "global-moran-prepost-v2";
 
-/// Typed global Moran analysis exposed as one dependency-free workflow node.
 pub struct GlobalMoranAnalysisNode<'input, 'pattern, 'window, 'design> {
     node: TypedNode<GlobalMoranAnalysis<'input, 'pattern, 'window, 'design>>,
 }
@@ -42,7 +42,6 @@ struct GlobalMoranAnalysis<'input, 'pattern, 'window, 'design> {
 impl<'input, 'pattern, 'window, 'design>
     GlobalMoranAnalysisNode<'input, 'pattern, 'window, 'design>
 {
-    /// Bind the exact typed scalar input, framed observation window, method controls, and limits.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         project: &mut MarklabProject,
@@ -59,9 +58,7 @@ impl<'input, 'pattern, 'window, 'design>
             .revalidate_project(project)
             .map_err(NodeError::input)?;
         if !radius_um.is_finite() || radius_um <= 0.0 {
-            return Err(NodeError::input(invalid_data(
-                "invalid global Moran radius",
-            )));
+            return Err(NodeError::input(invalid("invalid global Moran radius")));
         }
         let pattern = pattern_artifact(input.pattern())?;
         let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
@@ -94,7 +91,6 @@ impl<'input, 'pattern, 'window, 'design>
         Ok(Self { node })
     }
 
-    /// Return the exact versioned source-node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -156,15 +152,16 @@ impl GlobalMoranAnalysis<'_, '_, '_, '_> {
             .input
             .mark_table()
             .and_then(|table| table.measurement_status(&self.mark_id))
-            .ok_or_else(|| invalid_data("decoded global Moran mark is not in the typed table"))?;
-        let expected_frame = self.window.coordinate_frame_id().ok_or_else(|| {
-            invalid_data("decoded global Moran result belongs to an unframed window")
-        })?;
+            .ok_or_else(|| invalid("decoded global Moran mark is not in the typed table"))?;
+        let expected_frame = self
+            .window
+            .coordinate_frame_id()
+            .ok_or_else(|| invalid("decoded global Moran result belongs to an unframed window"))?;
         let expected_conditioning_mark = match self.design.conditioning() {
             GlobalMoranConditioning::None => None,
             GlobalMoranConditioning::HistologicCompartment => Some(
                 ScalarMarkId::new(COMPARTMENT_MARK_ID)
-                    .map_err(|_| invalid_data("invalid built-in conditioning mark ID"))?,
+                    .map_err(|_| invalid("invalid built-in conditioning mark ID"))?,
             ),
         };
         let expected_conditioning_status = expected_conditioning_mark
@@ -173,7 +170,7 @@ impl GlobalMoranAnalysis<'_, '_, '_, '_> {
         let permutation_edge_evaluations = result
             .directed_edge_count
             .checked_mul(result.permutations_requested)
-            .ok_or_else(|| invalid_data("decoded global Moran work count overflows"))?;
+            .ok_or_else(|| invalid("decoded global Moran work count overflows"))?;
         if result.mark_id != self.mark_id
             || result.measurement_status != expected_status
             || &result.coordinate_frame_id != expected_frame
@@ -196,7 +193,7 @@ impl GlobalMoranAnalysis<'_, '_, '_, '_> {
             || !result.p_value.is_finite()
             || !(0.0..=1.0).contains(&result.p_value)
         {
-            return Err(invalid_data(
+            return Err(invalid(
                 "decoded global Moran result does not match the cache-bound request",
             ));
         }
@@ -204,18 +201,13 @@ impl GlobalMoranAnalysis<'_, '_, '_, '_> {
     }
 }
 
-/// Descriptive comparison of two exact typed global Moran results.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlobalMoranPrePostResult {
-    /// Exact pre result supplied by the first dependency.
     pub pre: GlobalMoranResult,
-    /// Exact post result supplied by the second dependency.
     pub post: GlobalMoranResult,
-    /// Descriptive post-minus-pre difference in global Moran's I.
     pub statistic_delta_post_minus_pre: f64,
 }
 
-/// Dependency-bearing descriptive comparison of two produced global Moran artifacts.
 pub struct GlobalMoranPrePostNode<'a> {
     node: TypedNode<GlobalMoranPrePostAnalysis<'a>>,
 }
@@ -226,7 +218,6 @@ struct GlobalMoranPrePostAnalysis<'a> {
 }
 
 impl<'a> GlobalMoranPrePostNode<'a> {
-    /// Bind two compatible produced Moran runs in explicit pre/post order.
     pub fn new(
         id: NodeId,
         pre_dependency: NodeId,
@@ -249,10 +240,7 @@ impl<'a> GlobalMoranPrePostNode<'a> {
         let node_inputs = [pre.artifact.clone(), post.artifact.clone()];
         let node_configuration_digest =
             ContentDigest::from_bytes(b"marklab-global-moran-prepost-descriptive-v1");
-        let node_implementation_identity = format!(
-            "marklab/{};adapter={MORAN_PREPOST_REVISION}",
-            env!("CARGO_PKG_VERSION")
-        );
+        let node_implementation_identity = adapter_identity(MORAN_PREPOST_REVISION);
         Ok(Self {
             node: TypedNode {
                 spec: node_spec,
@@ -270,7 +258,6 @@ impl<'a> GlobalMoranPrePostNode<'a> {
         })
     }
 
-    /// Return the exact versioned dependency-bearing specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -288,7 +275,7 @@ impl NodeAnalysis for GlobalMoranPrePostAnalysis<'_> {
     fn execute(&self) -> Result<Self::Output, NodeError> {
         let delta = self.post.statistic - self.pre.statistic;
         if !delta.is_finite() {
-            return Err(NodeError::execution(invalid_data(
+            return Err(NodeError::execution(invalid(
                 "global Moran pre/post difference is non-finite",
             )));
         }
@@ -310,7 +297,7 @@ impl NodeAnalysis for GlobalMoranPrePostAnalysis<'_> {
             || result.statistic_delta_post_minus_pre.to_bits()
                 != (self.post.statistic - self.pre.statistic).to_bits()
         {
-            return Err(NodeError::decode(invalid_data(
+            return Err(NodeError::decode(invalid(
                 "decoded Moran pre/post result does not match its dependencies",
             )));
         }
@@ -337,7 +324,7 @@ fn validate_compatible(pre: &GlobalMoranResult, post: &GlobalMoranResult) -> io:
         || pre.conditioning_mark_id != post.conditioning_mark_id
         || pre.conditioning_measurement_status != post.conditioning_measurement_status
     {
-        return Err(invalid_data(
+        return Err(invalid(
             "pre and post global Moran runs have incompatible estimands or controls",
         ));
     }
@@ -349,7 +336,7 @@ fn verify_moran_artifact(
     result: &GlobalMoranResult,
 ) -> Result<(), NodeError> {
     if artifact.kind() != MORAN_RESULT_KIND {
-        return Err(NodeError::input(invalid_data(
+        return Err(NodeError::input(invalid(
             "dependency is not a global Moran result artifact",
         )));
     }
@@ -366,7 +353,7 @@ pub(crate) fn window_artifact(window: &ObservationWindow2D) -> Result<ArtifactRe
     let frame = descriptor
         .coordinate_frame_id
         .as_ref()
-        .ok_or_else(|| NodeError::input(invalid_data("observation window is not frame-bound")))?;
+        .ok_or_else(|| NodeError::input(invalid("observation window is not frame-bound")))?;
     let fields = [
         b"marklab-observation-window-ref-v1".as_slice(),
         descriptor.logical_digest.as_bytes(),
@@ -387,7 +374,7 @@ fn configuration_bytes(
         "mark={};radius_bits={:016x};weights={};conditioning={};permutations={};seed={};alternative={};max_points={};max_edges={};max_permutation_edges={}",
         mark_id.as_str(),
         radius_um.to_bits(),
-        weight_name(weight_policy),
+        weight_policy.wire_name(),
         conditioning_name(design.conditioning()),
         design.permutations(),
         design.seed(),
@@ -443,7 +430,7 @@ impl From<&GlobalMoranResult> for MoranWire {
             measurement_status: status_name(result.measurement_status).into(),
             coordinate_frame_id: result.coordinate_frame_id.as_str().into(),
             radius_um: result.radius_um,
-            weight_policy: weight_name(result.weight_policy).into(),
+            weight_policy: result.weight_policy.wire_name().into(),
             weights_digest: result.weights_digest.to_string(),
             point_count: result.point_count as u64,
             directed_edge_count: result.directed_edge_count as u64,
@@ -472,18 +459,18 @@ impl TryFrom<MoranWire> for GlobalMoranResult {
 
     fn try_from(wire: MoranWire) -> Result<Self, Self::Error> {
         if wire.format != "marklab.global-moran/1" {
-            return Err(invalid_data("unsupported global Moran result format"));
+            return Err(invalid("unsupported global Moran result format"));
         }
         Ok(Self {
             mark_id: ScalarMarkId::new(wire.mark_id)
-                .map_err(|_| invalid_data("invalid global Moran mark ID"))?,
+                .map_err(|_| invalid("invalid global Moran mark ID"))?,
             measurement_status: parse_status(&wire.measurement_status)?,
             coordinate_frame_id: CoordinateFrameId::new(wire.coordinate_frame_id)
-                .map_err(|_| invalid_data("invalid global Moran coordinate frame ID"))?,
+                .map_err(|_| invalid("invalid global Moran coordinate frame ID"))?,
             radius_um: wire.radius_um,
             weight_policy: parse_weight(&wire.weight_policy)?,
             weights_digest: ContentDigest::from_str(&wire.weights_digest)
-                .map_err(|_| invalid_data("invalid global Moran weights digest"))?,
+                .map_err(|_| invalid("invalid global Moran weights digest"))?,
             point_count: to_usize(wire.point_count)?,
             directed_edge_count: to_usize(wire.directed_edge_count)?,
             stratum_count: to_usize(wire.stratum_count)?,
@@ -491,7 +478,7 @@ impl TryFrom<MoranWire> for GlobalMoranResult {
                 .conditioning_mark_id
                 .map(ScalarMarkId::new)
                 .transpose()
-                .map_err(|_| invalid_data("invalid conditioning mark ID"))?,
+                .map_err(|_| invalid("invalid conditioning mark ID"))?,
             conditioning_measurement_status: wire
                 .conditioning_measurement_status
                 .as_deref()
@@ -523,7 +510,7 @@ fn encode_moran(result: &GlobalMoranResult) -> Result<Box<[u8]>, serde_json::Err
 
 fn decode_moran(bytes: &[u8]) -> io::Result<GlobalMoranResult> {
     serde_json::from_slice::<MoranWire>(bytes)
-        .map_err(|error| invalid_data(error.to_string()))?
+        .map_err(|error| invalid(error.to_string()))?
         .try_into()
 }
 
@@ -539,9 +526,9 @@ fn encode_prepost(result: &GlobalMoranPrePostResult) -> Result<Box<[u8]>, serde_
 
 fn decode_prepost(bytes: &[u8]) -> io::Result<GlobalMoranPrePostResult> {
     let wire: PrePostWire =
-        serde_json::from_slice(bytes).map_err(|error| invalid_data(error.to_string()))?;
+        serde_json::from_slice(bytes).map_err(|error| invalid(error.to_string()))?;
     if wire.format != "marklab.global-moran-prepost/1" {
-        return Err(invalid_data("unsupported global Moran pre/post format"));
+        return Err(invalid("unsupported global Moran pre/post format"));
     }
     let pre = GlobalMoranResult::try_from(wire.pre)?;
     let post = GlobalMoranResult::try_from(wire.post)?;
@@ -550,27 +537,13 @@ fn decode_prepost(bytes: &[u8]) -> io::Result<GlobalMoranPrePostResult> {
     if !wire.statistic_delta_post_minus_pre.is_finite()
         || wire.statistic_delta_post_minus_pre.to_bits() != expected_delta.to_bits()
     {
-        return Err(invalid_data("invalid global Moran pre/post difference"));
+        return Err(invalid("invalid global Moran pre/post difference"));
     }
     Ok(GlobalMoranPrePostResult {
         pre,
         post,
         statistic_delta_post_minus_pre: wire.statistic_delta_post_minus_pre,
     })
-}
-
-fn parse_status(value: &str) -> io::Result<MeasurementStatus> {
-    parse_measurement_status(value).ok_or_else(|| invalid_data("invalid measurement status"))
-}
-
-fn weight_name(policy: GlobalMoranWeightPolicy) -> &'static str {
-    match policy {
-        GlobalMoranWeightPolicy::BinarySymmetric => "binary_symmetric",
-        GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates => {
-            "binary_symmetric_including_isolates"
-        }
-        GlobalMoranWeightPolicy::RowStandardized => "row_standardized",
-    }
 }
 
 fn parse_weight(value: &str) -> io::Result<GlobalMoranWeightPolicy> {
@@ -580,7 +553,7 @@ fn parse_weight(value: &str) -> io::Result<GlobalMoranWeightPolicy> {
             Ok(GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates)
         }
         "row_standardized" => Ok(GlobalMoranWeightPolicy::RowStandardized),
-        _ => Err(invalid_data("invalid global Moran weight policy")),
+        _ => Err(invalid("invalid global Moran weight policy")),
     }
 }
 
@@ -597,7 +570,7 @@ fn parse_alternative(value: &str) -> io::Result<GlobalMoranAlternative> {
         "less" => Ok(GlobalMoranAlternative::Less),
         "greater" => Ok(GlobalMoranAlternative::Greater),
         "two_sided" => Ok(GlobalMoranAlternative::TwoSided),
-        _ => Err(invalid_data("invalid global Moran alternative")),
+        _ => Err(invalid("invalid global Moran alternative")),
     }
 }
 
@@ -612,14 +585,10 @@ fn parse_conditioning(value: &str) -> io::Result<GlobalMoranConditioning> {
     match value {
         "none" => Ok(GlobalMoranConditioning::None),
         "histologic_compartment" => Ok(GlobalMoranConditioning::HistologicCompartment),
-        _ => Err(invalid_data("invalid global Moran conditioning")),
+        _ => Err(invalid("invalid global Moran conditioning")),
     }
 }
 
 fn to_usize(value: u64) -> io::Result<usize> {
-    usize::try_from(value).map_err(|_| invalid_data("global Moran count exceeds platform size"))
-}
-
-fn invalid_data(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
+    usize::try_from(value).map_err(|_| invalid("global Moran count exceeds platform size"))
 }

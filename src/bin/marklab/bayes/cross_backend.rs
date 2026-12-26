@@ -1,9 +1,12 @@
 use std::path::Path;
+use std::thread;
 
+use marklab_bayes::cross_check::{AgreementReport, CheckedModel, ScenarioRun, SensitivityReport};
 use marklab_bayes::*;
 use serde::{de::DeserializeOwned, Serialize};
 
-use super::{publish_json, run_worker, worker_identity, worker_process::WorkerIdentity, CliError};
+use super::cli_schema::{Agreement, Sbc, Sensitivity};
+use super::{exchange, publish_json, worker_identity, worker_process::WorkerIdentity, CliError};
 
 pub(super) trait ValidatedWorkerRequest: Serialize + Sized {
     const WORKER: &'static str;
@@ -40,10 +43,7 @@ fn execute_worker<R: ValidatedWorkerRequest>(
     request: R,
     timeout_seconds: u64,
 ) -> Result<R::Value, CliError> {
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, R::WORKER, &request_bytes, timeout_seconds)?;
-    let response = serde_json::from_slice(&result_bytes)?;
+    let (response, request_sha256) = exchange(repository, R::WORKER, &request, timeout_seconds)?;
     request.validate_result(response, &request_sha256)
 }
 
@@ -81,7 +81,36 @@ where
     publish_json(output_path, &result)
 }
 
-pub(super) fn validate_sensitivity_controls(
+/// Calibrate a model whose request embeds its fit request.
+pub(super) fn run_sbc<A: CheckedModelArgs, R>(
+    args: Sbc<A>,
+    request: impl FnOnce(
+        <A::Model as CheckedModel>::Request,
+        SbcControls,
+        String,
+        String,
+        u64,
+    ) -> Result<R, BayesError>,
+) -> Result<(), CliError>
+where
+    R: ValidatedWorkerRequest,
+    R::Value: Serialize,
+{
+    let controls = args.acceptance.controls(args.replicates);
+    let prepared = args.model.prepare()?;
+    let timeout_seconds = prepared.timeout_seconds();
+    sbc(timeout_seconds, &args.out, |identity| {
+        Ok(request(
+            prepared.into_parts().0,
+            controls,
+            identity.environment_lock_sha256,
+            identity.worker_sha256,
+            timeout_seconds,
+        )?)
+    })
+}
+
+fn validate_sensitivity_controls(
     lower: f64,
     upper: f64,
     shift: f64,
@@ -99,53 +128,213 @@ pub(super) fn validate_sensitivity_controls(
     Ok(())
 }
 
-pub(super) fn ensure_same_input<M: CrossBackendModel>(
-    left: &M::InputIdentity,
-    right: &M::InputIdentity,
-    message: &str,
-) -> Result<(), CliError> {
-    if !M::same_input(left, right) {
-        return Err(CliError::Input(message.into()));
-    }
-    Ok(())
-}
-
-pub(super) fn scale_scenarios<const P: usize>(
-    names: [&str; P],
-    baseline: [f64; P],
-    lower: f64,
-    upper: f64,
-) -> Vec<(String, [f64; P])> {
-    let mut scenarios = vec![("baseline".to_owned(), baseline)];
-    for (index, name) in names.into_iter().enumerate() {
-        for (side, multiplier) in [("lower", lower), ("upper", upper)] {
-            let mut scales = baseline;
-            scales[index] *= multiplier;
-            scenarios.push((format!("{name}_{side}"), scales));
+/// `model` as `baseline`, then `model` with one prior scale at a time multiplied by each of `sides`.
+/// `names` are in the order of `scales`.
+pub(super) fn scale_scenarios<M: Clone>(
+    model: &M,
+    names: &[&str],
+    sides: [(&str, f64); 2],
+    scales: impl Fn(&mut M) -> Vec<&mut f64>,
+) -> Vec<(String, M)> {
+    let mut scenarios = vec![("baseline".to_owned(), model.clone())];
+    for (index, name) in names.iter().enumerate() {
+        for (side, multiplier) in sides {
+            let mut scenario = model.clone();
+            *scales(&mut scenario)[index] *= multiplier;
+            scenarios.push((format!("{name}_{side}"), scenario));
         }
     }
     scenarios
 }
 
-pub(super) fn sensitivity<M: CrossBackendModel, Run, const P: usize>(
-    scenarios: Vec<(String, [f64; P])>,
-    input_changed_message: &str,
-    mut prepare: impl FnMut([f64; P]) -> Result<M, CliError>,
-    mut finish: impl FnMut(String, [f64; P], &M, M::Fit) -> Run,
-) -> Result<(M::InputIdentity, Vec<Run>), CliError> {
-    let mut input_identity = None;
-    let mut runs = Vec::with_capacity(scenarios.len());
-    for (scenario_id, scales) in scenarios {
-        let prepared = prepare(scales)?;
-        if let Some(expected) = &input_identity {
-            ensure_same_input::<M>(expected, prepared.input_identity(), input_changed_message)?;
-        } else {
-            input_identity = Some(prepared.input_identity().clone());
+/// The grid of the models whose sensitivity command has no multiplier options.
+pub(super) const HALF_TO_DOUBLE: [(&str, f64); 2] = [("lower", 0.5), ("upper", 2.0)];
+
+/// Work of `fits` fits, refused above `maximum`.
+pub(super) fn total_work(
+    label: &str,
+    work_per_fit: u64,
+    fits: usize,
+    maximum: u64,
+) -> Result<u64, CliError> {
+    work_per_fit
+        .checked_mul(fits as u64)
+        .filter(|total| *total <= maximum)
+        .ok_or_else(|| {
+            CliError::Input(format!(
+                "{label} sensitivity work exceeds maximum: {fits} fits of {work_per_fit} > {maximum}"
+            ))
+        })
+}
+
+/// Fit every scenario, `processes` at a time, and return the fits in scenario order. Fails if the
+/// input changes between scenarios or before the caller can publish.
+pub(super) fn fit_scenarios<M, P: Send, I: PartialEq, F: Send>(
+    label: &str,
+    scenarios: &[(String, M)],
+    processes: usize,
+    mut prepare: impl FnMut(&M) -> Result<P, CliError>,
+    input: impl Fn(&P) -> I,
+    fit: impl Fn(P) -> Result<F, CliError> + Sync,
+) -> Result<Vec<F>, CliError> {
+    let mut first_input = None;
+    let mut fits = Vec::with_capacity(scenarios.len());
+    for wave in scenarios.chunks(processes) {
+        let mut prepared = Vec::with_capacity(wave.len());
+        for (_, model) in wave {
+            let scenario = prepare(model)?;
+            let current = input(&scenario);
+            if first_input.as_ref().is_some_and(|first| *first != current) {
+                return Err(CliError::Input(format!(
+                    "{label} input changed across sensitivity scenarios"
+                )));
+            }
+            first_input = Some(current);
+            prepared.push(scenario);
         }
-        let result = prepared.execute()?;
-        runs.push(finish(scenario_id, scales, &prepared, result));
+        let fit = &fit;
+        thread::scope(|scope| {
+            let handles = prepared
+                .into_iter()
+                .map(|scenario| scope.spawn(move || fit(scenario)))
+                .collect::<Vec<_>>();
+            for handle in handles {
+                fits.push(handle.join().map_err(|_| {
+                    CliError::Backend(format!("{label} sensitivity worker panicked"))
+                })??);
+            }
+            Ok::<_, CliError>(())
+        })?;
     }
-    Ok((input_identity.expect("baseline scenario exists"), runs))
+    if first_input != Some(input(&prepare(&scenarios[0].1)?)) {
+        return Err(CliError::Input(format!(
+            "{label} input changed before sensitivity publication"
+        )));
+    }
+    Ok(fits)
+}
+
+/// Compares only the fields that identify the input.
+struct SameInput<M: CrossBackendModel>(M::InputIdentity);
+
+impl<M: CrossBackendModel> PartialEq for SameInput<M> {
+    fn eq(&self, other: &Self) -> bool {
+        M::same_input(&self.0, &other.0)
+    }
+}
+
+/// The arguments of a model whose agreement and sensitivity reports come from
+/// `marklab_bayes::cross_check`.
+pub(super) trait CheckedModelArgs: clap::Args + Clone {
+    type Model: CheckedModel;
+    type Prepared: CrossBackendModel<
+            Request = <Self::Model as CheckedModel>::Request,
+            InputIdentity = <Self::Model as CheckedModel>::Input,
+            Fit = <Self::Model as CheckedModel>::Fit,
+            NumpyroRequest: ValidatedWorkerRequest<Value = <Self::Model as CheckedModel>::Fit>,
+        > + Send;
+    /// Names each prior scale in a scenario ID, in the order of `CheckedModel::PRIOR_SCALES`.
+    const SCENARIOS: &'static [&'static str];
+
+    fn prepare(self) -> Result<Self::Prepared, CliError>;
+    fn prior_scales(&mut self) -> Vec<&mut f64>;
+}
+
+/// `scenario => prior scale field`, in the order of `CheckedModel::PRIOR_SCALES`.
+macro_rules! checked_model_args {
+    ($args:ty, $model:ident, $prepared:ty, |$self:ident| $prepare:expr,
+     { $($scenario:literal => $($field:ident).+),+ $(,)? }) => {
+        impl $crate::bayes::cross_backend::CheckedModelArgs for $args {
+            type Model = marklab_bayes::$model;
+            type Prepared = $prepared;
+            const SCENARIOS: &'static [&'static str] = &[$($scenario),+];
+
+            fn prepare($self) -> Result<Self::Prepared, $crate::bayes::CliError> {
+                $prepare
+            }
+
+            fn prior_scales(&mut self) -> Vec<&mut f64> {
+                vec![$(&mut self.$($field).+),+]
+            }
+        }
+    };
+}
+pub(super) use checked_model_args;
+
+/// Absolute tolerances in the order of `CheckedModel::TOLERANCES`.
+macro_rules! tolerance_values {
+    ($args:ty: $($field:ident),+) => {
+        impl $crate::bayes::cross_backend::ToleranceArgs for $args {
+            fn values(&self) -> Vec<f64> {
+                vec![$(self.$field),+]
+            }
+        }
+    };
+}
+pub(super) use tolerance_values;
+
+pub(super) trait ToleranceArgs: clap::Args {
+    fn values(&self) -> Vec<f64>;
+}
+
+pub(super) fn run_agreement<A: CheckedModelArgs, T: ToleranceArgs>(
+    args: Agreement<A, T>,
+) -> Result<(), CliError> {
+    let prepared = args.model.prepare()?;
+    agreement(prepared, &args.out, |request, input, pymc, numpyro| {
+        Ok(AgreementReport::<A::Model>::new(
+            request,
+            input,
+            pymc,
+            numpyro,
+            args.maximum_standardized_difference,
+            &args.tolerances.values(),
+        )?)
+    })
+}
+
+pub(super) fn run_sensitivity<A: CheckedModelArgs>(args: Sensitivity<A>) -> Result<(), CliError> {
+    let label = A::Model::LABEL;
+    let (lower, upper) = (args.lower_scale_multiplier, args.upper_scale_multiplier);
+    validate_sensitivity_controls(
+        lower,
+        upper,
+        args.material_standardized_shift,
+        &format!("{label} sensitivity multipliers or material-shift threshold are invalid"),
+    )?;
+    let scenarios = scale_scenarios(
+        &args.model,
+        A::SCENARIOS,
+        [("lower", lower), ("upper", upper)],
+        A::prior_scales,
+    );
+    let fits = fit_scenarios(
+        label,
+        &scenarios,
+        1,
+        |model| model.clone().prepare(),
+        |prepared| SameInput::<A::Prepared>(prepared.input_identity().clone()),
+        |prepared| {
+            let fit = prepared.execute()?;
+            Ok((prepared.into_parts(), fit))
+        },
+    )?;
+    let input = fits[0].0 .1.clone();
+    let runs = scenarios
+        .into_iter()
+        .zip(fits)
+        .map(|((scenario_id, mut model), ((request, _), fit))| {
+            let prior_scales = model.prior_scales().into_iter().map(|scale| *scale);
+            ScenarioRun {
+                scenario_id,
+                prior_scales: prior_scales.collect(),
+                request,
+                fit,
+            }
+        })
+        .collect();
+    let report = SensitivityReport::<A::Model>::new(input, args.material_standardized_shift, runs)?;
+    publish_json(&args.out, &report)
 }
 
 macro_rules! model {
@@ -258,20 +447,12 @@ macro_rules! agreement_worker {
     };
 }
 
-impl ValidatedWorkerRequest for NumpyroHierarchyWorkerRequest {
-    const WORKER: &'static str = "marklab_numpyro_hierarchical_worker.py";
-    type Response = NumpyroHierarchyWorkerResult;
-    type Value = NumpyroHierarchyWorkerResult;
-    fn validate_result(
-        self,
-        response: Self::Response,
-        request_sha256: &str,
-    ) -> Result<Self::Value, CliError> {
-        response.validate(&self, request_sha256)?;
-        Ok(response)
-    }
-}
-
+agreement_worker!(
+    NumpyroHierarchyWorkerRequest,
+    NumpyroHierarchyWorkerResult,
+    HierarchicalWorkerResult,
+    "marklab_numpyro_hierarchical_worker.py"
+);
 agreement_worker!(
     NumpyroGriddedLgcpWorkerRequest,
     NumpyroGriddedLgcpWorkerResult,
@@ -317,7 +498,7 @@ agreement_worker!(
 
 macro_rules! sbc_worker {
     ($request:ty, $response:ty, $value:ty, $worker:literal) => {
-        impl ValidatedWorkerRequest for $request {
+        impl $crate::bayes::cross_backend::ValidatedWorkerRequest for $request {
             const WORKER: &'static str = $worker;
             type Response = $response;
             type Value = $value;
@@ -325,13 +506,14 @@ macro_rules! sbc_worker {
                 self,
                 response: Self::Response,
                 request_sha256: &str,
-            ) -> Result<Self::Value, CliError> {
+            ) -> Result<Self::Value, $crate::bayes::CliError> {
                 response.validate(&self, request_sha256)?;
                 Ok(response.into_result(self))
             }
         }
     };
 }
+pub(super) use sbc_worker;
 
 sbc_worker!(
     NumpyroHierarchySbcWorkerRequest,
@@ -381,3 +563,79 @@ sbc_worker!(
     StudentTSbcResult,
     "marklab_numpyro_student_t_hierarchy_sbc_worker.py"
 );
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    fn sensitivity_with_input_changed_at(
+        change: usize,
+        processes: usize,
+    ) -> Result<Vec<usize>, String> {
+        let mut preparations = 0;
+        let scenarios = [0, 1, 2].map(|scenario| (String::new(), scenario));
+        fit_scenarios(
+            "scale",
+            &scenarios,
+            processes,
+            |scenario| {
+                let input = usize::from(preparations >= change);
+                preparations += 1;
+                Ok((input, *scenario))
+            },
+            |(input, _)| *input,
+            |(_, scenario)| {
+                // Later scenarios finish first.
+                thread::sleep(Duration::from_millis(20 * (2 - scenario) as u64));
+                Ok(scenario)
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn sensitivity_rejects_an_input_that_changes_before_publication() {
+        for processes in 1..=4 {
+            assert_eq!(
+                sensitivity_with_input_changed_at(usize::MAX, processes),
+                Ok(vec![0, 1, 2])
+            );
+            for (change, message) in [
+                (1, "changed across sensitivity scenarios"),
+                (2, "changed across sensitivity scenarios"),
+                (3, "changed before sensitivity publication"),
+            ] {
+                let error =
+                    sensitivity_with_input_changed_at(change, processes).expect_err(message);
+                assert!(error.contains(message), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn sensitivity_never_runs_more_fits_than_the_process_limit() {
+        for processes in 1..=4 {
+            let running = AtomicUsize::new(0);
+            let most = AtomicUsize::new(0);
+            let scenarios = (0..8).map(|scenario| (String::new(), scenario));
+            fit_scenarios(
+                "scale",
+                &scenarios.collect::<Vec<_>>(),
+                processes,
+                |scenario| Ok(*scenario),
+                |_| (),
+                |_: usize| {
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(5));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .expect("fits");
+            assert!(most.into_inner() <= processes);
+        }
+    }
+}

@@ -8,9 +8,8 @@ use arrow::{datatypes::Schema, record_batch::RecordBatch};
 use arrow_ipc::{reader::FileReaderBuilder, Endianness, Precision, Type};
 
 use super::physical::{
-    align, checked_range, decode_record_batch_message, nonnegative_i64, validate_i64_field,
-    validate_record_batch_features, validate_required_utf8_field, validate_u64_field,
-    validity_bytes, BufferLength,
+    align, checked_range, decode_record_batch_message, nonnegative_i64, validate_int64_field,
+    validate_record_batch_features, validate_required_utf8_field, validity_bytes, BufferLength,
 };
 use super::profile::{
     arrow_failure, ALIGNMENT, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION,
@@ -52,10 +51,14 @@ pub(crate) fn validate_fields<R: LogicalRow>(
     for (index, column) in R::COLUMNS.iter().enumerate() {
         match column.values {
             ColumnValues::Utf8(_) => validate_required_utf8_field(fields.get(index), column.name)?,
-            ColumnValues::UInt64(_) => validate_u64_field(fields.get(index), column.name, false)?,
-            ColumnValues::Int64(_) => validate_i64_field(fields.get(index), column.name)?,
+            ColumnValues::UInt64(_) => {
+                validate_int64_field(fields.get(index), column.name, false, false)?
+            }
+            ColumnValues::Int64(_) => {
+                validate_int64_field(fields.get(index), column.name, false, true)?
+            }
             ColumnValues::OptionalUInt64(_) => {
-                validate_u64_field(fields.get(index), column.name, true)?
+                validate_int64_field(fields.get(index), column.name, true, false)?
             }
         }
     }

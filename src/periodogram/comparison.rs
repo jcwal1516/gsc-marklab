@@ -3,6 +3,8 @@
 
 use std::{collections::BTreeMap, f64::consts::TAU};
 
+use marklab_numerics::signed_frequency;
+
 use super::{
     fft2::fft2_power_spectrum,
     raster::RasterAssignmentPlan,
@@ -274,19 +276,10 @@ fn compare(
     })
 }
 
-fn signed_frequency(index: usize, length: usize, spacing: f64) -> f64 {
-    let mode = if index <= length / 2 {
-        index as f64
-    } else {
-        index as f64 - length as f64
-    };
-    mode / (length as f64 * spacing)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::PatternMeta;
+    use crate::common::test_pattern_meta;
 
     #[test]
     fn fft_summary_changes_disagreement_independently_of_grid_resolution() {
@@ -335,16 +328,7 @@ mod tests {
             (0..96)
                 .map(|i| u8::from((i % 12 < 4) ^ complement))
                 .collect(),
-            PatternMeta {
-                case_id: "fft-audit".into(),
-                timepoint: "post".into(),
-                protein: "mark".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            test_pattern_meta("fft-audit"),
         )
         .unwrap()
     }

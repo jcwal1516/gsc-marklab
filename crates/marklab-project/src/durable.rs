@@ -81,17 +81,14 @@ impl DurableProject {
         })
     }
 
-    /// Recovery evidence collected during open.
     pub fn open_report(&self) -> &DurableOpenReport {
         &self.report
     }
 
-    /// Stable project identity stored in the canonical head.
     pub fn project_id(&self) -> &str {
         &self.head.project_id
     }
 
-    /// Number of durable successful executions.
     pub fn execution_count(&self) -> usize {
         self.ledger.len()
     }
@@ -230,6 +227,53 @@ mod tests {
         ));
         assert_eq!(project.execution_count(), 0);
         assert!(!directory.path().join(PENDING_PATH).exists());
+    }
+
+    #[test]
+    fn results_above_the_openers_object_limit_do_not_block_the_project() {
+        let small_limits =
+            DurableProjectLimits::new(64 * 1024, 1024 * 1024, 32, 64 * 1024, 4).expect("limits");
+        for fault in [None, Some(CommitFault::AfterPendingIntent)] {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let mut project =
+                DurableProject::open_or_create(directory.path(), limits()).expect("project");
+            match fault {
+                None => {
+                    project
+                        .commit_success(&request(), "application/result", b"result")
+                        .expect("large commit");
+                }
+                Some(fault) => {
+                    project
+                        .commit_success_with_fault(
+                            &request(),
+                            "application/result",
+                            b"result",
+                            fault,
+                        )
+                        .expect_err("injected failure");
+                }
+            }
+            drop(project);
+
+            let mut project =
+                DurableProject::open_or_create(directory.path(), small_limits).expect("reopened");
+            assert_eq!(project.execution_count(), 1);
+            let mut second = request();
+            second.cache_key = ContentDigest::from_bytes(b"second cache key");
+            project
+                .commit_success(&second, "application/result", b"ok")
+                .expect("small commit");
+            let mut in_memory =
+                MarklabProject::with_inline_artifact_limit(1024).expect("in-memory project");
+            assert!(matches!(
+                project.restore_success(&request(), &mut in_memory),
+                Err(DurableProjectError::ObjectTooLarge {
+                    observed: 6,
+                    maximum: 4
+                })
+            ));
+        }
     }
 
     #[test]

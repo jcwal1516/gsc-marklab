@@ -61,31 +61,20 @@ fn worker_search_path() -> Result<std::ffi::OsString, PythonBackendRuntimeError>
     Ok(value)
 }
 
-/// A backend location cannot be resolved or accepted.
 #[derive(Debug, Error)]
 pub enum PythonBackendRuntimeError {
     /// An explicit location must be independent of the working directory.
     #[error("{variable} must name an absolute path, observed {path}")]
     RelativeOverride {
-        /// Environment variable selecting the location.
         variable: &'static str,
-        /// Rejected location.
         path: PathBuf,
     },
-    /// An explicit search path must list at least one directory and no empty entries.
     #[error("{variable} must list absolute directories separated by the platform path separator")]
-    EmptySearchPath {
-        /// Environment variable holding the search path.
-        variable: &'static str,
-    },
-    /// A required runtime file or executable cannot be accessed.
+    EmptySearchPath { variable: &'static str },
     #[error("Python backend {operation} failed at {path}: {source}; configure MARKLAB_RUNTIME_ROOT and MARKLAB_PYTHON for an installed runtime")]
     Io {
-        /// Operation that failed.
         operation: &'static str,
-        /// Location involved in the failure.
         path: PathBuf,
-        /// Underlying filesystem error.
         #[source]
         source: io::Error,
     },

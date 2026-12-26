@@ -7,10 +7,9 @@
 //! length scale are shared by all patterns: `field_amplitude ~ HalfNormal(field_amplitude_scale)`
 //! and `field_length_scale_um ~ HalfNormal(field_length_scale_scale_um)`; both scales and
 //! `jitter` must equal the source request's fixed kernel values. The prior check covers positive
-//! kernel draws and finite fields, not expected counts. A complete fit claims
-//! `experimental_inferred_shared_kernel`, otherwise `diagnostic_only_nonconverged`.
+//! kernel draws and finite fields, not expected counts.
 
-use super::posterior_validation::{diagnostics_pass, summary_valid};
+use super::posterior_validation::{fit_state_valid, summary_valid};
 use super::replicated_arbitrary_window_lgcp_fit::predictive_valid;
 use super::replicated_arbitrary_window_lgcp_fit::NodePosterior;
 use super::replicated_arbitrary_window_lgcp_fit::PatientEffect;
@@ -39,7 +38,7 @@ pub struct ValidationContext<'a> {
     pub resources: &'a KernelResources,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KernelPriors {
     pub field_amplitude_scale: f64,
@@ -47,7 +46,7 @@ pub struct KernelPriors {
     pub jitter: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KernelResources {
     pub maximum_kernel_cube_work: u64,
@@ -135,46 +134,48 @@ pub struct ResultDocument {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $expected:expr) => {{
+        let (fit, expected) = ($fit, $expected);
+        let source = expected.source_request;
+        let posterior = [
+            &fit.posterior.intercept,
+            &fit.posterior.group_effect,
+            &fit.posterior.covariate_effect,
+            &fit.posterior.patient_sd,
+            &fit.posterior.pattern_sd,
+            &fit.posterior.field_amplitude,
+            &fit.posterior.field_length_scale_um,
+        ];
+        fit.format == "marklab.bayesian_replicated_arbitrary_window_lgcp_inferred_kernel_fit"
+            && fit.version == 1
+            && fit.backend.matches(expected.backend)
+            && fit.source_backend.matches(&source.backend)
+            && fit.input_sha256 == source.input_sha256
+            && fit.request_sha256 == expected.request_sha256
+            && fit.source_request_sha256 == expected.source_request_sha256
+            && fit.sampling.matches(&source.sampling)
+            && posterior.into_iter().all(summary_valid)
+            && fit.posterior.field_amplitude.mean > 0.0
+            && fit.posterior.field_length_scale_um.mean > 0.0
+            && source.patient_effects_valid(&fit.patient_effects)
+            && source.pattern_effects_valid(&fit.pattern_effects)
+            && source.nodes_valid(&fit.nodes)
+            && predictive_valid(
+                &fit.pattern_posterior_predictive,
+                source,
+                fit.sampling.completed_draws,
+            )
+            && fit_state_valid(fit.fit_state, &fit.diagnostics, &source.diagnostic_policy)
+    }};
+}
+
 pub fn validate_result(
     result: &WorkerResult,
-    backend: &BackendContract,
-    request_sha256: &str,
-    source: &SourceRequest,
-    source_request_sha256: &str,
-    resources: &KernelResources,
+    expected: &ValidationContext<'_>,
 ) -> Result<(), BayesError> {
-    let policy = source.diagnostic_policy();
-    let summaries = [
-        &result.posterior.intercept,
-        &result.posterior.group_effect,
-        &result.posterior.covariate_effect,
-        &result.posterior.patient_sd,
-        &result.posterior.pattern_sd,
-        &result.posterior.field_amplitude,
-        &result.posterior.field_length_scale_um,
-    ];
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, policy);
-    if result.format != "marklab.bayesian_replicated_arbitrary_window_lgcp_inferred_kernel_fit"
-        || result.version != 1
-        || !result.backend.matches(backend)
-        || !result.source_backend.matches(&source.backend)
-        || result.input_sha256 != source.input_sha256()
-        || result.request_sha256 != request_sha256
-        || result.source_request_sha256 != source_request_sha256
-        || result.sampling.completed_draws != source.completed_draws()
-        || result.kernel_cube_work != resources.kernel_cube_work
-        || summaries.into_iter().any(|summary| !summary_valid(summary))
-        || result.posterior.field_amplitude.mean <= 0.0
-        || result.posterior.field_length_scale_um.mean <= 0.0
-        || !source.patient_effects_valid(&result.patient_effects)
-        || !source.pattern_effects_valid(&result.pattern_effects)
-        || !source.nodes_valid(&result.nodes)
-        || !predictive_valid(
-            &result.pattern_posterior_predictive,
-            source,
-            result.sampling.completed_draws,
-        )
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+    if !fit_matches!(result, expected)
+        || result.kernel_cube_work != expected.resources.kernel_cube_work
     {
         return Err(BayesError::WorkerContract(
             "replicated inferred-kernel LGCP result differs".into(),
@@ -186,57 +187,17 @@ pub fn validate_result(
 impl ResultDocument {
     pub fn validate_for(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
         let source = expected.source_request;
-        let policy = source.diagnostic_policy();
-        let summaries = [
-            &self.posterior.intercept,
-            &self.posterior.group_effect,
-            &self.posterior.covariate_effect,
-            &self.posterior.patient_sd,
-            &self.posterior.pattern_sd,
-            &self.posterior.field_amplitude,
-            &self.posterior.field_length_scale_um,
-        ];
-        let diagnostics_pass = diagnostics_pass(&self.diagnostics, policy);
-        let resources_match = self.resources.maximum_kernel_cube_work
-            == expected.resources.maximum_kernel_cube_work
-            && self.resources.kernel_cube_work == expected.resources.kernel_cube_work
-            && self.resources.maximum_tree_depth == expected.resources.maximum_tree_depth
-            && self.resources.timeout_seconds == expected.resources.timeout_seconds;
-        let priors_match = self.kernel_priors.field_amplitude_scale
-            == expected.kernel_priors.field_amplitude_scale
-            && self.kernel_priors.field_length_scale_scale_um
-                == expected.kernel_priors.field_length_scale_scale_um
-            && self.kernel_priors.jitter == expected.kernel_priors.jitter;
-        if self.format != "marklab.bayesian_replicated_arbitrary_window_lgcp_inferred_kernel_fit"
-            || self.version != 1
-            || !self.backend.matches(expected.backend)
-            || !self.source_backend.matches(&source.backend)
-            || self.input_sha256 != source.input_sha256()
-            || self.request_sha256 != expected.request_sha256
-            || self.source_request_sha256 != expected.source_request_sha256
-            || self.sampling.completed_draws != source.completed_draws()
+        if !fit_matches!(self, expected)
             || self.patient_count != source.patient_count()
             || self.pattern_count != source.pattern_count()
             || self.total_node_count != source.node_count()
             || self.total_event_count != source.event_count()
             || self.cohort_count != source.cohort_count()
             || self.groups != source.groups()
-            || !resources_match
-            || !priors_match
-            || summaries.into_iter().any(|summary| !summary_valid(summary))
-            || self.posterior.field_amplitude.mean <= 0.0
-            || self.posterior.field_length_scale_um.mean <= 0.0
-            || !source.patient_effects_valid(&self.patient_effects)
-            || !source.pattern_effects_valid(&self.pattern_effects)
-            || !source.nodes_valid(&self.nodes)
-            || !predictive_valid(
-                &self.pattern_posterior_predictive,
-                source,
-                self.sampling.completed_draws,
-            )
+            || self.resources != *expected.resources
+            || self.kernel_priors != *expected.kernel_priors
             || self.statistical_unit != StatisticalUnit::Patient
             || self.pattern_unit != "slide_pattern_nested_in_patient"
-            || (self.fit_state == FitState::Complete) != diagnostics_pass
         {
             return Err(BayesError::WorkerContract(
                 "durable inferred-kernel LGCP result identity or diagnostics differ".into(),

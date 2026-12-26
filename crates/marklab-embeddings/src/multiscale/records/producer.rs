@@ -9,15 +9,16 @@ mod wire;
 use wire::{parse, ProducerWireRef};
 
 use super::codec::{
-    preflight_json_strings, require_decoded, require_retained, valid_token,
+    preflight_json_strings, require_decoded, require_encoded, require_retained, valid_token,
     MAX_RAW_SMALL_JSON_STRING_BYTES, MAX_SMALL_RECORD_BYTES,
 };
+use crate::digest::sort_distinct;
 #[cfg(feature = "parquet")]
 use crate::multiscale::json::{compare_canonical_json_reader, CanonicalJsonReaderError};
 use crate::multiscale::{
     cell_patch::CellPatchAssignmentMode,
     error::MultiscaleEmbeddingError,
-    json::{canonical_json_len, encode_canonical_json, matches_canonical_json},
+    json::{bounded_canonical_json_len, encode_canonical_json, matches_canonical_json},
 };
 
 const FORMAT: &str = "marklab.cell_patch_link_producer";
@@ -39,7 +40,6 @@ impl ProducerAlgorithm {
     }
 }
 
-/// Strict canonical producer descriptor for one vector-free cell-patch link.
 #[derive(Clone, Eq, PartialEq)]
 pub struct CellPatchLinkProducer {
     assignment_mode: CellPatchAssignmentMode,
@@ -120,20 +120,16 @@ impl CellPatchLinkProducer {
         )
     }
 
-    /// Decode and revalidate one exact canonical producer fixed point under caller budgets.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SMALL_JSON_STRING_BYTES)?;
         let decoded_required = size_of::<wire::Parsed<'_>>()
             .checked_add(bytes.len())
@@ -181,7 +177,6 @@ impl CellPatchLinkProducer {
         Ok(producer)
     }
 
-    /// Encode the exact canonical JSON document with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SMALL_RECORD_BYTES)
     }
@@ -199,17 +194,14 @@ impl CellPatchLinkProducer {
         )
     }
 
-    /// Closed assignment mode described by this producer.
     pub fn assignment_mode(&self) -> CellPatchAssignmentMode {
         self.assignment_mode
     }
 
-    /// Exact algorithm token; containment uses its frozen literal.
     pub fn algorithm(&self) -> &str {
         self.algorithm.as_str()
     }
 
-    /// Explicit algorithm version token.
     pub fn algorithm_version(&self) -> &str {
         &self.algorithm_version
     }
@@ -219,22 +211,18 @@ impl CellPatchLinkProducer {
         self.role_artifact_ids[0]
     }
 
-    /// Run-configuration artifact identity.
     pub fn run_config_artifact_id(&self) -> ArtifactId {
         self.role_artifact_ids[1]
     }
 
-    /// Execution-environment artifact identity.
     pub fn environment_artifact_id(&self) -> ArtifactId {
         self.role_artifact_ids[2]
     }
 
-    /// Converter artifact identity.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.role_artifact_ids[3]
     }
 
-    /// Sorted distinct dependency IDs for the provenance record boundary.
     pub fn direct_dependencies(&self) -> impl ExactSizeIterator<Item = ArtifactId> {
         let mut dependencies = self.role_artifact_ids;
         dependencies.sort_unstable();
@@ -255,13 +243,7 @@ impl CellPatchLinkProducer {
             role_artifact_ids,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&producer.wire())?;
-        if encoded_len > MAX_SMALL_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SMALL_RECORD_BYTES,
-            });
-        }
+        let encoded_len = bounded_canonical_json_len(&producer.wire(), MAX_SMALL_RECORD_BYTES)?;
         producer.encoded_len = encoded_len;
         Ok(producer)
     }
@@ -284,8 +266,7 @@ fn retained_bytes(
 fn validate_dependencies(
     mut dependencies: [ArtifactId; 4],
 ) -> Result<(), MultiscaleEmbeddingError> {
-    dependencies.sort_unstable();
-    if dependencies.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(&mut dependencies) {
         return Err(MultiscaleEmbeddingError::DuplicateCellPatchProducerArtifactDependency);
     }
     Ok(())

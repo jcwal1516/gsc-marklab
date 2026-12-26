@@ -2,7 +2,7 @@ use std::{mem::size_of, str::FromStr};
 
 use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactId, ContentDigest};
-use serde::de::{Error as _, MapAccess};
+use serde::de::{Error as _, IgnoredAny, MapAccess};
 use serde::Serializer;
 
 use crate::multiscale::error::MultiscaleEmbeddingError;
@@ -16,7 +16,8 @@ pub(in crate::multiscale) const MAX_RAW_SMALL_JSON_STRING_BYTES: usize = 6 * 255
 const MAX_JSON_DEPTH: usize = 8;
 const MAX_OBJECT_FIELDS: usize = 256;
 
-pub(super) use crate::canonical_token::valid_token;
+pub(super) use crate::canonical_token::{is_canonical_decimal, valid_token};
+pub(super) use crate::multiscale::allocation::try_vec_capacity;
 
 pub(super) fn validate_source_row_count(count: usize) -> Result<(), MultiscaleEmbeddingError> {
     if count > MAX_SOURCE_ROWS {
@@ -26,34 +27,6 @@ pub(super) fn validate_source_row_count(count: usize) -> Result<(), MultiscaleEm
         });
     }
     Ok(())
-}
-
-pub(super) fn valid_decimal(value: &str) -> bool {
-    if value.is_empty() || value.len() > 64 || !value.is_ascii() || value.starts_with('+') {
-        return false;
-    }
-    let (negative, unsigned) = match value.strip_prefix('-') {
-        Some(unsigned) => (true, unsigned),
-        None => (false, value),
-    };
-    let mut parts = unsigned.split('.');
-    let integer = parts.next().unwrap_or_default();
-    let fraction = parts.next();
-    if parts.next().is_some()
-        || integer.is_empty()
-        || !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || (integer.len() > 1 && integer.starts_with('0'))
-    {
-        return false;
-    }
-    if fraction.is_some_and(|fraction| {
-        fraction.is_empty()
-            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-            || fraction.ends_with('0')
-    }) {
-        return false;
-    }
-    !(negative && unsigned == "0")
 }
 
 pub(in crate::multiscale) fn preflight_json_strings(
@@ -151,6 +124,16 @@ pub(in crate::multiscale) fn preflight_json_strings_with_scratch(
     }
 }
 
+pub(in crate::multiscale) fn require_encoded(
+    observed: usize,
+    maximum: usize,
+) -> Result<(), MultiscaleEmbeddingError> {
+    if observed > maximum {
+        return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded { observed, maximum });
+    }
+    Ok(())
+}
+
 pub(in crate::multiscale) fn require_decoded(
     required: usize,
     maximum: usize,
@@ -187,15 +170,6 @@ pub(super) fn checked_slots<T>(count: usize) -> Result<usize, MultiscaleEmbeddin
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
 }
 
-pub(super) fn try_vec_capacity<T>(capacity: usize) -> Result<Vec<T>, MultiscaleEmbeddingError> {
-    let requested = checked_slots::<T>(capacity)?;
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(capacity)
-        .map_err(|_| MultiscaleEmbeddingError::AllocationFailed { requested })?;
-    Ok(values)
-}
-
 pub(in crate::multiscale) fn serialize_artifact<S: Serializer>(
     value: &ArtifactId,
     serializer: S,
@@ -230,6 +204,15 @@ pub(in crate::multiscale) fn expect_key<'de, A: MapAccess<'de>>(
         .ok_or_else(|| A::Error::custom("missing field"))?;
     if observed != expected {
         return Err(A::Error::custom("field order mismatch"));
+    }
+    Ok(())
+}
+
+pub(in crate::multiscale) fn expect_end<'de, A: MapAccess<'de>>(
+    map: &mut A,
+) -> Result<(), A::Error> {
+    if map.next_key::<IgnoredAny>()?.is_some() {
+        return Err(A::Error::custom("extra field"));
     }
     Ok(())
 }

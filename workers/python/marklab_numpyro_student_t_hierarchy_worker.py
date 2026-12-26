@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the robust Student-t patient hierarchy."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,29 +14,20 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import NUTS
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
+from marklab_worker_support import normal_models
 from marklab_worker_support import student_t_hierarchy as source_contract
 from marklab_worker_support.numpyro_nuts import (
     nuts_diagnostics,
     result_header,
-    run_chains,
-    validate_source_request,
+    sample_nuts,
+    serve_source_request,
 )
 from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.posterior import summary
-from marklab_worker_support.protocol import (
-    MIB,
-    read_request,
-    require_versions,
-    run_worker,
-    seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support.protocol import DEFAULT_MAX_OUTPUT_BYTES, run_worker, seeder
 from marklab_worker_support.student_t_hierarchy import (
     hierarchy_summaries,
     student_t_scale_from_sd,
@@ -61,16 +50,9 @@ def model(
     observation_sd: float,
     df_rate: float,
 ) -> None:
-    """Student-t patient hierarchy sampled in the likelihood-scale coordinates.
-
-    Likelihood: ``y_ij ~ StudentT(nu, mu_i, s)``. Patient means are non-centered,
-    ``mu_i = mu + tau * z_i`` with ``z_i ~ Normal(0, 1)``. Priors: ``mu ~ Normal(global_mean,
-    global_sd)``, ``tau ~ HalfNormal(between_sd)``, ``nu = 2 + e`` with
-    ``e ~ Exponential(rate=df_rate)``, and ``sigma_obs ~ HalfNormal(observation_sd)`` on the finite
-    observation SD ``sigma_obs = s * sqrt(nu / (nu - 2))``. NUTS moves in ``s``, which the data
-    identify separately from ``nu``; the prior on ``sigma_obs`` enters through the
-    change-of-variables density.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
+    """NUTS moves in the likelihood scale ``s``, which the data identify separately from the
+    degrees of freedom ``nu``; the prior on the observation SD ``s * sqrt(nu / (nu - 2))`` enters
+    through the change-of-variables density.
     """
     population = numpyro.sample("global_mean", dist.Normal(global_mean, global_sd))
     between = numpyro.sample("between_patient_sd", dist.HalfNormal(between_sd))
@@ -98,18 +80,7 @@ def model(
     )
 
 
-def observation_patients(config: dict[str, Any]) -> np.ndarray:
-    """The patient index of each observation, in concatenated observation order."""
-    return np.concatenate(
-        [
-            np.full(len(values), index, dtype=np.int32)
-            for index, values in enumerate(config["patient_values"])
-        ]
-    )
-
-
 def model_arguments(config: dict[str, Any], patient_index: np.ndarray, observations: Any) -> dict:
-    """Keyword arguments of ``model`` for the given observations."""
     return {
         "patient_index": jnp.asarray(patient_index),
         "observations": jnp.asarray(observations),
@@ -123,7 +94,6 @@ def model_arguments(config: dict[str, Any], patient_index: np.ndarray, observati
 
 
 def prior_predictive_is_finite(config: dict[str, Any], patient_index: np.ndarray) -> bool:
-    """Simulate the prior predictive with NumPy and report whether every draw is finite."""
     rng = np.random.default_rng(seed_for(config["seed"], "prior"))
     draws = config["prior_draws"]
     patient_count = len(config["patient_ids"])
@@ -163,19 +133,15 @@ def prior_predictive_is_finite(config: dict[str, Any], patient_index: np.ndarray
 def fit(
     config: dict[str, Any], request_sha: str, source_sha: str, lock_sha: str, worker_sha: str
 ) -> dict[str, Any]:
-    patient_index = observation_patients(config)
+    patient_index = normal_models.patient_index(config["patient_values"], np.int32)
     observations = np.concatenate(config["patient_values"])
-    kernel = NUTS(
+    samples, extra = sample_nuts(
         model,
-        target_accept_prob=config["target_accept"],
-        max_tree_depth=config["maximum_tree_depth"],
-        dense_mass=True,
-    )
-    sampler, samples = run_chains(
-        kernel,
         config,
-        jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
+        config["maximum_tree_depth"],
+        seed_for(config["seed"], "nuts"),
         model_arguments(config, patient_index, observations),
+        dense_mass=True,
     )
     degrees = 2.0 + samples["degrees_of_freedom_excess"]
     monitored = {
@@ -188,11 +154,10 @@ def fit(
     diagnostics = nuts_diagnostics(
         monitored,
         list(monitored),
-        sampler.get_extra_fields(group_by_chain=True),
+        extra,
         config["maximum_tree_depth"],
         mcse=True,
     )
-    # Posterior predictive observations, simulated with NumPy from the posterior draws.
     rng = np.random.default_rng(seed_for(config["seed"], "predictive"))
     patient_draws = samples["patient_mean"]
     predictive_scale = student_t_scale_from_sd(samples["observation_sd"], degrees)
@@ -231,14 +196,14 @@ def fit(
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    _, config, source_sha = validate_source_request(
-        json.loads(raw), REQUEST_FORMAT, lock_sha, worker_sha, source_contract
+    serve_source_request(
+        __file__,
+        REQUEST_FORMAT,
+        source_contract,
+        fit,
+        input_limit=source_contract.INPUT_LIMIT,
+        output_limit=DEFAULT_MAX_OUTPUT_BYTES,
     )
-    result = fit(config, sha256_hex(raw), source_sha, lock_sha, worker_sha)
-    write_result(result)
 
 
 if __name__ == "__main__":

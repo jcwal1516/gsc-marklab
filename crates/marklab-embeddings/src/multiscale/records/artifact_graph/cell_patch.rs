@@ -17,37 +17,29 @@ use crate::{
 
 use super::{
     managed::{
-        require_available_for, require_canonical_payload, require_canonical_payload_for,
+        require_available_roles, require_canonical_payload, require_canonical_payload_for,
         validate_physical_footprints,
     },
     record::{
-        self, require_dependencies, require_distinct_roles, require_footprint_dependencies,
-        require_record_profile, required_record, Profile,
+        self, require_dependencies_for, require_distinct_roles, require_record_profile,
+        require_roots, required_record, Profile,
     },
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactRole as Shared,
 };
 
-/// Artifact roles accepted by independent cell-patch input validation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum CellPatchInputArtifactRole {
-    /// The exact reused expected-cell set from the cell embedding table.
     ExpectedCells,
-    /// The exact expected-patch set.
     ExpectedPatches,
-    /// The calibrated patch context.
     PatchContext,
-    /// The fully decoded patch-footprint artifact.
     PatchFootprints,
-    /// The strict cell-patch producer descriptor.
     Producer,
     /// Opaque source cell-anchor coordinate bytes.
     SourceCoordinates,
-    /// The producer run configuration.
     RunConfig,
-    /// The producer execution environment.
     Environment,
-    /// The producer converter manifest.
     Converter,
 }
 
@@ -67,76 +59,34 @@ impl fmt::Display for CellPatchInputArtifactRole {
     }
 }
 
-/// Exact cell-patch input record, payload, physical, binding, or availability failure.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum CellPatchInputArtifactGraphError {
-    /// One required role is absent from the catalog.
     #[error("required {role} artifact is absent from the catalog")]
-    MissingRecord {
-        /// Missing role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// A required record has the wrong schema ID or version.
+    MissingRecord { role: CellPatchInputArtifactRole },
     #[error("required {role} artifact has the wrong schema or version")]
-    SchemaMismatch {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// A required record has the wrong content kind.
+    SchemaMismatch { role: CellPatchInputArtifactRole },
     #[error("required {role} artifact has the wrong content kind")]
-    ContentKindMismatch {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// A non-table role declares a table manifest.
+    ContentKindMismatch { role: CellPatchInputArtifactRole },
     #[error("required {role} artifact has an unexpected table manifest")]
-    UnexpectedTableManifest {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// The footprint table declaration differs from the exact profile.
+    UnexpectedTableManifest { role: CellPatchInputArtifactRole },
     #[error("required patch footprints artifact has the wrong table manifest")]
     TableManifestMismatch,
-    /// A required record carries forbidden semantic metadata.
     #[error("required {role} artifact semantic metadata must be empty")]
-    SemanticMetadataMismatch {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// Direct dependencies differ from the exact role set.
+    SemanticMetadataMismatch { role: CellPatchInputArtifactRole },
     #[error("required {role} artifact has the wrong direct dependencies")]
-    DependencyMismatch {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// Two roles illegitimately resolve to one artifact.
+    DependencyMismatch { role: CellPatchInputArtifactRole },
     #[error("cell-patch input artifact roles must be distinct")]
     RoleAlias,
-    /// Decoded domain values disagree about one role.
     #[error("decoded cell-patch values disagree about the {role} binding")]
-    DomainBindingMismatch {
-        /// Inconsistent role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// Canonical domain bytes differ from managed content.
+    DomainBindingMismatch { role: CellPatchInputArtifactRole },
     #[error("required {role} artifact does not match the canonical domain payload")]
-    PayloadIdentityMismatch {
-        /// Mismatched role.
-        role: CellPatchInputArtifactRole,
-    },
-    /// Full footprint raw or stock decode failed.
+    PayloadIdentityMismatch { role: CellPatchInputArtifactRole },
     #[error("patch footprint physical validation failed: {reason}")]
-    FootprintPhysical {
-        /// Redacted physical failure.
-        reason: ColumnarError,
-    },
-    /// A catalog record cannot be verified through the managed store.
+    FootprintPhysical { reason: ColumnarError },
     #[error("required {role} artifact is unavailable from the managed store: {reason:?}")]
     Unavailable {
-        /// Unavailable role.
         role: CellPatchInputArtifactRole,
-        /// Redacted availability category.
         reason: ArtifactAvailabilityFailure,
     },
 }
@@ -171,22 +121,18 @@ impl fmt::Debug for VerifiedCellPatchInputArtifactGraph {
 }
 
 impl VerifiedCellPatchInputArtifactGraph {
-    /// Verified assignment-row count.
     pub fn assignment_count(self) -> u64 {
         self.assignment_count
     }
 
-    /// Verified edge-row count.
     pub fn edge_count(self) -> u64 {
         self.edge_count
     }
 
-    /// Format-independent cell-patch logical identity.
     pub fn logical_digest(self) -> marklab_project::ContentDigest {
         self.link_logical_digest
     }
 
-    /// Exact producer artifact identity.
     pub fn producer_artifact_id(self) -> ArtifactId {
         self.producer_artifact_id
     }
@@ -241,7 +187,7 @@ impl CellPatchLinkProducer {
         if producer_record.content().digest() != link.producer_content_digest() {
             return binding_mismatch(CellPatchInputArtifactRole::Producer);
         }
-        validate_dependencies(self, link, catalog)?;
+        validate_dependencies(self, link, &ids, catalog)?;
         require_canonical_payload_for(
             store,
             catalog,
@@ -269,26 +215,17 @@ impl CellPatchLinkProducer {
             CellPatchInputArtifactRole::Producer,
             |reader| self.compare_canonical_json_reader(reader),
         )?;
-        for (role, id) in [
-            (
+        require_available_roles(
+            store,
+            catalog,
+            &ids,
+            &[
                 CellPatchInputArtifactRole::SourceCoordinates,
-                self.source_coordinates_artifact_id(),
-            ),
-            (
                 CellPatchInputArtifactRole::RunConfig,
-                self.run_config_artifact_id(),
-            ),
-            (
                 CellPatchInputArtifactRole::Environment,
-                self.environment_artifact_id(),
-            ),
-            (
                 CellPatchInputArtifactRole::Converter,
-                self.converter_artifact_id(),
-            ),
-        ] {
-            require_available_for(store, catalog, role, id)?;
-        }
+            ],
+        )?;
         let role = CellPatchInputArtifactRole::PatchFootprints;
         let footprint_record = required_record(catalog, role, link.patch_footprints_artifact_id())?;
         validate_physical_footprints(
@@ -435,67 +372,40 @@ pub(super) fn profile(role: CellPatchInputArtifactRole) -> Profile {
 fn validate_dependencies(
     producer: &CellPatchLinkProducer,
     link: &CellPatchLink,
+    role_ids: &[(CellPatchInputArtifactRole, ArtifactId)],
     catalog: &ArtifactCatalog,
 ) -> Result<(), CellPatchInputArtifactGraphError> {
-    for (role, id) in [
-        (
+    require_roots(
+        catalog,
+        role_ids,
+        &[
             CellPatchInputArtifactRole::ExpectedCells,
-            link.expected_cells_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::ExpectedPatches,
-            link.expected_patches_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::PatchContext,
-            link.patch_context_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::SourceCoordinates,
-            producer.source_coordinates_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::RunConfig,
-            producer.run_config_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::Environment,
-            producer.environment_artifact_id(),
-        ),
-        (
             CellPatchInputArtifactRole::Converter,
-            producer.converter_artifact_id(),
-        ),
-    ] {
-        require_dependencies(required_record(catalog, role, id)?, role, &[])?;
-    }
-    require_footprint_dependencies(
+        ],
+    )?;
+    require_dependencies_for(
         catalog,
         CellPatchInputArtifactRole::PatchFootprints,
         link.patch_footprints_artifact_id(),
-        link.expected_patches_artifact_id(),
-        link.patch_context_artifact_id(),
+        [
+            link.expected_patches_artifact_id(),
+            link.patch_context_artifact_id(),
+        ],
     )?;
-    let mut producer_dependencies = [
-        producer.source_coordinates_artifact_id(),
-        producer.run_config_artifact_id(),
-        producer.environment_artifact_id(),
-        producer.converter_artifact_id(),
-    ];
-    producer_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            CellPatchInputArtifactRole::Producer,
-            link.producer_artifact_id(),
-        )?,
+    require_dependencies_for(
+        catalog,
         CellPatchInputArtifactRole::Producer,
-        &producer_dependencies,
+        link.producer_artifact_id(),
+        [
+            producer.source_coordinates_artifact_id(),
+            producer.run_config_artifact_id(),
+            producer.environment_artifact_id(),
+            producer.converter_artifact_id(),
+        ],
     )
-}
-
-fn binding_mismatch<T>(
-    role: CellPatchInputArtifactRole,
-) -> Result<T, CellPatchInputArtifactGraphError> {
-    Err(CellPatchInputArtifactGraphError::DomainBindingMismatch { role })
 }

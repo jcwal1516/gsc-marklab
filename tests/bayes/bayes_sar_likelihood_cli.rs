@@ -1,59 +1,12 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn lag_and_error_likelihoods_match_two_region_oracles() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let regions = directory.path().join("regions.csv");
-    fs::write(&regions, "region_id\na\nb\n").expect("regions");
-    let edges = directory.path().join("edges.csv");
-    fs::write(&edges, "source_region,target_region,weight\na,b,1\nb,a,1\n").expect("edges");
-    let data = directory.path().join("data.csv");
-    fs::write(&data, "region_id,y,x\na,1,0\nb,2,1\n").expect("data");
-    let coefficients = directory.path().join("coefficients.csv");
-    fs::write(
-        &coefficients,
-        "predictor,coefficient\nintercept,0.5\nx,0.75\n",
-    )
-    .expect("coefficients");
-    let lag = directory.path().join("lag.json");
-    let error = directory.path().join("error.json");
-
-    for (model, output) in [("lag", &lag), ("error", &error)] {
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "bayes",
-                "sar-likelihood",
-                "--regions",
-                regions.to_str().unwrap(),
-                "--edges",
-                edges.to_str().unwrap(),
-                "--data",
-                data.to_str().unwrap(),
-                "--coefficients",
-                coefficients.to_str().unwrap(),
-                "--model",
-                model,
-                "--rho",
-                "0.25",
-                "--sigma",
-                "1.2",
-                "--interpretation",
-                "descriptive",
-                "--out",
-                output.to_str().unwrap(),
-            ])
-            .assert()
-            .success();
-    }
-
-    let lag: serde_json::Value = serde_json::from_slice(&fs::read(lag).unwrap()).expect("lag JSON");
-    let error: serde_json::Value =
-        serde_json::from_slice(&fs::read(error).unwrap()).expect("error JSON");
+    let inputs = two_regions("region_id,y,x\na,1,0\nb,2,1\n");
+    let lag = inputs.run(&likelihood("lag"));
+    let error = inputs.run(&likelihood("error"));
     assert_eq!(lag["format"], "marklab.sar_likelihood");
     assert_eq!(lag["model_type"], "lag");
     assert!((lag["log_abs_determinant"].as_f64().unwrap() - 0.9375_f64.ln()).abs() <= 1e-12);
@@ -75,19 +28,6 @@ fn lag_and_error_likelihoods_match_two_region_oracles() {
 
 #[test]
 fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let regions = directory.path().join("regions.csv");
-    fs::write(&regions, "region_id\na\nb\n").expect("regions");
-    let edges = directory.path().join("edges.csv");
-    fs::write(&edges, "source_region,target_region,weight\na,b,1\nb,a,1\n").expect("edges");
-    let coefficients = directory.path().join("coefficients.csv");
-    fs::write(
-        &coefficients,
-        "predictor,coefficient\nintercept,0.5\nx,0.75\n",
-    )
-    .expect("coefficients");
-    let data = directory.path().join("data.csv");
-    let output = directory.path().join("lag.json");
     for (predictors, message) in [
         (
             "x\u{1}",
@@ -100,38 +40,29 @@ fn predictor_names_must_be_unique_identifiers_other_than_intercept() {
         ),
     ] {
         let values = predictors.split(',').map(|_| ",0").collect::<String>();
-        fs::write(
-            &data,
-            format!("region_id,y,{predictors}\na,1{values}\nb,2{values}\n"),
-        )
-        .expect("data");
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "bayes",
-                "sar-likelihood",
-                "--regions",
-                regions.to_str().unwrap(),
-                "--edges",
-                edges.to_str().unwrap(),
-                "--data",
-                data.to_str().unwrap(),
-                "--coefficients",
-                coefficients.to_str().unwrap(),
-                "--model",
-                "lag",
-                "--rho",
-                "0.25",
-                "--sigma",
-                "1.2",
-                "--interpretation",
-                "descriptive",
-                "--out",
-                output.to_str().unwrap(),
-            ])
-            .assert()
-            .failure()
-            .stderr(predicates::str::contains(message));
-        assert!(!output.exists());
+        let data = format!("region_id,y,{predictors}\na,1{values}\nb,2{values}\n");
+        two_regions(&data).assert_rejected(&likelihood("lag"), message);
     }
+}
+
+fn two_regions(data: &str) -> InputFiles {
+    InputFiles::new(&[
+        ("--regions", "region_id\na\nb\n"),
+        (
+            "--edges",
+            "source_region,target_region,weight\na,b,1\nb,a,1\n",
+        ),
+        (
+            "--coefficients",
+            "predictor,coefficient\nintercept,0.5\nx,0.75\n",
+        ),
+        ("--data", data),
+    ])
+}
+
+fn likelihood(model: &str) -> String {
+    format!(
+        "bayes sar-likelihood --model {model} --rho 0.25 --sigma 1.2 \
+         --interpretation descriptive"
+    )
 }

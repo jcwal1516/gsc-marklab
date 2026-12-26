@@ -21,8 +21,8 @@ use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
 };
 use super::arbitrary_window_ipp_membership;
+use super::call_worker;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -62,7 +62,7 @@ pub(crate) struct LgcpPredictionArgs {
     pub(crate) maximum_neighbor_pairs: usize,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Clone, Debug, clap::Args)]
 pub(crate) struct Arguments {
     #[command(flatten)]
     pub(crate) inputs: ArbitraryWindowMembershipInputArgs,
@@ -113,33 +113,14 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
             "arbitrary-window LGCP requires 4..36 nodes and bounded positive draw-node work".into(),
         ));
     }
-    let maximum_work = arguments
-        .limits
-        .maximum_events
-        .checked_add(arguments.limits.maximum_quadrature_nodes)
-        .ok_or_else(|| CliError::Input("arbitrary-window LGCP work overflows".into()))?;
-    let mut prepared = arbitrary_window_ipp::prepare(
+    let (prepared, identity) = arbitrary_window_ipp::prepare_sorted(
         arguments.inputs.events.clone(),
         arguments.inputs.quadrature.clone(),
         arguments.inputs.window.clone(),
-        0.0,
-        0.0,
-        marklab::spatial::ArbitraryWindowIppLimits {
-            maximum_events: arguments.limits.maximum_events,
-            maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
-            maximum_work,
-            maximum_retained_bytes: 16 * 1024 * 1024,
-        },
+        arguments.limits.maximum_events,
+        arguments.limits.maximum_quadrature_nodes,
+        "arbitrary-window LGCP work overflows",
     )?;
-    prepared
-        .spec
-        .events
-        .sort_by(|left, right| left.event_id.cmp(&right.event_id));
-    prepared
-        .spec
-        .quadrature
-        .sort_by(|left, right| left.node_id.cmp(&right.node_id));
-    let identity = arbitrary_window_ipp::execute(&prepared)?;
     let membership = arbitrary_window_ipp_membership::prepare(
         &arguments.inputs.event_membership,
         &prepared.spec.events,
@@ -241,14 +222,7 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
 }
 
 pub(crate) fn execute(prepared: &PreparedArbitraryWindowLgcpFit) -> Result<FitResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: FitResult = serde_json::from_slice(&bytes)?;
+    let result: FitResult = call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate(&result, &prepared.request, &prepared.request_sha256)
         .map_err(super::protocol_error)?;
     Ok(result)

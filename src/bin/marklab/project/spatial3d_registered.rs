@@ -3,7 +3,7 @@ use marklab_workflow::NodeError;
 use super::super::spatial3d_registered::{
     self, PreparedRegisteredSerialVoxelK, RegisteredSerialVoxelKResult,
 };
-use super::cli_schema::Spatial3dRegisteredSerialVoxelKProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_request, Codec, NativeSpecCommand},
     CliError,
@@ -23,17 +23,10 @@ const COMMAND: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::PrettyJson,
 };
 
-pub(super) fn run(args: Spatial3dRegisteredSerialVoxelKProjectArgs) -> Result<(), CliError> {
-    let Spatial3dRegisteredSerialVoxelKProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_request(
         &COMMAND,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |bytes| {
             spatial3d_registered::prepare(bytes).map_err(|error| CliError::Input(error.to_string()))
         },

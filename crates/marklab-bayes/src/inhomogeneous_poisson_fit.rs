@@ -1,5 +1,8 @@
 use crate::is_worker_timeout;
-use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
+use crate::validation::{
+    all_finite as finite, claim_if_complete, diagnostics_in_range, validate_fit_state,
+    validate_scalar_summary, SummarySupport,
+};
 use marklab_numerics::relative_eq;
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +11,7 @@ use crate::ClaimStatus;
 use crate::{
     inhomogeneous_poisson::validate_and_canonicalize,
     model::{
-        BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION,
         WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, InhomogeneousPoissonEvent, InhomogeneousPoissonSpec,
@@ -157,14 +160,13 @@ impl InhomogeneousPoissonFitWorkerRequest {
             observed_cell_counts[index] += 1;
         }
         let maximum_total_iterations = 400_000;
-        let iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let iterations = sampling.total_iterations();
         if iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "inhomogeneous Poisson NUTS iterations exceed 400000".into(),
             ));
         }
-        let completed_draws = u64::from(sampling.chains) * u64::from(sampling.draws_per_chain);
+        let completed_draws = sampling.completed_draws();
         let maximum_draw_cell_work = 20_000_000;
         if completed_draws * node_count as u64 > maximum_draw_cell_work {
             return Err(BayesError::InvalidSpec(
@@ -174,12 +176,7 @@ impl InhomogeneousPoissonFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: InhomogeneousPoissonFitModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -289,8 +286,8 @@ impl InhomogeneousPoissonFitWorkerResult {
                 "inhomogeneous Poisson sampling counts mismatch".into(),
             ));
         }
-        validate_scalar(&self.posterior.intercept, false)?;
-        validate_scalar(&self.posterior.coefficient, false)?;
+        validate_scalar(&self.posterior.intercept, SummarySupport::Real)?;
+        validate_scalar(&self.posterior.coefficient, SummarySupport::Real)?;
         for (index, (cell, node)) in self.cells.iter().zip(&request.quadrature).enumerate() {
             let expected_x =
                 request.window.xmin_um + (f64::from(node.ix) + 0.5) * request.cell_width_um;
@@ -308,9 +305,9 @@ impl InhomogeneousPoissonFitWorkerResult {
                     "inhomogeneous Poisson cell identity mismatch".into(),
                 ));
             }
-            validate_scalar(&cell.intensity, true)?;
-            validate_scalar(&cell.expected_count, true)?;
-            validate_scalar(&cell.pearson_residual, false)?;
+            validate_scalar(&cell.intensity, SummarySupport::Positive)?;
+            validate_scalar(&cell.expected_count, SummarySupport::Positive)?;
+            validate_scalar(&cell.pearson_residual, SummarySupport::Real)?;
         }
         let observed_total = request.observed_cell_counts.iter().sum::<u64>();
         let observed_zeros = request
@@ -320,13 +317,8 @@ impl InhomogeneousPoissonFitWorkerResult {
             .count() as u64;
         if self.posterior_predictive.observed_total_count != observed_total
             || self.posterior_predictive.observed_zero_cells != observed_zeros
+            || !diagnostics_in_range(&self.diagnostics)
             || !finite(&[
-                self.diagnostics.r_hat,
-                self.diagnostics.ess_bulk,
-                self.diagnostics.ess_tail,
-                self.diagnostics.mcse_mean,
-                self.diagnostics.mcse_sd,
-                self.diagnostics.minimum_ebfmi,
                 self.posterior_predictive.replicated_total_mean,
                 self.posterior_predictive.replicated_total_sd,
                 self.posterior_predictive.replicated_zero_cells_mean,
@@ -340,13 +332,12 @@ impl InhomogeneousPoissonFitWorkerResult {
                 "inhomogeneous Poisson diagnostics or predictive summaries are invalid".into(),
             ));
         }
-        let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "inhomogeneous Poisson fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "inhomogeneous Poisson fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -369,11 +360,7 @@ impl InhomogeneousPoissonFitWorkerResult {
             observed_event_count: request.events.len(),
             sampling: self.sampling,
             fit_state: self.fit_state,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::Experimental
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(self.fit_state, ClaimStatus::Experimental),
             posterior: self.posterior,
             cells: self.cells,
             diagnostics: self.diagnostics,
@@ -384,21 +371,12 @@ impl InhomogeneousPoissonFitWorkerResult {
     }
 }
 
-fn validate_scalar(summary: &ScalarSummary, positive: bool) -> Result<(), BayesError> {
-    if !finite(&[
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]) || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || (positive && (summary.mean <= 0.0 || summary.interval_lower < 0.0))
-    {
-        return Err(BayesError::WorkerContract(
-            "inhomogeneous Poisson posterior summary is invalid".into(),
-        ));
-    }
-    Ok(())
+fn validate_scalar(summary: &ScalarSummary, support: SummarySupport) -> Result<(), BayesError> {
+    validate_scalar_summary(
+        summary,
+        support,
+        "inhomogeneous Poisson posterior summary is invalid",
+    )
 }
 
 #[derive(Debug, Serialize)]

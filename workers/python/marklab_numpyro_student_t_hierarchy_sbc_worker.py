@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Simulation-based calibration of the NumPyro robust Student-t patient hierarchy."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import numpy as np
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import marklab_numpyro_student_t_hierarchy_worker as agreement
-from marklab_worker_support import numpyro_sbc
+from marklab_worker_support import normal_models, numpyro_sbc
 from marklab_worker_support import student_t_hierarchy as source_contract
 from marklab_worker_support.protocol import run_worker, seeder
 from marklab_worker_support.student_t_hierarchy import student_t_scale_from_sd
@@ -46,9 +45,7 @@ def degrees_of_freedom(samples: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 
 
 def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
-    """Draw the hierarchy and patient means from the prior and simulate the observations;
-    return the truth and the model arguments."""
-    patient_index = agreement.observation_patients(config)
+    patient_index = normal_models.patient_index(config["patient_values"], np.int32)
     true_global = float(rng.normal(config["global_mean"], config["global_sd"]))
     true_between = float(abs(rng.normal(0.0, config["between_sd"])))
     true_observation = float(abs(rng.normal(0.0, config["observation_sd"])))
@@ -70,7 +67,6 @@ def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str
 def ranks(
     config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
 ) -> dict[str, Any]:
-    """Rank the true values among the posterior draws."""
     return numpyro_sbc.scalar_ranks(truth, {name: samples[name].reshape(-1) for name in truth})
 
 
@@ -87,6 +83,7 @@ def main() -> None:
         ranks,
         partial(numpyro_sbc.summarize, CALIBRATED),
         derive=degrees_of_freedom,
+        input_limit=source_contract.INPUT_LIMIT,
         simulated_resource="maximum_simulated_observations",
         simulated_limit=10_000_000,
         simulated_per_replicate=observation_count,

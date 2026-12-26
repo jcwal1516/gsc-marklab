@@ -25,127 +25,81 @@ pub(crate) use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaier
 
 type CompensatedSum = FiniteNeumaierSum;
 
-/// One finite embedding vector at a spatial coordinate.
 #[derive(Clone, Debug)]
 pub struct EmbeddingSpatialPoint {
-    /// Stable object identity.
     pub object_id: String,
-    /// Object x coordinate, in micrometres.
     pub x_um: f64,
-    /// Object y coordinate, in micrometres.
     pub y_um: f64,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
 /// Distance bin in micrometres. Bins must be contiguous with bit-identical shared bounds.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EmbeddingDistanceBin {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
     /// Validation overrides this flag, closing only the last bin on the right.
     pub upper_inclusive: bool,
 }
 
-/// A strictly positive weight for an identified object pair.
 #[derive(Clone, Debug)]
 pub struct EmbeddingPairWeight {
-    /// Identity of the left object in the weighted pair.
     pub left_object_id: String,
-    /// Identity of the right object in the weighted pair.
     pub right_object_id: String,
-    /// Finite, strictly positive pair weight.
     pub weight: f64,
 }
 
-/// Spatial vectors, distance bins, optional pair weights, and a pair-work bound.
 #[derive(Clone, Debug)]
 pub struct VectorSemivariogramSpec {
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<EmbeddingSpatialPoint>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// 1–256 contiguous bins with distinct IDs and nonnegative finite bounds.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Optional explicitly supplied object-pair weights.
     pub weights: Option<Vec<EmbeddingPairWeight>>,
-    /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
 }
 
-/// Weighted squared embedding differences for one distance bin.
 #[derive(Clone, Debug, Serialize)]
 pub struct VectorSemivariogramRow {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
-    /// Sum of contributing pair weights.
     pub weight_sum: f64,
     /// Half the weighted mean squared vector difference, absent for an empty bin.
     pub semivariance: Option<f64>,
-    /// Whether at least two pairs contribute to the bin.
     pub inference_eligible: bool,
 }
 
-/// Rotation-invariant vector semivariogram with pair-work accounting.
 #[derive(Clone, Debug, Serialize)]
 pub struct VectorSemivariogramResult {
-    /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Number of input objects represented by this result.
     pub object_count: u32,
-    /// Number of features in each embedding vector.
     pub embedding_dimension: u32,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Number of spatial pairs examined.
     pub pair_visits: u64,
-    /// Recorded pair-weighting convention.
     pub weighting: &'static str,
-    /// Whether orthogonal rotation of embedding coordinates leaves the statistic unchanged.
     pub rotation_invariant: bool,
-    /// Ordered distance-bin summaries.
     pub curve: Vec<VectorSemivariogramRow>,
 }
 
-/// Spatial embedding rows and resource bounds for cross-covariance calculation.
 #[derive(Clone, Debug)]
 pub struct EmbeddingCrossCovarianceSpec {
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<EmbeddingSpatialPoint>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// 1–256 contiguous bins with distinct IDs and nonnegative finite bounds.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
     /// Work limit on pair visits times the number of elements per covariance matrix.
     pub maximum_matrix_elements: u64,
 }
 
-/// Trace and Frobenius norm of one distance-binned covariance matrix.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingCrossCovarianceSummary {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Covariance-matrix trace, absent when no pairs contribute.
     pub trace: Option<f64>,
@@ -153,60 +107,39 @@ pub struct EmbeddingCrossCovarianceSummary {
     pub frobenius_norm: Option<f64>,
 }
 
-/// Symmetrized embedding covariance matrix for one distance bin.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingCrossCovarianceMatrix {
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Feature covariance matrix, absent when no pairs contribute.
     pub matrix: Option<Vec<Vec<f64>>>,
 }
 
-/// Versioned collection of covariance matrices in declared feature order.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingCrossCovarianceMatrixArtifact {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Covariance matrices in distance-bin order.
     pub matrices: Vec<EmbeddingCrossCovarianceMatrix>,
 }
 
-/// Distance-binned embedding cross-covariance summaries and matrices.
 #[derive(Clone, Debug, Serialize)]
 pub struct EmbeddingCrossCovarianceResult {
-    /// Physical coordinate unit recorded by the result.
     pub coordinate_unit: &'static str,
-    /// Number of input objects represented by this result.
     pub object_count: u32,
-    /// Number of features in each embedding vector.
     pub embedding_dimension: u32,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Number of spatial pairs examined.
     pub pair_visits: u64,
-    /// Feature means used to center the spatial embedding vectors.
     pub global_mean: Vec<f64>,
-    /// Recorded convention for symmetrizing cross-covariance.
     pub symmetrization: &'static str,
-    /// Distance-bin summaries in the declared bin order.
     pub summaries: Vec<EmbeddingCrossCovarianceSummary>,
-    /// Versioned artifact containing the full covariance matrices.
     pub matrix_artifact: EmbeddingCrossCovarianceMatrixArtifact,
 }
 
-/// Invalid spatial embedding input or non-finite pair arithmetic.
 #[derive(Debug, Error)]
 pub enum EmbeddingSpatialError {
-    /// The supplied specification or data is invalid.
     #[error("invalid embedding spatial analysis: {0}")]
     Invalid(String),
-    /// A numerical contribution or accumulation is non-finite.
     #[error("embedding spatial analysis exceeded its numeric range: {0}")]
     Numeric(String),
 }

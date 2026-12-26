@@ -13,92 +13,57 @@ use super::{
     EmbeddingDistanceBin, SCIPY_VERSION,
 };
 
-/// One spatial embedding row with biological-unit, split, and permutation identities.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProjectedEmbeddingPoint {
-    /// Stable object identity.
     pub object_id: String,
     /// Biological unit used to isolate spatial pairs and prevent training/held-out leakage.
     pub biological_unit: String,
-    /// Declared training, validation, or held-out data split.
     pub split: String,
-    /// Group within which embedding rows may be permuted.
     pub permutation_stratum: String,
-    /// Object x coordinate, in micrometres.
     pub x_um: f64,
-    /// Object y coordinate, in micrometres.
     pub y_um: f64,
-    /// Finite feature vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
-/// Training projection and component-wise spatial-permutation specification.
 #[derive(Clone, Debug)]
 pub struct ProjectedEmbeddingVariogramSpec {
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<ProjectedEmbeddingPoint>,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Number of retained principal components.
     pub components: u32,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
-    /// Maximum wall-clock execution time of the worker, in seconds.
     pub timeout_seconds: u64,
 }
 
-/// Bounds on projection dimension, pair work, and worker execution.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProjectedEmbeddingResourceLimits {
-    /// Maximum permitted number of input objects.
     pub maximum_objects: u32,
-    /// Maximum permitted embedding-vector dimension.
     pub maximum_embedding_dimension: u32,
-    /// Maximum number of retained projection components.
     pub maximum_components: u32,
-    /// Maximum permitted spatial pair evaluations.
     pub maximum_pair_visits: u64,
     /// Ceiling on pair visits × components × (permutations + 1).
     pub maximum_work_units: u64,
-    /// Maximum permitted worker response size, in bytes.
     pub maximum_output_bytes: u64,
-    /// Maximum wall-clock execution time of the worker, in seconds.
     pub timeout_seconds: u64,
 }
 
-/// Validated request for projected-embedding variograms.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProjectedEmbeddingVariogramWorkerRequest {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Pinned worker implementation and asset identity.
     pub backend: BackendContract,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Input spatial points and their embedding vectors.
     pub points: Vec<ProjectedEmbeddingPoint>,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Number of retained principal components.
     pub components: u32,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Declared data, computation, and execution limits.
     pub resources: ProjectedEmbeddingResourceLimits,
 }
 
 impl ProjectedEmbeddingVariogramWorkerRequest {
-    /// Validate the specification and bind the request to the supplied worker assets.
     pub fn new(
         mut spec: ProjectedEmbeddingVariogramSpec,
         environment_lock_sha256: String,
@@ -215,37 +180,24 @@ impl ProjectedEmbeddingVariogramWorkerRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionArtifact {
-    /// Data split used to fit preprocessing or projection.
     pub fit_split: String,
-    /// Biological units admitted to the training fit.
     pub training_biological_units: Vec<String>,
-    /// Training-split feature means used for centering.
     pub center: Vec<f64>,
-    /// Training covariance eigenvalues for the retained components.
     pub eigenvalues: Vec<f64>,
     /// Loading vectors in retained-component order.
     pub components: Vec<Vec<f64>>,
-    /// Recorded projection-fitting algorithm.
     pub method: String,
-    /// Recorded convention for the signs of projection components.
     pub sign_orientation: String,
 }
 
-/// One projected component semivariogram and adjusted permutation result.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedVariogramRow {
-    /// Index of the retained projection component.
     pub component: u32,
-    /// Stable identity of the distance bin.
     pub bin_id: String,
-    /// Inclusive lower distance bound, in micrometres.
     pub lower_um: f64,
-    /// Upper distance bound, in micrometres.
     pub upper_um: f64,
-    /// Whether the upper distance endpoint belongs to this bin.
     pub upper_inclusive: bool,
-    /// Number of contributing pairs.
     pub pair_count: u64,
     /// Half the mean squared difference in this component's scores, absent for an empty bin.
     pub semivariance: Option<f64>,
@@ -257,46 +209,32 @@ pub struct ProjectedVariogramRow {
     pub max_t_adjusted_p: Option<f64>,
 }
 
-/// Component and distance-bin inference rows for one data split.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedSplitCurve {
-    /// Declared training, validation, or held-out data split.
     pub split: String,
-    /// Number of input points in this split.
     pub row_count: u32,
-    /// Number of spatial pairs examined.
     pub pair_visits: u64,
-    /// Number of component/bin hypotheses in the adjusted inference family.
     pub family_size: u32,
     /// One row per component and bin, in component order then request bin order.
     pub rows: Vec<ProjectedVariogramRow>,
 }
 
-/// Projection and variogram payload returned by the pinned worker.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedEmbeddingVariogramWorkerResult {
     format: String,
     version: u32,
-    /// Pinned worker implementation and asset identity.
     pub backend: WorkerBackend,
-    /// SHA-256 of the exact request bytes accepted by the worker.
     pub request_sha256: String,
-    /// Training-fitted principal-component projection.
     pub projection_artifact: ProjectionArtifact,
-    /// Recorded method for simultaneous hypothesis control.
     pub multiplicity_control: String,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Distance curves grouped by data split.
     pub curves: Vec<ProjectedSplitCurve>,
 }
 
 impl ProjectedEmbeddingVariogramWorkerResult {
-    /// Check the worker identity, dimensions, and numerical summaries against the exact request.
     pub fn validate(
         &self,
         request: &ProjectedEmbeddingVariogramWorkerRequest,
@@ -427,7 +365,7 @@ impl ProjectedEmbeddingVariogramWorkerResult {
                     .map_err(projected_sum_error)?
                     / (training.len() - 1) as f64;
                 let expected = artifact.eigenvalues[component] * vector[feature];
-                if (actual - expected).abs() > 1e-8 * actual.abs().max(expected.abs()).max(1.0) {
+                if !relative_eq(actual, expected, 1e-8) {
                     return Err(WorkerError::WorkerContract(
                         "projection component does not satisfy the training covariance eigenproblem"
                             .into(),
@@ -520,50 +458,31 @@ impl ProjectedEmbeddingVariogramWorkerResult {
     }
 }
 
-/// File identities bound into a projected-embedding result.
 #[derive(Debug, Serialize)]
 pub struct ProjectedEmbeddingInputIdentity {
-    /// Reported source path for the analysis input.
     pub input_path: String,
-    /// SHA-256 of the exact input bytes.
     pub input_sha256: String,
-    /// Reported source path for the bin specification.
     pub bins_path: String,
-    /// SHA-256 of the exact bin-specification bytes.
     pub bins_sha256: String,
 }
 
-/// Projection artifact and split-specific component semivariograms.
 #[derive(Debug, Serialize)]
 pub struct ProjectedEmbeddingVariogramResult {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Pinned worker implementation and asset identity.
     pub backend: WorkerBackend,
-    /// Bound identity of the supplied analysis input.
     pub input: ProjectedEmbeddingInputIdentity,
-    /// Feature names in the same order as the input vectors.
     pub feature_names: Vec<String>,
-    /// Training-fitted principal-component projection.
     pub projection_artifact: ProjectionArtifact,
-    /// Ordered, nonoverlapping distance bins.
     pub bins: Vec<EmbeddingDistanceBin>,
-    /// Recorded method for simultaneous hypothesis control.
     pub multiplicity_control: String,
-    /// Number of declared random permutations.
     pub permutations: u32,
-    /// Deterministic random seed for the declared analysis.
     pub seed: u64,
-    /// Distance curves grouped by data split.
     pub curves: Vec<ProjectedSplitCurve>,
-    /// SHA-256 of the exact request bytes accepted by the worker.
     pub request_sha256: String,
 }
 
 impl ProjectedEmbeddingVariogramWorkerResult {
-    /// Build the result document from an already validated worker response and its input identity.
     pub fn into_result(
         self,
         request: ProjectedEmbeddingVariogramWorkerRequest,
@@ -583,5 +502,79 @@ impl ProjectedEmbeddingVariogramWorkerResult {
             curves: self.curves,
             request_sha256: self.request_sha256,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_eigenvalue_that_overflows_the_covariance_check_is_refused() {
+        let points = (0..8)
+            .map(|index| ProjectedEmbeddingPoint {
+                object_id: format!("object-{index}"),
+                biological_unit: format!("unit-{}", index / 4),
+                split: if index < 4 { "train" } else { "test" }.into(),
+                permutation_stratum: "all".into(),
+                x_um: f64::from(index),
+                y_um: 0.0,
+                embedding: vec![f64::from(index), 0.0],
+            })
+            .collect();
+        let request = ProjectedEmbeddingVariogramWorkerRequest::new(
+            ProjectedEmbeddingVariogramSpec {
+                points,
+                feature_names: vec!["embedding_0".into(), "embedding_1".into()],
+                bins: vec![EmbeddingDistanceBin {
+                    bin_id: "all".into(),
+                    lower_um: 0.0,
+                    upper_um: 8.0,
+                    upper_inclusive: true,
+                }],
+                components: 1,
+                permutations: 20,
+                seed: 1,
+                maximum_pair_visits: 12,
+                timeout_seconds: 60,
+            },
+            "a".repeat(64),
+            "b".repeat(64),
+        )
+        .expect("projected variogram request");
+        let validate = |eigenvalue, loading| {
+            ProjectedEmbeddingVariogramWorkerResult {
+                format: String::new(),
+                version: 1,
+                backend: WorkerBackend {
+                    name: String::new(),
+                    version: String::new(),
+                    python_version: String::new(),
+                    environment_lock_sha256: String::new(),
+                    worker_sha256: String::new(),
+                },
+                request_sha256: String::new(),
+                projection_artifact: ProjectionArtifact {
+                    fit_split: "train".into(),
+                    training_biological_units: vec!["unit-0".into()],
+                    center: vec![1.5, 0.0],
+                    eigenvalues: vec![eigenvalue],
+                    components: vec![vec![loading, 0.0]],
+                    method: "training_only_centered_pca_scipy_eigh".into(),
+                    sign_orientation: "largest_absolute_loading_positive".into(),
+                },
+                multiplicity_control: String::new(),
+                permutations: 20,
+                seed: 1,
+                curves: Vec::new(),
+            }
+            .validate_projection(&request)
+        };
+        validate(5.0 / 3.0, 1.0).expect("training covariance eigenpair");
+        // The norm check allows a loading slightly above one, so the product is infinite.
+        assert!(validate(f64::MAX, 1.0 + 4e-11)
+            .expect_err("overflowing eigenvalue")
+            .to_string()
+            .contains("covariance eigenproblem"));
     }
 }

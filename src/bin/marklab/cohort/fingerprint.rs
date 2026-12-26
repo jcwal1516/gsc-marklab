@@ -11,8 +11,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    open_input_file, publication::publish_json, CohortError, FingerprintDistanceArgs,
-    RegionCompatibilityArgs,
+    input::{csv_rows, open_input_file},
+    publication::publish_json,
+    CohortError, FingerprintPairArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -31,8 +32,8 @@ struct ComponentRows {
     points: Vec<(f64, f64, f64)>,
 }
 
-pub(super) fn run(args: FingerprintDistanceArgs) -> Result<(), CohortError> {
-    let FingerprintDistanceArgs {
+pub(super) fn run(args: FingerprintPairArgs) -> Result<(), CohortError> {
+    let FingerprintPairArgs {
         input,
         left_sample,
         right_sample,
@@ -47,8 +48,8 @@ pub(super) fn run(args: FingerprintDistanceArgs) -> Result<(), CohortError> {
     )
 }
 
-pub(super) fn run_compatibility(args: RegionCompatibilityArgs) -> Result<(), CohortError> {
-    let RegionCompatibilityArgs {
+pub(super) fn run_compatibility(args: FingerprintPairArgs) -> Result<(), CohortError> {
+    let FingerprintPairArgs {
         input,
         left_sample,
         right_sample,
@@ -74,28 +75,17 @@ fn read_pair(
             "fingerprint samples must be distinct".into(),
         ));
     }
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(input, None)?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    if !headers.iter().eq([
+    let columns = [
         "sample_id",
         "component",
         "axis",
         "value",
         "uncertainty",
         "weight",
-    ]) {
-        return Err(CohortError::Input(
-            "CSV header must be exactly sample_id,component,axis,value,uncertainty,weight".into(),
-        ));
-    }
+    ];
     let mut samples = BTreeMap::<String, BTreeMap<String, ComponentRows>>::new();
-    for decoded in reader.deserialize::<ComponentRow>() {
-        let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
+    for row in csv_rows::<ComponentRow>(open_input_file(input, None)?, &columns)? {
+        let row = row?;
         if row.sample_id != left_sample && row.sample_id != right_sample {
             return Err(CohortError::Input(format!(
                 "undeclared fingerprint sample {:?}",

@@ -57,7 +57,7 @@ def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str
 
 
 def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    maximum_tree_depth = int(config["policy"]["maximum_tree_depth"])
+    maximum_tree_depth = config["policy"]["maximum_tree_depth"]
     kernel = NUTS(
         fixed_kernel_fit.model,
         target_accept_prob=config["target_accept"],

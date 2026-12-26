@@ -2,7 +2,7 @@ use marklab_bayes::is_worker_timeout;
 use std::path::{Path, PathBuf};
 
 use marklab_topology::{
-    sha256_hex, BottleneckStatus, TopologyBackendContract, WitnessBottleneckDimensionResult,
+    BottleneckStatus, TopologyBackendContract, WitnessBottleneckDimensionResult,
     WitnessBottleneckPerturbationResult, WitnessPersistenceBottleneckStabilityResult,
     WitnessPersistenceBottleneckStabilitySpec, WitnessPersistenceResult,
 };
@@ -18,9 +18,9 @@ use super::{
     },
     CliError,
 };
-use crate::worker_process::{run_python_worker, worker_assets};
+use crate::worker_process::{installed_worker, run_python_worker};
 use marklab_bayes::backend_versions::PYTHON_VERSION;
-use marklab_core::backend::ClaimStatus;
+use marklab_core::backend::{sha256_hex, ClaimStatus};
 
 pub(crate) struct PreparedWitnessPersistenceBottleneckStability {
     pub(crate) spec: WitnessPersistenceBottleneckStabilitySpec,
@@ -62,10 +62,7 @@ pub(crate) fn prepare_witness_persistence_bottleneck_stability(
     let spec: WitnessPersistenceBottleneckStabilitySpec = serde_json::from_slice(&bytes)?;
     validate_witness_bottleneck_controls(&spec)?;
     let stability = prepare_witness_persistence_stability_spec(spec.stability.clone())?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_gudhi_witness_bottleneck_worker.py",
-    )?;
+    let assets = installed_worker("marklab_gudhi_witness_bottleneck_worker.py")?;
     let backend = TopologyBackendContract {
         name: "gudhi".into(),
         version: marklab_topology::GUDHI_VERSION.into(),

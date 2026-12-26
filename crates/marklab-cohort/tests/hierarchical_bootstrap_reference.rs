@@ -1,5 +1,9 @@
 use marklab_cohort::{hierarchical_bootstrap, HierarchicalBootstrapSpec, HierarchicalScalarRecord};
 
+mod support;
+
+use support::{replicate_state, splitmix64};
+
 const NAMESPACE: u64 = 0x6869_6572_5f62_6f6f;
 
 #[test]
@@ -36,7 +40,7 @@ fn slow_reference(spec: &HierarchicalBootstrapSpec) -> (Vec<f64>, f64, f64) {
     let patients = [vec![1.0, 3.0], vec![5.0, 7.0]];
     let mut means = Vec::with_capacity(spec.replicates);
     for replicate in 0..spec.replicates {
-        let mut state = derive_seed(spec.seed, replicate);
+        let mut state = replicate_state(spec.seed, NAMESPACE, replicate);
         let mut draw_index = 0usize;
         let mut values = Vec::new();
         for _ in 0..patients.len() {
@@ -61,16 +65,4 @@ fn slow_reference(spec: &HierarchicalBootstrapSpec) -> (Vec<f64>, f64, f64) {
 fn nearest_rank(ordered: &[f64], probability: f64) -> f64 {
     let rank = (probability * ordered.len() as f64).ceil() as usize;
     ordered[rank.saturating_sub(1).min(ordered.len() - 1)]
-}
-
-fn derive_seed(base_seed: u64, replicate: usize) -> u64 {
-    splitmix64(splitmix64(base_seed ^ NAMESPACE) ^ replicate as u64)
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
 }

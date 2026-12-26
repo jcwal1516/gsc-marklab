@@ -19,17 +19,18 @@ use wire::{parse, ProvenanceWireRef};
 
 use super::{
     codec::{
-        preflight_json_strings_with_scratch, require_decoded, require_retained, valid_token,
-        MAX_SMALL_RECORD_BYTES,
+        preflight_json_strings_with_scratch, require_decoded, require_encoded, require_retained,
+        valid_token, MAX_SMALL_RECORD_BYTES,
     },
     derivation::MultiscaleEmbeddingDerivationContract,
     support::{MultiscaleEmbeddingSupport, MultiscaleEmbeddingSupportVariant},
 };
+use crate::digest::sort_distinct;
 use crate::multiscale::{
     entity::EmbeddingEntityKind,
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
 };
@@ -39,16 +40,11 @@ const VERSION: u32 = 1;
 const MAX_DIMENSION: u32 = 65_536;
 const MAX_RAW_PROVENANCE_JSON_STRING_BYTES: usize = 6 * 4_096;
 
-/// Closed version-one provenance variants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MultiscaleEmbeddingProvenanceVariant {
-    /// Direct model extraction into expected patch rows.
     DirectPatch,
-    /// Deterministic weighted region aggregation from a patch table.
     DerivedRegion,
-    /// Deterministic arithmetic slide aggregation from a patch table.
     DerivedSlideFromPatches,
-    /// Deterministic arithmetic slide aggregation from a region table.
     DerivedSlideFromRegions,
 }
 
@@ -73,7 +69,6 @@ impl MultiscaleEmbeddingProvenanceVariant {
     }
 }
 
-/// Strict complete version-one multiscale embedding provenance value.
 #[derive(Clone, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingProvenance {
     owning_slide_id: SlideId,
@@ -136,7 +131,6 @@ impl fmt::Debug for MultiscaleEmbeddingProvenance {
 }
 
 impl MultiscaleEmbeddingProvenance {
-    /// Construct complete direct patch extraction provenance.
     #[allow(clippy::too_many_arguments)]
     pub fn direct_patch(
         owning_slide_id: SlideId,
@@ -180,7 +174,6 @@ impl MultiscaleEmbeddingProvenance {
         )
     }
 
-    /// Construct deterministic fraction-weighted region provenance.
     #[allow(clippy::too_many_arguments)]
     pub fn derived_region(
         owning_slide_id: SlideId,
@@ -218,7 +211,6 @@ impl MultiscaleEmbeddingProvenance {
         )
     }
 
-    /// Construct deterministic arithmetic slide provenance from patches.
     #[allow(clippy::too_many_arguments)]
     pub fn derived_slide_from_patches(
         owning_slide_id: SlideId,
@@ -254,7 +246,6 @@ impl MultiscaleEmbeddingProvenance {
         )
     }
 
-    /// Construct deterministic arithmetic slide provenance from regions.
     #[allow(clippy::too_many_arguments)]
     pub fn derived_slide_from_regions(
         owning_slide_id: SlideId,
@@ -290,20 +281,16 @@ impl MultiscaleEmbeddingProvenance {
         )
     }
 
-    /// Decode and revalidate one exact canonical provenance fixed point under caller budgets.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES),
+        )?;
         let parser_scratch_bytes =
             preflight_json_strings_with_scratch(bytes, MAX_RAW_PROVENANCE_JSON_STRING_BYTES)?;
         // One input-sized charge bounds all owned decoded strings in aggregate. Serde JSON keeps
@@ -345,7 +332,6 @@ impl MultiscaleEmbeddingProvenance {
         Ok(provenance)
     }
 
-    /// Encode the exact canonical JSON document with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SMALL_RECORD_BYTES)
     }
@@ -362,17 +348,14 @@ impl MultiscaleEmbeddingProvenance {
         )
     }
 
-    /// Closed provenance variant.
     pub fn variant(&self) -> MultiscaleEmbeddingProvenanceVariant {
         self.evidence.variant()
     }
 
-    /// Entity kind implied by the selected variant.
     pub fn entity_kind(&self) -> EmbeddingEntityKind {
         self.variant().entity_kind()
     }
 
-    /// Measurement origin implied by the closed provenance variant.
     pub fn measurement_status(&self) -> MeasurementStatus {
         match self.variant() {
             MultiscaleEmbeddingProvenanceVariant::DirectPatch => {
@@ -386,7 +369,6 @@ impl MultiscaleEmbeddingProvenance {
         }
     }
 
-    /// Owning slide.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
@@ -396,19 +378,16 @@ impl MultiscaleEmbeddingProvenance {
         self.output_dimension
     }
 
-    /// Direct pooling token or the exact deterministic derived aggregation token.
     pub fn pooling_or_aggregation(&self) -> &str {
         self.evidence.pooling_or_aggregation()
     }
 
-    /// Sorted distinct artifact dependency IDs for the selected variant.
     pub fn direct_dependencies(&self) -> impl ExactSizeIterator<Item = ArtifactId> {
         let (mut dependencies, count) = self.evidence.dependencies();
         dependencies[..count].sort_unstable();
         dependencies.into_iter().take(count)
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
@@ -502,13 +481,7 @@ impl MultiscaleEmbeddingProvenance {
             logical_digest,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&provenance.wire())?;
-        if encoded_len > MAX_SMALL_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SMALL_RECORD_BYTES,
-            });
-        }
+        let encoded_len = bounded_canonical_json_len(&provenance.wire(), MAX_SMALL_RECORD_BYTES)?;
         provenance.encoded_len = encoded_len;
         Ok(provenance)
     }
@@ -587,8 +560,7 @@ fn validate_derivation(
 fn validate_dependencies(evidence: &ProvenanceEvidence) -> Result<(), MultiscaleEmbeddingError> {
     let (mut dependencies, count) = evidence.dependencies();
     let active = &mut dependencies[..count];
-    active.sort_unstable();
-    if active.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(active) {
         return Err(MultiscaleEmbeddingError::DuplicateMultiscaleProvenanceArtifactDependency);
     }
     Ok(())

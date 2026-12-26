@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn randomized_perturbation_recovers_direct_spillover_and_research_only_mediation_paths() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("perturbation.json");
     let mut rows = Vec::new();
     for cluster in 0..16 {
         let treatment = (cluster % 2) as f64;
@@ -28,21 +24,7 @@ fn randomized_perturbation_recovers_direct_spillover_and_research_only_mediation
         "mediator_outcome_no_unmeasured_confounding_declared":true,
         "sensitivity_shifts":[-0.2,0.0,0.2], "seed":223, "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "causal",
-            "perturbation",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = run("causal perturbation", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.synthetic_spatial_perturbation_analysis"

@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
-"""Bayesian CP or Tucker factorization of a partially observed three-mode tensor."""
 
-import json
 import math
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 
 from marklab_worker_support.factor_models import (
     delta_method_variance,
     entry_gradient,
+    fit_diagnostics,
     inverse_hessian_covariance,
     jax_objective,
     minimize_lbfgs,
+    unpack,
 )
+from marklab_worker_support.jax_request import start_model
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     sha256_hex,
     write_result,
@@ -38,13 +34,6 @@ def mode_singular_vectors(tensor, mode, rank):
 
 
 def initial_decomposition(training, values, observed, decomposition, ranks):
-    """Initialize factors from mode-wise leading singular vectors of the zero-filled tensor.
-
-    CP components are rescaled by their least-squares amplitude on the observed entries;
-    the Tucker core is the projection of the zero-filled tensor onto the factor bases.
-    Returns the factor shapes, the flattened initial parameter blocks, and the core shape
-    (``None`` for CP).
-    """
     if decomposition == "cp":
         rank = ranks[0]
         factors = [mode_singular_vectors(training, mode, rank) for mode in range(3)]
@@ -58,24 +47,14 @@ def initial_decomposition(training, values, observed, decomposition, ranks):
             denominator = np.sum(component_basis[observed] ** 2)
             projection = np.sum(values[observed] * component_basis[observed])
             factors[0][:, component] *= projection / max(denominator, 1e-12)
-        factor_shapes = [factor.shape for factor in factors]
-        initial_parts = [factor.ravel() for factor in factors]
-        return factor_shapes, initial_parts, None
+        return factors
     factors = [mode_singular_vectors(training, mode, ranks[mode]) for mode in range(3)]
     core = np.einsum("ia,jb,kc,ijk->abc", factors[0], factors[1], factors[2], training)
-    factor_shapes = [factor.shape for factor in factors]
-    initial_parts = [factor.ravel() for factor in factors]
-    initial_parts.append(core.ravel())
-    return factor_shapes, initial_parts, tuple(ranks)
+    return [*factors, core]
 
 
 def main() -> None:
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(16 * MIB)
-    request = json.loads(request_bytes)
-    exact(request["format"], "marklab.jax_scipy_tensor_factor_request", "request.format")
-    exact(request["version"], 1, "request.version")
+    request, request_bytes = start_model(16 * MIB, "marklab.jax_scipy_tensor_factor_request")
     shape = tuple(request["shape"])
     values = np.empty(shape, dtype=float)
     observed = np.empty(shape, dtype=bool)
@@ -86,27 +65,18 @@ def main() -> None:
     training = np.where(observed, values, 0.0)
     decomposition = request["decomposition"]
     ranks = request["ranks"]
-    factor_shapes, initial_parts, core_shape = initial_decomposition(
-        training, values, observed, decomposition, ranks
-    )
-    initial = np.concatenate(initial_parts)
+    initial_parts = initial_decomposition(training, values, observed, decomposition, ranks)
+    shapes = [part.shape for part in initial_parts]
+    initial = np.concatenate([part.ravel() for part in initial_parts])
     observed_jax = jnp.asarray(observed)
     values_jax = jnp.asarray(values)
 
-    def unpack(parameters):
-        offset = 0
-        unpacked = []
-        for factor_shape in factor_shapes:
-            size = int(np.prod(factor_shape))
-            unpacked.append(parameters[offset : offset + size].reshape(factor_shape))
-            offset += size
-        if core_shape is None:
-            return unpacked, None
-        size = int(np.prod(core_shape))
-        return unpacked, parameters[offset : offset + size].reshape(core_shape)
+    def factors_and_core(parameters):
+        parts = unpack(parameters, shapes)
+        return parts[:3], None if decomposition == "cp" else parts[3]
 
     def reconstruction(parameters):
-        current_factors, current_core = unpack(parameters)
+        current_factors, current_core = factors_and_core(parameters)
         if decomposition == "cp":
             return jnp.einsum("ir,jr,kr->ijk", *current_factors)
         return jnp.einsum("abc,ia,jb,kc->ijk", current_core, *current_factors)
@@ -120,8 +90,8 @@ def main() -> None:
         """
         prediction = reconstruction(parameters)
         residual = jnp.where(observed_jax, prediction - values_jax, 0.0)
-        penalty = sum(jnp.sum(factor * factor) for factor in unpack(parameters)[0])
-        current_core = unpack(parameters)[1]
+        penalty = sum(jnp.sum(factor * factor) for factor in factors_and_core(parameters)[0])
+        current_core = factors_and_core(parameters)[1]
         if current_core is not None:
             penalty += jnp.sum(current_core * current_core)
         return (
@@ -140,7 +110,7 @@ def main() -> None:
     )
     rotations = []
     if decomposition == "tucker":
-        fitted_factors, fitted_core = unpack(np.asarray(fit.x))
+        fitted_factors, fitted_core = factors_and_core(np.asarray(fit.x))
         offset = 0
         for mode, factor in enumerate(fitted_factors):
             rank = factor.shape[1]
@@ -182,7 +152,7 @@ def main() -> None:
                 "evaluation_role": "masked_before_fit",
             }
         )
-    fitted_factors, fitted_core = unpack(np.asarray(fit.x))
+    fitted_factors, fitted_core = factors_and_core(np.asarray(fit.x))
     fitted_factors = [np.asarray(factor, dtype=float).copy() for factor in fitted_factors]
     alignment = {"sign": "max_mode_loading_positive"}
     if decomposition == "cp":
@@ -236,10 +206,7 @@ def main() -> None:
         "masked_predictions": masked_predictions,
         "masked_rmse": math.sqrt(sum(errors) / len(errors)),
         "diagnostics": {
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+            **fit_diagnostics(initial_objective, fit),
             "covariance": "posterior_curvature_identified_subspace",
         },
         "fit_state": "approximate_only",

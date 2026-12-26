@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn multiresolution_factors_separate_declared_scale_contributions_and_recover_masks() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("multiresolution.json");
     let coarse = (0..16)
         .map(|index| (index as f64 - 7.5) / 4.0)
         .collect::<Vec<_>>();
@@ -45,24 +41,8 @@ fn multiresolution_factors_separate_declared_scale_contributions_and_recover_mas
         "seed":41,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "multiresolution-factor",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal multiresolution-factor", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.multiresolution_spatial_factor_model"

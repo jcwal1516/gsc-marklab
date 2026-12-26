@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use super::is_sha256;
+use crate::cli_error::memory_budget;
 use marklab::autocorrelation::{LocalMultivariateMoranLimits, LocalMultivariateMoranResult};
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
@@ -8,7 +9,8 @@ use marklab_workflow::NodeError;
 use super::cli_schema::LocalMultivariateMoranProjectArgs;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::within_one_ulp,
+    CliError,
 };
 use crate::local_multivariate::{self, PreparedLocalMultivariateMoran};
 
@@ -33,9 +35,7 @@ pub(super) fn run(args: LocalMultivariateMoranProjectArgs) -> Result<(), CliErro
         out: output_path,
     } = args;
     const LABEL: &str = "local multivariate Moran sources";
-    let memory_budget_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_budget_bytes = memory_budget(memory_budget_mib)?;
     let sources = Source::identify_all([input_path, window_path], &[INPUT_KIND, WINDOW_KIND])?;
     let prepared =
         local_multivariate::prepare(sources[0].path(), sources[1].path(), memory_budget_bytes)
@@ -64,17 +64,12 @@ pub(super) fn run(args: LocalMultivariateMoranProjectArgs) -> Result<(), CliErro
         |analysis, output| analysis.validate_decoded(output),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "local-multivariate-moran",
         &project_path,
         &node,
         ("marklab.local_multivariate_moran", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "local-multivariate-moran",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -188,11 +183,11 @@ impl LocalMultivariateMoran {
                 .zip(&self.prepared.points)
                 .any(|(row, point)| {
                     row.point_id != point.point_id
-                        || !equal_within_one_ulp(row.x_um, point.x_um)
-                        || !equal_within_one_ulp(row.y_um, point.y_um)
+                        || !within_one_ulp(row.x_um, point.x_um)
+                        || !within_one_ulp(row.y_um, point.y_um)
                 })
             || !result.global_max_abs_statistic.is_finite()
-            || !equal_within_one_ulp(result.global_max_abs_statistic, maximum)
+            || !within_one_ulp(result.global_max_abs_statistic, maximum)
             || !result.global_max_abs_p_value.is_finite()
             || !(0.0..=1.0).contains(&result.global_max_abs_p_value)
             || !permutation_probability(result.global_max_abs_p_value, denominator)
@@ -231,14 +226,4 @@ impl LocalMultivariateMoran {
 fn permutation_probability(value: f64, denominator: f64) -> bool {
     let count = value * denominator;
     (count - count.round()).abs() <= 1e-9 && count >= 1.0 && count <= denominator
-}
-
-fn equal_within_one_ulp(left: f64, right: f64) -> bool {
-    if !left.is_finite()
-        || !right.is_finite()
-        || left.is_sign_negative() != right.is_sign_negative()
-    {
-        return left.to_bits() == right.to_bits();
-    }
-    left.to_bits().abs_diff(right.to_bits()) <= 1
 }

@@ -1,5 +1,6 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
-use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::invalid;
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::{borrow::Cow, io};
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -13,9 +14,9 @@ use crate::{
 
 use super::{
     analyze_inhomogeneous_spatial_pattern,
-    codec::{invalid, validate_intensity_summary},
-    configuration_digest, InhomogeneousSpatialConfig, InhomogeneousSpatialLimits,
-    InhomogeneousSpatialResult,
+    codec::{validate_inference, validate_intensity_summary},
+    configuration_digest, InhomogeneousSpatialConfig, InhomogeneousSpatialInference,
+    InhomogeneousSpatialLimits, InhomogeneousSpatialPoint, InhomogeneousSpatialResult,
 };
 
 const NODE_KIND: &str = "inhomogeneous_spatial_analysis";
@@ -73,10 +74,7 @@ impl<'a> InhomogeneousSpatialAnalysisNode<'a> {
             analysis,
             [pattern_ref, window_ref, config_ref],
             configuration_digest,
-            format!(
-                "marklab/{};adapter={implementation_version};erl=finite-sample-v2",
-                env!("CARGO_PKG_VERSION"),
-            ),
+            adapter_identity(&format!("{implementation_version};erl=finite-sample-v2")),
         )?;
         Ok(Self { node })
     }
@@ -140,13 +138,14 @@ struct WindowArtifact {
 
 pub(super) fn window_artifact(window: &ObservationWindow2D) -> Result<ArtifactRef, NodeError> {
     let descriptor = window.descriptor();
-    let bytes = serde_json::to_vec(&WindowArtifact {
-        digest: descriptor.logical_digest.to_string(),
-        area_um2: descriptor.area_um2,
-        bounds_um: descriptor.bounds_um,
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(WINDOW_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        WINDOW_KIND,
+        &WindowArtifact {
+            digest: descriptor.logical_digest.to_string(),
+            area_um2: descriptor.area_um2,
+            bounds_um: descriptor.bounds_um,
+        },
+    )
 }
 
 #[derive(Serialize)]
@@ -165,20 +164,21 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &InhomogeneousSpatialConfig) -> Result<ArtifactRef, NodeError> {
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        bandwidth_um: config.bandwidth_um(),
-        integration_grid: config.integration_grid(),
-        simulations: config.simulations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        minimum_intensity_per_um2: config.minimum_intensity_per_um2(),
-        cross_fit_folds: config.cross_fit_folds(),
-        limits: config.limits(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: config.radii_um(),
+            bandwidth_um: config.bandwidth_um(),
+            integration_grid: config.integration_grid(),
+            simulations: config.simulations(),
+            seed: config.seed(),
+            alpha: config.alpha(),
+            minimum_intensity_per_um2: config.minimum_intensity_per_um2(),
+            cross_fit_folds: config.cross_fit_folds(),
+            limits: config.limits(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 pub(super) fn validate(
@@ -211,7 +211,15 @@ pub(super) fn validate(
         return Err(invalid("result does not match its cache-bound request"));
     }
     validate_intensity_summary(&result.intensity, pattern, window, config)?;
-    for (point, radius) in result.curve.iter().zip(config.radii_um()) {
+    validate_kl_curve(&result.curve, &result.inference, config.radii_um())
+}
+
+pub(super) fn validate_kl_curve(
+    curve: &[InhomogeneousSpatialPoint],
+    inference: &InhomogeneousSpatialInference,
+    radii_um: &[f64],
+) -> io::Result<()> {
+    for (point, radius) in curve.iter().zip(radii_um) {
         let available = point.status == InhomogeneousSpatialPointStatus::Available;
         if point.radius_um.to_bits() != radius.to_bits()
             || point.k.is_some() != available
@@ -240,21 +248,11 @@ pub(super) fn validate(
             }
         }
     }
-    let inference = [
-        result.inference.p_global,
-        result.inference.erl_depth,
-        result.inference.critical_depth,
-    ];
-    if inference.iter().flatten().any(|value| !value.is_finite())
-        || inference.iter().any(Option::is_some) != inference.iter().all(Option::is_some)
-        || result.inference.eligible_radius_count
-            != result
-                .curve
-                .iter()
-                .filter(|point| point.inference_eligible)
-                .count()
-    {
-        return Err(invalid("inference is inconsistent or non-finite"));
-    }
-    Ok(())
+    validate_inference(
+        inference,
+        curve
+            .iter()
+            .filter(|point| point.inference_eligible)
+            .count(),
+    )
 }

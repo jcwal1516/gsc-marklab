@@ -1,39 +1,20 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use marklab::{
     spatial::{
         ClassicalSpatialAnalysisNode, ClassicalSpatialConfig, ClassicalSpatialLimits,
-        ClassicalSpatialResultDocument,
+        ClassicalSpatialResult, SpatialResultDocument,
     },
     workflow::{
         CacheStatus, LocalScheduler, MarklabProject, NodeId, SchedulerLimits, WorkflowGraph,
         WorkflowNode,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    Pattern,
 };
 
-fn pattern() -> Pattern {
-    Pattern::from_arrays(
-        vec![2.0, 4.0, 8.0],
-        vec![2.0, 2.0, 8.0],
-        vec![0, 0, 0],
-        pattern_meta(
-            "workflow-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("workflow-slide".into()),
-        ),
-    )
-    .expect("pattern")
-}
+type Document = SpatialResultDocument<ClassicalSpatialResult>;
 
-fn window() -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
+fn pattern() -> Pattern {
+    unmarked_pattern("workflow-case", &[2.0, 4.0, 8.0], &[2.0, 2.0, 8.0])
 }
 
 fn config(seed: u64, maximum_pair_visits: usize) -> ClassicalSpatialConfig {
@@ -51,7 +32,7 @@ fn config(seed: u64, maximum_pair_visits: usize) -> ClassicalSpatialConfig {
 #[test]
 fn classical_node_misses_hits_and_invalidates_on_seed_change() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let first_config = config(31, 100_000);
     let mut project = MarklabProject::new();
     let first = ClassicalSpatialAnalysisNode::new(
@@ -98,7 +79,7 @@ fn classical_node_misses_hits_and_invalidates_on_seed_change() {
 #[test]
 fn classical_result_document_is_canonical_and_strict() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let config = config(37, 100_000);
     let mut project = MarklabProject::new();
     let node = ClassicalSpatialAnalysisNode::new(
@@ -110,9 +91,9 @@ fn classical_result_document_is_canonical_and_strict() {
     )
     .expect("node");
     let output = node.execute().expect("output");
-    let document = ClassicalSpatialResultDocument::new(output.clone()).expect("document");
+    let document = Document::new(output.clone()).expect("document");
     let first = document.to_json_pretty().expect("JSON");
-    let decoded = ClassicalSpatialResultDocument::from_json(&first).expect("decode");
+    let decoded = Document::from_json(&first).expect("decode");
     assert_eq!(decoded.analysis(), &output);
     assert_eq!(decoded.to_json_pretty().expect("normalized JSON"), first);
     assert_eq!(
@@ -123,17 +104,17 @@ fn classical_result_document_is_canonical_and_strict() {
 
     let mut unknown: serde_json::Value = serde_json::from_str(&first).expect("value");
     unknown["unexpected"] = serde_json::json!(true);
-    assert!(ClassicalSpatialResultDocument::from_json(&unknown.to_string()).is_err());
+    assert!(Document::from_json(&unknown.to_string()).is_err());
 
     let mut inconsistent: serde_json::Value = serde_json::from_str(&first).expect("value");
     inconsistent["analysis"]["curve"][1]["eligible_centers"] = serde_json::json!(999);
-    assert!(ClassicalSpatialResultDocument::from_json(&inconsistent.to_string()).is_err());
+    assert!(Document::from_json(&inconsistent.to_string()).is_err());
 }
 
 #[test]
 fn classical_document_round_trips_a_decimal_generated_radius_axis() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let radii = (1..=16)
         .map(|index| 132.4 * (index as f64 / 16.0))
         .collect::<Vec<_>>();
@@ -167,7 +148,7 @@ fn classical_document_round_trips_a_decimal_generated_radius_axis() {
 #[test]
 fn classical_document_accepts_one_ulp_formula_roundoff_after_serialization() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let config = config(39, 100_000);
     let mut project = MarklabProject::new();
     let node = ClassicalSpatialAnalysisNode::new(
@@ -179,7 +160,7 @@ fn classical_document_accepts_one_ulp_formula_roundoff_after_serialization() {
     )
     .expect("node");
     let output = node.execute().expect("output");
-    let document = ClassicalSpatialResultDocument::new(output).expect("document");
+    let document = Document::new(output).expect("document");
     let mut encoded: serde_json::Value =
         serde_json::from_str(&document.to_json_pretty().expect("JSON")).expect("value");
     for field in ["k", "l", "theoretical_k"] {
@@ -189,7 +170,7 @@ fn classical_document_accepts_one_ulp_formula_roundoff_after_serialization() {
         encoded["analysis"]["curve"][1][field] =
             serde_json::json!(f64::from_bits(value.to_bits() + 1));
     }
-    ClassicalSpatialResultDocument::from_json(&encoded.to_string())
+    Document::from_json(&encoded.to_string())
         .expect("formula roundoff within one ULP is semantically identical");
 
     let radius = encoded["analysis"]["curve"][0]["radius_um"]
@@ -198,7 +179,7 @@ fn classical_document_accepts_one_ulp_formula_roundoff_after_serialization() {
     encoded["analysis"]["curve"][0]["radius_um"] =
         serde_json::json!(f64::from_bits(radius.to_bits() + 1));
     assert!(
-        ClassicalSpatialResultDocument::from_json(&encoded.to_string()).is_err(),
+        Document::from_json(&encoded.to_string()).is_err(),
         "a one-ULP radius change must invalidate the exact configuration identity"
     );
 }
@@ -206,7 +187,7 @@ fn classical_document_accepts_one_ulp_formula_roundoff_after_serialization() {
 #[test]
 fn classical_node_failure_does_not_commit_a_successful_run() {
     let pattern = pattern();
-    let window = window();
+    let window = window(SQUARE);
     let config = config(41, 1);
     let mut project = MarklabProject::new();
     let node = ClassicalSpatialAnalysisNode::new(

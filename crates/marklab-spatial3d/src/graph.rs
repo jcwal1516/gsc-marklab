@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    metric::{distance, validate_spd},
+    metric::{distance, metric_name, metric_or_identity, subtract, validated_metric},
     validate_and_normalize, CoordinateUnit, CuboidWindowInput, HomogeneousK3dSpec, K3dCorrection,
     Point3DInput, Spatial3dError,
 };
@@ -145,10 +145,7 @@ pub fn build_spatial_graph3d(
         })
         .collect::<Vec<_>>();
     points.sort_by(|left, right| left.id.cmp(&right.id));
-    let metric =
-        base.anisotropy_matrix
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    validate_spd(metric)?;
+    let metric = validated_metric(base.anisotropy_matrix)?;
     let uncertainty_scale = metric
         .iter()
         .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
@@ -224,11 +221,7 @@ pub fn build_spatial_graph3d(
     Ok(SpatialGraph3dResult {
         format: "marklab.spatial_graph3d",
         version: 2,
-        metric: if base.anisotropy_matrix.is_some() {
-            "anisotropic_mahalanobis_physical_um"
-        } else {
-            "euclidean_physical_um"
-        },
+        metric: metric_name(base.anisotropy_matrix),
         rule: spec.rule,
         distance_basis: spec.distance_basis,
         weight_kind: spec.weight,
@@ -416,10 +409,7 @@ fn graph_digest(
     {
         digest.update((value * scale).to_bits().to_be_bytes());
     }
-    let metric =
-        spec.anisotropy_matrix
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    for value in metric.iter().flatten() {
+    for value in metric_or_identity(spec.anisotropy_matrix).iter().flatten() {
         digest.update(value.to_bits().to_be_bytes());
     }
     for point in points {
@@ -467,10 +457,6 @@ fn update_optional_u64(digest: &mut Sha256, value: Option<u64>) {
         }
         None => digest.update([0]),
     }
-}
-
-fn subtract(right: [f64; 3], left: [f64; 3]) -> [f64; 3] {
-    [right[0] - left[0], right[1] - left[1], right[2] - left[2]]
 }
 
 #[cfg(test)]

@@ -1,103 +1,14 @@
 use approx::assert_abs_diff_eq;
 use marklab::{
     marks::{
-        probability_mark_connection, BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable,
-        MissingnessPolicy, ProbabilityMarkDeclaration, ProbabilityPairConfig, ProbabilityPairError,
-        ProbabilityPairLimits, ProbabilityPairPointStatus, ScalarMarkColumn, ScalarMarkId,
-        ScalarMarkModality, ScalarMarkUnit,
+        probability_mark_connection, ProbabilityPairConfig, ProbabilityPairError,
+        ProbabilityPairLimits, ProbabilityPairPointStatus, ScalarMarkId,
     },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    MeasurementStatus,
 };
 
-use crate::support::declared_scalar as support;
-use support::*;
-
-fn input_fixture(
-    probabilities: [f32; 4],
-) -> (
-    Fixture,
-    marklab::Pattern,
-    MarkTable,
-    ObservationWindow2D,
-    ScalarMarkId,
-) {
-    let mut fixture = fixture();
-    let mut pattern = fixture.pattern.clone();
-    pattern.mark_prob = Some(Vec::from(probabilities).into_boxed_slice());
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"probability-pair-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let probability_mark_id = ScalarMarkId::new("tumor_probability").expect("probability ID");
-    let probability_provenance = publish_record(
-        &mut fixture,
-        b"probability-pair-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        probability_metadata(
-            probability_mark_id.as_str(),
-            MeasurementStatus::ImportedPrediction,
-        ),
-    );
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::probability(
-                ProbabilityMarkDeclaration::new(
-                    probability_mark_id.clone(),
-                    MeasurementStatus::ImportedPrediction,
-                    probability_provenance,
-                )
-                .expect("probability declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                probabilities,
-            )
-            .expect("probability column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-2,-2],[5,-2],[5,2],[-2,2],[-2,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    (fixture, pattern, table, window, probability_mark_id)
-}
+use super::pair_fixtures::probability_fixture;
+use crate::support::mark_columns::declared_input;
 
 fn config(mark_id: ScalarMarkId, seed: u64) -> ProbabilityPairConfig {
     ProbabilityPairConfig::new(
@@ -113,15 +24,8 @@ fn config(mark_id: ScalarMarkId, seed: u64) -> ProbabilityPairConfig {
 
 #[test]
 fn expected_positive_positive_connection_matches_hand_oracle() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 0.5, 0.0, 1.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = probability_fixture([1.0, 0.5, 0.0, 1.0]);
+    let input = declared_input(&fixture, &pattern, &table);
 
     let result = probability_mark_connection(&input, &window, &config(mark_id.clone(), 20260827))
         .expect("probability pair result");
@@ -188,15 +92,9 @@ fn expected_positive_positive_connection_matches_hand_oracle() {
 #[test]
 fn tiny_positive_pair_mass_matches_direct_pair_products() {
     for tiny in [1.0e-10_f32, 1.0e-20_f32] {
-        let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, tiny, 0.0, 0.0]);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let ((fixture, pattern, table, window), mark_id) =
+            probability_fixture([1.0, tiny, 0.0, 0.0]);
+        let input = declared_input(&fixture, &pattern, &table);
         let result = probability_mark_connection(&input, &window, &config(mark_id, 7))
             .expect("two strictly positive probabilities have positive pair mass");
         let expected = 2.0 * f64::from(tiny) / 12.0;
@@ -210,15 +108,8 @@ fn tiny_positive_pair_mass_matches_direct_pair_products() {
 
 #[test]
 fn insufficient_effective_pair_mass_and_pair_work_are_rejected() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 0.0, 0.0, 0.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = probability_fixture([1.0, 0.0, 0.0, 0.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     assert!(matches!(
         probability_mark_connection(&input, &window, &config(mark_id.clone(), 7)),
         Err(ProbabilityPairError::InsufficientEffectivePositivePairMass)
@@ -232,29 +123,15 @@ fn insufficient_effective_pair_mass_and_pair_work_are_rejected() {
         Err(ProbabilityPairError::MissingProbabilityMark)
     ));
 
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 1.0, 1.0, 1.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = probability_fixture([1.0, 1.0, 1.0, 1.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     assert!(matches!(
         probability_mark_connection(&input, &window, &config(mark_id, 7)),
         Err(ProbabilityPairError::NoEffectiveNegativeMass)
     ));
 
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 1.0, 0.0, 0.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = probability_fixture([1.0, 1.0, 0.0, 0.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let limited = ProbabilityPairConfig::new(
         mark_id,
         vec![1.1],
@@ -304,15 +181,8 @@ fn insufficient_effective_pair_mass_and_pair_work_are_rejected() {
 #[test]
 fn clustered_probability_rows_increase_connection_over_alternating_rows() {
     let run = |probabilities| {
-        let (fixture, pattern, table, window, mark_id) = input_fixture(probabilities);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let ((fixture, pattern, table, window), mark_id) = probability_fixture(probabilities);
+        let input = declared_input(&fixture, &pattern, &table);
         probability_mark_connection(&input, &window, &config(mark_id, 59))
             .expect("probability pair result")
     };

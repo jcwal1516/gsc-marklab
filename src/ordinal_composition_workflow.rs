@@ -20,7 +20,6 @@ const CONFIG_KIND: &str = "application/vnd.marklab.ordinal-class-composition-con
 const RESULT_KIND: &str = "application/vnd.marklab.ordinal-class-composition+json;version=1";
 const POLICY: &[u8] = b"serial;ordered-level-counts-cdf-median-interval;no-code-arithmetic";
 
-/// Store-aware durable execution node for one typed ordinal composition.
 pub struct OrdinalClassCompositionAnalysisNode<'a> {
     node: TypedNode<OrdinalClassCompositionAnalysis<'a>>,
 }
@@ -32,7 +31,6 @@ struct OrdinalClassCompositionAnalysis<'a> {
 }
 
 impl<'a> OrdinalClassCompositionAnalysisNode<'a> {
-    /// Bind the typed table, mark identity, resource policy, and workflow node.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -64,7 +62,6 @@ impl<'a> OrdinalClassCompositionAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Return the immutable workflow-node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -125,13 +122,14 @@ fn config_artifact(
     config: &OrdinalClassCompositionConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(input, mark_id, config).map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        config: *config,
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    crate::workflow_node::json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            mark_id: mark_id.as_str(),
+            config: *config,
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(

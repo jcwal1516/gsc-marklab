@@ -1,17 +1,16 @@
 use crate::result_vocabulary::{MarkNormalization, ProbabilityRowNullModel};
-use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
+use crate::workflow_node::{json_artifact, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{DeclaredScalarPatternInput, ScalarMarkId, SoftPairMixingConfig, SoftPairMixingResult},
     soft_pair_mixing::configuration_digest,
+    soft_simplex_workflow::{SoftSimplexAnalysis, SoftSimplexEstimator},
     ObservationWindow2D,
 };
 
@@ -21,14 +20,7 @@ const RESULT_KIND: &str = "application/vnd.marklab.soft-pair-mixing+json;version
 const POLICY: &[u8] = b"serial;exact-directed-physical-radius-pairs;complete-probability-simplex-rows;without-replacement-null";
 
 pub struct SoftPairMixingAnalysisNode<'a> {
-    node: TypedNode<SoftPairMixingAnalysis<'a>>,
-}
-
-struct SoftPairMixingAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    mark_id: &'a ScalarMarkId,
-    config: &'a SoftPairMixingConfig,
+    node: TypedNode<SoftSimplexAnalysis<'a, SoftPairMixingConfig>>,
 }
 
 impl<'a> SoftPairMixingAnalysisNode<'a> {
@@ -40,28 +32,13 @@ impl<'a> SoftPairMixingAnalysisNode<'a> {
         mark_id: &'a ScalarMarkId,
         config: &'a SoftPairMixingConfig,
     ) -> Result<Self, NodeError> {
-        let declared = input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(declared.digest(), window, mark_id, config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = SoftPairMixingAnalysis {
+        let node = SoftSimplexAnalysis {
             input,
             window,
             mark_id,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity("soft-pair-mixing-node-v1"),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -70,39 +47,47 @@ impl<'a> SoftPairMixingAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for SoftPairMixingAnalysis<'_> {
+impl SoftSimplexEstimator for SoftPairMixingConfig {
     type Output = SoftPairMixingResult;
-    type Inputs = [ArtifactRef; 4];
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, POLICY);
+    const IMPLEMENTATION: &'static str = "soft-pair-mixing-node-v1";
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
+    fn config_artifact(
+        &self,
+        declared_digest: ContentDigest,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<ArtifactRef, NodeError> {
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                mark_id: mark_id.as_str(),
+                radius_um: self.radius_um(),
+                limits: self.limits(),
+                logical_digest: configuration_digest(declared_digest, window, mark_id, self)
+                    .to_string(),
+            },
+        )
     }
 
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
-        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
+    fn analyze(
+        &self,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<Self::Output, NodeError> {
+        crate::marks::soft_pair_mixing(input, window, mark_id, self).map_err(NodeError::execution)
     }
 
-    fn execute(&self) -> Result<Self::Output, NodeError> {
-        crate::marks::soft_pair_mixing(self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::execution)
-    }
-
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate(output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(output)
-    }
-
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let output = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        validate(&output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::decode)?;
-        Ok(output)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+    fn validate(
+        &self,
+        result: &Self::Output,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> io::Result<()> {
+        validate(result, input, window, mark_id, self)
     }
 }
 
@@ -114,23 +99,6 @@ struct ConfigArtifact<'a> {
     radius_um: f64,
     limits: crate::marks::SoftPairMixingLimits,
     logical_digest: String,
-}
-
-fn config_artifact(
-    declared_digest: marklab_project::ContentDigest,
-    window: &ObservationWindow2D,
-    mark_id: &ScalarMarkId,
-    config: &SoftPairMixingConfig,
-) -> Result<ArtifactRef, NodeError> {
-    let digest = configuration_digest(declared_digest, window, mark_id, config);
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        radius_um: config.radius_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
 }
 
 fn validate(
@@ -203,8 +171,7 @@ fn validate(
             || cell.target_class_id != levels[target]
             || !cell.expected_pair_mass.is_finite()
             || !(0.0..=result.directed_pair_visits as f64).contains(&cell.expected_pair_mass)
-            || !cell.random_label_probability.is_finite()
-            || !(0.0..=1.0).contains(&cell.random_label_probability)
+            || !unit_interval(cell.random_label_probability)
             || !same_option(cell.pair_probability, expected_probability)
             || !same_option(cell.enrichment_ratio, expected_ratio)
         {

@@ -15,54 +15,36 @@ use super::{
 
 /// Row-aligned physical coordinates and the shared assay table they locate.
 pub struct AssaySpatialInput<'a> {
-    /// Canonically ordered cell identities and assay observations.
     pub table: &'a MarkTable,
-    /// X coordinates in micrometres, in exactly the table's row order.
     pub x_um: &'a [f64],
-    /// Y coordinates in micrometres, in exactly the table's row order.
     pub y_um: &'a [f64],
-    /// Installed physical frame shared with the window.
     pub coordinate_frame_id: &'a CoordinateFrameId,
 }
 
-/// Work ceilings for the descriptive, multi-channel spatial calculation.
 #[derive(Clone, Copy, Debug)]
 pub struct AssaySpatialLimits {
-    /// Total input cell rows, including unavailable observations.
     pub maximum_points: usize,
-    /// Directed edges retained in one observed-row graph.
     pub maximum_directed_edges: usize,
-    /// Prespecified selected channels.
     pub maximum_channels: usize,
-    /// Sum of directed-edge visits over both statistics and all channels.
     pub maximum_edge_evaluations: usize,
 }
 
-/// Why a required channel cannot supply a spatial endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssaySpatialUnavailable {
-    /// Fewer than three observed values remain after complete-case selection.
     InsufficientObservedPoints,
-    /// At least one observed point has no observed neighbour under the declared radius.
     IsolatedObservedPoint,
-    /// All observed rows are isolated, so both statistics have zero total weight.
     NoSpatialEdges,
-    /// The observed values have no variance.
     ZeroVariance,
-    /// Finite input overflowed or otherwise failed numerical evaluation.
     NumericalFailure,
 }
 
 /// Descriptive statistics or a typed unavailable endpoint; no cell-level p-value is implied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AssaySpatialOutcome {
-    /// Canonical Moran I and Geary C on the same observed rows and radius graph.
     Available { moran_i: f64, geary_c: f64 },
-    /// A required endpoint remains visible when it cannot be estimated.
     Unavailable { reason: AssaySpatialUnavailable },
 }
 
-/// One endpoint's explicit complete-case denominator and geometry identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssaySpatialSummary {
     pub mark_id: ScalarMarkId,
@@ -74,14 +56,9 @@ pub struct AssaySpatialSummary {
     pub outcome: AssaySpatialOutcome,
 }
 
-/// Compute both established radius statistics for prespecified quantitative/binary channels.
-///
 /// Missing values select an explicit per-channel observed-row subgraph; no zero imputation or
-/// nominal-category arithmetic occurs. Consecutive channels with identical observed rows share
-/// one graph, and both statistics always share it. Only one graph is retained. Expected work is
-/// index construction plus output-sensitive radius queries and O(edges) per statistic; the
-/// explicit limits bound point, channel, graph and evaluation counts. Coordinate/selection or
-/// resource errors abort; scientific unavailability stays in the returned endpoint list.
+/// nominal-category arithmetic occurs. Coordinate/selection or resource errors abort; scientific
+/// unavailability stays in the returned endpoint list.
 pub fn summarize_assay_spatial(
     input: AssaySpatialInput<'_>,
     window: &ObservationWindow2D,

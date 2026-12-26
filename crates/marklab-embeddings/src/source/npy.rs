@@ -1,13 +1,13 @@
 use std::{
     fmt,
-    io::{SeekFrom, Write},
+    io::{Read, Write},
 };
 
 use marklab_project::{ArtifactReadSeek, ContentDigest, ContentDigestWriter};
 
 use super::{
-    enforce_retained, io_error, NpyFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
-    SourceIoOperation,
+    bounded_length, enforce_retained, io_error, read_exact, require_file_bytes, rewind, NpyFailure,
+    RetryingReader, SourceBundleBudgets, SourceBundleError, SourceFileKind, SourceIoOperation,
 };
 
 const MAGIC: &[u8; 6] = b"\x93NUMPY";
@@ -23,12 +23,9 @@ const STREAM_BUFFER_BYTES: usize = 64 * 1024;
 #[cfg(feature = "csv")]
 pub(crate) const NPY_STREAM_BUFFER_BYTES: usize = STREAM_BUFFER_BYTES;
 
-/// Accepted NPY wire versions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NpyVersion {
-    /// NPY version 1.0 with a two-byte header-length field.
     V1,
-    /// NPY version 2.0 with a four-byte header-length field.
     V2,
 }
 
@@ -60,12 +57,10 @@ impl EmbeddingNpySummary {
         visit_reader_with_dimension(reader, budgets, None, &mut |_row, _column, _value| Ok(()))
     }
 
-    /// Accepted NPY wire version.
     pub fn version(self) -> NpyVersion {
         self.version
     }
 
-    /// Exact source vector row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
@@ -75,17 +70,14 @@ impl EmbeddingNpySummary {
         self.dimension
     }
 
-    /// Rows with finite source vectors; every accepted source row is present.
     pub fn present_count(self) -> u64 {
         self.row_count
     }
 
-    /// Exact encoded NPY byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// Digest of the exact encoded NPY bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -96,16 +88,24 @@ pub(crate) fn reader_shape(
     reader: &mut dyn ArtifactReadSeek,
     budgets: SourceBundleBudgets,
 ) -> Result<(u64, u32), SourceBundleError> {
-    let file_bytes = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|error| io_error(SourceIoOperation::InspectLength, &error))?;
-    enforce_file_budget(file_bytes, budgets)?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| io_error(SourceIoOperation::Seek, &error))?;
-    let (layout, _encoded_header) =
-        read_layout(reader, file_bytes, budgets, Some(CELLVIT_DIMENSION))?;
+    let (_, layout, _) = open_layout(reader, budgets, Some(CELLVIT_DIMENSION))?;
     Ok((layout.rows, layout.dimension))
+}
+
+/// File length, layout and encoded header, with the reader left at the payload.
+fn open_layout(
+    reader: &mut dyn ArtifactReadSeek,
+    budgets: SourceBundleBudgets,
+    expected_dimension: Option<u32>,
+) -> Result<(u64, Layout, Vec<u8>), SourceBundleError> {
+    let file_bytes = bounded_length(
+        reader,
+        SourceFileKind::Npy,
+        budgets.maximum_npy_file_bytes(),
+    )?;
+    rewind(reader)?;
+    let (layout, encoded_header) = read_layout(reader, file_bytes, budgets, expected_dimension)?;
+    Ok((file_bytes, layout, encoded_header))
 }
 
 pub(crate) fn visit_reader(
@@ -123,14 +123,7 @@ fn visit_reader_with_dimension(
     expected_dimension: Option<u32>,
     visitor: &mut dyn FnMut(u64, u32, f32) -> Result<(), SourceBundleError>,
 ) -> Result<EmbeddingNpySummary, SourceBundleError> {
-    let file_bytes = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|error| io_error(SourceIoOperation::InspectLength, &error))?;
-    enforce_file_budget(file_bytes, budgets)?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| io_error(SourceIoOperation::Seek, &error))?;
-    let (layout, encoded_header) = read_layout(reader, file_bytes, budgets, expected_dimension)?;
+    let (file_bytes, layout, encoded_header) = open_layout(reader, budgets, expected_dimension)?;
     let peak_parser_bytes = encoded_header
         .len()
         .checked_add(STREAM_BUFFER_BYTES)
@@ -180,7 +173,11 @@ impl<'a> EmbeddingNpyMatrix<'a> {
         expected_dimension: Option<u32>,
     ) -> Result<Self, SourceBundleError> {
         let file_bytes = u64::try_from(bytes.len()).map_err(|_| SourceBundleError::SizeOverflow)?;
-        enforce_file_budget(file_bytes, budgets)?;
+        require_file_bytes(
+            SourceFileKind::Npy,
+            file_bytes,
+            budgets.maximum_npy_file_bytes(),
+        )?;
         let layout = parse_layout(bytes, file_bytes, budgets, expected_dimension)?;
         let offset =
             usize::try_from(layout.data_offset).map_err(|_| SourceBundleError::SizeOverflow)?;
@@ -196,7 +193,6 @@ impl<'a> EmbeddingNpyMatrix<'a> {
         })
     }
 
-    /// Exact source vector row count.
     pub fn row_count(self) -> u64 {
         self.layout.rows
     }
@@ -206,7 +202,6 @@ impl<'a> EmbeddingNpyMatrix<'a> {
         self.layout.dimension
     }
 
-    /// Aggregate-only validated matrix facts.
     pub fn summary(self) -> EmbeddingNpySummary {
         self.summary
     }
@@ -253,20 +248,6 @@ impl Layout {
     }
 }
 
-fn enforce_file_budget(
-    file_bytes: u64,
-    budgets: SourceBundleBudgets,
-) -> Result<(), SourceBundleError> {
-    if file_bytes > budgets.maximum_npy_file_bytes() {
-        return Err(SourceBundleError::FileByteBudgetExceeded {
-            file: SourceFileKind::Npy,
-            observed: file_bytes,
-            maximum: budgets.maximum_npy_file_bytes(),
-        });
-    }
-    Ok(())
-}
-
 fn parse_layout(
     bytes: &[u8],
     file_bytes: u64,
@@ -277,34 +258,7 @@ fn parse_layout(
         return Err(npy_error(NpyFailure::InvalidMagic));
     }
     let version = parse_version(bytes.get(6..8))?;
-    let prefix_length = version.prefix_length();
-    let header_length = match version {
-        NpyVersion::V1 => {
-            let value: [u8; 2] = bytes
-                .get(8..10)
-                .ok_or_else(|| npy_error(NpyFailure::InvalidHeaderLength))?
-                .try_into()
-                .map_err(|_| npy_error(NpyFailure::InvalidHeaderLength))?;
-            u64::from(u16::from_le_bytes(value))
-        }
-        NpyVersion::V2 => {
-            let value: [u8; 4] = bytes
-                .get(8..12)
-                .ok_or_else(|| npy_error(NpyFailure::InvalidHeaderLength))?
-                .try_into()
-                .map_err(|_| npy_error(NpyFailure::InvalidHeaderLength))?;
-            u64::from(u32::from_le_bytes(value))
-        }
-    };
-    parse_layout_parts(
-        version,
-        prefix_length,
-        header_length,
-        bytes,
-        file_bytes,
-        budgets,
-        expected_dimension,
-    )
+    parse_layout_parts(version, bytes, file_bytes, budgets, expected_dimension)
 }
 
 fn read_layout(
@@ -345,18 +299,7 @@ fn read_layout(
     encoded_header.extend_from_slice(&initial);
     encoded_header.resize(8 + length_bytes, 0);
     read_exact(reader, &mut encoded_header[8..])?;
-    let header_length = match version {
-        NpyVersion::V1 => u64::from(u16::from_le_bytes(
-            encoded_header[8..10]
-                .try_into()
-                .map_err(|_| npy_error(NpyFailure::InvalidHeaderLength))?,
-        )),
-        NpyVersion::V2 => u64::from(u32::from_le_bytes(
-            encoded_header[8..12]
-                .try_into()
-                .map_err(|_| npy_error(NpyFailure::InvalidHeaderLength))?,
-        )),
-    };
+    let header_length = header_length(version, &encoded_header)?;
     enforce_header_budget(header_length)?;
     let header_usize =
         usize::try_from(header_length).map_err(|_| SourceBundleError::SizeOverflow)?;
@@ -375,8 +318,6 @@ fn read_layout(
     read_exact(reader, &mut encoded_header[version.prefix_length()..])?;
     let layout = parse_layout_parts(
         version,
-        version.prefix_length(),
-        header_length,
         &encoded_header,
         file_bytes,
         budgets,
@@ -385,15 +326,28 @@ fn read_layout(
     Ok((layout, encoded_header))
 }
 
+fn header_length(version: NpyVersion, encoded: &[u8]) -> Result<u64, SourceBundleError> {
+    let field = encoded.get(MAGIC.len() + 2..version.prefix_length());
+    match version {
+        NpyVersion::V1 => field
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(|bytes| u64::from(u16::from_le_bytes(bytes))),
+        NpyVersion::V2 => field
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(|bytes| u64::from(u32::from_le_bytes(bytes))),
+    }
+    .ok_or_else(|| npy_error(NpyFailure::InvalidHeaderLength))
+}
+
 fn parse_layout_parts(
     version: NpyVersion,
-    prefix_length: usize,
-    header_length: u64,
     encoded_header: &[u8],
     file_bytes: u64,
     budgets: SourceBundleBudgets,
     expected_dimension: Option<u32>,
 ) -> Result<Layout, SourceBundleError> {
+    let prefix_length = version.prefix_length();
+    let header_length = header_length(version, encoded_header)?;
     enforce_header_budget(header_length)?;
     if header_length == 0 {
         return Err(npy_error(NpyFailure::InvalidHeaderLength));
@@ -405,10 +359,9 @@ fn parse_layout_parts(
     if data_offset % 16 != 0 {
         return Err(npy_error(NpyFailure::InvalidHeaderAlignment));
     }
-    let header_start = prefix_length;
     let header_end = usize::try_from(data_offset).map_err(|_| SourceBundleError::SizeOverflow)?;
     let header = encoded_header
-        .get(header_start..header_end)
+        .get(prefix_length..header_end)
         .ok_or_else(|| npy_error(NpyFailure::InvalidHeaderLength))?;
     let shape = HeaderParser::parse(header)?;
     if shape.rows > MAX_ROWS {
@@ -490,6 +443,7 @@ fn validate_streamed_payload(
     let mut carry = [0_u8; 4];
     let mut carry_len = 0_usize;
     let mut buffer = [0_u8; STREAM_BUFFER_BYTES];
+    let mut reader = RetryingReader(reader);
     while remaining != 0 {
         let requested = usize::try_from(remaining.min(STREAM_BUFFER_BYTES as u64))
             .map_err(|_| SourceBundleError::SizeOverflow)?;
@@ -762,15 +716,6 @@ enum Key {
     Descr,
     Fortran,
     Shape,
-}
-
-fn read_exact(
-    reader: &mut dyn ArtifactReadSeek,
-    bytes: &mut [u8],
-) -> Result<(), SourceBundleError> {
-    reader
-        .read_exact(bytes)
-        .map_err(|error| io_error(SourceIoOperation::Read, &error))
 }
 
 fn npy_error(reason: NpyFailure) -> SourceBundleError {

@@ -1,15 +1,12 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 #[test]
 fn functional_l2_cli_matches_the_hand_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("curves.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort functional-permutation --group-a A --group-b B --statistic l2 --permutations 99 \
+         --seed 31",
         "patient_id,group,axis,value\n\
 a-1,A,0,2\n\
 a-1,A,1,2\n\
@@ -23,35 +20,7 @@ b-1,B,2,0\n\
 b-2,B,0,1\n\
 b-2,B,1,1\n\
 b-2,B,2,1\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "functional-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--statistic",
-            "l2",
-            "--permutations",
-            "99",
-            "--seed",
-            "31",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_functional_permutation");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");
@@ -69,10 +38,9 @@ b-2,B,2,1\n",
 
 #[test]
 fn functional_l2_cli_accepts_complete_patient_blocks_and_reports_the_design() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("blocked-curves.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort functional-permutation --group-a A --group-b B --statistic l2 --permutations 99 \
+         --seed 31",
         "patient_id,group,axis,value,block\n\
 a-1,A,0,2,north\n\
 a-1,A,1,3,north\n\
@@ -90,35 +58,7 @@ b-3,B,0,1,south\n\
 b-3,B,1,2,south\n\
 b-4,B,0,2,south\n\
 b-4,B,1,3,south\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("blocked-result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "functional-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--statistic",
-            "l2",
-            "--permutations",
-            "99",
-            "--seed",
-            "31",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_functional_permutation");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");
@@ -132,10 +72,9 @@ b-4,B,1,3,south\n",
 
 #[test]
 fn functional_cli_rejects_conflicting_blocks_within_one_curve() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("conflicting-blocks.csv");
-    fs::write(
-        &input,
+    reject(
+        "cohort functional-permutation --group-a A --group-b B --statistic l2 --permutations 19 \
+         --seed 31",
         "patient_id,group,axis,value,block\n\
 a-1,A,0,2,north\n\
 a-1,A,1,3,south\n\
@@ -145,33 +84,24 @@ b-1,B,0,0,north\n\
 b-1,B,1,1,north\n\
 b-2,B,0,1,north\n\
 b-2,B,1,2,north\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
+        "patient a-1 has conflicting functional blocks",
+    );
+}
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "functional-permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--statistic",
-            "l2",
-            "--permutations",
-            "19",
-            "--seed",
-            "31",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "patient a-1 has conflicting functional blocks",
-        ));
+#[test]
+fn functional_cli_names_curves_when_blocks_are_confounded_with_group() {
+    reject(
+        "cohort functional-permutation --group-a A --group-b B --statistic l2 --permutations 19 \
+         --seed 31",
+        "patient_id,group,axis,value,block\n\
+a-1,A,0,2,north\n\
+a-1,A,1,3,north\n\
+a-2,A,0,4,north\n\
+a-2,A,1,5,north\n\
+b-1,B,0,0,south\n\
+b-1,B,1,1,south\n\
+b-2,B,0,1,south\n\
+b-2,B,1,2,south\n",
+        "curve blocks are fully confounded with group",
+    );
 }

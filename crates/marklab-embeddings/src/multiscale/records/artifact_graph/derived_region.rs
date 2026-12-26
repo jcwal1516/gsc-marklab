@@ -1,10 +1,12 @@
-use marklab_project::{ArtifactCatalog, ArtifactId, ArtifactRecord, LocalArtifactStore};
+use marklab_project::{ArtifactCatalog, ArtifactId, LocalArtifactStore};
 
 use super::{
-    managed::{require_available, require_canonical_payload},
+    managed::{require_available_roles, require_canonical_payload_for},
     record::{
-        require_dependencies, require_distinct_roles, require_record_profile, required_record,
+        require_dependencies_for, require_distinct_roles, require_patch_region_profile,
+        require_record_profile, require_roots, require_source_matrix_profile, required_record,
     },
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
     VerifiedDerivedRegionEmbeddingArtifactGraph,
 };
@@ -12,10 +14,7 @@ use crate::multiscale::{
     matrix_artifact::{
         VerifiedPatchEmbeddingTableArtifact, VerifiedRegionEmbeddingSupportArtifact,
     },
-    physical::{
-        content_kind as spatial_content_kind, record_matches, MatrixPhysicalProfile,
-        SpatialArtifactRole, SpatialPhysicalEncoding,
-    },
+    physical::MatrixPhysicalProfile,
     records::{MultiscaleEmbeddingDerivationContract, MultiscaleEmbeddingProvenance},
     ExpectedRegionSet,
 };
@@ -30,11 +29,6 @@ impl MultiscaleEmbeddingProvenance {
     ///
     /// This graph contains no output region table. A later finalizer must recompute every region
     /// row before a physical table receipt can be issued.
-    ///
-    /// # Errors
-    ///
-    /// Returns a role-only error for provenance variant, record, dependency, payload, managed
-    /// availability, receipt, lineage, algorithm, or dimension drift.
     #[allow(clippy::too_many_arguments)]
     pub fn validate_derived_region_artifact_graph(
         &self,
@@ -50,8 +44,8 @@ impl MultiscaleEmbeddingProvenance {
         let roles = self.derived_region_artifact_roles().ok_or(
             MultiscaleEmbeddingArtifactGraphError::UnsupportedDerivedRegionProvenanceVariant,
         )?;
-        let source = source_patch_table.bindings();
-        let support = region_support.bindings();
+        let source = source_patch_table;
+        let support = region_support;
         if self.owning_slide_id() != expected_regions.owning_slide_id()
             || self.pooling_or_aggregation() != "weighted_mean"
             || derivation.algorithm() != "weighted_mean"
@@ -106,8 +100,10 @@ impl MultiscaleEmbeddingProvenance {
             let record = required_record(catalog, role, id)?;
             match role {
                 MultiscaleEmbeddingArtifactRole::SourcePatchTable => {
-                    require_patch_table_profile(
+                    require_source_matrix_profile(
                         record,
+                        role,
+                        MatrixPhysicalProfile::Patch,
                         source.qc_summary.row_count(),
                         source.dimension,
                     )?;
@@ -119,144 +115,91 @@ impl MultiscaleEmbeddingProvenance {
             }
         }
 
-        for (role, id) in [
-            (MultiscaleEmbeddingArtifactRole::RunConfig, roles.run_config),
-            (
+        require_roots(
+            catalog,
+            &role_ids,
+            &[
+                MultiscaleEmbeddingArtifactRole::RunConfig,
                 MultiscaleEmbeddingArtifactRole::Environment,
-                roles.environment,
-            ),
-            (MultiscaleEmbeddingArtifactRole::Converter, roles.converter),
-            (
+                MultiscaleEmbeddingArtifactRole::Converter,
                 MultiscaleEmbeddingArtifactRole::ExpectedRegions,
-                roles.expected_regions,
-            ),
-            (
                 MultiscaleEmbeddingArtifactRole::Derivation,
-                roles.derivation_contract,
-            ),
-        ] {
-            require_dependencies(required_record(catalog, role, id)?, role, &[])?;
-        }
-        let mut source_dependencies = [
-            source.expected_patches_artifact_id,
-            source.support_artifact_id,
-            source.provenance_artifact_id,
-        ];
-        source_dependencies.sort_unstable();
-        require_dependencies(
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::SourcePatchTable,
-                roles.source_patch_table,
-            )?,
+            ],
+        )?;
+        require_dependencies_for(
+            catalog,
             MultiscaleEmbeddingArtifactRole::SourcePatchTable,
-            &source_dependencies,
-        )?;
-        let mut link_dependencies = [
-            support.expected_patches_artifact_id,
-            support.expected_regions_artifact_id,
-            support.patch_context_artifact_id,
-            support.patch_footprints_artifact_id,
-            support.link_converter_artifact_id,
-            support.link_assessment_artifact_id,
-        ];
-        link_dependencies.sort_unstable();
-        require_dependencies(
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::PatchRegionLink,
-                roles.patch_region_link,
-            )?,
-            MultiscaleEmbeddingArtifactRole::PatchRegionLink,
-            &link_dependencies,
-        )?;
-        let mut support_dependencies = [
-            support.patch_support_artifact_id,
-            support.patch_region_link_artifact_id,
-        ];
-        support_dependencies.sort_unstable();
-        require_dependencies(
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::RegionSupport,
-                roles.region_support,
-            )?,
-            MultiscaleEmbeddingArtifactRole::RegionSupport,
-            &support_dependencies,
-        )?;
-        let mut provenance_dependencies = [
-            roles.run_config,
-            roles.environment,
-            roles.converter,
             roles.source_patch_table,
+            [
+                source.expected_patches_artifact_id,
+                source.support_artifact_id,
+                source.provenance_artifact_id,
+            ],
+        )?;
+        require_dependencies_for(
+            catalog,
+            MultiscaleEmbeddingArtifactRole::PatchRegionLink,
             roles.patch_region_link,
-            roles.expected_regions,
+            [
+                support.expected_patches_artifact_id,
+                support.expected_regions_artifact_id,
+                support.patch_context_artifact_id,
+                support.patch_footprints_artifact_id,
+                support.link_converter_artifact_id,
+                support.link_assessment_artifact_id,
+            ],
+        )?;
+        require_dependencies_for(
+            catalog,
+            MultiscaleEmbeddingArtifactRole::RegionSupport,
             roles.region_support,
-            roles.derivation_contract,
-        ];
-        provenance_dependencies.sort_unstable();
-        require_dependencies(
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::Provenance,
-                provenance_artifact_id,
-            )?,
+            [
+                support.patch_support_artifact_id,
+                support.patch_region_link_artifact_id,
+            ],
+        )?;
+        let [_, provenance_dependencies @ ..] = role_ids.map(|(_, id)| id);
+        require_dependencies_for(
+            catalog,
             MultiscaleEmbeddingArtifactRole::Provenance,
-            &provenance_dependencies,
+            provenance_artifact_id,
+            provenance_dependencies,
         )?;
 
-        require_canonical_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::Provenance,
-                provenance_artifact_id,
-            )?,
+            catalog,
             MultiscaleEmbeddingArtifactRole::Provenance,
+            provenance_artifact_id,
             |reader| self.compare_canonical_json_reader(reader),
         )?;
-        require_canonical_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::ExpectedRegions,
-                roles.expected_regions,
-            )?,
+            catalog,
             MultiscaleEmbeddingArtifactRole::ExpectedRegions,
+            roles.expected_regions,
             |reader| expected_regions.compare_canonical_json_reader(reader),
         )?;
-        require_canonical_payload(
+        require_canonical_payload_for(
             store,
-            required_record(
-                catalog,
-                MultiscaleEmbeddingArtifactRole::Derivation,
-                roles.derivation_contract,
-            )?,
+            catalog,
             MultiscaleEmbeddingArtifactRole::Derivation,
+            roles.derivation_contract,
             |reader| derivation.compare_canonical_json_reader(reader),
         )?;
-        for (role, id) in [
-            (MultiscaleEmbeddingArtifactRole::RunConfig, roles.run_config),
-            (
+        require_available_roles(
+            store,
+            catalog,
+            &role_ids,
+            &[
+                MultiscaleEmbeddingArtifactRole::RunConfig,
                 MultiscaleEmbeddingArtifactRole::Environment,
-                roles.environment,
-            ),
-            (MultiscaleEmbeddingArtifactRole::Converter, roles.converter),
-            (
+                MultiscaleEmbeddingArtifactRole::Converter,
                 MultiscaleEmbeddingArtifactRole::SourcePatchTable,
-                roles.source_patch_table,
-            ),
-            (
                 MultiscaleEmbeddingArtifactRole::PatchRegionLink,
-                roles.patch_region_link,
-            ),
-            (
                 MultiscaleEmbeddingArtifactRole::RegionSupport,
-                roles.region_support,
-            ),
-        ] {
-            require_available(store, required_record(catalog, role, id)?, role)?;
-        }
+            ],
+        )?;
 
         Ok(VerifiedDerivedRegionEmbeddingArtifactGraph {
             provenance_artifact_id,
@@ -279,94 +222,4 @@ impl MultiscaleEmbeddingProvenance {
             output_dimension: self.output_dimension(),
         })
     }
-}
-
-pub(super) fn require_patch_region_profile(
-    record: &ArtifactRecord,
-    row_count: u64,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    require_physical_common(record, MultiscaleEmbeddingArtifactRole::PatchRegionLink)?;
-    if !record_matches(record, SpatialArtifactRole::PatchRegion, row_count) {
-        return Err(
-            MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch {
-                role: MultiscaleEmbeddingArtifactRole::PatchRegionLink,
-            },
-        );
-    }
-    Ok(())
-}
-
-fn require_patch_table_profile(
-    record: &ArtifactRecord,
-    row_count: u64,
-    dimension: u32,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    require_physical_common(record, MultiscaleEmbeddingArtifactRole::SourcePatchTable)?;
-    let profile = MatrixPhysicalProfile::Patch;
-    let matches = [
-        SpatialPhysicalEncoding::Arrow,
-        SpatialPhysicalEncoding::Parquet,
-    ]
-    .into_iter()
-    .any(|encoding| profile.record_matches_encoding(record, encoding, row_count, dimension));
-    if !matches {
-        return Err(
-            MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch {
-                role: MultiscaleEmbeddingArtifactRole::SourcePatchTable,
-            },
-        );
-    }
-    Ok(())
-}
-
-fn require_physical_common(
-    record: &ArtifactRecord,
-    role: MultiscaleEmbeddingArtifactRole,
-) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let (schema, content_kind_matches) = match role {
-        MultiscaleEmbeddingArtifactRole::SourcePatchTable => {
-            let profile = MatrixPhysicalProfile::Patch;
-            (
-                "marklab.patch_embedding_table",
-                [
-                    SpatialPhysicalEncoding::Arrow,
-                    SpatialPhysicalEncoding::Parquet,
-                ]
-                .into_iter()
-                .any(|encoding| record.content().kind() == profile.content_kind(encoding)),
-            )
-        }
-        MultiscaleEmbeddingArtifactRole::PatchRegionLink => (
-            "marklab.patch_region_link",
-            [
-                SpatialPhysicalEncoding::Arrow,
-                SpatialPhysicalEncoding::Parquet,
-            ]
-            .into_iter()
-            .any(|encoding| {
-                record.content().kind()
-                    == spatial_content_kind(SpatialArtifactRole::PatchRegion, encoding)
-            }),
-        ),
-        _ => return binding_mismatch(role),
-    };
-    if record.schema().id() != schema || record.schema().version() != 1 {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SchemaMismatch { role });
-    }
-    if !content_kind_matches {
-        return Err(MultiscaleEmbeddingArtifactGraphError::ContentKindMismatch { role });
-    }
-    if !record.semantic_metadata().is_empty() {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SemanticMetadataMismatch { role });
-    }
-    if record.table().is_none() {
-        return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
-    }
-    Ok(())
-}
-
-fn binding_mismatch<T>(
-    role: MultiscaleEmbeddingArtifactRole,
-) -> Result<T, MultiscaleEmbeddingArtifactGraphError> {
-    Err(MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch { role })
 }

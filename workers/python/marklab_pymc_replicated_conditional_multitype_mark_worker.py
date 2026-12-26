@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Pinned PyMC patient-hierarchical conditional model for hard multitype marks."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -21,22 +18,18 @@ import pytensor.tensor as pt
 from marklab_worker_support import pymc_nuts
 from marklab_worker_support.conditional_mark import (
     HIERARCHY_PARAMETERS,
-    policy_met,
+    REPLICATED_INPUT_LIMIT,
     potential_design,
     replicated_posterior,
     validate_replicated_request,
 )
-from marklab_worker_support.nuts_contract import pymc_nuts_diagnostics
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_replicated_conditional_multitype_mark_result"
@@ -128,47 +121,37 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
     draws = {name: flatten(posterior, name) for name in HIERARCHY_PARAMETERS}
     summarized = replicated_posterior(config, draws)
-    prior_finite = bool(
-        all(np.isfinite(np.asarray(value.values)).all() for value in prior["prior"].values())
-    )
     posterior_finite = bool(
         np.isfinite(draws["baseline_intercept"]).all()
         and np.isfinite(draws["group_intercept"]).all()
         and summarized.finite
     )
-    diagnostics = {
-        "prior_predictive_finite": prior_finite,
-        "posterior_finite": posterior_finite,
-        **pymc_nuts_diagnostics(posterior, HIERARCHY_PARAMETERS),
-        "constraints_valid": True,
-        "identifiability_checks_passed": True,
-    }
-    complete = bool(prior_finite and posterior_finite and policy_met(config, diagnostics))
     return {
         "format": RESULT_FORMAT,
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "input_sha256": config["input_sha"],
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": summarized.completed_draws,
-        },
+        **fit_summary(
+            pymc_nuts_diagnostics(posterior, HIERARCHY_PARAMETERS),
+            config,
+            pymc_nuts.prior_is_finite(prior),
+            posterior_finite,
+            True,
+        ),
         **summarized.sections,
-        "diagnostics": diagnostics,
     }
 
 
 def main() -> int:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(64 * MIB)
-    config = validate_replicated_request(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(
+        __file__,
+        REPLICATED_INPUT_LIMIT,
+        validate_replicated_request,
+        fit,
+        output_limit="maximum_output_bytes",
+    )
     return 0
 
 

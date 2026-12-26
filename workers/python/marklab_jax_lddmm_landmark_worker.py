@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""JAX worker for Gaussian-kernel LDDMM landmark registration by geodesic shooting."""
 
-import json
 import sys
 from pathlib import Path
 
@@ -10,20 +8,14 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
-from scipy.optimize import minimize
 
-from marklab_worker_support.protocol import (
-    CONTRACT_ERRORS,
-    MIB,
-    ContractError,
-    read_request,
-    require_versions,
-    run_worker,
-    sha256_hex,
-    write_result,
+from marklab_worker_support.factor_models import (
+    fit_diagnostics,
+    jax_objective,
+    minimize_lbfgs,
 )
-from marklab_worker_support.registration import scipy_objective
+from marklab_worker_support.jax_request import serve_registration
+from marklab_worker_support.protocol import CONTRACT_ERRORS, MIB, run_worker
 
 
 def register(request, request_sha256):
@@ -87,19 +79,14 @@ def register(request, request_sha256):
     initial_momentum = np.linalg.solve(
         kernel + 1e-6 * np.eye(count), np.broadcast_to(displacement, (count, 2))
     )
-    fit_objective = scipy_objective(jax.jit(jax.value_and_grad(objective)))
-
-    initial = initial_momentum.ravel()
-    initial_objective = fit_objective(initial)[0]
-    fit = minimize(
-        fit_objective,
-        initial,
-        jac=True,
-        method="L-BFGS-B",
-        options={"maxiter": request["maximum_iterations"], "ftol": 1e-12, "gtol": 1e-8},
+    initial_objective, fit = minimize_lbfgs(
+        jax_objective(objective),
+        initial_momentum.ravel(),
+        maximum_iterations=request["maximum_iterations"],
+        ftol=1e-12,
+        gtol=1e-8,
+        failure="LDDMM shooting optimization did not converge",
     )
-    if not fit.success or not np.isfinite(fit.x).all():
-        raise ContractError(f"LDDMM shooting optimization did not converge: {fit.message}")
     fitted_momentum = jnp.asarray(fit.x.reshape(count, 2))
     positions_tail, momenta_tail = shoot(fitted_momentum)
     positions = np.concatenate([np.asarray(source)[None, ...], np.asarray(positions_tail)], axis=0)
@@ -138,25 +125,14 @@ def register(request, request_sha256):
             "landmark_rmse_um": float(np.sqrt(np.mean(np.sum(residuals * residuals, axis=1)))),
             "maximum_landmark_error_um": float(landmark_errors.max()),
         },
-        "diagnostics": {
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
-        },
+        "diagnostics": fit_diagnostics(initial_objective, fit),
         "fit_state": "complete",
         "claim_status": "experimental_synthetic_landmark_lddmm",
     }
 
 
 def main():
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(4 * MIB)
-    request = json.loads(request_bytes)
-    if request["format"] != "marklab.jax_lddmm_landmark_request" or request["version"] != 1:
-        raise ContractError("request identity mismatch")
-    write_result(register(request, sha256_hex(request_bytes)))
+    serve_registration(4 * MIB, "marklab.jax_lddmm_landmark_request", register)
 
 
 if __name__ == "__main__":

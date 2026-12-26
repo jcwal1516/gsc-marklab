@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use crate::worker_process::{self, WorkerBackend, WorkerEnvironment};
+use crate::{
+    exclusive_json_output,
+    worker_process::{self, WorkerBackend, WorkerEnvironment},
+};
 
 use marklab_bayes::{BackendContract, BayesError};
 use serde::{de::DeserializeOwned, Serialize};
 
-use super::{
-    super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError},
-    CliError,
-};
+use super::CliError;
 
 pub(crate) use worker_process::{worker_assets as worker_identity, WorkerAssets as WorkerIdentity};
 
@@ -70,13 +70,12 @@ impl<Request: Serialize, InputIdentity> Prepared<Request, InputIdentity> {
         worker_file_name: &str,
         validate: impl FnOnce(&Response, &Request, &str) -> Result<(), BayesError>,
     ) -> Result<Response, CliError> {
-        let result_bytes = run_worker(
+        let result = call_worker_at(
             repository,
             worker_file_name,
             &self.request_bytes,
             self.timeout_seconds,
         )?;
-        let result: Response = serde_json::from_slice(&result_bytes)?;
         validate(&result, &self.request, &self.request_sha256)?;
         Ok(result)
     }
@@ -109,15 +108,46 @@ pub(crate) fn run_worker(
     )
 }
 
+pub(super) fn call_worker<Response: DeserializeOwned>(
+    worker_file_name: &str,
+    request_bytes: &[u8],
+    timeout_seconds: u64,
+) -> Result<Response, CliError> {
+    let repository = marklab::backend::python_backend_assets_root()?;
+    call_worker_at(
+        &repository,
+        worker_file_name,
+        request_bytes,
+        timeout_seconds,
+    )
+}
+
+pub(super) fn call_worker_at<Response: DeserializeOwned>(
+    repository: &Path,
+    worker_file_name: &str,
+    request_bytes: &[u8],
+    timeout_seconds: u64,
+) -> Result<Response, CliError> {
+    let response = run_worker(repository, worker_file_name, request_bytes, timeout_seconds)?;
+    Ok(serde_json::from_slice(&response)?)
+}
+
+pub(super) fn exchange<Response: DeserializeOwned>(
+    repository: &Path,
+    worker_file_name: &str,
+    request: &impl Serialize,
+    timeout_seconds: u64,
+) -> Result<(Response, String), CliError> {
+    let request_bytes = serde_json::to_vec(request)?;
+    let response = call_worker_at(
+        repository,
+        worker_file_name,
+        &request_bytes,
+        timeout_seconds,
+    )?;
+    Ok((response, marklab_bayes::sha256_hex(&request_bytes)))
+}
+
 pub(crate) fn publish_json(path: &Path, result: &impl Serialize) -> Result<(), CliError> {
-    publish_pretty_json(path, result, "bayes").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CliError::Input(format!("output already exists: {}", path.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    })
+    exclusive_json_output::publish_json(path, result, "bayes")
 }

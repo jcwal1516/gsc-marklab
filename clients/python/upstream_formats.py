@@ -456,6 +456,23 @@ def _polygon_coordinates(polygon):
     ]
 
 
+def _require_csv_profile(source, maximum_file_bytes, byte_limit, maximum_cells, channels):
+    if (
+        isinstance(maximum_file_bytes, bool)
+        or not isinstance(maximum_file_bytes, int)
+        or not 0 < maximum_file_bytes <= byte_limit
+    ):
+        raise ValueError(f"{source} CSV byte limit must be in 1..={byte_limit}")
+    if (
+        isinstance(maximum_cells, bool)
+        or not isinstance(maximum_cells, int)
+        or not 0 < maximum_cells <= 1_000_000
+    ):
+        raise ValueError(f"{source} cell limit must be in 1..=1000000")
+    if any(channel.get("kind") != "continuous" for channel in channels):
+        raise ValueError(f"{source} intensity channels must be continuous")
+
+
 def steinbock_csv_slide(
     intensities_path: str | Path,
     regionprops_path: str | Path,
@@ -479,20 +496,9 @@ def steinbock_csv_slide(
     supply explicit positive micrometres-per-pixel scales and a window in that same
     local physical frame. Only continuous intensity channels are admitted here.
     """
-    if (
-        isinstance(maximum_file_bytes, bool)
-        or not isinstance(maximum_file_bytes, int)
-        or not 0 < maximum_file_bytes <= MAXIMUM_STEINBOCK_CSV_BYTES
-    ):
-        raise ValueError("Steinbock CSV byte limit must be in 1..=67108864")
-    if (
-        isinstance(maximum_cells, bool)
-        or not isinstance(maximum_cells, int)
-        or not 0 < maximum_cells <= 1_000_000
-    ):
-        raise ValueError("Steinbock cell limit must be in 1..=1000000")
-    if any(channel.get("kind") != "continuous" for channel in channels):
-        raise ValueError("Steinbock intensity channels must be continuous")
+    _require_csv_profile(
+        "Steinbock", maximum_file_bytes, MAXIMUM_STEINBOCK_CSV_BYTES, maximum_cells, channels
+    )
     reserved_columns = {"Object", "centroid-0", "centroid-1"}
     if reserved_columns.intersection(channel_columns.values()):
         raise ValueError(
@@ -564,20 +570,9 @@ def mcmicro_csv_slide(
     OME-XML ``PhysicalSizeX``/``PhysicalSizeY``, and a window in that local physical frame.
     Only continuous intensity channels are admitted; morphology columns cannot be channels.
     """
-    if (
-        isinstance(maximum_file_bytes, bool)
-        or not isinstance(maximum_file_bytes, int)
-        or not 0 < maximum_file_bytes <= MAXIMUM_MCMICRO_CSV_BYTES
-    ):
-        raise ValueError("MCMICRO CSV byte limit must be in 1..=67108864")
-    if (
-        isinstance(maximum_cells, bool)
-        or not isinstance(maximum_cells, int)
-        or not 0 < maximum_cells <= 1_000_000
-    ):
-        raise ValueError("MCMICRO cell limit must be in 1..=1000000")
-    if any(channel.get("kind") != "continuous" for channel in channels):
-        raise ValueError("MCMICRO intensity channels must be continuous")
+    _require_csv_profile(
+        "MCMICRO", maximum_file_bytes, MAXIMUM_MCMICRO_CSV_BYTES, maximum_cells, channels
+    )
     if MCMICRO_RESERVED_COLUMNS.intersection(channel_columns.values()):
         raise ValueError(
             "MCMICRO channel columns cannot use reserved identity, centroid or morphology names"

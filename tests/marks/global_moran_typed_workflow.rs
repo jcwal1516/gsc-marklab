@@ -9,20 +9,22 @@ use marklab::{
         ScalarVariogramLimits,
     },
     marks::{
-        BinaryMarkDeclaration, DeclaredScalarPatternInput, HistologicCompartmentMarkDeclaration,
-        MarkTable, MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        HistologicCompartmentMarkDeclaration, MissingnessPolicy, ScalarMarkColumn, ScalarMarkId,
+        ScalarMarkModality, ScalarMarkUnit,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::{CacheStatus, NodeId},
     MeasurementStatus, ObservationWindow2D, ObservationWindowError, ObservationWindowLimits,
 };
 use marklab_cohort::{InferenceAlternative, InferenceDesign};
 
 use crate::support::declared_scalar as support;
+use crate::support::{
+    durable_node,
+    mark_columns::{
+        compartment_column, declared_input, framed_window, mark_table, mmr_loss_column,
+        nucleus_area_column, publish_mark,
+    },
+};
 use support::*;
 
 #[test]
@@ -47,56 +49,23 @@ fn observation_window_rejects_noncanonical_physical_frame_axes() {
 #[test]
 fn typed_frame_mark_and_compartment_design_drive_global_moran_inference() {
     let mut fixture = fixture();
-    fixture.pattern.nucleus_area_um2 = Some(vec![1.0, 2.0, 8.0, 9.0].into_boxed_slice());
-    fixture.pattern.categorical_strata.insert(
-        "histologic_compartment".into(),
-        vec![0_u32, 0, 1, 1].into_boxed_slice(),
-    );
-    let binary_provenance = publish_record(
+    let areas = [1.0, 2.0, 8.0, 9.0];
+    let codes = [0_u32, 0, 1, 1];
+    fixture.pattern.nucleus_area_um2 = Some(Box::new(areas));
+    fixture
+        .pattern
+        .categorical_strata
+        .insert("histologic_compartment".into(), Box::new(codes));
+    let levels = ["tumor", "stroma"];
+    let provenance = publish_mark(
         &mut fixture,
-        b"moran-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
+        b"moran-compartment-declaration",
+        histologic_compartment_metadata(MeasurementStatus::Measured, &levels),
     );
-    let area_provenance = publish_record(
-        &mut fixture,
-        b"moran-area-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        nucleus_area_um2_metadata(MeasurementStatus::Measured),
-    );
-    let compartment_provenance = publish_record(
-        &mut fixture,
-        b"moran-compartment-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        histologic_compartment_metadata(MeasurementStatus::Measured, &["tumor", "stroma"]),
-    );
-    let binary = BinaryMarkDeclaration::independent(
-        ScalarMarkId::new("mmr_loss").expect("binary mark ID"),
-        "MMR loss",
-        MeasurementStatus::Measured,
-        binary_provenance,
-    )
-    .expect("binary declaration");
-    let area = NucleusAreaUm2MarkDeclaration::new(MeasurementStatus::Measured, area_provenance)
-        .expect("area declaration");
     let compartment = HistologicCompartmentMarkDeclaration::new(
-        vec!["tumor".into(), "stroma".into()],
+        levels.map(String::from).to_vec(),
         MeasurementStatus::Measured,
-        compartment_provenance,
+        provenance,
     )
     .expect("compartment declaration");
     assert!(matches!(
@@ -126,60 +95,23 @@ fn typed_frame_mark_and_compartment_design_drive_global_moran_inference() {
         ),
         Err(marklab::marks::DeclaredScalarInputError::UnitMismatch)
     ));
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                binary,
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::continuous(
-                area,
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::SquareMicrometer,
-                MissingnessPolicy::NotPermitted,
-                fixture
-                    .pattern
-                    .nucleus_area_um2
-                    .clone()
-                    .expect("area values"),
-            )
-            .expect("area column"),
-            ScalarMarkColumn::histologic_compartment(
-                compartment,
-                ScalarMarkModality::Histology,
-                ScalarMarkUnit::Categorical,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.categorical_strata["histologic_compartment"].clone(),
-            )
-            .expect("compartment column"),
-        ],
-        4,
-        fixture.cell_ids.iter().map(|id| id.as_str().len()).sum(),
-    )
-    .expect("mark table");
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
-    let window = ObservationWindow2D::from_geojson_str(
+    let columns = vec![
+        mmr_loss_column(&mut fixture, b"moran-binary-provenance"),
+        nucleus_area_column(&mut fixture, b"moran-area-provenance", &areas),
+        compartment_column(
+            &mut fixture,
+            b"moran-compartment-provenance",
+            MeasurementStatus::Measured,
+            &levels,
+            &codes,
+        ),
+    ];
+    let table = mark_table(&fixture, columns);
+    let input = declared_input(&fixture, &fixture.pattern, &table);
+    let window = framed_window(
+        &fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
+    );
     let result = global_moran_permutation(
         &input,
         &window,
@@ -499,59 +431,27 @@ fn typed_frame_mark_and_compartment_design_drive_global_moran_inference() {
         1 << 20,
     )
     .expect("variogram node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let durable_limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
+    let schema = ("marklab.scalar_variogram_inference", 1);
     let project_path = tempfile::tempdir().expect("durable root");
-    let mut durable = DurableProject::open_or_create(project_path.path(), durable_limits)
-        .expect("durable project");
-    let runtime = || {
-        NativeRuntimeProvenance::new(
-            "0.0.0-test",
-            None,
-            None,
-            "rustc 1.96.0-test",
-            vec!["test".into()],
-            ArtifactRef::from_bytes(
-                "application/vnd.marklab.executable",
-                b"scalar-variogram-test",
-            )
-            .expect("executable"),
-        )
-        .expect("runtime")
-    };
-    let schema = || ArtifactSchema::new("marklab.scalar_variogram_inference", 1).expect("schema");
-    let miss = execute_algorithm_with_store(
+    let mut durable = durable_node::open(project_path.path());
+    let miss = durable_node::execute(
         &mut durable,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        schema(),
-        runtime(),
-        &fixture.store,
-    )
-    .expect("variogram miss");
+        schema,
+        Some(&fixture.store),
+    );
     assert_eq!(miss.cache_status, CacheStatus::Miss);
     assert_eq!(miss.output, variogram_inference);
     drop(durable);
-    let mut durable = DurableProject::open_or_create(project_path.path(), durable_limits)
-        .expect("reopened durable project");
-    let hit = execute_algorithm_with_store(
+    let mut durable = durable_node::open(project_path.path());
+    let hit = durable_node::execute(
         &mut durable,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        schema(),
-        runtime(),
-        &fixture.store,
-    )
-    .expect("variogram hit");
+        schema,
+        Some(&fixture.store),
+    );
     assert_eq!(hit.cache_status, CacheStatus::Hit);
     assert_eq!(hit.output, variogram_inference);
     assert_eq!(durable.execution_count(), 1);
@@ -570,18 +470,13 @@ fn typed_frame_mark_and_compartment_design_drive_global_moran_inference() {
         1 << 20,
     )
     .expect("changed variogram node");
-    let changed_graph = WorkflowGraph::new([changed_node.spec().clone()]).expect("changed graph");
-    let changed = execute_algorithm_with_store(
+    let changed = durable_node::execute(
         &mut durable,
         &mut fixture.project,
-        &changed_graph,
         &changed_node,
-        &scheduler,
-        schema(),
-        runtime(),
-        &fixture.store,
-    )
-    .expect("changed variogram run");
+        schema,
+        Some(&fixture.store),
+    );
     assert_eq!(changed.cache_status, CacheStatus::Miss);
     assert_eq!(durable.execution_count(), 2);
     assert!(matches!(

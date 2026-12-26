@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::LongitudinalError;
 use marklab_core::{is_valid_identifier, IDENTIFIER_RULE};
 
+/// Rounding allowance on |r|: relabelings that tie in exact arithmetic sum tree paths and
+/// pairs in another order and can land just below the observed value.
+const TIE_TOLERANCE: f64 = 1.0e-12;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TreeEdge {
@@ -166,7 +170,7 @@ pub fn phylogenetic_spatial_association(
     }
     let extreme_permutations = null_statistics
         .iter()
-        .filter(|value| value.abs() >= observed_statistic.abs())
+        .filter(|value| value.abs() >= observed_statistic.abs() - TIE_TOLERANCE)
         .count();
     let p_value = (extreme_permutations + 1) as f64 / (spec.permutations + 1) as f64;
     let tree_work = u64::try_from(spec.clones.len())
@@ -416,6 +420,29 @@ mod tests {
             seed: 7,
             maximum_pair_permutation_evaluations: 10_000,
         }
+    }
+
+    #[test]
+    fn relabelings_tied_by_a_symmetric_layout_count_as_extreme() {
+        let mut rectangle = spec("n1");
+        let corners = [[0.0, 0.0], [300.0, 0.0], [0.0, 400.0], [300.0, 400.0]];
+        for (clone, [x, y]) in rectangle.clones.iter_mut().zip(corners) {
+            clone.centroid_um = [x, y, 0.0];
+        }
+        for (edge, length) in rectangle.tree_edges.iter_mut().zip([0.1, 0.2, 0.3]) {
+            edge.branch_length = length;
+        }
+        rectangle.permutations = 199;
+
+        let result = phylogenetic_spatial_association(rectangle).expect("association");
+
+        // In exact arithmetic every relabeling of this layout has |r| = 0 or the observed 0.4804.
+        let tied_or_larger = result
+            .null_statistics
+            .iter()
+            .filter(|value| value.abs() > result.observed_statistic.abs() - 1.0e-9)
+            .count();
+        assert_eq!(result.extreme_permutations, tied_or_larger);
     }
 
     #[test]

@@ -8,17 +8,14 @@ use marklab_topology::{
 
 use super::{publish_json, read_input, CliError};
 use crate::cli_error::require_identifiers;
-use crate::worker_process::{round_trip, run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, run_python_worker, WorkerBackend};
 use marklab_bayes::backend_versions::GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::GUDHI_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
 
 pub(super) fn run_validation(out: PathBuf) -> Result<(), CliError> {
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_topology_validation_worker.py",
-    )?;
+    let assets = installed_worker("marklab_topology_validation_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.topology_validation_request",
         "version": 1,
@@ -117,10 +114,7 @@ pub(super) fn run_stability(input: PathBuf, out: PathBuf) -> Result<(), CliError
             "topology stability candidate pixels must be unique".into(),
         ));
     }
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_topology_stability_worker.py",
-    )?;
+    let assets = installed_worker("marklab_topology_stability_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.topology_stability_request",
         "version": 1,
@@ -225,10 +219,7 @@ pub(super) fn run_compare_persistence(input: PathBuf, out: PathBuf) -> Result<()
             "persistence comparison requires exact nonempty groups A and B".into(),
         ));
     }
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_gudhi_persistence_comparison_worker.py",
-    )?;
+    let assets = installed_worker("marklab_gudhi_persistence_comparison_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.gudhi_persistence_comparison_request",
         "version": 1,
@@ -301,10 +292,7 @@ pub(super) fn run_raster_morphology(input: PathBuf, out: PathBuf) -> Result<(), 
             "raster morphology dimensions, conventions, radii, or timeout are invalid".into(),
         ));
     }
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_skimage_raster_morphology_worker.py",
-    )?;
+    let assets = installed_worker("marklab_skimage_raster_morphology_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.skimage_raster_morphology_request",
         "version": 1,
@@ -339,10 +327,7 @@ pub(super) fn run_raster_morphology(input: PathBuf, out: PathBuf) -> Result<(), 
 pub(super) fn run_alpha_persistence(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let bytes = read_input(&input)?;
     let spec: AlphaPersistenceSpec = serde_json::from_slice(&bytes)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_gudhi_alpha_persistence_worker.py",
-    )?;
+    let assets = installed_worker("marklab_gudhi_alpha_persistence_worker.py")?;
     let timeout_seconds = spec.timeout_seconds;
     let request = AlphaPersistenceWorkerRequest::new(
         spec,

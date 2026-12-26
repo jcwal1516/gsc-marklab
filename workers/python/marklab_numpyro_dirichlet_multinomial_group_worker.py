@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the patient Dirichlet-multinomial two-group model."""
 
 from __future__ import annotations
 
@@ -25,14 +24,10 @@ from marklab_worker_support.count_summaries import (
     predictive_class_report,
 )
 from marklab_worker_support.numpyro_nuts import (
-    fit_with_predictive,
-    nuts_diagnostics,
-    posterior_is_finite,
-    prior_is_finite,
+    fit_with_report,
     result_header,
     serve_source_request,
 )
-from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_dirichlet_multinomial_group_worker_request"
@@ -53,15 +48,6 @@ def model(
     group_sd: float,
     concentration_sd: float,
 ) -> None:
-    """Collapsed patient Dirichlet-multinomial two-group model.
-
-    Likelihood: class-count vectors ``y_i ~ DirichletMultinomial(N_i, phi * pi_g(i))``. Class
-    probabilities are ``pi_ref = softmax([b, 0])`` and ``pi_cmp = softmax([b + d, 0])`` with
-    the last class as the zero-logit reference. Priors: baseline logits
-    ``b_k ~ Normal(0, logit_sd)``, group log-ratio effects ``d_k ~ Normal(0, group_sd)``, and
-    concentration ``phi ~ HalfNormal(concentration_sd)``.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
-    """
     baseline = numpyro.sample("baseline_logits", dist.Normal(0.0, logit_sd).expand((classes - 1,)))
     effect = numpyro.sample(
         "group_log_ratio_effects", dist.Normal(0.0, group_sd).expand((classes - 1,))
@@ -95,36 +81,20 @@ def fit(
         "group_sd": config["group_sd"],
         "concentration_sd": config["concentration_sd"],
     }
-    prior, sampler, samples, replicated = fit_with_predictive(
-        model,
-        config,
-        seed_for,
-        "observed_counts",
-        jnp.asarray(config["counts"]),
-        arguments,
-        "counts",
-    )
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    diagnostics = nuts_diagnostics(
-        samples, MONITORED, extra, config["maximum_tree_depth"], mcse=True
-    )
-    reference, comparison = class_probabilities(
-        samples["baseline_logits"], samples["group_log_ratio_effects"]
-    )
-    posterior, constraints = class_posterior_report(
-        config["class_ids"], reference, comparison, samples["concentration"], config["chains"]
-    )
+
+    def report(samples: dict[str, np.ndarray], replicated: np.ndarray) -> tuple[dict, bool]:
+        reference, comparison = class_probabilities(
+            samples["baseline_logits"], samples["group_log_ratio_effects"]
+        )
+        posterior, constraints = class_posterior_report(
+            config["class_ids"], reference, comparison, samples["concentration"], config["chains"]
+        )
+        predictive = {"classes": predictive_class_report(config, replicated)}
+        return {"posterior": posterior, "posterior_predictive": predictive}, constraints
+
     return {
         **result_header(RESULT_FORMAT, lock_sha, worker_sha, request_sha, source_sha),
-        **fit_summary(
-            diagnostics,
-            config,
-            prior_is_finite(prior),
-            posterior_is_finite(samples, replicated),
-            constraints,
-        ),
-        "posterior": posterior,
-        "posterior_predictive": {"classes": predictive_class_report(config, replicated)},
+        **fit_with_report(model, config, seed_for, MONITORED, "counts", arguments, report),
     }
 
 

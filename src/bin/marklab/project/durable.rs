@@ -2,7 +2,6 @@ use std::{
     borrow::Cow,
     ffi::OsStr,
     fs::{self, File},
-    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -17,7 +16,10 @@ use marklab_workflow::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 
-use super::{bayes, CliError, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES};
+use super::{
+    bayes, CliError, SpecProjectArgs, MAXIMUM_INPUT_BYTES, MAXIMUM_PYTHON_RESULT_BYTES,
+    MAXIMUM_RESULT_BYTES,
+};
 
 const MAXIMUM_PYTHON_SUPPORT_ENTRIES: usize = 1024;
 const MAXIMUM_PYTHON_SUPPORT_FILES: usize = 256;
@@ -344,10 +346,36 @@ pub(super) fn execute_python_node<N: WorkflowNode>(
     project_path: &Path,
     node: &N,
     result_schema: (&str, u32),
-    maximum_result_bytes: usize,
 ) -> Result<NodeRun<N::Output>, CliError> {
     let node = PythonSupportNode::new(node)?;
-    execute_node(project_path, &node, result_schema, maximum_result_bytes)
+    execute_node(
+        project_path,
+        &node,
+        result_schema,
+        MAXIMUM_PYTHON_RESULT_BYTES,
+    )
+}
+
+pub(super) fn run_node<N: WorkflowNode<Output: Serialize>>(
+    command: &str,
+    project_path: &Path,
+    node: &N,
+    result_schema: (&str, u32),
+    output_path: &Path,
+) -> Result<(), CliError> {
+    let run = execute_node(project_path, node, result_schema, MAXIMUM_RESULT_BYTES)?;
+    publish(command, output_path, &run.output, run.cache_status)
+}
+
+pub(super) fn run_python_node<N: WorkflowNode<Output: Serialize>>(
+    command: &str,
+    project_path: &Path,
+    node: &N,
+    result_schema: (&str, u32),
+    output_path: &Path,
+) -> Result<(), CliError> {
+    let run = execute_python_node(project_path, node, result_schema)?;
+    publish(command, output_path, &run.output, run.cache_status)
 }
 
 struct PythonSupportNode<'a, N> {
@@ -555,17 +583,13 @@ pub(super) struct NativeSpecCommand {
 
 pub(super) fn run_native_spec<S: DeserializeOwned, O: Serialize + DeserializeOwned>(
     command: &NativeSpecCommand,
-    project_path: &Path,
-    input_path: PathBuf,
-    output_path: &Path,
+    args: SpecProjectArgs,
     execute: fn(&S) -> Result<O, NodeError>,
     validate: fn(&S, &O) -> Result<(), NodeError>,
 ) -> Result<(), CliError> {
     run_native_request(
         command,
-        project_path,
-        input_path,
-        output_path,
+        args,
         |bytes| serde_json::from_slice(bytes).map_err(CliError::from),
         execute,
         validate,
@@ -574,20 +598,18 @@ pub(super) fn run_native_spec<S: DeserializeOwned, O: Serialize + DeserializeOwn
 
 pub(super) fn run_native_request<S, O: Serialize + DeserializeOwned>(
     command: &NativeSpecCommand,
-    project_path: &Path,
-    input_path: PathBuf,
-    output_path: &Path,
+    args: SpecProjectArgs,
     parse: fn(&[u8]) -> Result<S, CliError>,
     execute: fn(&S) -> Result<O, NodeError>,
     validate: fn(&S, &O) -> Result<(), NodeError>,
 ) -> Result<(), CliError> {
     let request_bytes = crate::input_file::read_regular_file(
-        &input_path,
+        &args.input,
         MAXIMUM_INPUT_BYTES,
         &format!("{} must be a regular file within 16 MiB", command.label),
     )?;
     let request = parse(&request_bytes)?;
-    let source = Source::from_bytes(input_path, command.input_kind, &request_bytes)?;
+    let source = Source::from_bytes(args.input, command.input_kind, &request_bytes)?;
     source.ensure_unchanged(command.label)?;
     let contract = NodeContract {
         id: command.node_id,
@@ -610,13 +632,13 @@ pub(super) fn run_native_request<S, O: Serialize + DeserializeOwned>(
         execute,
         validate,
     )?;
-    let run = execute_node(
-        project_path,
+    run_node(
+        command.name,
+        &args.project,
         &node,
         command.result_schema,
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    publish(command.name, output_path, &run.output, run.cache_status)
+        &args.out,
+    )
 }
 
 pub(super) fn publish(
@@ -646,11 +668,15 @@ pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, Cl
         source,
     })?;
     let mut digest = ContentDigest::builder();
-    let copied = copy_bounded(&mut file, &mut digest, MAXIMUM_INPUT_BYTES).map_err(|source| {
-        CliError::Io {
-            path: path.to_owned(),
-            source,
-        }
+    let copied = crate::bounded_file::copy(
+        &mut file,
+        &mut digest,
+        MAXIMUM_INPUT_BYTES,
+        "input exceeds its provenance hashing limit",
+    )
+    .map_err(|source| CliError::Io {
+        path: path.to_owned(),
+        source,
     })?;
     let (digest, byte_len) = digest.finish();
     if copied != byte_len {
@@ -669,22 +695,6 @@ pub(in super::super) fn native_runtime_provenance() -> Result<NativeRuntimeProve
         MarklabError::Validation(message) => CliError::Input(message),
         other => CliError::Input(other.to_string()),
     })
-}
-
-fn copy_bounded(
-    reader: &mut dyn Read,
-    writer: &mut dyn Write,
-    maximum: u64,
-) -> std::io::Result<u64> {
-    let mut limited = reader.take(maximum.saturating_add(1));
-    let copied = std::io::copy(&mut limited, writer)?;
-    if copied > maximum {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "input exceeds its provenance hashing limit",
-        ));
-    }
-    Ok(copied)
 }
 
 #[cfg(test)]

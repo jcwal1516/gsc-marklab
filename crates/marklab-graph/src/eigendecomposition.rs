@@ -82,15 +82,7 @@ pub(crate) fn symmetric_eigendecomposition_with_limit(
     let mut modes = (0..size)
         .map(|column| {
             let mut mode = vectors.iter().map(|row| row[column]).collect::<Vec<_>>();
-            if mode
-                .iter()
-                .find(|value| value.abs() > 1e-12)
-                .is_some_and(|value| *value < 0.0)
-            {
-                for value in &mut mode {
-                    *value = -*value;
-                }
-            }
+            orient_mode(&mut mode);
             (matrix[column][column], mode)
         })
         .collect::<Vec<_>>();
@@ -106,6 +98,18 @@ pub(crate) fn symmetric_eigendecomposition_with_limit(
         vectors: eigenvectors,
         rotations,
     })
+}
+
+pub(crate) fn orient_mode(values: &mut [f64]) {
+    if values
+        .iter()
+        .find(|value| value.abs() > 1e-12)
+        .is_some_and(|value| *value < 0.0)
+    {
+        for value in values {
+            *value = -*value;
+        }
+    }
 }
 
 #[cfg(test)]

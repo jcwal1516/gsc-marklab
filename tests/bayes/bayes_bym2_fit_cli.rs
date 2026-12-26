@@ -1,29 +1,16 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::{bayes_inputs::region_ring::region_ring, input_files::InputFiles};
 
 #[test]
 fn bym2_fit_uses_unit_typical_icar_scale_and_mixing_fraction() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let regions = directory.path().join("regions.csv");
-    let mut region_csv = String::from("region_id\n");
-    for index in 0..12 {
-        region_csv.push_str(&format!("r{index:02}\n"));
-    }
-    fs::write(&regions, region_csv).expect("regions");
-    let edges = directory.path().join("edges.csv");
-    let mut edge_csv = String::from("source_region,target_region,weight\n");
-    for index in 0..12 {
-        edge_csv.push_str(&format!("r{index:02},r{:02},1\n", (index + 11) % 12));
-        edge_csv.push_str(&format!("r{index:02},r{:02},1\n", (index + 1) % 12));
-    }
-    fs::write(&edges, edge_csv).expect("edges");
-    let data = directory.path().join("data.csv");
-    fs::write(
-        &data,
-        "region_id,count,expected,x\n\
+    let (regions, edges) = region_ring(12);
+    let inputs = InputFiles::new(&[
+        ("--regions", &regions),
+        ("--edges", &edges),
+        (
+            "--data",
+            "region_id,count,expected,x\n\
 r00,93,100,-1\n\
 r01,93,100,-0.8181818181818181\n\
 r02,96,100,-0.6363636363636364\n\
@@ -36,53 +23,13 @@ r08,124,100,0.4545454545454546\n\
 r09,141,100,0.6363636363636365\n\
 r10,169,100,0.8181818181818183\n\
 r11,194,100,1\n",
-    )
-    .expect("data");
-    let output = directory.path().join("fit.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "bym2-fit",
-            "--regions",
-            regions.to_str().unwrap(),
-            "--edges",
-            edges.to_str().unwrap(),
-            "--data",
-            data.to_str().unwrap(),
-            "--intercept-prior-mean",
-            "0",
-            "--intercept-prior-sd",
-            "2",
-            "--coefficient-prior-sd",
-            "1",
-            "--total-sd-prior",
-            "1",
-            "--phi-alpha",
-            "1",
-            "--phi-beta",
-            "1",
-            "--chains",
-            "2",
-            "--tune",
-            "2000",
-            "--draws",
-            "1000",
-            "--target-accept",
-            "0.97",
-            "--seed",
-            "8201",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("BYM2 fit JSON");
+        ),
+    ]);
+    let result = inputs.run(
+        "bayes bym2-fit --intercept-prior-mean 0 --intercept-prior-sd 2 \
+         --coefficient-prior-sd 1 --total-sd-prior 1 --phi-alpha 1 --phi-beta 1 --chains 2 \
+         --tune 2000 --draws 1000 --target-accept 0.97 --seed 8201 --timeout-seconds 180",
+    );
     assert_eq!(result["format"], "marklab.bayesian_bym2_fit");
     assert_eq!(result["fit_state"], "complete");
     assert!(

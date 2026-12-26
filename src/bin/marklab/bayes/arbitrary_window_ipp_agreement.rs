@@ -1,19 +1,17 @@
 pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_agreement::{
-    compare, validate_numpyro, AgreementComparison, AgreementResult, NumpyroRequest, NumpyroResult,
+    compare, validate_numpyro, AgreementResult, NumpyroRequest, NumpyroResult,
 };
 
 use std::path::PathBuf;
-
-use marklab_bayes::sha256_hex;
-use marklab_bayes::FitState;
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
 };
 use super::arbitrary_window_ipp_fit;
 use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
+use super::exchange;
+use super::numpyro_replay::check_positive;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -49,30 +47,22 @@ pub(crate) struct AgreementArguments {
 }
 
 pub(super) fn run(arguments: Box<AgreementArguments>) -> Result<(), CliError> {
-    if !arguments.parameter_absolute_tolerance.is_finite()
-        || arguments.parameter_absolute_tolerance <= 0.0
-        || !arguments.total_count_absolute_tolerance.is_finite()
-        || arguments.total_count_absolute_tolerance <= 0.0
-    {
-        return Err(CliError::Input(
-            "arbitrary-window IPP agreement tolerances must be positive and finite".into(),
-        ));
-    }
+    check_positive(
+        &[
+            arguments.parameter_absolute_tolerance,
+            arguments.total_count_absolute_tolerance,
+        ],
+        "arbitrary-window IPP agreement tolerances must be positive and finite",
+    )?;
     let prepared =
-        arbitrary_window_ipp_fit::prepare(crate::bayes::ArbitraryWindowIppFitParameters {
-            events_path: arguments.inputs.events,
-            quadrature_path: arguments.inputs.quadrature,
-            window_path: arguments.inputs.window,
-            intercept_prior_mean: arguments.priors.intercept_prior_mean,
-            intercept_prior_sd: arguments.priors.intercept_prior_sd,
-            coefficient_prior_mean: arguments.priors.coefficient_prior_mean,
-            coefficient_prior_sd: arguments.priors.coefficient_prior_sd,
-            sampling: arguments.nuts.spec(),
-            maximum_events: arguments.limits.maximum_events,
-            maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
-            maximum_draw_node_work: arguments.maximum_draw_node_work,
-            timeout_seconds: arguments.timeout_seconds,
-        })?;
+        arbitrary_window_ipp_fit::prepare(arbitrary_window_ipp_fit::Parameters::from_groups(
+            arguments.inputs,
+            arguments.priors,
+            arguments.nuts.spec(),
+            &arguments.limits,
+            arguments.maximum_draw_node_work,
+            arguments.timeout_seconds,
+        ))?;
     let pymc = arbitrary_window_ipp_fit::execute(&prepared)?;
     let numpyro = execute_numpyro(&prepared, arguments.timeout_seconds)?;
     let comparison = compare(
@@ -81,22 +71,19 @@ pub(super) fn run(arguments: Box<AgreementArguments>) -> Result<(), CliError> {
         arguments.parameter_absolute_tolerance,
         arguments.total_count_absolute_tolerance,
     );
-    let all_within_tolerance = pymc.fit_state == FitState::Complete
-        && numpyro.fit_state == FitState::Complete
-        && comparison.intercept.passes
-        && comparison.coefficient.passes
-        && comparison.total_expected_count.passes;
+    let claim_status = if comparison.all_within_tolerance {
+        ClaimStatus::ExperimentalCrossBackendAgreement
+    } else {
+        ClaimStatus::DiagnosticOnlyCrossBackendValidation
+    };
     let result = AgreementResult {
         format: "marklab.arbitrary_window_ipp_backend_agreement".into(),
         version: 1,
         input: prepared.input_identity.clone(),
         pymc,
         numpyro,
-        comparison: AgreementComparison {
-            all_within_tolerance,
-            ..comparison
-        },
-        claim_status: ClaimStatus::ExperimentalCrossBackendAgreement,
+        comparison,
+        claim_status,
     };
     publish_json(&arguments.out, &result)
 }
@@ -115,15 +102,12 @@ fn execute_numpyro(
         source_request_sha256: &prepared.request_sha256,
         source_request: &prepared.request,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let bytes = run_worker(
+    let (result, request_sha256): (NumpyroResult, String) = exchange(
         repository,
         "marklab_numpyro_arbitrary_window_ipp_worker.py",
-        &request_bytes,
+        &request,
         timeout_seconds,
     )?;
-    let result: NumpyroResult = serde_json::from_slice(&bytes)?;
     validate_numpyro(
         &result,
         &request,

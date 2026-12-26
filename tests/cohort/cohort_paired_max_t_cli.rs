@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn paired_max_t_cli_moves_each_complete_patient_difference_vector_as_one_unit() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("paired-endpoints.csv");
     let mut rows = String::from("patient_id,condition,endpoint,value\n");
     for (patient, a, b) in [
         ("p-1", [1.0, 4.0, 2.0], [3.0, 5.0, 2.5]),
@@ -24,35 +20,12 @@ fn paired_max_t_cli_moves_each_complete_patient_difference_vector_as_one_unit() 
             rows.push_str(&format!("{patient},B,{endpoint},{b_value}\n"));
         }
     }
-    fs::write(&input, rows).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "paired-max-t",
-            "--input",
-            input.to_str().expect("input path"),
-            "--condition-a",
-            "A",
-            "--condition-b",
-            "B",
-            "--permutations",
-            "199",
-            "--seed",
-            "23",
-            "--alpha",
-            "0.05",
-            "--step-down",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(
+        "cohort paired-max-t --condition-a A --condition-b B --permutations 199 --seed 23 \
+         --alpha 0.05 --step-down",
+        rows,
+    );
     assert_eq!(result["format"], "marklab.cohort_paired_max_t");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient_pair");

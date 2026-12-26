@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::validation::{
-    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+    diagnostics_in_range, differs_from_observed, experimental_claim, mean_and_sample_sd,
+    position_key, validate_fit_state, validate_scalar_summary, SummarySupport,
 };
 use crate::ClaimStatus;
 use crate::{
     gp::GpPosteriorPredictive,
     model::{
-        BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION,
         WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary, ScalarSummary,
@@ -178,11 +179,10 @@ impl AnisotropicGp3dWorkerRequest {
             ));
         }
         let maximum_total_iterations = 800_000;
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let n = spec.observations.len() as u128;
         let m = spec.predictions.len() as u128;
-        let posterior_draws = u128::from(sampling.chains) * u128::from(sampling.draws_per_chain);
+        let posterior_draws = u128::from(sampling.completed_draws());
         // Each joint draw costs three covariance blocks, a Schur complement and both observed
         // and prediction factorizations.
         let conditional_work =
@@ -199,12 +199,7 @@ impl AnisotropicGp3dWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: AnisotropicGp3dModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -411,11 +406,7 @@ impl AnisotropicGp3dWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             posterior_mean_anisotropy_metric: metric,
@@ -432,31 +423,37 @@ fn validate_diagnostics(
     result: &AnisotropicGp3dWorkerResult,
     request: &AnisotropicGp3dWorkerRequest,
 ) -> Result<(), BayesError> {
-    let diagnostics = &result.diagnostics;
     if !finite(&[
-        diagnostics.r_hat,
-        diagnostics.ess_bulk,
-        diagnostics.ess_tail,
-        diagnostics.mcse_mean,
-        diagnostics.mcse_sd,
-        diagnostics.minimum_ebfmi,
         result.posterior_predictive.observed_mean,
         result.posterior_predictive.replicated_mean,
         result.posterior_predictive.replicated_mean_sd,
         result.posterior_predictive.observed_sd,
         result.posterior_predictive.replicated_sd_mean,
-    ]) {
+    ]) || !diagnostics_in_range(&result.diagnostics)
+    {
         return Err(BayesError::WorkerContract(
-            "non-finite anisotropic 3-D GP diagnostics".into(),
+            "invalid anisotropic 3-D GP diagnostics".into(),
         ));
     }
-    let complete = diagnostics_satisfy_policy(diagnostics, &request.diagnostic_policy);
-    if (result.fit_state == FitState::Complete) != complete {
+    let (observed_mean, observed_sd) = mean_and_sample_sd(
+        request
+            .observations
+            .iter()
+            .map(|observation| observation.value),
+    );
+    if differs_from_observed(result.posterior_predictive.observed_mean, observed_mean)
+        || differs_from_observed(result.posterior_predictive.observed_sd, observed_sd)
+    {
         return Err(BayesError::WorkerContract(
-            "anisotropic 3-D GP fit state disagrees with diagnostics".into(),
+            "anisotropic 3-D GP posterior predictive changed observed summaries".into(),
         ));
     }
-    Ok(())
+    validate_fit_state(
+        result.fit_state,
+        &result.diagnostics,
+        &request.diagnostic_policy,
+        "anisotropic 3-D GP fit state disagrees with diagnostics",
+    )
 }
 
 fn validate_scalar(value: &ScalarSummary) -> Result<(), BayesError> {

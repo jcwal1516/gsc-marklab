@@ -1,9 +1,16 @@
 #[path = "../support"]
 mod support {
     #[cfg(feature = "parquet")]
+    pub mod arrow_ipc;
+    #[cfg(feature = "parquet")]
     pub mod cell_patch_columnar;
     #[cfg(feature = "parquet")]
     pub mod columnar_adversarial;
+    #[cfg(feature = "parquet")]
+    pub mod columnar_budgets;
+    #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod command;
     #[cfg(feature = "parquet")]
     pub mod declared_scalar;
     #[allow(dead_code)]
@@ -11,16 +18,19 @@ mod support {
     #[cfg(feature = "parquet")]
     pub mod multiscale_matrix_columnar;
     #[cfg(feature = "parquet")]
+    pub mod parquet_file;
+    #[cfg(feature = "parquet")]
     pub mod patch_region_columnar;
     #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod project_cli;
+    #[cfg(feature = "cli")]
     pub mod runtime_features;
-
-    #[cfg(feature = "parquet")]
-    pub(crate) use columnar_adversarial::parquet_format;
 }
 
 #[cfg(feature = "parquet")]
 use support::declared_scalar as declared_scalar_support;
+use support::multiscale_columnar::slide_domain;
 
 // Shared by patch_region_link and the patch-region columnar tests. Its items are `pub(super)`,
 // so it is declared here, where that means the whole crate.
@@ -39,6 +49,7 @@ mod cellvit_source_csv;
 mod cellvit_source_import;
 mod cellvit_source_npy;
 mod cellvit_source_reconciliation;
+mod cellvit_source_support;
 mod columnar_read;
 mod embedding_cross_covariance_project_cli;
 mod embedding_spatial_dependence_envelope_project_cli;
@@ -59,3 +70,4 @@ mod patch_region_columnar_adversarial;
 mod patch_region_columnar_resources;
 mod patch_region_input_artifact_graph;
 mod patch_region_link;
+mod source_records;

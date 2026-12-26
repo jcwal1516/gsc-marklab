@@ -11,8 +11,6 @@ use super::{
     profile::{row_link_schema, writer_properties},
 };
 
-/// Write the exact deterministic Parquet profile for a canonical row link.
-///
 /// The retained-byte budget excludes buffering owned by the caller-provided output sink.
 pub fn write_cell_embedding_row_link_parquet(
     output: &mut (dyn Write + Send),

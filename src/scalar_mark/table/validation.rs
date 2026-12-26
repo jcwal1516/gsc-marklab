@@ -3,70 +3,33 @@ use crate::scalar_mark::COMPARTMENT_MARK_ID;
 
 impl MarkTable {
     fn validate_pattern_column_counts(&self) -> Result<(), DeclaredScalarInputError> {
-        let binary_count = self
-            .columns
-            .iter()
-            .filter(|column| matches!(&column.values, ScalarMarkColumnValues::Binary { .. }))
-            .count();
-        if binary_count != 1 {
+        use ScalarMarkColumnValues as Values;
+
+        let count = |matches: fn(&Values) -> bool| {
+            self.columns
+                .iter()
+                .filter(|column| matches(&column.values))
+                .count()
+        };
+        if count(|values| matches!(values, Values::Binary { .. })) != 1 {
             return Err(DeclaredScalarInputError::BinaryColumnCountMismatch);
         }
-        let probability_count = self
-            .columns
-            .iter()
-            .filter(|column| matches!(&column.values, ScalarMarkColumnValues::Probability { .. }))
-            .count();
-        if probability_count > 1 {
+        if count(|values| matches!(values, Values::Probability { .. })) > 1 {
             return Err(DeclaredScalarInputError::ProbabilityColumnCountMismatch);
         }
-        let continuous_count = self
-            .columns
-            .iter()
-            .filter(|column| matches!(&column.values, ScalarMarkColumnValues::Continuous { .. }))
-            .count();
-        if continuous_count > 1 {
+        if count(|values| matches!(values, Values::Continuous { .. })) > 1 {
             return Err(DeclaredScalarInputError::ContinuousColumnCountMismatch);
         }
-        let categorical_count = self
-            .columns
-            .iter()
-            .filter(|column| matches!(&column.values, ScalarMarkColumnValues::Categorical { .. }))
-            .count();
-        if categorical_count > 1 {
+        if count(|values| matches!(values, Values::Categorical { .. })) > 1 {
             return Err(DeclaredScalarInputError::CategoricalColumnCountMismatch);
         }
-        let simplex_count = self
-            .columns
-            .iter()
-            .filter(|column| {
-                matches!(
-                    &column.values,
-                    ScalarMarkColumnValues::ProbabilitySimplex { .. }
-                )
-            })
-            .count();
-        if simplex_count > 1 {
+        if count(|values| matches!(values, Values::ProbabilitySimplex { .. })) > 1 {
             return Err(DeclaredScalarInputError::ProbabilitySimplexColumnCountMismatch);
         }
-        let ordinal_count = self
-            .columns
-            .iter()
-            .filter(|column| matches!(&column.values, ScalarMarkColumnValues::Ordinal { .. }))
-            .count();
-        if ordinal_count > 1 {
+        if count(|values| matches!(values, Values::Ordinal { .. })) > 1 {
             return Err(DeclaredScalarInputError::OrdinalColumnCountMismatch);
         }
-        let vector_ref_count = self
-            .columns
-            .iter()
-            .filter(|column| {
-                matches!(
-                    &column.values,
-                    ScalarMarkColumnValues::VectorArtifactRef { .. }
-                )
-            })
-            .count();
-        if vector_ref_count > 1 {
+        if count(|values| matches!(values, Values::VectorArtifactRef { .. })) > 1 {
             return Err(DeclaredScalarInputError::VectorArtifactRefColumnCountMismatch);
         }
         Ok(())
@@ -140,18 +103,11 @@ impl MarkTable {
             }
             _ => return Err(DeclaredScalarInputError::ProbabilityDeclarationMismatch),
         }
-        let continuous = self
-            .columns
-            .iter()
-            .filter_map(|column| match &column.values {
-                ScalarMarkColumnValues::Continuous { values, .. } => Some(values.as_ref()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if continuous.len() > 1 {
-            return Err(DeclaredScalarInputError::ContinuousColumnCountMismatch);
-        }
-        match (continuous.first(), pattern.nucleus_area_um2.as_deref()) {
+        let continuous = self.columns.iter().find_map(|column| match &column.values {
+            ScalarMarkColumnValues::Continuous { values, .. } => Some(values),
+            _ => None,
+        });
+        match (continuous, pattern.nucleus_area_um2.as_deref()) {
             (None, None) => {}
             (Some(values), Some(pattern_values)) => {
                 if values.len() != pattern_values.len() {
@@ -170,26 +126,19 @@ impl MarkTable {
             }
             _ => return Err(DeclaredScalarInputError::ContinuousDeclarationMismatch),
         }
-        let categorical = self
-            .columns
-            .iter()
-            .filter_map(|column| match &column.values {
-                ScalarMarkColumnValues::Categorical { values, .. } => Some(values.as_ref()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if categorical.len() > 1 {
-            return Err(DeclaredScalarInputError::CategoricalColumnCountMismatch);
-        }
+        let categorical = self.columns.iter().find_map(|column| match &column.values {
+            ScalarMarkColumnValues::Categorical { values, .. } => Some(values.as_ref()),
+            _ => None,
+        });
         match (
-            categorical.first(),
+            categorical,
             pattern
                 .categorical_strata
                 .get(COMPARTMENT_MARK_ID)
                 .map(Box::as_ref),
         ) {
             (None, None) => {}
-            (Some(values), Some(pattern_values)) if *values == pattern_values => {}
+            (Some(values), Some(pattern_values)) if values == pattern_values => {}
             _ => return Err(DeclaredScalarInputError::CategoricalDeclarationMismatch),
         }
         if let Some(levels) = pattern.categorical_stratum_levels.get(COMPARTMENT_MARK_ID) {

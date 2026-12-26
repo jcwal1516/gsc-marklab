@@ -1,34 +1,35 @@
 use crate::edge_corrected::{
-    estimate_curve,
-    inference::{conditional_csr_envelope, CsrError, CsrResult, CurveEvaluation},
-    prepare_geometry, CurveWork,
+    evaluate_curve, inference::conditional_csr_envelope, prepare_geometry, retained_bytes,
+    unavailable_curve, CorrectedRadius,
 };
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
 };
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
-
 use crate::{
     classical::{window_summary, ClassicalNullDesign},
-    common::seeds::SeedEndpoint,
+    common::{digest::DigestFields, seeds::SeedEndpoint},
     isotropic_spatial::edge::IsotropicArcBudget,
-    mark_pair_plan::erl_workspace_bytes,
     spatial::{IsotropicSpatialError, PairCorrelationKernel, PairCorrelationPointStatus},
     ObservationWindow2D, Pattern,
 };
 
 use super::types::*;
 
-/// Estimate exact visible-arc isotropic Epanechnikov homogeneous g.
 pub fn analyze_isotropic_pair_correlation(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     config: &IsotropicPairCorrelationConfig,
 ) -> Result<IsotropicPairCorrelationResult, IsotropicSpatialError> {
     let prepared = prepare_geometry::<IsotropicArcBudget>(pattern, window, config.limits, || {
-        retained_byte_estimate(pattern.len(), window, config)
+        retained_bytes::<IsotropicArcBudget, IsotropicPairCorrelationPoint>(
+            pattern.len(),
+            window,
+            config.limits,
+            config.radii_um.len(),
+            config.simulations,
+        )
     })?;
     let null_design = ClassicalNullDesign::conditional_csr(
         pattern,
@@ -60,56 +61,48 @@ pub fn analyze_isotropic_pair_correlation(
         pair_traversal:
             PairTraversal::ExactStreamingUnorderedCompactSupportPairsWithTwoDirectedArcWeights,
     };
-    if pattern.len() < 2 {
-        return Ok(IsotropicPairCorrelationResult {
-            case_id: pattern.meta.case_id.clone(),
-            timepoint: pattern.meta.timepoint.clone(),
-            correction: EdgeCorrection::Isotropic,
-            kernel: PairCorrelationKernel::Epanechnikov,
-            bandwidth_um: config.bandwidth_um,
-            window: window_summary(window.descriptor()),
-            geometry,
-            configuration,
-            null_design,
-            randomization_unit: crate::spatial::ClassicalRandomizationUnit::WholeLocationPattern,
-            curve: unavailable_curve(&config.radii_um),
-            inference: None,
-            csr_candidate_draws: 0,
-        });
-    }
-
-    let mut budget = IsotropicArcBudget::new(config.limits, window);
-    let observed = evaluate(&pattern.x_um, &pattern.y_um, window, config, &mut budget)?;
-    geometry.observed_pair_visits = budget.pair_visits;
-    geometry.observed_visible_arc_evaluations = budget.visible_arc_evaluations;
-    let CsrResult {
-        curve,
-        inference,
-        candidate_draws: csr_candidate_draws,
-    } = conditional_csr_envelope(
-        window,
-        &null_design,
-        prepared.limits,
-        SeedEndpoint::IsotropicPairCorrelationCsr,
-        observed,
-        |x, y| evaluate(x, y, window, config, &mut budget),
-        |point, lower, upper| {
-            point.inference_eligible = true;
-            point.lower_g = Some(lower);
-            point.upper_g = Some(upper);
-        },
-    )
-    .map_err(|error| match error {
-        CsrError::Allocation => IsotropicSpatialError::AllocationFailed,
-        CsrError::Simulation(reason) => IsotropicSpatialError::Csr { reason },
-        CsrError::Evaluation(error) => error,
-        CsrError::Inference(reason) => IsotropicSpatialError::Inference { reason },
-    })?;
-    geometry.total_pair_visits = budget.pair_visits;
-    geometry.total_visible_arc_evaluations = budget.visible_arc_evaluations;
-    geometry.total_arc_segment_tests = budget.arc_segment_tests;
-    geometry.total_arc_membership_queries = budget.arc_membership_queries;
-    geometry.maximum_boundary_intersection_angles = budget.maximum_intersection_angles;
+    let (curve, inference, csr_candidate_draws) = if pattern.len() < 2 {
+        (
+            unavailable_curve(&config.radii_um, pair_correlation_point),
+            None,
+            0,
+        )
+    } else {
+        let mut budget = IsotropicArcBudget::new(config.limits, window);
+        let evaluate = |x: &[f64], y: &[f64], budget: &mut IsotropicArcBudget| {
+            evaluate_curve(
+                x,
+                y,
+                window,
+                &config.radii_um,
+                Some(config.bandwidth_um),
+                budget,
+                pair_correlation_point,
+            )
+        };
+        let observed = evaluate(&pattern.x_um, &pattern.y_um, &mut budget)?;
+        geometry.observed_pair_visits = budget.pair_visits;
+        geometry.observed_visible_arc_evaluations = budget.visible_arc_evaluations;
+        let result = conditional_csr_envelope(
+            window,
+            &null_design,
+            prepared.limits,
+            SeedEndpoint::IsotropicPairCorrelationCsr,
+            observed,
+            |x, y| evaluate(x, y, &mut budget),
+            |point, lower, upper| {
+                point.inference_eligible = true;
+                point.lower_g = Some(lower);
+                point.upper_g = Some(upper);
+            },
+        )?;
+        geometry.total_pair_visits = budget.pair_visits;
+        geometry.total_visible_arc_evaluations = budget.visible_arc_evaluations;
+        geometry.total_arc_segment_tests = budget.arc_segment_tests;
+        geometry.total_arc_membership_queries = budget.arc_membership_queries;
+        geometry.maximum_boundary_intersection_angles = budget.maximum_intersection_angles;
+        (result.curve, result.inference, result.candidate_draws)
+    };
     Ok(IsotropicPairCorrelationResult {
         case_id: pattern.meta.case_id.clone(),
         timepoint: pattern.meta.timepoint.clone(),
@@ -127,182 +120,45 @@ pub fn analyze_isotropic_pair_correlation(
     })
 }
 
-fn evaluate(
-    x: &[f64],
-    y: &[f64],
-    window: &ObservationWindow2D,
-    config: &IsotropicPairCorrelationConfig,
-    budget: &mut IsotropicArcBudget,
-) -> Result<CurveEvaluation<IsotropicPairCorrelationPoint>, IsotropicSpatialError> {
-    let CurveWork {
-        pair_counts: directed_pairs,
-        evaluations: arc_evaluations,
-        measure_sums: fraction_sums,
-        weighted_sums: weighted_inverse_sums,
-    } = estimate_curve(
-        x,
-        y,
-        window,
-        &config.radii_um,
-        Some(config.bandwidth_um),
-        budget,
-    )?;
-    let denominator = x
-        .len()
-        .checked_mul(x.len().saturating_sub(1))
-        .ok_or(IsotropicSpatialError::SizeOverflow)? as f64;
-    let mut points = Vec::new();
-    let mut values = Vec::new();
-    let mut eligible = Vec::new();
-    points
-        .try_reserve_exact(config.radii_um.len())
-        .and_then(|()| values.try_reserve_exact(config.radii_um.len()))
-        .and_then(|()| eligible.try_reserve_exact(config.radii_um.len()))
-        .map_err(|_| IsotropicSpatialError::AllocationFailed)?;
-    for index in 0..config.radii_um.len() {
-        let status = if directed_pairs[index] == 0 {
+fn pair_correlation_point(estimate: CorrectedRadius) -> IsotropicPairCorrelationPoint {
+    IsotropicPairCorrelationPoint {
+        radius_um: estimate.radius_um,
+        status: if estimate.ordered_pairs == 0 {
             PairCorrelationPointStatus::NoPairsInKernelSupport
         } else {
             PairCorrelationPointStatus::Available
-        };
-        let g = (denominator > 0.0)
-            .then(|| {
-                window.area_um2() * weighted_inverse_sums[index]
-                    / (std::f64::consts::TAU * config.radii_um[index] * denominator)
-            })
-            .filter(|value| value.is_finite())
-            .map(canonical_zero);
-        if denominator > 0.0 && g.is_none() {
-            return Err(IsotropicSpatialError::InvalidPattern {
-                reason: "isotropic pair-correlation normalization is non-finite".into(),
-            });
-        }
-        values.push(g.unwrap_or(0.0));
-        eligible.push(g.is_some());
-        points.push(IsotropicPairCorrelationPoint {
-            radius_um: config.radii_um[index],
-            status,
-            directed_pairs_in_support: directed_pairs[index],
-            visible_arc_evaluations: arc_evaluations[index],
-            visible_arc_fraction_sum: canonical_zero(fraction_sums[index]),
-            inverse_visible_arc_weighted_kernel_sum: canonical_zero(weighted_inverse_sums[index]),
-            g,
-            theoretical_g: 1.0,
-            inference_eligible: false,
-            lower_g: None,
-            upper_g: None,
-        });
+        },
+        directed_pairs_in_support: estimate.ordered_pairs,
+        visible_arc_evaluations: estimate.evaluations,
+        visible_arc_fraction_sum: estimate.measure_sum,
+        inverse_visible_arc_weighted_kernel_sum: estimate.weighted_sum,
+        g: estimate.statistic,
+        theoretical_g: 1.0,
+        inference_eligible: false,
+        lower_g: None,
+        upper_g: None,
     }
-    Ok(CurveEvaluation {
-        points,
-        values,
-        eligible,
-    })
-}
-
-fn unavailable_curve(radii_um: &[f64]) -> Vec<IsotropicPairCorrelationPoint> {
-    radii_um
-        .iter()
-        .copied()
-        .map(|radius_um| IsotropicPairCorrelationPoint {
-            radius_um,
-            status: PairCorrelationPointStatus::NoPairsInKernelSupport,
-            directed_pairs_in_support: 0,
-            visible_arc_evaluations: 0,
-            visible_arc_fraction_sum: 0.0,
-            inverse_visible_arc_weighted_kernel_sum: 0.0,
-            g: None,
-            theoretical_g: 1.0,
-            inference_eligible: false,
-            lower_g: None,
-            upper_g: None,
-        })
-        .collect()
-}
-
-fn retained_byte_estimate(
-    point_count: usize,
-    window: &ObservationWindow2D,
-    config: &IsotropicPairCorrelationConfig,
-) -> Result<usize, IsotropicSpatialError> {
-    let point_bytes = point_count
-        .checked_mul(std::mem::size_of::<[f64; 2]>())
-        .and_then(|value| value.checked_mul(7))
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    let window_bytes = window
-        .descriptor()
-        .vertex_count
-        .checked_mul(std::mem::size_of::<[f64; 2]>())
-        .and_then(|value| value.checked_mul(3))
-        .and_then(|value| value.checked_add(window.boundary_storage_bytes()))
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    let curve_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(std::mem::size_of::<IsotropicPairCorrelationPoint>())
-        .and_then(|value| value.checked_mul(5))
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    let matrix_bytes = config
-        .simulations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    let erl_bytes = erl_workspace_bytes(config.simulations, config.radii_um.len())
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    let arc_bytes = window
-        .translation_segment_count()
-        .checked_mul(2)
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(IsotropicSpatialError::SizeOverflow)?;
-    point_bytes
-        .checked_add(window_bytes)
-        .and_then(|value| value.checked_add(curve_bytes))
-        .and_then(|value| value.checked_add(matrix_bytes))
-        .and_then(|value| value.checked_add(erl_bytes))
-        .and_then(|value| value.checked_add(arc_bytes))
-        .ok_or(IsotropicSpatialError::SizeOverflow)
 }
 
 pub(crate) fn isotropic_pair_correlation_configuration_digest(
     config: &IsotropicPairCorrelationConfig,
 ) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-isotropic-pair-correlation-configuration-v1".to_vec(),
-        (config.radii_um.len() as u128).to_be_bytes().to_vec(),
-    ];
-    fields.extend(
-        config
-            .radii_um
-            .iter()
-            .map(|radius| radius.to_bits().to_be_bytes().to_vec()),
-    );
-    fields.extend([
-        config.bandwidth_um.to_bits().to_be_bytes().to_vec(),
-        (config.simulations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_pair_visits as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_visible_arc_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_arc_segment_tests as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_arc_membership_queries as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_csr_draws as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-isotropic-pair-correlation-configuration-v1")
+        .count(config.radii_um.len())
+        .floats(&config.radii_um)
+        .float(config.bandwidth_um)
+        .count(config.simulations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_pair_visits,
+            config.limits.maximum_visible_arc_evaluations,
+            config.limits.maximum_arc_segment_tests,
+            config.limits.maximum_arc_membership_queries,
+            config.limits.maximum_csr_draws,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }

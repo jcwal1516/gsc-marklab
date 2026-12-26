@@ -20,8 +20,9 @@ pub use cross_modal::{
     CrossModalCovarianceSummary, CrossModalMeanPolicy, CrossModalPair, EmbeddingModalityRow,
 };
 pub use embedding_envelope::{
-    test_embedding_spatial_dependence, EmbeddingEnvelopeCurveRow, EmbeddingEnvelopeError,
-    EmbeddingEnvelopeRow, EmbeddingSpatialCurveFunction, EmbeddingSpatialDependenceResult,
+    envelope_bin_counts, envelope_work, test_embedding_spatial_dependence, validate_envelope_input,
+    EmbeddingEnvelopeCurveRow, EmbeddingEnvelopeError, EmbeddingEnvelopeRow, EmbeddingEnvelopeWork,
+    EmbeddingSpatialCurveFunction, EmbeddingSpatialDependenceResult,
     EmbeddingSpatialDependenceSpec,
 };
 pub use embedding_factor::{
@@ -29,9 +30,10 @@ pub use embedding_factor::{
     EmbeddingFactorModelIr, EmbeddingFactorPoint, EmbeddingFactorSpec,
 };
 pub use embedding_kernel::{
-    build_embedding_kernel, kernel_mark_correlation, EmbeddingKernelArtifact, EmbeddingKernelError,
-    EmbeddingKernelKind, EmbeddingKernelSpec, KernelEmbeddingRow, KernelMarkCorrelationCurve,
-    KernelMarkCorrelationResult, KernelMarkCorrelationRow, KernelMarkCorrelationSpec,
+    build_embedding_kernel, kernel_mark_correlation, kernel_pair_visits, validate_kernel_input,
+    EmbeddingKernelArtifact, EmbeddingKernelError, EmbeddingKernelKind, EmbeddingKernelSpec,
+    KernelEmbeddingRow, KernelMarkCorrelationCurve, KernelMarkCorrelationResult,
+    KernelMarkCorrelationRow, KernelMarkCorrelationSpec, KernelPairVisits,
 };
 pub use embedding_spatial::{
     embedding_cross_covariance_by_distance, vector_semivariogram, EmbeddingCrossCovarianceMatrix,
@@ -45,7 +47,7 @@ pub use embedding_spatial::{
 };
 
 pub use multiscale_kernel::{
-    multiscale_embedding_kernel, MultiscaleBaseKernel, MultiscaleEmbeddingKernelResult,
-    MultiscaleEmbeddingKernelSpec, MultiscaleEmbeddingSummary, MultiscaleKernelError,
-    MultiscaleKernelScaleResult, MultiscaleKernelSensitivity, MultiscaleKernelWeight,
+    multiscale_embedding_kernel, MultiscaleEmbeddingKernelResult, MultiscaleEmbeddingKernelSpec,
+    MultiscaleEmbeddingSummary, MultiscaleKernelError, MultiscaleKernelScaleResult,
+    MultiscaleKernelSensitivity, MultiscaleKernelWeight,
 };

@@ -12,119 +12,74 @@ use super::{
 use crate::multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding};
 use crate::*;
 
-/// Canonical Arrow IPC encoding.
 pub struct ArrowIpc;
-/// Canonical Parquet encoding.
 pub struct Parquet;
 
-/// Closed set of typed columnar artifact families.
 pub trait ColumnarEntity: sealed::Entity {
     /// Reconstructed domain value, without a verification receipt.
     type Value;
-    /// Caller-owned domain bindings required for reconstruction.
     type ReadContext<'a>;
-    /// Domain value and bindings required to publish an artifact.
     type WriteContext<'a>: Sync;
-    /// Domain value and proofs required to verify an artifact.
     type VerifyContext<'a>;
-    /// Existing graph-bound receipt minted after physical verification.
     type Verified;
 }
 
-/// An encoding supported for a particular typed artifact family.
 pub trait ColumnarFormat<E: ColumnarEntity>: sealed::Format<E> {}
 
-/// Bind a cell matrix read to its expected cells, row linkage, and verified graph.
 pub struct CellEmbeddingTableReadContext<'a> {
-    /// Frozen expected cells.
     pub expected: &'a ExpectedCellSet,
-    /// Authoritative row linkage and extraction statuses.
     pub row_link: &'a CellEmbeddingRowLink,
-    /// Verified input artifact graph.
     pub graph: VerifiedCellEmbeddingArtifactGraph,
 }
 
-/// Cell matrix publication inputs.
 pub struct CellEmbeddingTableWriteContext<'a> {
-    /// Canonical matrix.
     pub table: &'a CellEmbeddingTable,
-    /// Exact artifact identities persisted in its physical metadata.
     pub bindings: CellEmbeddingTablePhysicalBindings,
 }
 
-/// Cell row-link verification inputs.
 pub struct CellEmbeddingRowLinkVerifyContext<'a> {
-    /// Frozen expected cells.
     pub expected: &'a ExpectedCellSet,
-    /// Canonical row link to compare with the physical rows.
     pub row_link: &'a CellEmbeddingRowLink,
 }
 
-/// Patch matrix verification inputs.
 pub struct PatchEmbeddingTableVerifyContext<'a> {
-    /// Canonical matrix to compare with the physical rows.
     pub table: &'a PatchEmbeddingTable,
-    /// Canonical source-row linkage.
     pub source_row_link: &'a PatchEmbeddingSourceRowLink,
-    /// Previously verified support artifact.
     pub support: VerifiedPatchEmbeddingSupportArtifact,
-    /// Verified direct-patch input graph.
     pub graph: VerifiedDirectPatchEmbeddingArtifactGraph,
 }
 
-/// Footprint publication inputs.
 pub struct PatchFootprintWriteContext<'a> {
-    /// Frozen expected patches.
     pub expected: &'a ExpectedPatchSet,
-    /// Exact patch extraction geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Canonical footprints.
     pub footprints: &'a PatchFootprintSet,
 }
 
-/// Overlap publication inputs.
 pub struct PatchOverlapWriteContext<'a> {
-    /// Frozen expected patches.
     pub expected: &'a ExpectedPatchSet,
-    /// Exact patch extraction geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Canonical footprints.
     pub footprints: &'a PatchFootprintSet,
-    /// Canonical overlap graph.
     pub overlap: &'a PatchOverlapGraph,
 }
 
-/// Footprint verification inputs.
 pub struct PatchFootprintVerifyContext<'a> {
-    /// Exact domain values to compare with the file.
     pub values: PatchFootprintWriteContext<'a>,
-    /// Verified direct-patch input graph.
     pub graph: VerifiedDirectPatchEmbeddingArtifactGraph,
 }
 
-/// Overlap verification inputs.
 pub struct PatchOverlapVerifyContext<'a> {
-    /// Exact domain values to compare with the file.
     pub values: PatchOverlapWriteContext<'a>,
-    /// Previously verified footprint artifact.
     pub verified_footprints: VerifiedPatchFootprintArtifact,
-    /// Verified direct-patch input graph.
     pub graph: VerifiedDirectPatchEmbeddingArtifactGraph,
 }
 
-/// Cell-patch verification inputs shared by its assignment and edge artifacts.
 pub struct CellPatchVerifyContext<'a> {
-    /// Canonical cell-patch relation.
     pub link: &'a CellPatchLink,
-    /// Verified input graph.
     pub graph: VerifiedCellPatchInputArtifactGraph,
 }
 
-/// Patch-region verification inputs.
 pub struct PatchRegionVerifyContext<'a> {
-    /// Canonical patch-region relation.
     pub link: &'a PatchRegionLink,
-    /// Verified input graph.
     pub graph: VerifiedPatchRegionInputArtifactGraph,
 }
 
@@ -499,7 +454,7 @@ fn cell_draft(
     .map_err(ColumnarPublicationError::declaration)?;
     artifact_draft(
         kind,
-        "marklab.cell_embedding_table",
+        CELL_TABLE_SCHEMA_ID,
         summary.content_digest(),
         summary.encoded_byte_len(),
         manifest,
@@ -509,6 +464,38 @@ fn cell_draft(
             context.bindings.row_link_artifact_id(),
         ],
     )
+}
+
+pub(crate) const CELL_TABLE_SCHEMA_ID: &str = "marklab.cell_embedding_table";
+
+pub(crate) const CELL_TABLE_METADATA_KEYS: [&str; 7] = [
+    "marklab.encoding_version",
+    "marklab.expected_cells_artifact_id",
+    "marklab.logical_digest",
+    "marklab.provenance_artifact_id",
+    "marklab.row_link_artifact_id",
+    "marklab.schema_id",
+    "marklab.schema_version",
+];
+
+pub(crate) fn cell_table_metadata(
+    encoding_version: &str,
+    bindings: CellEmbeddingTablePhysicalBindings,
+) -> Vec<(String, String)> {
+    let values = [
+        encoding_version.to_owned(),
+        bindings.expected_cells_artifact_id().to_string(),
+        bindings.table_logical_digest().to_string(),
+        bindings.provenance_artifact_id().to_string(),
+        bindings.row_link_artifact_id().to_string(),
+        CELL_TABLE_SCHEMA_ID.to_owned(),
+        "1".to_owned(),
+    ];
+    CELL_TABLE_METADATA_KEYS
+        .iter()
+        .zip(values)
+        .map(|(key, value)| ((*key).to_owned(), value))
+        .collect()
 }
 
 pub(crate) const ROW_LINK_SCHEMA_ID: &str = "marklab.cell_embedding_row_link";

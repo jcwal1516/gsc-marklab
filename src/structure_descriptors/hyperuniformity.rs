@@ -3,11 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, require_cell_ids, valid_bin_edges};
+use crate::common::stats::CenteredSums;
+use crate::errors::Result;
 
-/// Result format of [`hyperuniformity_from_json`].
 pub const HYPERUNIFORMITY_FORMAT: &str = "marklab.hyperuniformity";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +46,6 @@ struct Limits {
     maximum_wavevector_evaluations: u64,
 }
 
-/// `S` at one allowed wavevector.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WavevectorValue {
@@ -55,7 +54,6 @@ pub struct WavevectorValue {
     pub structure_factor: f64,
 }
 
-/// Spectrum summary for one wavenumber bin.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WavenumberBin {
@@ -67,7 +65,6 @@ pub struct WavenumberBin {
     pub standard_error: Option<f64>,
 }
 
-/// Structure factor and hyperuniformity indices of one pattern.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HyperuniformityResult {
@@ -91,16 +88,8 @@ pub struct HyperuniformityResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.hyperuniformity_request` version 1 and compute it.
 pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("hyperuniformity input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "hyperuniformity")?;
     let window = request.window;
     let k_max = request.maximum_wavenumber_per_axis;
     let edges = &request.wavenumber_bin_edges;
@@ -114,10 +103,7 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
         || !valid_window
         || !(k_max.is_finite() && k_max > 0.0)
         || !(2..=request.limits.maximum_cells).contains(&request.cells.len())
-        || !(2..=1025).contains(&edges.len())
-        || !edges.iter().all(|edge| edge.is_finite())
-        || edges[0] < 0.0
-        || edges.windows(2).any(|pair| pair[0] >= pair[1])
+        || !valid_bin_edges(edges, 1025)
         || !request.fit_wavenumber_stop.is_finite()
     {
         return Err(invalid(
@@ -126,12 +112,7 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
         ));
     }
     super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
     let mut ids = std::collections::HashSet::new();
     let inside = |value: f64, axis: usize| {
         value >= window.origin_um[axis] && value < window.origin_um[axis] + window.side_um[axis]
@@ -254,17 +235,10 @@ pub fn hyperuniformity_from_json(input: &[u8]) -> Result<HyperuniformityResult> 
 }
 
 fn line_fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
-    let n = points.len() as f64;
-    let mean_x = points.iter().map(|p| p.0).sum::<f64>() / n;
-    let mean_y = points.iter().map(|p| p.1).sum::<f64>() / n;
-    let sxx = points.iter().map(|p| (p.0 - mean_x).powi(2)).sum::<f64>();
-    let sxy = points
-        .iter()
-        .map(|p| (p.0 - mean_x) * (p.1 - mean_y))
-        .sum::<f64>();
-    (points.len() >= 2 && sxx > 0.0).then(|| {
-        let slope = sxy / sxx;
-        (mean_y - slope * mean_x, slope)
+    let sums = CenteredSums::new(points);
+    (points.len() >= 2 && sums.xx > 0.0).then(|| {
+        let slope = sums.xy / sums.xx;
+        (sums.mean_y - slope * sums.mean_x, slope)
     })
 }
 

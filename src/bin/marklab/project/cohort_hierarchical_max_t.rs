@@ -12,9 +12,10 @@ use marklab_workflow::NodeError;
 use super::cli_schema::{CohortHierarchicalMaxTLimits, CohortHierarchicalMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
+    result_check::invalid,
     CliError, MAXIMUM_RESULT_BYTES,
 };
-use crate::cli_error::require_identifier;
+use crate::cli_error::{memory_budget, require_identifier};
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.hierarchical-max-t-patient-endpoints-csv;version=1";
@@ -44,9 +45,7 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
         memory_budget_mib,
     } = limits;
     const LABEL: &str = "hierarchical Max-T source";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if maximum_patients < 4
         || maximum_families < 2
         || maximum_endpoints < 2
@@ -68,11 +67,7 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
     let input = read_input(input_bytes.as_slice())?;
     let requirements = preflight(&input, &group_a, &group_b, permutations, alpha, limits)?;
     let retained = retained_bytes(input_bytes.len(), &input, &requirements, permutations)?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "hierarchical Max-T retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("hierarchical Max-T", retained, memory_bytes)?;
     let output_estimate = output_bytes_upper_bound(&input)?;
     if output_estimate > MAXIMUM_RESULT_BYTES {
         return Err(CliError::Input(format!(
@@ -124,17 +119,12 @@ pub(super) fn run(args: CohortHierarchicalMaxTProjectArgs) -> Result<(), CliErro
         Analysis::execute,
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-hierarchical-max-t",
         &project_path,
         &node,
         ("marklab.cohort_hierarchical_max_t", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "cohort-hierarchical-max-t",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -477,8 +467,4 @@ impl Analysis {
 
 fn correction_name(value: MaxTCorrection) -> &'static str {
     value.as_str()
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

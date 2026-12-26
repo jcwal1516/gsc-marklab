@@ -7,11 +7,10 @@ use marklab::{
         PatchBoundaryPolicy, PositiveRational,
     },
     workflow::{ArtifactId, ContentDigest},
-    CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatientId, ReplicationRole, SlideId, SpatialAxis, TransformId,
-    TransformMatrix,
+    CellId, HierarchyId,
 };
+
+use crate::slide_domain::{cell_hierarchy, pixel_registry, PixelRegistry};
 
 fn artifact_id(label: &[u8]) -> ArtifactId {
     ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
@@ -29,73 +28,19 @@ fn expected_cells() -> ExpectedCellSet {
     .expect("expected cell set")
 }
 
-fn hierarchy(expected: &ExpectedCellSet) -> CohortHierarchy {
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient ID"));
-    let slide = HierarchyId::from(SlideId::new("slide").expect("slide ID"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("valid cell hierarchy")
-}
-
-fn coordinate_registry() -> (
-    CoordinateRegistry,
-    CoordinateFrameId,
-    CoordinateFrameId,
-    TransformId,
-) {
-    let image_id = CoordinateFrameId::new("image-pixels").expect("image frame ID");
-    let physical_id = CoordinateFrameId::new("slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
+fn registry(matrix: [f64; 6]) -> PixelRegistry {
+    pixel_registry(
+        "image-pixels",
+        "slide-micrometers",
+        "pixel-to-micrometer",
+        matrix,
     )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 1.25, 0.0, 0.25, -2.0]).expect("affine matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("coordinate registry");
-    (registry, image_id, physical_id, transform_id)
 }
 
 #[test]
 fn expected_cells_have_strict_streamable_canonical_bytes() {
     let expected = expected_cells();
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     assert!(expected
         .cells()
         .iter()
@@ -174,12 +119,12 @@ fn identity_map_requires_an_exact_one_to_one_expected_cell_range() {
 
 #[test]
 fn spatial_context_freezes_both_frames_transform_scale_stride_and_boundary() {
-    let (registry, image, physical, transform) = coordinate_registry();
+    let frames = registry([0.5, 0.0, 1.25, 0.0, 0.25, -2.0]);
     let context = EmbeddingSpatialContext::new(
-        &registry,
-        image,
-        physical,
-        transform,
+        &frames.registry,
+        frames.image,
+        frames.physical,
+        frames.transform,
         PositiveRational::new(1, 2).expect("x scale"),
         PositiveRational::new(1, 4).expect("y scale"),
         [1_024, 1_024],
@@ -192,56 +137,19 @@ fn spatial_context_freezes_both_frames_transform_scale_stride_and_boundary() {
     let encoded = context.to_canonical_json().expect("canonical context JSON");
     assert!(encoded.ends_with(b"\n"));
     assert_eq!(
-        EmbeddingSpatialContext::from_canonical_json(&encoded, &registry)
+        EmbeddingSpatialContext::from_canonical_json(&encoded, &frames.registry)
             .expect("context round trip"),
         context
     );
 
-    let (drifted_registry, drifted_image, drifted_physical, drifted_transform) = {
-        let image_id = CoordinateFrameId::new("image-pixels").expect("image frame ID");
-        let physical_id = CoordinateFrameId::new("slide-micrometers").expect("physical frame ID");
-        let transform_id = TransformId::new("pixel-to-micrometer").expect("transform ID");
-        let image_frame = CoordinateFrame::new(
-            image_id.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Pixel,
-            CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-        )
-        .expect("image frame");
-        let physical_frame = CoordinateFrame::new(
-            physical_id.clone(),
-            vec![SpatialAxis::X, SpatialAxis::Y],
-            CoordinateUnit::Micrometer,
-            CoordinateSpace::Physical,
-        )
-        .expect("physical frame");
-        let changed = FrameTransform::new(
-            transform_id.clone(),
-            image_id.clone(),
-            physical_id.clone(),
-            TransformMatrix::affine_2d([0.5, 0.0, 1.5, 0.0, 0.25, -2.0]).expect("changed matrix"),
-            None,
-        );
-        (
-            CoordinateRegistry::new(
-                vec![image_frame, physical_frame],
-                Vec::new(),
-                vec![changed],
-                Vec::new(),
-            )
-            .expect("drifted registry"),
-            image_id,
-            physical_id,
-            transform_id,
-        )
-    };
-    assert_eq!(drifted_image.as_str(), context.image_frame_id().as_str());
+    let drifted = registry([0.5, 0.0, 1.5, 0.0, 0.25, -2.0]);
+    assert_eq!(drifted.image.as_str(), context.image_frame_id().as_str());
     assert_eq!(
-        drifted_physical.as_str(),
+        drifted.physical.as_str(),
         context.physical_frame_id().as_str()
     );
-    assert_eq!(drifted_transform.as_str(), context.transform_id().as_str());
-    assert!(EmbeddingSpatialContext::from_canonical_json(&encoded, &drifted_registry).is_err());
+    assert_eq!(drifted.transform.as_str(), context.transform_id().as_str());
+    assert!(EmbeddingSpatialContext::from_canonical_json(&encoded, &drifted.registry).is_err());
 }
 
 #[test]

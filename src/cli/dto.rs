@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::ValueEnum;
 use serde::Deserialize;
 
-use super::schema::HeInputFormat;
+use super::{csr_command::CsrSourceArgs, schema::HeInputFormat};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum LogLevel {
@@ -61,21 +61,8 @@ pub struct AnalyzeRequest {
 
 #[derive(clap::Args, Debug)]
 pub struct ClassicalRequest {
-    /// Cell table (CSV or Parquet).
-    #[arg(long)]
-    pub(super) cells: PathBuf,
-    /// Tissue mask (GeoJSON).
-    #[arg(long)]
-    pub(super) mask: PathBuf,
-    /// Output directory.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-    /// Largest distance evaluated, in µm.
-    #[arg(long)]
-    pub(super) r_max_um: f64,
-    /// Number of distance steps up to --r-max-um.
-    #[arg(long)]
-    pub(super) r_steps: usize,
+    #[command(flatten)]
+    pub(super) source: CsrSourceArgs,
     /// Number of simulated null patterns.
     #[arg(long)]
     pub(super) simulations: usize,
@@ -98,21 +85,8 @@ pub struct ClassicalRequest {
 
 #[derive(clap::Args, Debug)]
 pub struct NearestSpaceRequest {
-    /// Cell table (CSV or Parquet).
-    #[arg(long)]
-    pub(super) cells: PathBuf,
-    /// Tissue mask (GeoJSON).
-    #[arg(long)]
-    pub(super) mask: PathBuf,
-    /// Output directory.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-    /// Largest distance evaluated, in µm.
-    #[arg(long)]
-    pub(super) r_max_um: f64,
-    /// Number of distance steps up to --r-max-um.
-    #[arg(long)]
-    pub(super) r_steps: usize,
+    #[command(flatten)]
+    pub(super) source: CsrSourceArgs,
     /// Number of empty-space probe locations along x.
     #[arg(long)]
     pub(super) probe_grid_x: usize,

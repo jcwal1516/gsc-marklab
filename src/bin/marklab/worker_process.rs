@@ -44,6 +44,13 @@ pub(crate) fn worker_assets(
     })
 }
 
+pub(crate) fn installed_worker(worker_file_name: &str) -> Result<WorkerAssets, CliError> {
+    worker_assets(
+        &marklab::backend::python_backend_assets_root()?,
+        worker_file_name,
+    )
+}
+
 /// The worker source digest, identical to `protocol.worker_digests` in Python.
 ///
 /// The manifest is `marklab-worker-source-v1\n` followed by one `relpath\0sha256hex\n` line

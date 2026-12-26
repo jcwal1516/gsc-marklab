@@ -1,29 +1,19 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::{FitView, NumpyroView, Output, WorkerRequest, validate_numpyro, compare};
-
 use std::path::PathBuf;
 
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::agreement;
 use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
-use marklab_bayes::FitState;
 
-use super::publish_json;
+use super::numpyro_replay::{self, check_tree_depths, FieldThresholdArgs};
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
     MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
 };
-use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
-use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
-use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Output as FitOutput;
-use super::run_worker;
-use super::worker_identity;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::backend_versions::JAX_VERSION;
-use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_bayes::AgreementStatus;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
+use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
+    self, Args as FitArgs, Output as FitOutput,
+};
+use super::{publish_json, CliError, PosteriorSamplingArgs};
+use crate::input_file::read_regular_file;
 
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
 
@@ -34,15 +24,8 @@ pub(crate) struct Args {
     pymc_result: PathBuf,
     #[command(flatten)]
     fit: AgreementFitArgs,
-    /// Largest standardized difference accepted between backend estimates.
-    #[arg(long)]
-    maximum_standardized_difference: f64,
-    /// Minimum absolute comparison tolerance for parameter.
-    #[arg(long)]
-    minimum_parameter_tolerance: f64,
-    /// Minimum absolute comparison tolerance for field.
-    #[arg(long)]
-    minimum_field_tolerance: f64,
+    #[command(flatten)]
+    thresholds: FieldThresholdArgs,
     /// Maximum NUTS tree depth for the NumPyro fit.
     #[arg(long)]
     numpyro_maximum_tree_depth: u32,
@@ -95,106 +78,30 @@ impl AgreementFitArgs {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    for value in [
-        args.maximum_standardized_difference,
-        args.minimum_parameter_tolerance,
-        args.minimum_field_tolerance,
-    ] {
-        if !value.is_finite() || value <= 0.0 {
-            return Err(CliError::Input(
-                "inferred multitype agreement controls are invalid".into(),
-            ));
-        }
-    }
-    if !(10..=14).contains(&args.numpyro_maximum_tree_depth) {
-        return Err(CliError::Input(
-            "NumPyro inferred multitype tree depth is invalid".into(),
-        ));
-    }
-    let timeout = args.fit.timeout_seconds;
+    let thresholds = args
+        .thresholds
+        .checked("inferred multitype agreement controls are invalid")?;
+    let depth = args.numpyro_maximum_tree_depth;
+    check_tree_depths(&[depth], "NumPyro inferred multitype tree depth is invalid")?;
+    let timeout_seconds = args.fit.timeout_seconds;
     let prepared =
         replicated_arbitrary_window_multitype_lgcp_inferred_kernel::prepare(args.fit.into_fit())?;
-    let pymc: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+    let pymc: FitOutput = serde_json::from_slice(&read_regular_file(
         &args.pymc_result,
         MAXIMUM_RESULT_BYTES,
         "PyMC inferred multitype result is absent or oversized",
     )?)?;
     prepared.validate_result(&pymc)?;
-    let pymc_view: FitView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
-    let (result, backend, request_sha) =
-        execute_numpyro(&prepared, args.numpyro_maximum_tree_depth, timeout)?;
-    let numpyro: NumpyroView = serde_json::from_value(result.clone())?;
-    validate_numpyro(
-        &numpyro,
-        &pymc_view,
-        &backend,
-        &request_sha,
-        sha256_hex(prepared.request_bytes()),
-        args.numpyro_maximum_tree_depth,
-    )
-    .map_err(super::protocol_error)?;
-    let comparison = compare(
-        &pymc_view,
-        &numpyro,
-        args.maximum_standardized_difference,
-        args.minimum_parameter_tolerance,
-        args.minimum_field_tolerance,
-    );
-    let complete = pymc_view.fit_state == FitState::Complete
-        && numpyro.fit_state == FitState::Complete
-        && comparison.all_pass;
-    publish_json(
-        &args.out,
-        &Output {
-            format: "marklab.replicated_arbitrary_window_multitype_lgcp_inferred_kernel_backend_agreement",
-            version: 1,
-            pymc,
-            numpyro: result,
-            comparison,
-            fit_state: if complete {
-                FitState::Complete
-            } else {
-                FitState::Nonconverged
-            },
-            agreement_status: if complete {
-                AgreementStatus::AgreeWithinMonteCarloError
-            } else {
-                AgreementStatus::DiagnosticOnlyDisagreementOrNonconvergence
-            },
-            statistical_unit: StatisticalUnit::Patient,
-            assumptions: [
-                "same_exact_patients_patterns_windows_types_priors_draws_target_accept_and_seed",
-                "numpyro_tree_depth_capacity_is_explicit_and_sampler_specific",
-                "independent_dynamic_block_cholesky_hierarchy_and_likelihood_implementations",
-                "patients_not_patterns_nodes_types_or_cells_are_population_replicates",
-            ],
-            finite_result_policy: "both_backends_finite_complete_and_monte_carlo_compatible",
-            claim_status: ClaimStatus::ExperimentalCrossBackendValidation,
-        },
-    )
-}
-
-fn execute_numpyro(
-    prepared: &replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Prepared,
-    depth: u32,
-    timeout: u64,
-) -> Result<(serde_json::Value, BackendContract, String), CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let worker_name =
-        "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py";
-    let backend = worker_identity(repository, worker_name)?.contract("numpyro", NUMPYRO_VERSION);
-    let request = WorkerRequest {
-        format:
-            "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
-        version: 1,
-        backend: backend.clone(),
-        jax_version: JAX_VERSION,
-        source_request_sha256: sha256_hex(prepared.request_bytes()),
-        source_request: serde_json::from_slice(prepared.request_bytes())?,
-        maximum_tree_depth: depth,
-    };
-    let bytes = serde_json::to_vec(&request)?;
-    let request_sha = sha256_hex(&bytes);
-    let output = run_worker(repository, worker_name, &bytes, timeout)?;
-    Ok((serde_json::from_slice(&output)?, backend, request_sha))
+    let source_request: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
+    let source_request_sha256 = sha256_hex(prepared.request_bytes());
+    let (reply, replay) = numpyro_replay::execute_in_declared_order(
+        "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py",
+        "marklab.numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_request",
+        source_request,
+        &source_request_sha256,
+        depth,
+        timeout_seconds,
+    )?;
+    let report = agreement(pymc, reply, &replay, &thresholds).map_err(super::protocol_error)?;
+    publish_json(&args.out, &report)
 }

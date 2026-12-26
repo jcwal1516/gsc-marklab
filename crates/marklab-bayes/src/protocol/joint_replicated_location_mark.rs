@@ -9,9 +9,10 @@
 //! loading is fixed at 1, fixing sign and scale. Other priors are Normal with SDs `location_sd`,
 //! `group_sd`, `mark_intercept_sd`, `mark_group_sd`, `mark_loading_sd` and `interaction_sd`.
 //! Baselines are location-only and mark-only fits. Held-out scores are posterior means of the
-//! held-out log likelihood. `fit_state` needs worst-case R-hat at most 1.01, ESS at least 100,
-//! E-BFMI at least 0.3 and no divergences or depth hits across all three fits.
+//! held-out log likelihood. `diagnostics` holds the worst case across all three fits.
 
+use super::joint_location::{fit_state_valid, ppc_metric_valid, summary_valid};
+pub use super::joint_location::{Diagnostics, PpcMetric, Sampling, Summary};
 use crate::backend_versions::JAX_VERSION;
 use crate::BackendContract;
 use crate::BayesError;
@@ -42,16 +43,6 @@ pub struct Priors {
     pub mark_group_sd: f64,
     pub mark_loading_sd: f64,
     pub interaction_sd: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sampling {
-    pub chains: u32,
-    pub tune: u32,
-    pub draws: u32,
-    pub target_accept: f64,
-    pub seed: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -94,15 +85,6 @@ pub struct WorkerRequest<'a> {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Summary {
-    pub mean: f64,
-    pub sd: f64,
-    pub interval_lower: f64,
-    pub interval_upper: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct JointPosterior {
     pub patient_ecology_sd: Summary,
     pub mark_loadings: Vec<Summary>,
@@ -126,29 +108,10 @@ pub struct HeldoutComparison {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PpcMetric {
-    pub observed: f64,
-    pub replicated_mean: f64,
-    pub two_sided_tail_probability: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PosteriorPredictive {
     pub total_count: PpcMetric,
     pub mark_proportions: PpcMetric,
     pub cross_type_enrichment: PpcMetric,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Diagnostics {
-    pub maximum_r_hat: f64,
-    pub minimum_bulk_ess: f64,
-    pub minimum_tail_ess: f64,
-    pub minimum_ebfmi: f64,
-    pub divergences: u64,
-    pub max_tree_depth_hits: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,22 +173,40 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $expected:expr) => {{
+        let (fit, expected) = ($fit, $expected);
+        fit.backend.matches(expected.backend)
+            && fit.jax_version == JAX_VERSION
+            && fit.request_sha256 == expected.request_sha256
+            && fit.location_sha256 == expected.location_sha256
+            && fit.mark_sha256 == expected.mark_sha256
+            && fit.patient_count >= 2
+            && fit.pattern_count == fit.patient_count * 2
+            && fit.training_pattern_count == fit.patient_count
+            && fit.heldout_pattern_count == fit.patient_count
+            && fit.type_ids.len() >= 2
+            && posterior_valid(&fit.joint_posterior, fit.type_ids.len())
+            && comparison_valid(&fit.heldout_comparison)
+            && predictive_valid(&fit.posterior_predictive)
+            && fit_state_valid(fit.fit_state, &fit.diagnostics)
+    }};
+}
+
 impl Output {
     pub fn validate_for(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
+        let claim_status = if self.fit_state == FitState::Complete {
+            ClaimStatus::JointSpatialAssociationNotCommunicationOrCausality
+        } else {
+            ClaimStatus::DiagnosticOnlyNonconvergedJointLocationMark
+        };
         if self.format != "marklab.joint_replicated_location_mark_fit"
             || self.version != 1
-            || self.request_sha256 != expected.request_sha256
-            || self.location_sha256 != expected.location_sha256
-            || self.mark_sha256 != expected.mark_sha256
+            || !fit_matches!(self, expected)
             || self.sampling != *expected.sampling
             || self.resources != *expected.resources
             || self.statistical_unit != StatisticalUnit::Patient
-            || self.claim_status
-                != if self.fit_state == FitState::Complete {
-                    ClaimStatus::JointSpatialAssociationNotCommunicationOrCausality
-                } else {
-                    ClaimStatus::DiagnosticOnlyNonconvergedJointLocationMark
-                }
+            || self.claim_status != claim_status
         {
             return Err(BayesError::WorkerContract(
                 "durable joint location-mark result differs".into(),
@@ -239,61 +220,44 @@ pub fn validate_worker(
     result: &WorkerResult,
     expected: &ValidationContext<'_>,
 ) -> Result<(), BayesError> {
-    let summaries = [
-        &result.joint_posterior.patient_ecology_sd,
-        &result.heldout_comparison.joint.uncertainty,
-        &result.heldout_comparison.location_only.uncertainty,
-        &result.heldout_comparison.conditional_mark_only.uncertainty,
-        &result.heldout_comparison.joint_minus_separate_baselines,
-    ];
-    let finite = summaries.iter().all(|row| {
-        [row.mean, row.sd, row.interval_lower, row.interval_upper]
-            .into_iter()
-            .all(f64::is_finite)
-            && row.sd >= 0.0
-            && row.interval_lower <= row.interval_upper
-    }) && [
-        &result.posterior_predictive.total_count,
-        &result.posterior_predictive.mark_proportions,
-        &result.posterior_predictive.cross_type_enrichment,
-    ]
-    .iter()
-    .all(|row| {
-        [
-            row.observed,
-            row.replicated_mean,
-            row.two_sided_tail_probability,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-            && (0.0..=1.0).contains(&row.two_sided_tail_probability)
-    });
     if result.format != "marklab.numpyro_joint_replicated_location_mark_result"
         || result.version != 1
-        || !result.backend.matches(expected.backend)
-        || result.jax_version != JAX_VERSION
-        || result.request_sha256 != expected.request_sha256
-        || result.location_sha256 != expected.location_sha256
-        || result.mark_sha256 != expected.mark_sha256
-        || result.patient_count < 2
-        || result.pattern_count != result.patient_count * 2
-        || result.training_pattern_count != result.patient_count
-        || result.heldout_pattern_count != result.patient_count
-        || result.type_ids.len() < 2
-        || (result.fit_state == FitState::Complete)
-            != (result.diagnostics.maximum_r_hat <= 1.01
-                && result.diagnostics.minimum_bulk_ess >= 100.0
-                && result.diagnostics.minimum_tail_ess >= 100.0
-                && result.diagnostics.minimum_ebfmi >= 0.3
-                && result.diagnostics.divergences == 0
-                && result.diagnostics.max_tree_depth_hits == 0)
-        || !finite
+        || !fit_matches!(result, expected)
     {
         return Err(BayesError::WorkerContract(
             "joint location-mark backend result differs".into(),
         ));
     }
     Ok(())
+}
+
+fn posterior_valid(posterior: &JointPosterior, type_count: usize) -> bool {
+    summary_valid(&posterior.patient_ecology_sd)
+        && posterior.mark_loadings.len() == type_count - 1
+        && posterior.mark_loadings.iter().all(summary_valid)
+}
+
+fn comparison_valid(comparison: &HeldoutComparison) -> bool {
+    [
+        &comparison.joint,
+        &comparison.location_only,
+        &comparison.conditional_mark_only,
+    ]
+    .into_iter()
+    .all(|score| {
+        score.mean_log_predictive_density == score.uncertainty.mean
+            && summary_valid(&score.uncertainty)
+    }) && summary_valid(&comparison.joint_minus_separate_baselines)
+}
+
+fn predictive_valid(predictive: &PosteriorPredictive) -> bool {
+    [
+        &predictive.total_count,
+        &predictive.mark_proportions,
+        &predictive.cross_type_enrichment,
+    ]
+    .into_iter()
+    .all(ppc_metric_valid)
 }
 
 impl Priors {

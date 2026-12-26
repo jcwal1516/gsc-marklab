@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use super::{
-    evolve_interface_level_set, simulate_agent_competition, simulate_reaction_diffusion,
+    evolve_interface_level_set, mean, simulate_agent_competition, simulate_reaction_diffusion,
     simulate_vascular_transport, Agent, AgentCompetitionSpec, LevelSetSpec, LevelSetStateCell,
     ReactionDiffusionSpec, ReactionDiffusionStateCell, ReactionModel, SimulationError,
     VascularTransportSpec, VascularTransportStateCell,
@@ -341,10 +341,6 @@ fn coupled_rates(
 
 fn interval_seed(seed: u64, interval: u32) -> u64 {
     seed ^ u64::from(interval + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-}
-
-fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
 }
 
 fn checked_add(left: u64, right: u64) -> Result<u64, SimulationError> {

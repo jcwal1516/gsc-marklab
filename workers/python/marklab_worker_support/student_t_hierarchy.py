@@ -14,6 +14,7 @@ from . import versions
 from .nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
 from .posterior import summary
 from .protocol import (
+    MIB,
     ContractError,
     envelope,
     exact,
@@ -24,6 +25,8 @@ from .protocol import (
 )
 
 SOURCE_WORKER = "marklab_pymc_student_t_hierarchy_worker.py"
+INPUT_LIMIT = 20 * MIB
+"""Holds 100,000 observations from a 16 MiB CSV, whose IDs may double in length as JSON."""
 
 MODEL_KEYS = {
     "format",
@@ -180,7 +183,6 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         observations = [number(value, "patient.observation") for value in values]
         patient_values.append(np.asarray(observations, dtype=np.float64))
     sampling = nuts_sampling(request["sampling"], "sampling")
-    # Only the observation and iteration ceilings of this resource block are enforced.
     resources = obj(
         request["resources"],
         {
@@ -200,6 +202,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         resources["maximum_total_iterations"], "resources.maximum_total_iterations", 1, 800_000
     ):
         raise ContractError("Student-t resources are exceeded")
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 16 * MIB)
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     policy = nuts_policy(
         request["diagnostic_policy"],
         "policy",
@@ -211,6 +215,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         **config,
         "patient_ids": patient_ids,
         "patient_values": patient_values,
+        "output_limit": output_limit,
         **sampling,
         **policy,
     }

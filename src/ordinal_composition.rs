@@ -4,20 +4,15 @@ use thiserror::Error;
 
 use crate::marks::{DeclaredScalarPatternInput, ScalarMarkId};
 
-/// Hard resource ceilings for one ordinal composition.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrdinalClassCompositionLimits {
-    /// Maximum accepted rows.
     pub maximum_points: usize,
-    /// Maximum ordered levels.
     pub maximum_levels: usize,
-    /// Maximum conservatively estimated retained bytes.
     pub maximum_retained_bytes: usize,
 }
 
 impl OrdinalClassCompositionLimits {
-    /// Validate strictly positive resource ceilings.
     pub fn new(
         maximum_points: usize,
         maximum_levels: usize,
@@ -34,7 +29,6 @@ impl OrdinalClassCompositionLimits {
     }
 }
 
-/// Exact ordinal composition request and its resource policy.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrdinalClassCompositionConfig {
@@ -47,50 +41,32 @@ impl OrdinalClassCompositionConfig {
         Self { limits }
     }
 
-    /// Return the exact resource policy bound into result identity.
     pub fn limits(self) -> OrdinalClassCompositionLimits {
         self.limits
     }
 }
 
-/// Ordered descriptive composition for one complete ordinal per-cell mark.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrdinalClassCompositionResult {
-    /// Case identity inherited from the typed pattern.
     pub case_id: String,
-    /// Timepoint identity inherited from the typed pattern.
     pub timepoint: String,
-    /// Stable ordinal mark identity.
     pub mark_id: String,
-    /// Declared measurement status.
     #[serde(with = "crate::measurement_status_wire")]
     pub measurement_status: marklab_data::MeasurementStatus,
-    /// Number of complete ordinal rows.
     pub row_count: usize,
-    /// Ordered level codebook.
     pub level_ids: Vec<String>,
-    /// Exact row count per ordered level.
     pub counts: Vec<usize>,
-    /// Exact count divided by total rows per ordered level.
     pub proportions: Vec<f64>,
     /// Inclusive cumulative proportion in declared level order.
     pub cumulative_proportions: Vec<f64>,
-    /// Level containing the lower empirical median order statistic.
     pub lower_median_level: String,
-    /// Level containing the upper empirical median order statistic.
     pub upper_median_level: String,
-    /// Shannon entropy of level proportions in natural-log units.
     pub entropy_nats: f64,
-    /// Entropy divided by `ln(level_count)`.
     pub normalized_entropy: f64,
-    /// Exponential of Shannon entropy.
     pub effective_level_count: f64,
-    /// Exact input, mark, and resource-policy identity.
     pub configuration_digest: String,
-    /// Conservative retained-byte estimate.
     pub estimated_storage_bytes: usize,
-    /// Exact resource ceilings applied to this result.
     pub limits: OrdinalClassCompositionLimits,
 }
 
@@ -250,34 +226,24 @@ pub(crate) fn configuration_digest(
     ]))
 }
 
-/// Explicit input, resource, arithmetic, and retained-code failures.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum OrdinalClassCompositionError {
-    /// At least one resource ceiling was zero.
     #[error("ordinal composition resource limits must be positive")]
     InvalidResourceLimit,
-    /// The requested typed ordinal mark was absent.
     #[error("typed ordinal mark is missing")]
     MissingOrdinalMark,
-    /// The validated ordinal table had no rows.
     #[error("ordinal composition requires at least one row")]
     EmptyInput,
-    /// The point ceiling was exceeded.
     #[error("ordinal composition has {observed} rows; maximum is {maximum}")]
     PointLimitExceeded { observed: usize, maximum: usize },
-    /// The ordered-level ceiling was exceeded.
     #[error("ordinal composition has {observed} levels; maximum is {maximum}")]
     LevelLimitExceeded { observed: usize, maximum: usize },
-    /// The retained-byte estimate exceeded its ceiling.
     #[error("ordinal composition requires {required} bytes; maximum is {maximum}")]
     RetainedByteLimitExceeded { required: usize, maximum: usize },
-    /// The declared typed input failed revalidation.
     #[error("ordinal composition input is invalid: {reason}")]
     InvalidDeclaredInput { reason: String },
-    /// A retained code no longer indexes its exact ordered codebook.
     #[error("ordinal composition retained an invalid level code")]
     InvalidRetainedCode,
-    /// Checked size or count arithmetic overflowed.
     #[error("ordinal composition size arithmetic overflow")]
     SizeOverflow,
 }

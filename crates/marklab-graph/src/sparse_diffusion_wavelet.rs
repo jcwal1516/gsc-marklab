@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    graph_sparse_radius_heat_workflow, GraphError, GraphNodeInput, GraphSparseRadiusHeatSpec,
+    graph_sparse_radius_heat_workflow, is_increasing_positive,
+    sparse_heat::{admit_aggregate_work, HeatWork},
+    sparse_radius_graph::SPARSE_GRAPH_RULE,
+    GraphError, GraphNodeInput, GraphSparseRadiusHeatSpec,
 };
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
@@ -86,7 +89,7 @@ impl GraphSparseRadiusDiffusionWaveletResult {
         if self.format != "marklab.graph_sparse_radius_diffusion_wavelet"
             || self.version != 1
             || self.statistical_unit != StatisticalUnit::OneSpecimenGraph
-            || self.graph_rule != "uniform_cell_exact_physical_radius"
+            || self.graph_rule != SPARSE_GRAPH_RULE
             || self.transform != "telescoping_sparse_heat_filter_bank"
             || self.finite_result_policy != "reject_non_finite_input_or_output"
             || self.claim_status != ClaimStatus::ExperimentalSparseDiffusionWavelet
@@ -145,23 +148,17 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
     spec: GraphSparseRadiusDiffusionWaveletSpec,
 ) -> Result<GraphSparseRadiusDiffusionWaveletResult, GraphError> {
     validate_controls(&spec)?;
-    let scale_count = spec.times.len() as u64;
-    let planned_candidates = scale_count
-        .checked_mul(spec.maximum_candidate_pairs)
-        .ok_or_else(|| GraphError::Invalid("aggregate candidate work overflow".into()))?;
-    if planned_candidates > spec.maximum_total_candidate_pairs {
-        return Err(GraphError::Invalid(
-            "aggregate candidate work exceeds caller maximum".into(),
-        ));
-    }
-    let planned_matvec = scale_count
-        .checked_mul(spec.maximum_matrix_vector_work)
-        .ok_or_else(|| GraphError::Invalid("aggregate matrix-vector work overflow".into()))?;
-    if planned_matvec > spec.maximum_total_matrix_vector_work {
-        return Err(GraphError::Invalid(
-            "aggregate matrix-vector work exceeds caller maximum".into(),
-        ));
-    }
+    admit_aggregate_work(
+        spec.times.len() as u64,
+        HeatWork {
+            candidate_pairs: spec.maximum_candidate_pairs,
+            matrix_vector: spec.maximum_matrix_vector_work,
+        },
+        HeatWork {
+            candidate_pairs: spec.maximum_total_candidate_pairs,
+            matrix_vector: spec.maximum_total_matrix_vector_work,
+        },
+    )?;
     let retained_bytes = conservative_retained_bytes(spec.nodes.len(), spec.times.len())?;
     if retained_bytes > spec.maximum_retained_bytes {
         return Err(GraphError::Invalid(
@@ -180,8 +177,7 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
     let mut graph_digest = None;
     let mut edge_count = None;
     let mut isolated_node_count = None;
-    let mut total_candidate_pair_evaluations = 0_u64;
-    let mut total_matrix_vector_work = 0_u64;
+    let mut total_work = HeatWork::default();
     let mut peak_working_bytes = 0_u64;
     for (level, &time) in spec.times.iter().enumerate() {
         let result = graph_sparse_radius_heat_workflow(heat_spec(&spec, time))?;
@@ -210,12 +206,7 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
                 "sparse wavelet energy is non-finite".into(),
             ));
         }
-        total_candidate_pair_evaluations = total_candidate_pair_evaluations
-            .checked_add(result.candidate_pair_evaluations)
-            .ok_or_else(|| GraphError::Invalid("aggregate candidate work overflow".into()))?;
-        total_matrix_vector_work = total_matrix_vector_work
-            .checked_add(result.matrix_vector_work)
-            .ok_or_else(|| GraphError::Invalid("aggregate matrix-vector work overflow".into()))?;
+        total_work.add(result.work())?;
         peak_working_bytes = peak_working_bytes.max(result.working_bytes);
         previous.clone_from(&result.filtered_signal);
         scales.push(SparseRadiusDiffusionWaveletScaleResult {
@@ -255,7 +246,7 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
         version: 1,
         statistical_unit: StatisticalUnit::OneSpecimenGraph,
         graph_digest: graph_digest.expect("at least one scale is validated"),
-        graph_rule: "uniform_cell_exact_physical_radius".into(),
+        graph_rule: SPARSE_GRAPH_RULE.into(),
         transform: "telescoping_sparse_heat_filter_bank".into(),
         finite_result_policy: "reject_non_finite_input_or_output".into(),
         node_count: spec.nodes.len(),
@@ -268,8 +259,8 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
         coarse_signal,
         coarse_energy,
         reconstruction_max_abs_error,
-        total_candidate_pair_evaluations,
-        total_matrix_vector_work,
+        total_candidate_pair_evaluations: total_work.candidate_pairs,
+        total_matrix_vector_work: total_work.matrix_vector,
         peak_working_bytes,
         retained_bytes,
         claim_status: ClaimStatus::ExperimentalSparseDiffusionWavelet,
@@ -277,13 +268,7 @@ pub fn graph_sparse_radius_diffusion_wavelet_workflow(
 }
 
 fn validate_controls(spec: &GraphSparseRadiusDiffusionWaveletSpec) -> Result<(), GraphError> {
-    if spec.times.is_empty()
-        || spec.times.len() > 16
-        || spec
-            .times
-            .iter()
-            .any(|time| !time.is_finite() || *time <= 0.0)
-        || spec.times.windows(2).any(|pair| pair[0] >= pair[1])
+    if !is_increasing_positive(&spec.times, 16)
         || spec.maximum_retained_bytes == 0
         || spec.maximum_total_candidate_pairs == 0
         || spec.maximum_total_matrix_vector_work == 0

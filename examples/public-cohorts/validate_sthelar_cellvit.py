@@ -14,6 +14,7 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
 import urllib.request
 import zipfile
 
@@ -21,8 +22,15 @@ import numpy as np
 from numcodecs import Blosc, VLenUTF8
 from numcodecs.blosc import _cbuffer_sizes
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+from validation_support import (  # noqa: E402
+    new_external_directory,
+    report,
+    reused_raw_data_directory,
+)
+
+
 STUDY_ACCESSION = "S-BIAD2146"
 STUDY_DOI = "10.6019/S-BIAD2146"
 PAPER_DOI = "10.1038/s41597-026-06937-6"
@@ -96,16 +104,6 @@ EXPECTED_ARRAYS = {
         "dtype": "<f8",
     },
 }
-
-
-def new_external_directory(path: Path, label: str) -> Path:
-    path = path.resolve()
-    if path == REPOSITORY or REPOSITORY in path.parents:
-        raise ValueError(f"{label} must remain outside the checkout")
-    if path.exists():
-        raise ValueError(f"{label} must be a new directory")
-    path.mkdir(parents=True)
-    return path
 
 
 def bounded_url_read(url: str, maximum: int) -> bytes:
@@ -315,11 +313,7 @@ def download_sources(directory: Path) -> tuple[Path, int]:
 
 
 def reuse_sources(directory: Path) -> tuple[Path, int]:
-    directory = directory.resolve()
-    if directory == REPOSITORY or REPOSITORY in directory.parents:
-        raise ValueError("raw-data directory must remain outside the checkout")
-    if not directory.is_dir():
-        raise ValueError("reused raw-data directory must already exist")
+    directory = reused_raw_data_directory(directory)
     study_path = directory / "biostudies-study.json"
     if (
         not study_path.is_file()
@@ -622,10 +616,7 @@ def validate(data_directory: Path, output: Path, *, reuse_source: bool = False) 
             ],
         },
     }
-    (output / "validation.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps(summary, indent=2))
+    report(output, summary)
 
 
 def main() -> None:

@@ -81,19 +81,12 @@ impl RadiusWeights {
         if !denominator.is_finite() || denominator <= 0.0 {
             return Err(GlobalMoranError::NumericalFailure);
         }
-        let numerator = neumaier_sum(self.edges.iter().map(|(left, right)| {
-            let weight = match self.policy {
-                GlobalMoranWeightPolicy::BinarySymmetric
-                | GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates => 1.0,
-                GlobalMoranWeightPolicy::RowStandardized => 1.0 / self.degrees[*left] as f64,
-            };
-            weight * centered[*left] * centered[*right]
-        }));
-        let weight_sum = match self.policy {
-            GlobalMoranWeightPolicy::BinarySymmetric
-            | GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates => self.edges.len() as f64,
-            GlobalMoranWeightPolicy::RowStandardized => values.len() as f64,
-        };
+        let numerator = neumaier_sum(
+            self.edges
+                .iter()
+                .map(|(left, right)| self.edge_weight(*left) * centered[*left] * centered[*right]),
+        );
+        let weight_sum = self.weight_sum(values.len());
         let statistic = values.len() as f64 * numerator / (weight_sum * denominator);
         if statistic.is_finite() {
             Ok(statistic)
@@ -115,19 +108,10 @@ impl RadiusWeights {
             return Err(GlobalMoranError::NumericalFailure);
         }
         let numerator = neumaier_sum(self.edges.iter().map(|(left, right)| {
-            let weight = match self.policy {
-                GlobalMoranWeightPolicy::BinarySymmetric
-                | GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates => 1.0,
-                GlobalMoranWeightPolicy::RowStandardized => 1.0 / self.degrees[*left] as f64,
-            };
             let difference = values[*left] - values[*right];
-            weight * difference * difference
+            self.edge_weight(*left) * difference * difference
         }));
-        let weight_sum = match self.policy {
-            GlobalMoranWeightPolicy::BinarySymmetric
-            | GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates => self.edges.len() as f64,
-            GlobalMoranWeightPolicy::RowStandardized => values.len() as f64,
-        };
+        let weight_sum = self.weight_sum(values.len());
         let statistic = (values.len() as f64 - 1.0) * numerator / (2.0 * weight_sum * denominator);
         if statistic.is_finite() {
             Ok(statistic)

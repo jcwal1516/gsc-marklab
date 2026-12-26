@@ -2,14 +2,14 @@ use std::fmt;
 
 use marklab_project::ArtifactId;
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+    de::{DeserializeSeed, MapAccess, Visitor},
     Deserializer, Serialize,
 };
 
 use super::{CellPatchLinkProducer, FORMAT, VERSION};
 use crate::multiscale::{
     json::deserialize_canonical_json,
-    records::codec::{expect_header, expect_key, parse_artifact, require_hex, serialize_artifact},
+    records::codec::{expect_end, expect_header, expect_key, parse_artifact, serialize_artifact},
 };
 
 pub(super) struct Parsed<'a> {
@@ -55,16 +55,14 @@ impl<'de> Visitor<'de> for ParsedVisitor {
         expect_key(&mut map, "algorithm_version")?;
         let algorithm_version = map.next_value()?;
         expect_key(&mut map, "source_coordinates_artifact_id")?;
-        let source_coordinates = parse_id(map.next_value()?)?;
+        let source_coordinates = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "run_config_artifact_id")?;
-        let run_config = parse_id(map.next_value()?)?;
+        let run_config = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "environment_artifact_id")?;
-        let environment = parse_id(map.next_value()?)?;
+        let environment = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "converter_artifact_id")?;
-        let converter = parse_id(map.next_value()?)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        let converter = parse_artifact(map.next_value()?)?;
+        expect_end(&mut map)?;
         Ok(Parsed {
             format: FORMAT,
             version: VERSION,
@@ -74,11 +72,6 @@ impl<'de> Visitor<'de> for ParsedVisitor {
             role_artifact_ids: [source_coordinates, run_config, environment, converter],
         })
     }
-}
-
-fn parse_id<E: serde::de::Error>(value: &str) -> Result<ArtifactId, E> {
-    require_hex::<E>(value)?;
-    parse_artifact::<E>(value)
 }
 
 #[derive(Serialize)]

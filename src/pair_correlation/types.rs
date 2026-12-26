@@ -4,7 +4,6 @@ use thiserror::Error;
 
 use crate::spatial::{ClassicalSpatialLimits, ClassicalWindowSummary};
 
-/// Frozen compact-support kernel for homogeneous pair correlation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairCorrelationKernel {
@@ -12,7 +11,6 @@ pub enum PairCorrelationKernel {
     Epanechnikov,
 }
 
-/// Explicit radius, bandwidth, conditional-CSR controls, and resource ceilings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HomogeneousPairCorrelationConfig {
     pub(super) radii_um: Box<[f64]>,
@@ -24,7 +22,6 @@ pub struct HomogeneousPairCorrelationConfig {
 }
 
 impl HomogeneousPairCorrelationConfig {
-    /// Validate one Epanechnikov standard-border homogeneous g design.
     pub fn new(
         radii_um: Vec<f64>,
         bandwidth_um: f64,
@@ -88,7 +85,6 @@ impl HomogeneousPairCorrelationConfig {
     }
 }
 
-/// Geometric support of one kernel-smoothed radius.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairCorrelationPointStatus {
@@ -98,7 +94,6 @@ pub enum PairCorrelationPointStatus {
     NoPairsInKernelSupport,
 }
 
-/// One standard-border homogeneous pair-correlation estimate.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairCorrelationPoint {
@@ -114,7 +109,6 @@ pub struct PairCorrelationPoint {
     pub upper_g: Option<f64>,
 }
 
-/// One two-sided simultaneous conditional-CSR result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomogeneousPairCorrelationInference {
@@ -124,7 +118,6 @@ pub struct HomogeneousPairCorrelationInference {
     pub eligible_radius_count: usize,
 }
 
-/// Complete homogeneous pair-correlation result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomogeneousPairCorrelationResult {
@@ -150,7 +143,6 @@ pub struct HomogeneousPairCorrelationResult {
     pub inference: Option<HomogeneousPairCorrelationInference>,
 }
 
-/// Failure before a finite typed pair-correlation result exists.
 #[derive(Debug, Error)]
 pub enum HomogeneousPairCorrelationError {
     #[error("invalid homogeneous pair-correlation configuration: {0}")]

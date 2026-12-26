@@ -1,12 +1,3 @@
-"""Prior-generator calibration shared by the replicated multitype LGCP calibration workers.
-
-The fixed-kernel and inferred-kernel workers draw the hierarchy parameters, patient and
-pattern effects, and the pattern-centred latent field from the model prior with NumPy, simulate
-Poisson counts at the quadrature nodes, and compare the draws with analytic values: the means
-and SDs of the hierarchy priors, a worker-specific latent-field oracle, and the first two
-moments of the standardized Poisson residuals.
-"""
-
 from __future__ import annotations
 
 import math
@@ -16,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from . import versions
-from .multitype_lgcp import moment_check
+from .multitype_lgcp import expected_count_rows, moment_check
 from .protocol import (
     ContractError,
     backend_identity,
@@ -41,9 +32,7 @@ REQUEST_KEYS = frozenset(
     }
 )
 HALF_NORMAL_MEAN = math.sqrt(2.0 / math.pi)
-"""Mean of a unit-scale half-normal distribution."""
 HALF_NORMAL_SD = math.sqrt(1.0 - 2.0 / math.pi)
-"""SD of a unit-scale half-normal distribution."""
 
 
 def validate_request(
@@ -54,12 +43,8 @@ def validate_request(
     validate_source: Callable[[Any], dict[str, Any]],
     field_threshold: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate the calibration request envelope, its source request, and the thresholds.
-
-    ``validate_source`` parses the embedded PyMC source request into the model configuration;
-    ``field_threshold`` names the worker's latent-field tolerance. The ``resources`` block is
-    left to the caller. Returns the request and the configuration extended with the
-    replicate count, the thresholds, and the source request digest.
+    """``field_threshold`` names the worker's latent-field tolerance. The ``resources`` block is
+    left to the caller.
     """
     request = envelope(
         request,
@@ -86,12 +71,6 @@ def validate_request(
 
 
 def check_work(resources: dict[str, Any], config: dict[str, Any], bytes_per_node: int) -> None:
-    """Check the simulation work and working-memory figures of the ``resources`` block.
-
-    Both must equal what this request implies; the memory estimate allots ``bytes_per_node``
-    bytes per replicate, type, and node, 32 per replicate, type, and patient or pattern, and a
-    fixed 384 MiB.
-    """
     replicates = config["replicates"]
     types = len(config["types"])
     nodes = len(config["weights"])
@@ -124,7 +103,6 @@ def check_work(resources: dict[str, Any], config: dict[str, Any], bytes_per_node
 def hierarchy_prior_draws(
     rng: np.random.Generator, priors: dict[str, float], replicates: int, types: int
 ) -> dict[str, np.ndarray]:
-    """Draw the per-type intercept, effects, and random-effect SDs, ``(replicate, type)`` each."""
     shape = (replicates, types)
     return {
         "intercept": rng.normal(priors["intercept_mean"], priors["intercept_sd"], shape),
@@ -135,48 +113,11 @@ def hierarchy_prior_draws(
     }
 
 
-def center_patterns_within_patients(pattern_raw: np.ndarray, config: dict[str, Any]) -> None:
-    """Subtract, in place, each patient's mean over its patterns (axis 1)."""
-    for patient in range(len(config["patient_ids"])):
-        selected = config["pattern_patients"] == patient
-        pattern_raw[:, selected, :] -= pattern_raw[:, selected, :].mean(axis=1, keepdims=True)
-
-
-def log_expected_counts(
-    config: dict[str, Any],
-    draws: dict[str, np.ndarray],
-    patient_effect: np.ndarray,
-    pattern_effect: np.ndarray,
-    latent: np.ndarray,
-) -> np.ndarray:
-    """Log expected count of each ``(replicate, type, node)``.
-
-    The sum of the intercept, the group and covariate effects, the node's patient and pattern
-    effects, the latent field, and the log quadrature weight.
-    """
-    node_groups = config["patient_groups"][config["node_patients"]]
-    node_patient_effect = np.transpose(patient_effect[:, config["node_patients"], :], (0, 2, 1))
-    node_pattern_effect = np.transpose(pattern_effect[:, config["node_patterns"], :], (0, 2, 1))
-    return (
-        draws["intercept"][:, :, None]
-        + draws["group_effect"][:, :, None] * node_groups[None, None, :]
-        + draws["covariate_effect"][:, :, None] * config["covariate"][None, None, :]
-        + node_patient_effect
-        + node_pattern_effect
-        + latent
-        + np.log(config["weights"])[None, None, :]
-    )
-
-
 def poisson_oracle(
     config: dict[str, Any], rng: np.random.Generator, log_expected: np.ndarray
 ) -> dict[str, Any]:
-    """Simulate Poisson counts at the observed node-type rows and check standardized residuals.
-
-    The residuals ``(y - mu) / sqrt(mu)`` should have mean zero and second moment one.
-    """
-    expected_matrix = np.exp(log_expected)
-    expected = expected_matrix[:, config["type_index"], config["node_index"]]
+    """The residuals ``(y - mu) / sqrt(mu)`` should have mean zero and second moment one."""
+    expected = expected_count_rows(config, log_expected)
     if not np.isfinite(expected).all() or np.any(expected <= 0.0):
         raise ContractError("prior generator produced non-finite intensities")
     observed = rng.poisson(expected)
@@ -197,7 +138,6 @@ def poisson_oracle(
 def prior_moment_check(
     config: dict[str, Any], component: str, values: np.ndarray, mean: float, sd: float
 ) -> dict[str, Any]:
-    """``moment_check`` with the request's mean and SD tolerances."""
     return moment_check(
         component,
         values,
@@ -211,7 +151,6 @@ def prior_moment_check(
 def hierarchy_moment_checks(
     config: dict[str, Any], draws: dict[str, np.ndarray]
 ) -> list[dict[str, Any]]:
-    """Moment checks of the normal effects and the half-normal random-effect SDs."""
     priors = config["priors"]
     return [
         prior_moment_check(
@@ -258,7 +197,6 @@ def result(
     field_oracle: dict[str, Any],
     poisson: dict[str, Any],
 ) -> dict[str, Any]:
-    """The calibration result; it is complete when every check passes."""
     complete = (
         all(row["passes"] for row in moments) and field_oracle["passes"] and poisson["passes"]
     )

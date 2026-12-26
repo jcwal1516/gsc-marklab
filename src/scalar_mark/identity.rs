@@ -1,5 +1,4 @@
 use crate::measurement_status_wire::name as measurement_status_name;
-use std::io::Write;
 
 use marklab_data::{CellId, CoordinateFrameId, SlideId};
 use marklab_project::{ContentDigest, ContentDigestWriter};
@@ -10,11 +9,11 @@ use super::{
     },
     DeclaredScalarInputError,
 };
+use crate::common::write_framed;
 
 const CELL_IDS_DIGEST_DOMAIN: &[u8] = b"marklab-declared-scalar-cell-ids-v1";
 const INPUT_DIGEST_DOMAIN: &[u8] = b"marklab-declared-scalar-pattern-v1";
 
-/// Compact runtime identity for one declared scalar-pattern binding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeclaredScalarIdentity {
     row_count: usize,
@@ -41,27 +40,22 @@ impl DeclaredScalarIdentity {
         }
     }
 
-    /// Number of ordered CellId rows in the declared binding.
     pub fn row_count(&self) -> usize {
         self.row_count
     }
 
-    /// Format-independent digest of the exact ordered CellId sequence.
     pub fn cell_ids_logical_digest(&self) -> ContentDigest {
         self.cell_ids_logical_digest
     }
 
-    /// Explicit slide that owns every declared CellId.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
 
-    /// Explicit physical `[X,Y]` micrometre frame of the compatibility coordinates.
     pub fn coordinate_frame_id(&self) -> &CoordinateFrameId {
         &self.coordinate_frame_id
     }
 
-    /// Digest of row, slide, frame, mark, status, threshold, and provenance identity.
     pub fn declared_input_logical_digest(&self) -> ContentDigest {
         self.declared_input_logical_digest
     }
@@ -161,10 +155,7 @@ pub(super) fn write_part(
     writer: &mut ContentDigestWriter,
     bytes: &[u8],
 ) -> Result<(), DeclaredScalarInputError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
-        .map_err(|_| DeclaredScalarInputError::LogicalIdentityOverflow)
+    write_framed(writer, bytes).map_err(|_| DeclaredScalarInputError::LogicalIdentityOverflow)
 }
 
 fn usize_to_u64(value: usize) -> Result<u64, DeclaredScalarInputError> {

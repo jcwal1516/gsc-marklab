@@ -12,6 +12,14 @@ fn patient_blocks(blocks: &[&str]) -> Result<Vec<Vec<usize>>, InferenceDesignErr
     Ok(by_block.into_values().collect())
 }
 
+fn stratum_blocks(strata: &[u32]) -> Vec<Vec<usize>> {
+    let mut by_stratum = BTreeMap::<u32, Vec<usize>>::new();
+    for (index, stratum) in strata.iter().copied().enumerate() {
+        by_stratum.entry(stratum).or_default().push(index);
+    }
+    by_stratum.into_values().collect()
+}
+
 impl InferenceDesign {
     pub(crate) fn declare_complete_endpoint_family_max_t(mut self) -> Self {
         self.multiplicity = InferenceMultiplicity::CompleteEndpointFamilyMaxT;
@@ -23,7 +31,6 @@ impl InferenceDesign {
         self
     }
 
-    /// Declare unstratified whole-mark random labeling across fixed cell locations.
     pub fn random_labeling(
         unit_count: usize,
         permutations: usize,
@@ -43,22 +50,17 @@ impl InferenceDesign {
         )
     }
 
-    /// Declare whole-mark random labeling within dense exact stratum codes.
     pub fn stratified_random_labeling(
         strata: &[u32],
         permutations: usize,
         seed: u64,
         alternative: InferenceAlternative,
     ) -> Result<Self, InferenceDesignError> {
-        let mut by_stratum = BTreeMap::<u32, Vec<usize>>::new();
-        for (index, stratum) in strata.iter().copied().enumerate() {
-            by_stratum.entry(stratum).or_default().push(index);
-        }
         Self::build(
             InferenceAnalysisLevel::Cell,
             InferenceNullFamily::StratifiedRandomLabeling,
             InferencePermutationUnit::CompleteScalarMark,
-            by_stratum.into_values().collect(),
+            stratum_blocks(strata),
             strata.len(),
             permutations,
             seed,
@@ -67,25 +69,16 @@ impl InferenceDesign {
         )
     }
 
-    /// Declare whole multivariate-row random labeling within dense exact strata.
-    ///
-    /// The complete feature vector moves as one unit. The resulting design owns
-    /// a single-step maximum-statistic family over the caller's prespecified
-    /// local endpoints.
     pub fn stratified_multivariate_random_labeling_max_t(
         strata: &[u32],
         permutations: usize,
         seed: u64,
     ) -> Result<Self, InferenceDesignError> {
-        let mut by_stratum = BTreeMap::<u32, Vec<usize>>::new();
-        for (index, stratum) in strata.iter().copied().enumerate() {
-            by_stratum.entry(stratum).or_default().push(index);
-        }
         let mut design = Self::build(
             InferenceAnalysisLevel::Cell,
             InferenceNullFamily::StratifiedRandomLabeling,
             InferencePermutationUnit::CompleteMultivariateMark,
-            by_stratum.into_values().collect(),
+            stratum_blocks(strata),
             strata.len(),
             permutations,
             seed,
@@ -96,7 +89,6 @@ impl InferenceDesign {
         Ok(design)
     }
 
-    /// Declare whole-patient label permutation with all blocks present or all absent.
     pub fn patient_label_permutation(
         blocks: &[Option<String>],
         permutations: usize,
@@ -131,21 +123,6 @@ impl InferenceDesign {
     }
 
     pub(crate) fn population_independence(
-        unit_count: usize,
-        permutations: usize,
-        seed: u64,
-        seed_namespace: u64,
-    ) -> Result<Self, InferenceDesignError> {
-        Self::population_independence_with_alternative(
-            unit_count,
-            permutations,
-            seed,
-            seed_namespace,
-            InferenceAlternative::Greater,
-        )
-    }
-
-    pub(crate) fn population_independence_with_alternative(
         unit_count: usize,
         permutations: usize,
         seed: u64,
@@ -397,52 +374,42 @@ impl InferenceDesign {
         })
     }
 
-    /// Analysis level whose units may move.
     pub fn analysis_level(&self) -> InferenceAnalysisLevel {
         self.analysis_level
     }
 
-    /// Exact supported null family.
     pub fn null_family(&self) -> InferenceNullFamily {
         self.null_family
     }
 
-    /// Atomic unit preserved by every permutation.
     pub fn permutation_unit(&self) -> InferencePermutationUnit {
         self.permutation_unit
     }
 
-    /// Number of complete exact exchangeability blocks.
     pub fn block_count(&self) -> usize {
         self.blocks.len()
     }
 
-    /// Number of exchangeable units.
     pub fn unit_count(&self) -> usize {
         self.unit_count
     }
 
-    /// Requested permutation count.
     pub fn permutations(&self) -> usize {
         self.permutations
     }
 
-    /// Base deterministic seed.
     pub fn seed(&self) -> u64 {
         self.seed
     }
 
-    /// Method-owned namespace mixed into every replicate seed.
     pub fn seed_namespace(&self) -> u64 {
         self.seed_namespace
     }
 
-    /// Prespecified alternative.
     pub fn alternative(&self) -> InferenceAlternative {
         self.alternative
     }
 
-    /// Explicit multiplicity family.
     pub fn multiplicity(&self) -> InferenceMultiplicity {
         self.multiplicity
     }
@@ -458,14 +425,8 @@ impl InferenceDesign {
         ) {
             return Err(InferenceDesignError::UnsupportedIndexOperation);
         }
-        if replicate >= self.permutations {
-            return Err(InferenceDesignError::ReplicateOutOfRange {
-                replicate,
-                permutations: self.permutations,
-            });
-        }
+        let mut state = self.replicate_state(replicate)?;
         let mut indices = (0..self.unit_count).collect::<Vec<_>>();
-        let mut state = splitmix64(splitmix64(self.seed ^ self.seed_namespace) ^ replicate as u64);
         for block in &self.blocks {
             let mut shuffled = block.clone();
             for index in (1..shuffled.len()).rev() {
@@ -478,6 +439,20 @@ impl InferenceDesign {
             }
         }
         Ok(indices.into_boxed_slice())
+    }
+
+    fn replicate_state(&self, replicate: usize) -> Result<u64, InferenceDesignError> {
+        if replicate >= self.permutations {
+            return Err(InferenceDesignError::ReplicateOutOfRange {
+                replicate,
+                permutations: self.permutations,
+            });
+        }
+        Ok(derive_seed_in_namespace(
+            self.seed,
+            self.seed_namespace,
+            replicate,
+        ))
     }
 
     pub(crate) fn subject_residual_signs(
@@ -496,35 +471,14 @@ impl InferenceDesign {
         &self,
         replicate: usize,
     ) -> Result<Box<[i8]>, InferenceDesignError> {
-        if self.null_family != InferenceNullFamily::PairedSignFlip
-            || self.permutation_unit != InferencePermutationUnit::CompletePatientPairDifference
-        {
-            return Err(InferenceDesignError::UnsupportedPairedSignOperation);
-        }
-        self.independent_signs(replicate)
-    }
-
-    pub(crate) fn paired_difference_vector_signs(
-        &self,
-        replicate: usize,
-    ) -> Result<Box<[i8]>, InferenceDesignError> {
-        if self.null_family != InferenceNullFamily::PairedSignFlip
-            || self.permutation_unit
-                != InferencePermutationUnit::CompletePatientPairDifferenceVector
-        {
+        if self.null_family != InferenceNullFamily::PairedSignFlip {
             return Err(InferenceDesignError::UnsupportedPairedSignOperation);
         }
         self.independent_signs(replicate)
     }
 
     fn independent_signs(&self, replicate: usize) -> Result<Box<[i8]>, InferenceDesignError> {
-        if replicate >= self.permutations {
-            return Err(InferenceDesignError::ReplicateOutOfRange {
-                replicate,
-                permutations: self.permutations,
-            });
-        }
-        let mut state = splitmix64(splitmix64(self.seed ^ self.seed_namespace) ^ replicate as u64);
+        let mut state = self.replicate_state(replicate)?;
         Ok((0..self.unit_count)
             .map(|subject| {
                 state = splitmix64(state ^ subject as u64);
@@ -547,19 +501,13 @@ impl InferenceDesign {
         {
             return Err(InferenceDesignError::UnsupportedHierarchicalOperation);
         }
-        if replicate >= self.permutations {
-            return Err(InferenceDesignError::ReplicateOutOfRange {
-                replicate,
-                permutations: self.permutations,
-            });
-        }
+        let mut state = self.replicate_state(replicate)?;
         let maximum = self
             .blocks
             .len()
             .checked_mul(self.blocks.iter().map(Vec::len).max().unwrap_or(0))
             .ok_or(InferenceDesignError::InvalidBlockMembership)?;
         let mut sampled = Vec::with_capacity(maximum);
-        let mut state = splitmix64(splitmix64(self.seed ^ self.seed_namespace) ^ replicate as u64);
         let mut draw_index = 0usize;
         for _ in 0..self.blocks.len() {
             state = splitmix64(state ^ draw_index as u64);
@@ -574,7 +522,7 @@ impl InferenceDesign {
         Ok(sampled.into_boxed_slice())
     }
 
-    pub(super) fn blocks(&self) -> &[Vec<usize>] {
+    pub(crate) fn blocks(&self) -> &[Vec<usize>] {
         &self.blocks
     }
 }

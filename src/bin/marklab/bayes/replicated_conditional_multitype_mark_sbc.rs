@@ -1,26 +1,16 @@
-pub(crate) use marklab_bayes::protocol::replicated_conditional_multitype_mark_sbc::{
-    validate_result, Calibration, Output, Resources, ValidationContext, WorkerRequest, WorkerResult,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::sha256_hex;
+use marklab_bayes::backend_versions::NUMPYRO_VERSION;
+use marklab_bayes::protocol::conditional_multitype_mark_sbc::{
+    Design, Output, WorkerRequest, WorkerResult,
+};
+use marklab_bayes::protocol::replicated_conditional_multitype_mark_sbc::Resources;
 
 use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
-use super::publish_json;
-use super::replicated_conditional_multitype_mark;
-use super::replicated_conditional_multitype_mark::Args as FitArgs;
-use super::replicated_conditional_multitype_mark::MarkHierarchyPriorArgs;
-use super::run_worker;
-use super::worker_identity;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::backend_versions::JAX_VERSION;
-use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
-
-const WORKER: &str = "marklab_numpyro_replicated_conditional_multitype_mark_sbc_worker.py";
+use super::conditional_multitype_mark_sbc::EnumerationArgs;
+use super::cross_backend::{self, sbc_worker};
+use super::replicated_conditional_multitype_mark::{self, Args as FitArgs, MarkHierarchyPriorArgs};
+use super::{CliError, PosteriorSamplingArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -56,225 +46,82 @@ pub(crate) struct Args {
     /// Upper bound on states per pattern.
     #[arg(long)]
     maximum_states_per_pattern: u64,
-    /// Upper bound on enumeration work.
-    #[arg(long)]
-    maximum_enumeration_work: u64,
-    /// Upper bound on enumeration bytes.
-    #[arg(long)]
-    maximum_enumeration_bytes: u64,
-    /// Upper bound on total iterations.
-    #[arg(long)]
-    maximum_total_iterations: u64,
-    /// Smallest admitted p-value for simulation-based rank uniformity.
-    #[arg(long)]
-    minimum_rank_uniformity_p_value: f64,
-    /// Smallest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    minimum_coverage_90: f64,
-    /// Largest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    maximum_coverage_90: f64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    out: PathBuf,
+    #[command(flatten)]
+    enumeration: EnumerationArgs,
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    validate_controls(&args)?;
-    let sampling = args.nuts.spec();
+    const LABEL: &str = "replicated conditional-mark";
+    let limits = args.enumeration;
+    let controls = limits.acceptance.valid_controls(args.replicates, LABEL)?;
     let prepared = replicated_conditional_multitype_mark::prepare(FitArgs {
         input: args.input,
         reference_group: args.reference_group,
         model: args.model,
         hierarchy: args.hierarchy,
-        nuts: args.nuts.clone(),
+        nuts: args.nuts,
         maximum_patients: args.maximum_patients,
         maximum_patterns: args.maximum_patterns,
         limits: args.limits,
         maximum_working_bytes: args.maximum_working_bytes,
         maximum_tree_depth: args.maximum_tree_depth,
-        timeout_seconds: args.timeout_seconds,
+        timeout_seconds: limits.timeout_seconds,
         out: PathBuf::new(),
     })?;
-    let source: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
-    let input_sha = source["input_sha256"]
-        .as_str()
-        .filter(|value| marklab_core::backend::is_sha256(value))
-        .ok_or_else(|| CliError::Input("prepared input digest differs".into()))?
-        .to_owned();
-    let types = string_array(&source, "type_ids")?;
-    let patterns = source["patterns"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared patterns differ".into()))?;
-    let pattern_count = patterns.len();
-    let point_counts = patterns
-        .iter()
-        .map(|row| row["point_count"].as_u64().map(|value| value as usize))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| CliError::Input("prepared pattern point counts differ".into()))?;
-    let points_per_pattern = point_counts[0];
+    let fit = prepared.request();
+    let points_per_pattern = fit.patterns[0].point_count;
     if !(6..=8).contains(&points_per_pattern)
-        || point_counts
+        || fit
+            .patterns
             .iter()
-            .any(|count| *count != points_per_pattern)
-        || types.len() > 4
+            .any(|pattern| pattern.point_count != points_per_pattern)
+        || fit.type_ids.len() > 4
     {
         return Err(CliError::Input(
             "exact replicated conditional-mark SBC requires six to eight sites per pattern, equal pattern sizes, and at most four types"
                 .into(),
         ));
     }
-    let states_per_pattern = (types.len() as u64)
-        .checked_pow(points_per_pattern as u32)
-        .ok_or_else(|| CliError::Input("SBC state count overflows".into()))?;
-    let per_replicate_enumeration = patterns.iter().try_fold(0_u64, |total, row| {
-        let points = row["point_count"].as_u64()?;
-        let edges = row["edge_count"].as_u64()?;
-        total.checked_add(states_per_pattern.checked_mul(points.checked_add(edges)?)?)
-    });
-    let enumeration_work = per_replicate_enumeration
-        .and_then(|work| work.checked_mul(u64::from(args.replicates)))
-        .ok_or_else(|| CliError::Input("SBC enumeration work overflows".into()))?;
-    let enumeration_bytes = states_per_pattern
-        .checked_mul(points_per_pattern as u64)
-        .and_then(|value| value.checked_mul(2))
-        .and_then(|value| value.checked_add(states_per_pattern.checked_mul(16)?))
-        .ok_or_else(|| CliError::Input("SBC enumeration bytes overflow".into()))?;
-    let total_iterations = u64::from(args.replicates)
-        .checked_mul(u64::from(args.nuts.chains))
-        .and_then(|value| {
-            u64::from(args.nuts.tune)
-                .checked_add(u64::from(args.nuts.draws))
-                .and_then(|iterations| value.checked_mul(iterations))
-        })
-        .ok_or_else(|| CliError::Input("SBC iteration work overflows".into()))?;
-    if states_per_pattern > args.maximum_states_per_pattern
-        || enumeration_work > args.maximum_enumeration_work
-        || enumeration_bytes > args.maximum_enumeration_bytes
-        || total_iterations > args.maximum_total_iterations
-    {
-        return Err(CliError::Input(
-            "replicated conditional-mark SBC resource ceiling exceeded".into(),
-        ));
-    }
-    let calibration = Calibration {
-        replicates: args.replicates,
-        rank_bins: 10,
-        interval_probability: 0.9,
-        minimum_rank_uniformity_p_value: args.minimum_rank_uniformity_p_value,
-        minimum_coverage: args.minimum_coverage_90,
-        maximum_coverage: args.maximum_coverage_90,
-    };
+    let design = Design::replicated(fit);
+    let sites_and_edges = (fit.points.len() + fit.edges.len()) as u64;
     let resources = Resources {
         maximum_states_per_pattern: args.maximum_states_per_pattern,
-        states_per_pattern,
+        states_per_pattern: design.states(),
         points_per_pattern,
-        pattern_count,
-        maximum_enumeration_work: args.maximum_enumeration_work,
-        enumeration_work,
-        maximum_enumeration_bytes: args.maximum_enumeration_bytes,
-        enumeration_bytes,
-        maximum_total_iterations: args.maximum_total_iterations,
-        total_iterations,
+        pattern_count: fit.patterns.len(),
+        maximum_enumeration_work: limits.maximum_enumeration_work,
+        enumeration_work: u64::from(args.replicates) * design.states() * sites_and_edges,
+        maximum_enumeration_bytes: limits.maximum_enumeration_bytes,
+        enumeration_bytes: design.enumeration_bytes(),
+        maximum_total_iterations: limits.maximum_total_iterations,
+        total_iterations: design.iterations(args.replicates),
         maximum_output_bytes: 4 * 1_048_576,
-        timeout_seconds: args.timeout_seconds,
+        timeout_seconds: limits.timeout_seconds,
     };
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
-    let request = WorkerRequest {
-        format: "marklab.numpyro_replicated_conditional_multitype_mark_sbc_request",
-        version: 1,
-        backend: backend.clone(),
-        jax_version: JAX_VERSION,
-        source_request_sha256: prepared.request_sha256(),
-        source_request: source,
-        calibration: calibration.clone(),
-        resources: resources.clone(),
-    };
-    let bytes = serde_json::to_vec(&request)?;
-    let request_sha = sha256_hex(&bytes);
-    let worker_output = run_worker(repository, WORKER, &bytes, args.timeout_seconds)?;
-    let result: WorkerResult = serde_json::from_slice(&worker_output)?;
-    validate_result(
-        &result,
-        ValidationContext {
-            backend: &backend,
-            request_sha256: &request_sha,
-            source_request_sha256: prepared.request_sha256(),
-            input_sha256: &input_sha,
-            types: &types,
-            pattern_count,
-            points_per_pattern,
-            sampling: &sampling,
-            calibration: &calibration,
-        },
-    )
-    .map_err(super::protocol_error)?;
-    publish_json(
-        &args.out,
-        &Output {
-            format: "marklab.replicated_conditional_multitype_mark_sbc",
-            version: 1,
-            backend: result.backend,
-            jax_version: result.jax_version,
-            input_sha256: result.input_sha256,
-            request_sha256: result.request_sha256,
-            source_request_sha256: result.source_request_sha256,
-            fit_state: result.fit_state,
-            sampling,
-            calibration,
-            resources,
-            enumeration_oracle: result.enumeration_oracle,
-            replicates: result.replicates,
-            failures: result.failures,
-            diagnostics: result.diagnostics,
-            statistical_unit: StatisticalUnit::Patient,
-            generative_model: "exact_normalized_finite_state_patient_pattern_hierarchical_gibbs",
-            fitted_model: "patient_pattern_hierarchical_single_site_composite_pseudoposterior",
-            assumptions: [
-                "patient_and_pattern_hierarchy_truths_are_drawn_from_the_declared_fit_priors",
-                "every_pattern_state_is_enumerated_exactly_conditional_on_its_hierarchy_truth",
-                "patients_are_the_population_replicates_and_patterns_remain_nested",
-                "every_failed_replicate_is_retained_with_its_exact_reason",
-                "calibration_failure_is_not_repaired_by_threshold_or_seed_search",
-            ],
-            finite_result_policy: "accept_only_complete_dispositions_finite_diagnostics_and_declared_rank_coverage_bounds",
-            claim_status: ClaimStatus::ExperimentalSimulationCalibration,
-        },
-    )
-}
-
-fn validate_controls(args: &Args) -> Result<(), CliError> {
-    if !(20..=100).contains(&args.replicates)
-        || !args.minimum_rank_uniformity_p_value.is_finite()
-        || !(0.0..=1.0).contains(&args.minimum_rank_uniformity_p_value)
-        || !args.minimum_coverage_90.is_finite()
-        || !args.maximum_coverage_90.is_finite()
-        || !(0.0..=args.maximum_coverage_90).contains(&args.minimum_coverage_90)
-        || args.maximum_coverage_90 > 1.0
-        || args.maximum_states_per_pattern == 0
-        || args.maximum_enumeration_work == 0
-        || args.maximum_enumeration_bytes == 0
-        || args.maximum_total_iterations == 0
+    if resources.states_per_pattern > resources.maximum_states_per_pattern
+        || resources.enumeration_work > resources.maximum_enumeration_work
+        || resources.enumeration_bytes > resources.maximum_enumeration_bytes
+        || resources.total_iterations > resources.maximum_total_iterations
     {
-        return Err(CliError::Input(
-            "replicated conditional-mark SBC controls are invalid".into(),
-        ));
+        return Err(CliError::Input(format!(
+            "{LABEL} SBC resource ceiling exceeded"
+        )));
     }
-    Ok(())
+    cross_backend::sbc(limits.timeout_seconds, &limits.out, |worker| {
+        Ok(WorkerRequest::new(
+            design,
+            prepared.request_bytes(),
+            prepared.request_sha256(),
+            controls,
+            resources,
+            worker.contract("numpyro", NUMPYRO_VERSION),
+        )?)
+    })
 }
 
-fn string_array(value: &serde_json::Value, name: &str) -> Result<Vec<String>, CliError> {
-    value[name]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .map(|row| row.as_str().map(ToOwned::to_owned))
-                .collect::<Option<Vec<_>>>()
-        })
-        .filter(|rows| !rows.is_empty())
-        .ok_or_else(|| CliError::Input(format!("prepared {name} differ")))
-}
+sbc_worker!(
+    WorkerRequest<'_, Resources>,
+    WorkerResult,
+    Output<Resources>,
+    "marklab_numpyro_replicated_conditional_multitype_mark_sbc_worker.py"
+);

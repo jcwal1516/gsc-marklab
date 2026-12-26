@@ -1,24 +1,16 @@
 use marklab_sbi::{
     growth_front_posterior_predictive_laboratory, GrowthFrontPosteriorPredictiveLabSpec,
 };
-use marklab_simulation::GrowthFrontInitialPoint;
 use serde::Deserialize;
 
 use super::cli_schema::GrowthFrontPpcArgs;
-use super::{publish_json, CliError};
+use super::{growth_front_input::InitialPoint, publish_json, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
     initial: Vec<InitialPoint>,
     posterior_growth_rate_draws: Vec<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitialPoint {
-    position_um: f64,
-    density: f64,
 }
 
 pub(super) fn run(args: GrowthFrontPpcArgs) -> Result<(), CliError> {
@@ -47,14 +39,7 @@ pub(super) fn run(args: GrowthFrontPpcArgs) -> Result<(), CliError> {
     let input: Input = serde_json::from_slice(&bytes)?;
     let result =
         growth_front_posterior_predictive_laboratory(GrowthFrontPosteriorPredictiveLabSpec {
-            initial: input
-                .initial
-                .into_iter()
-                .map(|row| GrowthFrontInitialPoint {
-                    position_um: row.position_um,
-                    density: row.density,
-                })
-                .collect(),
+            initial: input.initial.into_iter().map(Into::into).collect(),
             posterior_growth_rate_draws: input.posterior_growth_rate_draws,
             diffusion_um2_per_time,
             carrying_capacity,

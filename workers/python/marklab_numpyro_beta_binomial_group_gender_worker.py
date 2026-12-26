@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the additive patient group/gender beta-binomial regression."""
 
 from __future__ import annotations
 
@@ -21,14 +20,10 @@ sys.path.append(str(Path(__file__).resolve().parent))
 from marklab_worker_support import beta_binomial_group_gender as source_contract
 from marklab_worker_support.count_summaries import group_gender_report
 from marklab_worker_support.numpyro_nuts import (
-    fit_with_predictive,
-    nuts_diagnostics,
-    posterior_is_finite,
-    prior_is_finite,
+    fit_with_report,
     result_header,
     serve_source_request,
 )
-from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_group_gender_worker_request"
@@ -55,15 +50,6 @@ def model(
     gender_sd: float,
     concentration_sd: float,
 ) -> None:
-    """Collapsed patient beta-binomial regression with additive group and gender effects.
-
-    Likelihood: ``y_i ~ BetaBinomial(n_i, p_i * phi, (1 - p_i) * phi)`` with
-    ``p_i = sigmoid(alpha + g_i * beta_group + s_i * beta_gender)``. Priors: intercept
-    ``alpha ~ Normal(intercept_mean, intercept_sd)``, ``beta_group ~ Normal(0, group_sd)``,
-    ``beta_gender ~ Normal(0, gender_sd)``, and concentration
-    ``phi ~ HalfNormal(concentration_sd)``.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
-    """
     intercept = numpyro.sample("intercept_log_odds", dist.Normal(intercept_mean, intercept_sd))
     group_effect = numpyro.sample("group_log_odds_effect", dist.Normal(0.0, group_sd))
     gender_effect = numpyro.sample("gender_log_odds_effect", dist.Normal(0.0, gender_sd))
@@ -95,38 +81,21 @@ def fit(
         "gender_sd": config["gender_sd"],
         "concentration_sd": config["concentration_sd"],
     }
-    prior, sampler, samples, replicated = fit_with_predictive(
-        model,
-        config,
-        seed_for,
-        "observed_successes",
-        jnp.asarray(config["successes"]),
-        arguments,
-        "successes",
-    )
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    diagnostics = nuts_diagnostics(
-        samples, MONITORED, extra, config["maximum_tree_depth"], mcse=True
-    )
-    report, constraints = group_gender_report(
-        config,
-        samples["intercept_log_odds"],
-        samples["group_log_odds_effect"],
-        samples["gender_log_odds_effect"],
-        samples["concentration"],
-        replicated,
-        np.random.default_rng(seed_for(config["seed"], "conditional")),
-    )
+
+    def report(samples: dict[str, np.ndarray], replicated: np.ndarray) -> tuple[dict, bool]:
+        return group_gender_report(
+            config,
+            samples["intercept_log_odds"],
+            samples["group_log_odds_effect"],
+            samples["gender_log_odds_effect"],
+            samples["concentration"],
+            replicated,
+            np.random.default_rng(seed_for(config["seed"], "conditional")),
+        )
+
     return {
         **result_header(RESULT_FORMAT, lock_sha, worker_sha, request_sha, source_sha),
-        **fit_summary(
-            diagnostics,
-            config,
-            prior_is_finite(prior),
-            posterior_is_finite(samples, replicated),
-            constraints,
-        ),
-        **report,
+        **fit_with_report(model, config, seed_for, MONITORED, "successes", arguments, report),
     }
 
 

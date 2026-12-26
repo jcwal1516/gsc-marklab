@@ -1,25 +1,14 @@
-import importlib.util
 import math
 import unittest
-from pathlib import Path
 
 import numpy as np
 
-WORKERS = Path(__file__).resolve().parents[2] / "workers/python"
-
-
-def load_worker(filename):
-    path = WORKERS / filename
-    specification = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(specification)
-    assert specification.loader is not None
-    specification.loader.exec_module(module)
-    return module
+from worker_loading import load_worker
 
 
 class PoissonExposureConstantTest(unittest.TestCase):
     def test_scalar_laplace_log_joint_is_invariant_to_rate_coordinate_change(self):
-        worker = load_worker("marklab_scipy_pytensor_laplace_worker.py")
+        worker = load_worker("marklab_scipy_pytensor_laplace_worker")
         base = {
             "prior_mean": -0.2,
             "prior_sd": 1.1,
@@ -53,7 +42,7 @@ class PoissonExposureConstantTest(unittest.TestCase):
         )
 
     def test_nested_laplace_log_normalizer_is_invariant_to_rate_coordinate_change(self):
-        worker = load_worker("marklab_scipy_pytensor_pymc_inla_worker.py")
+        worker = load_worker("marklab_scipy_pytensor_pymc_inla_worker")
         base = {
             "region_ids": ["a", "b", "c"],
             "counts": np.asarray([2, 0, 5], dtype=np.int64),

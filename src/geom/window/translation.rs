@@ -4,7 +4,7 @@ use geo::{
 
 use crate::common::finite::canonical_zero;
 
-use super::{ObservationWindow2D, ObservationWindowError, TranslationOverlap2D};
+use super::{polygon_vertices, ObservationWindow2D, ObservationWindowError, TranslationOverlap2D};
 
 impl ObservationWindow2D {
     pub(crate) fn translation_overlap_area_um2(
@@ -42,13 +42,7 @@ impl ObservationWindow2D {
             displacement_y_um,
         )?;
         let intersection = self.translation_geometry.intersection(&translated);
-        let output_vertices = intersection
-            .0
-            .iter()
-            .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-            .map(|ring| ring.0.len())
-            .try_fold(0_usize, |total, count| total.checked_add(count))
-            .ok_or(ObservationWindowError::SizeOverflow)?;
+        let output_vertices = polygon_vertices(&intersection);
         if output_vertices > maximum_output_vertices {
             return Err(
                 ObservationWindowError::TranslationOutputVertexLimitExceeded {

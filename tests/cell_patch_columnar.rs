@@ -1,10 +1,15 @@
 #![cfg(feature = "parquet")]
 
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/slide_domain.rs"]
+mod slide_domain;
 #[path = "support/cell_patch_columnar.rs"]
 mod support;
 
-use std::{fs, io, io::Write, process::Command};
+use std::fs;
 
+use columnar_writers::{fresh_process_output, FragmentingWriter};
 use marklab::{
     embeddings::{
         preflight_cell_patch_assignment_table_arrow_bytes,
@@ -38,27 +43,6 @@ fn budgets() -> EmbeddingColumnarBudgets {
         32 * 1024 * 1024,
         32 * 1024 * 1024,
     )
-}
-
-#[derive(Default)]
-struct FragmentingWriter {
-    bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = buffer.len().min(maximum);
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 fn assert_exact_manifests(
@@ -452,22 +436,9 @@ fn cell_patch_writers_are_deterministic_and_support_fragmented_sinks() {
 
 #[test]
 fn cell_patch_writers_are_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("test executable");
-    let first = temporary.path().join("first.bin");
-    let second = temporary.path().join("second.bin");
-    for path in [&first, &second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("cell_patch_determinism_child")
-            .env("MARKLAB_CELL_PATCH_COLUMNAR_CHILD", path)
-            .status()
-            .expect("fresh child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(first).expect("first child output"),
-        fs::read(second).expect("second child output")
+    fresh_process_output(
+        "cell_patch_determinism_child",
+        "MARKLAB_CELL_PATCH_COLUMNAR_CHILD",
     );
 }
 

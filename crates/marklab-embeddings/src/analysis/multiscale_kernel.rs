@@ -5,132 +5,68 @@ use thiserror::Error;
 
 use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaierSum};
 
-/// Embedding summary for one sample at one spatial scale.
+use super::EmbeddingKernelKind;
+
 #[derive(Clone, Debug)]
 pub struct MultiscaleEmbeddingSummary {
-    /// Stable sample identity.
     pub sample_id: String,
-    /// Spatial summary scale, in micrometres.
     pub scale_um: f64,
-    /// Finite embedding vector in declared feature order.
     pub embedding: Vec<f64>,
 }
 
-/// Prespecified positive weight for one spatial scale.
 #[derive(Clone, Debug)]
 pub struct MultiscaleKernelWeight {
-    /// Spatial summary scale, in micrometres.
     pub scale_um: f64,
-    /// Strictly positive contribution weight.
     pub weight: f64,
 }
 
-/// Similarity kernel evaluated separately at each spatial scale.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MultiscaleBaseKernel {
-    /// Ordinary vector inner product.
-    Linear,
-    /// Cosine of the angle between the input vectors.
-    Cosine,
-    /// Gaussian radial-basis kernel with the declared bandwidth.
-    Rbf,
-    /// Exponential L1-distance kernel with the declared bandwidth.
-    Laplacian,
-}
-
-impl MultiscaleBaseKernel {
-    /// Parse a documented kernel wire spelling.
-    pub fn parse(value: &str) -> Result<Self, MultiscaleKernelError> {
-        match value {
-            "linear" => Ok(Self::Linear),
-            "cosine" => Ok(Self::Cosine),
-            "rbf" => Ok(Self::Rbf),
-            "laplacian" => Ok(Self::Laplacian),
-            _ => Err(MultiscaleKernelError::Invalid(
-                "base kernel must be linear, cosine, rbf, or laplacian".into(),
-            )),
-        }
-    }
-}
-
-/// Two sample identities, their multiscale summaries, and fixed kernel weights.
 #[derive(Clone, Debug)]
 pub struct MultiscaleEmbeddingKernelSpec {
-    /// Embedding summaries for the compared samples and declared scales.
     pub summaries: Vec<MultiscaleEmbeddingSummary>,
-    /// Feature names in vector order.
     pub feature_names: Vec<String>,
-    /// Prespecified contribution weights for each spatial scale.
     pub weights: Vec<MultiscaleKernelWeight>,
-    /// Identity of the first compared sample.
     pub sample_a: String,
-    /// Identity of the second compared sample.
     pub sample_b: String,
-    /// Similarity kernel applied at each scale.
-    pub base_kernel: MultiscaleBaseKernel,
+    pub base_kernel: EmbeddingKernelKind,
     /// Positive bandwidth for RBF/Laplacian, `None` for linear/cosine.
     pub kernel_scale: Option<f64>,
-    /// Maximum number of feature-component and scale evaluations.
     pub maximum_component_scale_visits: u64,
 }
 
-/// Raw kernel value and weighted contribution of one spatial scale.
 #[derive(Clone, Debug, Serialize)]
 pub struct MultiscaleKernelScaleResult {
-    /// Spatial summary scale, in micrometres.
     pub scale_um: f64,
     /// Declared positive weight. Weights must sum to one within `1e-12`.
     pub weight: f64,
-    /// Unweighted similarity at this scale.
     pub raw_kernel: f64,
-    /// Raw similarity times the supplied weight.
     pub contribution: f64,
 }
 
-/// Total similarity after dropping one scale and renormalizing the remaining weights.
 #[derive(Clone, Debug, Serialize)]
 pub struct MultiscaleKernelSensitivity {
-    /// Spatial scale omitted in this sensitivity calculation.
     pub dropped_scale_um: f64,
-    /// Weighted total after renormalizing the retained scale weights.
     pub renormalized_total: f64,
 }
 
-/// Weighted multiscale similarity and drop-one-scale sensitivity.
 #[derive(Clone, Debug, Serialize)]
 pub struct MultiscaleEmbeddingKernelResult {
-    /// Versioned document-format identifier.
     pub format: &'static str,
-    /// Version of the recorded document format.
     pub version: u32,
-    /// Identity of the first compared sample.
     pub sample_a: String,
-    /// Identity of the second compared sample.
     pub sample_b: String,
-    /// Feature names in vector order.
     pub feature_names: Vec<String>,
-    /// Similarity kernel applied at each scale.
-    pub base_kernel: MultiscaleBaseKernel,
-    /// Fixed positive kernel bandwidth when required by the kernel family.
+    pub base_kernel: EmbeddingKernelKind,
     pub kernel_scale: Option<f64>,
-    /// Recorded normalization convention for the declared scale weights.
     pub scale_weight_policy: &'static str,
-    /// Weighted total kernel similarity.
     pub total: f64,
-    /// Kernel values and contributions in scale order.
     pub scales: Vec<MultiscaleKernelScaleResult>,
-    /// Sensitivity of the total to omitting each scale in turn.
     pub drop_one_scale_sensitivity: Vec<MultiscaleKernelSensitivity>,
 }
 
-/// Invalid multiscale kernel input or non-finite arithmetic.
 #[derive(Debug, Error)]
 pub enum MultiscaleKernelError {
-    /// The supplied specification or embedding data is invalid.
     #[error("invalid multiscale embedding kernel: {0}")]
     Invalid(String),
-    /// A numerical contribution or accumulation is non-finite.
     #[error("multiscale embedding kernel exceeded its numeric range")]
     Numeric,
 }
@@ -143,7 +79,6 @@ impl From<FiniteNeumaierError> for MultiscaleKernelError {
 
 type StableSum = FiniteNeumaierSum;
 
-/// Compare two multiscale embeddings with fixed scale weights and bounded numerical work.
 pub fn multiscale_embedding_kernel(
     mut spec: MultiscaleEmbeddingKernelSpec,
 ) -> Result<MultiscaleEmbeddingKernelResult, MultiscaleKernelError> {
@@ -170,7 +105,7 @@ pub fn multiscale_embedding_kernel(
     }
     if matches!(
         spec.base_kernel,
-        MultiscaleBaseKernel::Rbf | MultiscaleBaseKernel::Laplacian
+        EmbeddingKernelKind::Rbf | EmbeddingKernelKind::Laplacian
     ) {
         if spec
             .kernel_scale
@@ -311,12 +246,12 @@ pub fn multiscale_embedding_kernel(
 fn evaluate(
     left: &[f64],
     right: &[f64],
-    kernel: MultiscaleBaseKernel,
+    kernel: EmbeddingKernelKind,
     scale: Option<f64>,
 ) -> Result<f64, MultiscaleKernelError> {
     // Scale each vector independently so cosine remains invariant to magnitude and
     // neither squaring components nor multiplying squared norms can overflow.
-    let cosine_scales = if kernel == MultiscaleBaseKernel::Cosine {
+    let cosine_scales = if kernel == EmbeddingKernelKind::Cosine {
         let left_scale = left.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
         let right_scale = right
             .iter()
@@ -349,16 +284,16 @@ fn evaluate(
         distance_l1.add((left - right).abs())?;
     }
     let value = match kernel {
-        MultiscaleBaseKernel::Linear => dot.total()?,
-        MultiscaleBaseKernel::Cosine => {
+        EmbeddingKernelKind::Linear => dot.total()?,
+        EmbeddingKernelKind::Cosine => {
             let denominator = left_sq.total()?.sqrt() * right_sq.total()?.sqrt();
             dot.total()? / denominator
         }
-        MultiscaleBaseKernel::Rbf => {
+        EmbeddingKernelKind::Rbf => {
             let scale = scale.expect("validated RBF scale");
             (-distance_sq.total()? / (2.0 * scale * scale)).exp()
         }
-        MultiscaleBaseKernel::Laplacian => {
+        EmbeddingKernelKind::Laplacian => {
             (-distance_l1.total()? / scale.expect("validated Laplacian scale")).exp()
         }
     };

@@ -1,4 +1,5 @@
 use super::support::*;
+use crate::slide_domain::slide_hierarchy;
 
 fn source_input() -> (String, Vec<PatchSourceEntityEntry>) {
     let mut profile = String::with_capacity(64);
@@ -347,22 +348,8 @@ fn source_chain_decoders_enforce_exact_encoded_decoded_and_retained_boundaries()
 
 #[test]
 fn empty_source_chain_is_valid_and_round_trips_without_dummy_rows() {
-    let patient = HierarchyId::from(PatientId::new("empty-records-patient").expect("patient"));
     let slide = SlideId::new("empty-records-slide").expect("slide");
-    let hierarchy = CohortHierarchy::new(
-        vec![
-            HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-            HierarchyNode::new(
-                HierarchyId::from(slide.clone()),
-                None,
-                ReplicationRole::TechnicalReplicate {
-                    biological_source: patient,
-                },
-            ),
-        ],
-        Vec::new(),
-    )
-    .expect("empty hierarchy");
+    let hierarchy = slide_hierarchy("empty-records-patient", &slide, [] as [HierarchyId; 0]);
     let expected = ExpectedPatchSet::new(&hierarchy, slide, "no_patches.v1", Vec::new(), BUDGET)
         .expect("empty expected patches");
     let source = PatchSourceEntitySet::new("empty_profile.v1", Vec::new(), BUDGET)

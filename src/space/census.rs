@@ -26,13 +26,13 @@ impl Discs {
 }
 
 /// Budget the plan, worker scratch and raster patches before collecting disc members.
-pub(crate) struct CensusCost {
+struct CensusCost {
     per_member: usize,
     per_disc: usize,
 }
 
 impl CensusCost {
-    pub(crate) fn new(specimen: &Specimen, variables: &[VariableSpec], scratches: usize) -> Self {
+    fn new(specimen: &Specimen, variables: &[VariableSpec], scratches: usize) -> Self {
         let maps = variables
             .iter()
             .filter_map(|spec| match *spec {
@@ -69,13 +69,13 @@ impl CensusCost {
         }
     }
 
-    pub(crate) fn bytes(&self, discs: usize, members: usize) -> usize {
+    fn bytes(&self, discs: usize, members: usize) -> usize {
         self.per_disc
             .saturating_mul(discs + 1)
             .saturating_add(self.per_member.saturating_mul(members))
     }
 
-    pub(crate) fn member_cap(&self, discs: usize, available: usize, limit: usize) -> usize {
+    fn member_cap(&self, discs: usize, available: usize, limit: usize) -> usize {
         (available.saturating_sub(self.bytes(discs, 0)) / self.per_member).min(limit)
     }
 }
@@ -85,6 +85,16 @@ pub(crate) fn check_retained(input: &SpaceInput, bytes: usize) -> Result<(), Spa
         return Err(resource(format!(
             "retained-memory estimate {bytes} exceeds the maximum of {}",
             input.limits.maximum_retained_bytes
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_visits(input: &SpaceInput, visits: u64, kind: &str) -> Result<(), SpaceError> {
+    if visits > input.limits.maximum_entropy_visits {
+        return Err(resource(format!(
+            "{visits} {kind} visits exceed the maximum of {}",
+            input.limits.maximum_entropy_visits
         )));
     }
     Ok(())
@@ -205,7 +215,34 @@ pub(crate) fn eligible_seeds(input: &SpaceInput, specimen: &Specimen) -> Vec<usi
     }
 }
 
-pub(crate) fn draw_discs(
+/// Draw the discs and plan their census within the memory left after the caller's `fixed` bytes.
+pub(crate) fn plan_census(
+    input: &SpaceInput,
+    specimen: &Specimen,
+    variables: &[VariableSpec],
+    seeds: Vec<usize>,
+    radius_um: f64,
+    scratches: usize,
+    fixed: usize,
+) -> Result<(Discs, CensusPlan), SpaceError> {
+    let count = seeds.len();
+    let cost = CensusCost::new(specimen, variables, scratches);
+    check_retained(input, fixed.saturating_add(cost.bytes(count, 0)))?;
+    let discs = draw_discs(
+        specimen,
+        seeds,
+        radius_um,
+        cost.member_cap(
+            count,
+            input.limits.maximum_retained_bytes - fixed,
+            input.limits.maximum_disc_members,
+        ),
+    )?;
+    let plan = CensusPlan::new(specimen, &discs, variables);
+    Ok((discs, plan))
+}
+
+fn draw_discs(
     specimen: &Specimen,
     seeds: Vec<usize>,
     radius_um: f64,
@@ -617,14 +654,12 @@ pub struct SpaceCensusNeighborhood {
     pub values: Vec<f64>,
 }
 
-/// Draw and summarize the discs of every specimen at every radius.
 pub fn space_census(input: &SpaceInput) -> Result<SpaceCensusResult, SpaceError> {
     let mut specimens = Vec::with_capacity(input.specimens.len());
     let mut retained = 0_usize;
     for (position, specimen) in input.specimens.iter().enumerate() {
         let present = present_variables(input, specimen);
         let specs = present.iter().map(|(_, spec)| *spec).collect::<Vec<_>>();
-        let cost = CensusCost::new(specimen, &specs, 1);
         let mut radii = Vec::with_capacity(input.census.radii_um.len());
         for (radius_position, &radius_um) in input.census.radii_um.iter().enumerate() {
             let seeds = draw_seeds(input, position, radius_position)?;
@@ -638,18 +673,7 @@ pub fn space_census(input: &SpaceInput) -> Result<SpaceCensusResult, SpaceError>
                 .saturating_add(values_bytes);
             retained = retained.saturating_add(rows_bytes);
             let fixed = retained.saturating_add(values_bytes);
-            check_retained(input, fixed.saturating_add(cost.bytes(count, 0)))?;
-            let discs = draw_discs(
-                specimen,
-                seeds,
-                radius_um,
-                cost.member_cap(
-                    count,
-                    input.limits.maximum_retained_bytes - fixed,
-                    input.limits.maximum_disc_members,
-                ),
-            )?;
-            let plan = CensusPlan::new(specimen, &discs, &specs);
+            let (discs, plan) = plan_census(input, specimen, &specs, seeds, radius_um, 1, fixed)?;
             let values = plan.observed(specimen, &mut plan.scratch());
             let rows = (0..count)
                 .map(|disc| SpaceCensusNeighborhood {

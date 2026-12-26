@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn deformation_biology_model_separates_translation_from_known_domain_change() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("deformation_biology.json");
     let mut points = Vec::new();
     for iy in 0..6 {
         for ix in 0..6 {
@@ -36,23 +32,8 @@ fn deformation_biology_model_separates_translation_from_known_domain_change() {
         "interpolation":"thin_plate_spline",
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "deformation-biology",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("spatial3d deformation-biology", fixture.to_string());
     assert_eq!(result["format"], "marklab.deformation_biology_model");
     assert!(
         (result["biological_change"]["domain_effect_mean"]

@@ -1,30 +1,17 @@
-import importlib.util
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import jax
 import numpy as np
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "workers/python/marklab_ccazoo_bayesian_pcca_worker.py"
-)
+from worker_loading import load_worker
 
-
-def load_worker():
-    specification = importlib.util.spec_from_file_location(
-        MODULE_PATH.stem, MODULE_PATH
-    )
-    module = importlib.util.module_from_spec(specification)
-    assert specification.loader is not None
-    specification.loader.exec_module(module)
-    return module
+WORKER = "marklab_ccazoo_bayesian_pcca_worker"
 
 
 class BayesianPccaSeedTest(unittest.TestCase):
     def test_full_unsigned_request_seed_range_maps_to_a_jax_key(self):
-        worker = load_worker()
+        worker = load_worker(WORKER)
 
         self.assertEqual(worker.jax_seed(17), 17)
         self.assertNotEqual(worker.jax_seed(0), worker.jax_seed(2**32))
@@ -39,7 +26,7 @@ class BayesianPccaSeedTest(unittest.TestCase):
         self.assertEqual(np.asarray(jax.random.PRNGKey(high)).shape, (2,))
 
     def test_sampler_passes_the_mapped_seed_to_cca_zoo_and_jax(self):
-        worker = load_worker()
+        worker = load_worker(WORKER)
         request = {
             "seed": 2**64 - 1,
             "warmup": 1,

@@ -25,5 +25,5 @@ pub use types::{
     CategoricalCrossPairCorrelationInference, CategoricalCrossPairCorrelationPoint,
     CategoricalCrossPairCorrelationResult,
 };
-pub(crate) use workflow::window_artifact;
+pub(crate) use workflow::input_artifacts;
 pub use workflow::CategoricalCrossPairCorrelationAnalysisNode;

@@ -1,6 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
-//! Minimal typed DAG and single-node local scheduler for Marklab.
 
 mod error;
 mod execution;

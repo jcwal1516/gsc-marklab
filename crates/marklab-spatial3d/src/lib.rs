@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-//! Three-dimensional spatial statistics for Marklab.
 
 use std::collections::HashSet;
 
@@ -15,7 +14,9 @@ mod metric;
 mod voxel_window;
 mod weighted;
 
-use metric::{distance, metric_ball_scale, metric_is_identity, validate_spd};
+use metric::{
+    distance, l3_um, metric_ball_scale, metric_is_identity, metric_name, subtract, validated_metric,
+};
 
 pub use graph::{
     build_spatial_graph3d, DistanceBasis3D, Graph3dEdge, Graph3dPoint, GraphRule3D, GraphWeight3D,
@@ -249,19 +250,12 @@ struct Pair {
 pub fn homogeneous_k3d(spec: HomogeneousK3dSpec) -> Result<HomogeneousK3dResult, Spatial3dError> {
     let scale = spec.coordinate_unit.micrometer_scale();
     let (points, window, pair_count, work) = validate_and_normalize(&spec, scale)?;
-    let metric =
-        spec.anisotropy_matrix
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    validate_spd(metric)?;
+    let metric = validated_metric(spec.anisotropy_matrix)?;
     let metric_ball_scale = metric_ball_scale(metric)?;
     let mut pairs = Vec::with_capacity(pair_count as usize);
     for left in 0..points.len() {
         for right in (left + 1)..points.len() {
-            let displacement = [
-                points[right].coordinates_um[0] - points[left].coordinates_um[0],
-                points[right].coordinates_um[1] - points[left].coordinates_um[1],
-                points[right].coordinates_um[2] - points[left].coordinates_um[2],
-            ];
+            let displacement = subtract(points[right].coordinates_um, points[left].coordinates_um);
             pairs.push(Pair {
                 left,
                 right,
@@ -290,15 +284,8 @@ pub fn homogeneous_k3d(spec: HomogeneousK3dSpec) -> Result<HomogeneousK3dResult,
                 let mut sum = 0.0;
                 let mut eligible = 0_u64;
                 for pair in pairs.iter().filter(|pair| pair.distance <= radius) {
-                    let overlap = (0..3)
-                        .map(|axis| window.side_lengths_um[axis] - pair.displacement[axis].abs())
-                        .product::<f64>();
-                    if !overlap.is_finite() || overlap <= 0.0 {
-                        return Err(Spatial3dError::Numerical(
-                            "translation overlap is zero for an eligible pair".into(),
-                        ));
-                    }
-                    sum += 2.0 * window.volume_um3 / overlap;
+                    sum += 2.0 * window.volume_um3
+                        / translation_overlap_um3(pair.displacement, &window)?;
                     eligible += 2;
                 }
                 (
@@ -309,19 +296,11 @@ pub fn homogeneous_k3d(spec: HomogeneousK3dSpec) -> Result<HomogeneousK3dResult,
                 )
             }
             K3dCorrection::Border => {
-                let references = points
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, point)| {
-                        (boundary_distance(point.coordinates_um, &window) >= radius)
-                            .then_some(index)
-                    })
-                    .collect::<HashSet<_>>();
-                if references.is_empty() {
-                    return Err(Spatial3dError::Invalid(format!(
-                        "border correction has no reference point at radius {radius}"
-                    )));
-                }
+                let references = border_references(
+                    points.iter().map(|point| point.coordinates_um),
+                    &window,
+                    radius,
+                )?;
                 let mut eligible = 0_u64;
                 for pair in pairs.iter().filter(|pair| pair.distance <= radius) {
                     eligible += u64::from(references.contains(&pair.left));
@@ -336,7 +315,7 @@ pub fn homogeneous_k3d(spec: HomogeneousK3dSpec) -> Result<HomogeneousK3dResult,
             }
         };
         let k = window.volume_um3 * sum / denominator;
-        let l3 = (3.0 * metric_ball_scale * k / (4.0 * std::f64::consts::PI)).cbrt();
+        let l3 = l3_um(k, metric_ball_scale);
         if !k.is_finite() || !l3.is_finite() {
             return Err(Spatial3dError::Numerical("K/L result is not finite".into()));
         }
@@ -354,11 +333,7 @@ pub fn homogeneous_k3d(spec: HomogeneousK3dSpec) -> Result<HomogeneousK3dResult,
         dimension: 3,
         coordinate_unit: "micrometer",
         normalized_voxel_spacing_um: spec.voxel_spacing.map(|value| value * scale),
-        metric: if spec.anisotropy_matrix.is_some() {
-            "anisotropic_mahalanobis_physical_um"
-        } else {
-            "euclidean_physical_um"
-        },
+        metric: metric_name(spec.anisotropy_matrix),
         anisotropy_matrix: spec.anisotropy_matrix,
         correction: spec.correction,
         window,
@@ -500,6 +475,38 @@ fn validate_and_normalize(
         pair_count,
         work,
     ))
+}
+
+fn translation_overlap_um3(
+    displacement: [f64; 3],
+    window: &CompiledCuboid3D,
+) -> Result<f64, Spatial3dError> {
+    let overlap = (0..3)
+        .map(|axis| window.side_lengths_um[axis] - displacement[axis].abs())
+        .product::<f64>();
+    if !overlap.is_finite() || overlap <= 0.0 {
+        return Err(Spatial3dError::Numerical(
+            "translation overlap is zero for an eligible pair".into(),
+        ));
+    }
+    Ok(overlap)
+}
+
+fn border_references(
+    coordinates_um: impl Iterator<Item = [f64; 3]>,
+    window: &CompiledCuboid3D,
+    radius: f64,
+) -> Result<HashSet<usize>, Spatial3dError> {
+    let references = coordinates_um
+        .enumerate()
+        .filter_map(|(index, point)| (boundary_distance(point, window) >= radius).then_some(index))
+        .collect::<HashSet<_>>();
+    if references.is_empty() {
+        return Err(Spatial3dError::Invalid(format!(
+            "border correction has no reference point at radius {radius}"
+        )));
+    }
+    Ok(references)
 }
 
 fn boundary_distance(point: [f64; 3], window: &CompiledCuboid3D) -> f64 {

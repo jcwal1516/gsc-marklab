@@ -1,100 +1,15 @@
 use approx::assert_abs_diff_eq;
 use marklab::{
     marks::{
-        continuous_mark_correlation, BinaryMarkDeclaration, ContinuousMarkCorrelationConfig,
+        continuous_mark_correlation, ContinuousMarkCorrelationConfig,
         ContinuousMarkCorrelationError, ContinuousMarkCorrelationLimits,
-        ContinuousMarkCorrelationPointStatus, DeclaredScalarPatternInput, MarkTable,
-        MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ScalarMarkColumn, ScalarMarkId,
-        ScalarMarkModality, ScalarMarkUnit,
+        ContinuousMarkCorrelationPointStatus, ScalarMarkId,
     },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    MeasurementStatus,
 };
 
-use crate::support::declared_scalar as support;
-use support::*;
-
-fn input_fixture(
-    areas: [f32; 4],
-) -> (
-    Fixture,
-    marklab::Pattern,
-    MarkTable,
-    ObservationWindow2D,
-    ScalarMarkId,
-) {
-    let mut fixture = fixture();
-    let mut pattern = fixture.pattern.clone();
-    pattern.nucleus_area_um2 = Some(Vec::from(areas).into_boxed_slice());
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"continuous-correlation-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let continuous_provenance = publish_record(
-        &mut fixture,
-        b"continuous-correlation-area-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        nucleus_area_um2_metadata(MeasurementStatus::Measured),
-    );
-    let mark_id = ScalarMarkId::new("nucleus_area_um2").expect("continuous ID");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::continuous(
-                NucleusAreaUm2MarkDeclaration::new(
-                    MeasurementStatus::Measured,
-                    continuous_provenance,
-                )
-                .expect("continuous declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::SquareMicrometer,
-                MissingnessPolicy::NotPermitted,
-                areas,
-            )
-            .expect("continuous column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-2,-2],[5,-2],[5,2],[-2,2],[-2,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    (fixture, pattern, table, window, mark_id)
-}
+use super::pair_fixtures::nucleus_area_fixture;
+use crate::support::mark_columns::declared_input;
 
 fn config(mark_id: ScalarMarkId, seed: u64) -> ContinuousMarkCorrelationConfig {
     ContinuousMarkCorrelationConfig::new(
@@ -110,15 +25,8 @@ fn config(mark_id: ScalarMarkId, seed: u64) -> ContinuousMarkCorrelationConfig {
 
 #[test]
 fn normalized_global_mean_product_matches_hand_oracle() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
 
     let result = continuous_mark_correlation(&input, &window, &config(mark_id.clone(), 20260827))
         .expect("continuous correlation");
@@ -163,15 +71,8 @@ fn independent_python_direct_pair_fixture_matches_every_curve_value() {
         "../fixtures/continuous_mark_correlation/python_line_oracle.json"
     ))
     .expect("Python oracle JSON");
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let result = continuous_mark_correlation(&input, &window, &config(mark_id, 20260827))
         .expect("continuous correlation");
     assert_abs_diff_eq!(
@@ -213,15 +114,8 @@ fn independent_python_direct_pair_fixture_matches_every_curve_value() {
 
 #[test]
 fn constant_marks_missing_identity_and_pair_work_are_rejected() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([2.0, 2.0, 2.0, 2.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([2.0, 2.0, 2.0, 2.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     assert!(matches!(
         continuous_mark_correlation(&input, &window, &config(mark_id, 7)),
         Err(ContinuousMarkCorrelationError::ZeroMarkVariance)
@@ -235,15 +129,8 @@ fn constant_marks_missing_identity_and_pair_work_are_rejected() {
         Err(ContinuousMarkCorrelationError::MissingContinuousMark)
     ));
 
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0, 2.0, 3.0, 4.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture([1.0, 2.0, 3.0, 4.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let limited = ContinuousMarkCorrelationConfig::new(
         mark_id,
         vec![1.1],
@@ -293,15 +180,8 @@ fn constant_marks_missing_identity_and_pair_work_are_rejected() {
 #[test]
 fn adjacent_similar_marks_increase_correlation_over_alternating_marks() {
     let run = |areas| {
-        let (fixture, pattern, table, window, mark_id) = input_fixture(areas);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let ((fixture, pattern, table, window), mark_id) = nucleus_area_fixture(areas);
+        let input = declared_input(&fixture, &pattern, &table);
         continuous_mark_correlation(&input, &window, &config(mark_id, 59))
             .expect("continuous correlation")
     };
@@ -317,15 +197,9 @@ fn adjacent_similar_marks_increase_correlation_over_alternating_marks() {
 
 #[test]
 fn dominant_positive_mark_retains_nonzero_random_label_mass() {
-    let (fixture, pattern, table, window, mark_id) = input_fixture([1.0e30, 1.0, 1.0, 1.0]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let ((fixture, pattern, table, window), mark_id) =
+        nucleus_area_fixture([1.0e30, 1.0, 1.0, 1.0]);
+    let input = declared_input(&fixture, &pattern, &table);
     let result = continuous_mark_correlation(&input, &window, &config(mark_id, 71))
         .expect("dominant-mark correlation");
     assert!(result.expected_random_label_correlation.is_finite());

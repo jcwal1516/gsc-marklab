@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    graph_spectral_workflow, CanonicalGraphNode, GraphError, GraphSpectralSpec, LaplacianSpec,
+    filter::matrix_vector, graph_spectral_workflow, CanonicalGraphNode, GraphError,
+    GraphSpectralSpec, LaplacianSpec,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -120,15 +121,7 @@ pub fn graph_heat_workflow(spec: GraphHeatSpec) -> Result<GraphHeatResult, Graph
                 }
             }
         }
-        let applied_signal = kernel
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .zip(&signal)
-                    .map(|(value, signal)| value * signal)
-                    .sum()
-            })
-            .collect::<Vec<f64>>();
+        let applied_signal = matrix_vector(&kernel, &signal);
         let heat_kernel_signature = (0..size).map(|index| kernel[index][index]).collect();
         let diffusion_distances = pairs
             .iter()

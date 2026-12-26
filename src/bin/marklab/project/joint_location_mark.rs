@@ -7,7 +7,7 @@ use super::super::bayes::joint_replicated_location_mark::{self, Args, Output};
 use super::{
     cli_schema::InProject,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const LOCATION_KIND: &str =
@@ -59,16 +59,11 @@ pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
         |prepared| joint_replicated_location_mark::execute(prepared).map_err(NodeError::execution),
         |prepared, output: &Output| prepared.validate_result(output).map_err(NodeError::decode),
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "joint-replicated-location-mark",
         &project_path,
         &node,
         ("marklab.joint_replicated_location_mark", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "joint-replicated-location-mark",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

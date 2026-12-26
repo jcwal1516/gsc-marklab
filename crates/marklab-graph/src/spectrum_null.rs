@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use marklab_numerics::extreme_rank_length_envelope;
-use rand::{seq::SliceRandom, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    graph_spectral_workflow, spectral::resolved_band_eigenvalues, FrequencyBandSpec, GraphError,
-    GraphSpectralResult, GraphSpectralSpec,
+    filter::matrix_vector, graph_spectral_workflow, permute_within_strata,
+    spectral::resolved_band_eigenvalues, FrequencyBandSpec, GraphError, GraphSpectralResult,
+    GraphSpectralSpec,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -127,17 +128,12 @@ pub fn graph_spectrum_null_test(
     let mut permuted_signal = observed_signal.clone();
     let mut null = Vec::with_capacity(spec.permutations);
     for _ in 0..spec.permutations {
-        permuted_signal.copy_from_slice(&observed_signal);
-        for indices in groups.values() {
-            let mut donors = indices
-                .iter()
-                .map(|index| observed_signal[*index])
-                .collect::<Vec<_>>();
-            donors.shuffle(&mut rng);
-            for (receiver, value) in indices.iter().zip(donors) {
-                permuted_signal[*receiver] = value;
-            }
-        }
+        permute_within_strata(
+            &observed_signal,
+            groups.values(),
+            &mut permuted_signal,
+            &mut rng,
+        );
         null.push(band_energy_curve(
             &graph,
             &permuted_signal,
@@ -191,17 +187,7 @@ fn band_energy_curve(
     signal: &[f64],
     resolved_eigenvalues: &[f64],
 ) -> Vec<f64> {
-    let coefficients = graph
-        .spectrum
-        .eigenvectors_by_mode
-        .iter()
-        .map(|mode| {
-            mode.iter()
-                .zip(signal)
-                .map(|(basis, value)| basis * value)
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
+    let coefficients = matrix_vector(&graph.spectrum.eigenvectors_by_mode, signal);
     graph
         .frequency_bands
         .iter()
@@ -219,49 +205,13 @@ fn band_energy_curve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GraphNodeInput, GraphWeightSpec, LaplacianSpec};
+    use crate::spectral::tests::repeated_eigenspace_spec;
 
     #[test]
     fn repeated_eigenspace_membership_is_reused_for_every_null_curve() {
         let ids = ["a", "d", "f", "c", "b", "e"];
-        let coordinates = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [2.0, 0.0],
-            [3.0, 0.0],
-            [3.5, 0.5],
-            [3.5, -0.5],
-        ];
-        let signals = [0.0, 0.0, 0.0, 0.0, 1.0, -1.0];
         let result = graph_spectrum_null_test(GraphSpectrumNullSpec {
-            graph: GraphSpectralSpec {
-                nodes: ids
-                    .into_iter()
-                    .zip(coordinates)
-                    .zip(signals)
-                    .map(|((id, coordinates_um), signal)| GraphNodeInput {
-                        id: id.into(),
-                        coordinates_um,
-                        signal,
-                    })
-                    .collect(),
-                radius_um: 1.1,
-                weight: GraphWeightSpec::Binary,
-                laplacian: LaplacianSpec::Combinatorial,
-                bands: vec![
-                    FrequencyBandSpec {
-                        id: "below_three".into(),
-                        minimum: 0.0,
-                        maximum: 3.0,
-                    },
-                    FrequencyBandSpec {
-                        id: "three_and_above".into(),
-                        minimum: 3.0,
-                        maximum: 7.0,
-                    },
-                ],
-                maximum_pairs: 15,
-            },
+            graph: repeated_eigenspace_spec(ids),
             node_strata: ids
                 .into_iter()
                 .map(|id| GraphNullNodeStratum {

@@ -7,14 +7,12 @@
 //! intercept and slope, and `ε` is independent standard normal. Lag bin `(e_b, e_{b+1}]` uses
 //! `Σ (z_i − z_j)² / (2 N_b)` over its `N_b` pairs.
 
+use super::invalid;
 use crate::common::seeds::{derive_seed, splitmix64, SeedEndpoint};
-use crate::errors::{MarklabError, Result};
+use crate::common::stats::CenteredSums;
+use crate::errors::Result;
 use crate::geom::spatial_index::SpatialIndex2D;
 use crate::permutation::labels::deterministic_shuffle;
-
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
 
 pub(crate) struct VariogramSurrogates<'a> {
     values: &'a [f64],
@@ -172,31 +170,22 @@ impl<'a> VariogramSurrogates<'a> {
     /// Least squares of the observed semivariogram on `fitted` over bins holding pairs:
     /// (`α`, `β`, residual sum of squares, `R²`).
     fn fit(&self, fitted: &[f64]) -> Option<(f64, f64, f64, f64)> {
-        let bins = (0..fitted.len())
+        let points = (0..fitted.len())
             .filter(|&bin| self.pair_counts[bin] > 0)
+            .map(|bin| (fitted[bin], self.target[bin]))
             .collect::<Vec<_>>();
-        let count = bins.len() as f64;
-        let mean_x = bins.iter().map(|&bin| fitted[bin]).sum::<f64>() / count;
-        let mean_y = bins.iter().map(|&bin| self.target[bin]).sum::<f64>() / count;
-        let sxx = bins
-            .iter()
-            .map(|&b| (fitted[b] - mean_x).powi(2))
-            .sum::<f64>();
-        let sxy = bins
-            .iter()
-            .map(|&b| (fitted[b] - mean_x) * (self.target[b] - mean_y))
-            .sum::<f64>();
-        let syy = bins
-            .iter()
-            .map(|&b| (self.target[b] - mean_y).powi(2))
-            .sum::<f64>();
-        if !(sxx > 0.0 && sxx.is_finite()) {
+        let sums = CenteredSums::new(&points);
+        if !(sums.xx > 0.0 && sums.xx.is_finite()) {
             return None;
         }
-        let beta = sxy / sxx;
-        let alpha = mean_y - beta * mean_x;
-        let sse = (syy - beta * sxy).max(0.0);
-        let r_squared = if syy > 0.0 { 1.0 - sse / syy } else { 1.0 };
+        let beta = sums.xy / sums.xx;
+        let alpha = sums.mean_y - beta * sums.mean_x;
+        let sse = (sums.yy - beta * sums.xy).max(0.0);
+        let r_squared = if sums.yy > 0.0 {
+            1.0 - sse / sums.yy
+        } else {
+            1.0
+        };
         Some((alpha, beta, sse, r_squared))
     }
 }

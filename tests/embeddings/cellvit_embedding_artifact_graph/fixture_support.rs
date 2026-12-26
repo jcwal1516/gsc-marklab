@@ -176,42 +176,12 @@ pub(super) fn embedding_parquet_manifest(row_count: u64, dimension: u32) -> Tabl
 }
 
 pub(super) fn context() -> EmbeddingSpatialContext {
-    let image_id = CoordinateFrameId::new("image-pixels").expect("image frame");
-    let physical_id = CoordinateFrameId::new("slide-micrometers").expect("physical frame");
-    let transform_id = TransformId::new("pixel-to-micrometer").expect("transform");
-    let registry = CoordinateRegistry::new(
-        vec![
-            CoordinateFrame::new(
-                image_id.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Pixel,
-                CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-            )
-            .expect("image frame"),
-            CoordinateFrame::new(
-                physical_id.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Micrometer,
-                CoordinateSpace::Physical,
-            )
-            .expect("physical frame"),
-        ],
-        Vec::new(),
-        vec![FrameTransform::new(
-            transform_id.clone(),
-            image_id.clone(),
-            physical_id.clone(),
-            TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-            None,
-        )],
-        Vec::new(),
-    )
-    .expect("registry");
+    let frames = half_micron_registry("image-pixels", "slide-micrometers", "pixel-to-micrometer");
     EmbeddingSpatialContext::new(
-        &registry,
-        image_id,
-        physical_id,
-        transform_id,
+        &frames.registry,
+        frames.image,
+        frames.physical,
+        frames.transform,
         PositiveRational::new(1, 2).expect("mpp x"),
         PositiveRational::new(1, 2).expect("mpp y"),
         [1_024, 1_024],
@@ -220,29 +190,6 @@ pub(super) fn context() -> EmbeddingSpatialContext {
         PatchBoundaryPolicy::FullyContainedOnly,
     )
     .expect("context")
-}
-
-pub(super) fn hierarchy(expected: &ExpectedCellSet) -> CohortHierarchy {
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient"));
-    let slide = HierarchyId::from(SlideId::new("slide").expect("slide"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy")
 }
 
 pub(super) fn build_fixture(
@@ -451,7 +398,7 @@ pub(super) fn build_fixture_with_rows_and_sources(
         Vec::new(),
         None,
     );
-    let hierarchy = hierarchy(&expected);
+    let hierarchy = cell_hierarchy(&expected);
     let mut next_embedding_row = 0_u64;
     let row_link_entries = rows
         .iter()
@@ -702,52 +649,6 @@ pub(super) fn embedding_budgets() -> EmbeddingColumnarBudgets {
     )
 }
 
-#[cfg(feature = "csv")]
-pub(super) fn all_present_source_csv(row_count: usize) -> Vec<u8> {
-    let mut bytes = concat!(
-        "cell_id,case_id,specimen_id,timepoint,fragment_id,roi_id,native_row,",
-        "embedding_row,x_px,y_px,x_um,y_um,cell_type_id,cell_type_label,",
-        "type_probability,nucleus_area_um2,nucleus_perimeter_um,eccentricity,",
-        "solidity,circularity,qc_pass,block_500_id,split\r\n"
-    )
-    .as_bytes()
-    .to_vec();
-    for row in 0..row_count {
-        bytes.extend_from_slice(
-            format!(
-                "source-{row:08},case,synthetic,time,fragment,roi,{row},{row},1,2,3,4,1,label,0.5,10,5,0.2,0.8,0.7,True,block,train\r\n"
-            )
-            .as_bytes(),
-        );
-    }
-    bytes
-}
-
-#[cfg(feature = "csv")]
-pub(super) fn all_present_source_npy(rows: &[Vec<f32>]) -> Vec<u8> {
-    let dictionary = format!(
-        "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 1280), }}",
-        rows.len()
-    );
-    let padding = (16 - ((10 + dictionary.len() + 1) % 16)) % 16;
-    let mut header = dictionary.into_bytes();
-    header.resize(header.len() + padding, b' ');
-    header.push(b'\n');
-    let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
-    bytes.extend_from_slice(
-        &u16::try_from(header.len())
-            .expect("small NPY header")
-            .to_le_bytes(),
-    );
-    bytes.extend_from_slice(&header);
-    for row in rows {
-        for value in row {
-            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
-        }
-    }
-    bytes
-}
-
 pub(super) fn write_embedding_table(
     fixture: &Fixture,
     row: CellEmbeddingRow,
@@ -755,13 +656,12 @@ pub(super) fn write_embedding_table(
     write_embedding_rows_arrow(fixture, vec![row], embedding_budgets())
 }
 
-pub(super) fn write_embedding_rows_arrow(
+pub(super) fn bound_embedding_table(
     fixture: &Fixture,
     rows: Vec<CellEmbeddingRow>,
-    budgets: EmbeddingColumnarBudgets,
-) -> (CellEmbeddingTable, Vec<u8>, ArtifactRecord) {
+    maximum_retained_bytes: usize,
+) -> (CellEmbeddingTable, CellEmbeddingTablePhysicalBindings) {
     let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
     let table = CellEmbeddingTable::from_rows(
         fixture.dimension,
         &fixture.expected,
@@ -769,17 +669,56 @@ pub(super) fn write_embedding_rows_arrow(
         fixture.provenance_artifact_id,
         fixture.row_link.logical_digest(),
         rows,
-        budgets.maximum_retained_bytes(),
+        maximum_retained_bytes,
     )
     .expect("embedding table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
+    let bindings = physical_bindings(fixture, &table);
+    (table, bindings)
+}
+
+pub(super) fn physical_bindings(
+    fixture: &Fixture,
+    table: &CellEmbeddingTable,
+) -> CellEmbeddingTablePhysicalBindings {
+    let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
+    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
+    CellEmbeddingTablePhysicalBindings::new(
         expected_record.id(),
         fixture.provenance_artifact_id,
         row_link_record.id(),
         fixture.row_link.logical_digest(),
         table.qc_summary().logical_digest(),
     )
-    .expect("physical bindings");
+    .expect("physical bindings")
+}
+
+fn draft_embedding_record(
+    fixture: &Fixture,
+    kind: &str,
+    bytes: &[u8],
+    manifest: TableManifest,
+) -> ArtifactRecord {
+    let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
+    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
+    draft_record(
+        "marklab.cell_embedding_table",
+        kind,
+        bytes,
+        vec![
+            expected_record.id(),
+            fixture.provenance_artifact_id,
+            row_link_record.id(),
+        ],
+        Some(manifest),
+    )
+}
+
+pub(super) fn write_embedding_rows_arrow(
+    fixture: &Fixture,
+    rows: Vec<CellEmbeddingRow>,
+    budgets: EmbeddingColumnarBudgets,
+) -> (CellEmbeddingTable, Vec<u8>, ArtifactRecord) {
+    let (table, bindings) = bound_embedding_table(fixture, rows, budgets.maximum_retained_bytes());
     let mut bytes = Vec::new();
     write_cell_embedding_table_arrow(&mut bytes, &table, bindings, budgets)
         .expect("write Arrow table");
@@ -788,40 +727,20 @@ pub(super) fn write_embedding_rows_arrow(
 }
 
 pub(super) fn embedding_table_record(fixture: &Fixture, bytes: &[u8]) -> ArtifactRecord {
-    let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
-    draft_record(
-        "marklab.cell_embedding_table",
+    draft_embedding_record(
+        fixture,
         "application/vnd.marklab.cell-embedding-table.v1+arrow",
         bytes,
-        vec![
-            expected_record.id(),
-            fixture.provenance_artifact_id,
-            row_link_record.id(),
-        ],
-        Some(embedding_manifest(
-            fixture.row_link.row_count(),
-            fixture.dimension,
-        )),
+        embedding_manifest(fixture.row_link.row_count(), fixture.dimension),
     )
 }
 
 pub(super) fn embedding_parquet_record(fixture: &Fixture, bytes: &[u8]) -> ArtifactRecord {
-    let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
-    draft_record(
-        "marklab.cell_embedding_table",
+    draft_embedding_record(
+        fixture,
         "application/vnd.marklab.cell-embedding-table.v1+parquet",
         bytes,
-        vec![
-            expected_record.id(),
-            fixture.provenance_artifact_id,
-            row_link_record.id(),
-        ],
-        Some(embedding_parquet_manifest(
-            fixture.row_link.row_count(),
-            fixture.dimension,
-        )),
+        embedding_parquet_manifest(fixture.row_link.row_count(), fixture.dimension),
     )
 }
 
@@ -837,26 +756,7 @@ pub(super) fn write_embedding_rows_parquet(
     rows: Vec<CellEmbeddingRow>,
     budgets: EmbeddingColumnarBudgets,
 ) -> (CellEmbeddingTable, Vec<u8>, ArtifactRecord) {
-    let expected_record = record_with_schema(fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(fixture, "marklab.cell_embedding_row_link");
-    let table = CellEmbeddingTable::from_rows(
-        fixture.dimension,
-        &fixture.expected,
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        fixture.row_link.logical_digest(),
-        rows,
-        budgets.maximum_retained_bytes(),
-    )
-    .expect("embedding table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("physical bindings");
+    let (table, bindings) = bound_embedding_table(fixture, rows, budgets.maximum_retained_bytes());
     let mut bytes = Vec::new();
     write_cell_embedding_table_parquet(&mut bytes, &table, bindings, budgets)
         .expect("write Parquet table");

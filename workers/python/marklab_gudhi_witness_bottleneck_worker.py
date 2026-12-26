@@ -43,7 +43,7 @@ def validate_diagram(diagram):
 
 def main():
     require_versions(gudhi=gudhi.__version__)
-    request_bytes = read_request(16 * MIB)
+    request_bytes = read_request(64 * MIB)
     request = json.loads(request_bytes)
     if (
         request["format"] != "marklab.gudhi_witness_bottleneck_request"

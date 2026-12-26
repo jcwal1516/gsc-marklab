@@ -6,10 +6,10 @@ use marklab_bayes::advanced::{
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::AdaptiveWindowSpdeProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::bayes_advanced::{self, PreparedAdvancedBayes};
 
@@ -18,8 +18,8 @@ pub(super) const LOCK_KIND: &str = "application/vnd.marklab.python-lock+text;ver
 pub(super) const WORKER_KIND: &str = "application/vnd.marklab.python-worker+source;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-adaptive-window-spde-node-v3";
 
-pub(super) fn run(args: AdaptiveWindowSpdeProjectArgs) -> Result<(), CliError> {
-    let AdaptiveWindowSpdeProjectArgs {
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
+    let SpecProjectArgs {
         project: project_path,
         input: input_path,
         out: output_path,
@@ -60,17 +60,12 @@ pub(super) fn run(args: AdaptiveWindowSpdeProjectArgs) -> Result<(), CliError> {
             validate_adaptive_scientific_result(result).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "adaptive-window-spde",
         &project_path,
         &node,
         ("marklab.adaptive_window_spde", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "adaptive-window-spde",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 

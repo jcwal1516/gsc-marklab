@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use thiserror::Error;
 
-use crate::standardization::is_inactive;
+use crate::standardization::{is_inactive, standardize};
 
 #[derive(Clone, Debug)]
 pub struct TrainingRegion {
@@ -58,8 +58,6 @@ pub struct RegionRetrievalIndexArtifact {
     pub training_population_sd: Vec<f64>,
     pub domain: String,
     pub provenance_sha256: String,
-    /// Features constant on the training regions, in declared order. They standardize to zero
-    /// for training and query regions alike, so they add nothing to any distance.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inactive_features: Vec<String>,
     #[serde(skip)]
@@ -319,15 +317,6 @@ pub fn retrieve_analogous_regions(
         matches,
         claim_status: ClaimStatus::AnalogousUnderFrozenMetricNotBiologicallyIdentical,
     })
-}
-fn standardize(embedding: &[f64], mean: &[f64], sd: &[f64], inactive: &[bool]) -> Vec<f64> {
-    embedding
-        .iter()
-        .zip(mean)
-        .zip(sd)
-        .zip(inactive)
-        .map(|(((v, m), s), inactive)| if *inactive { 0.0 } else { (v - m) / s })
-        .collect()
 }
 fn dist(a: &[f64], b: &[f64]) -> f64 {
     a.iter()

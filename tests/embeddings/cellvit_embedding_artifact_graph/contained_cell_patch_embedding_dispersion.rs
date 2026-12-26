@@ -2,6 +2,7 @@ use std::mem::size_of;
 
 use super::declared_embedding_support as embedding_support;
 use super::*;
+use crate::source_records::publish_source_record;
 use marklab::{
     embeddings::{
         contained_cell_patch_embedding_dispersion, contained_patch_binary_nucleus_area_contrast,
@@ -13,9 +14,8 @@ use marklab::{
         ContainedCellPatchEmbeddingDispersionError, ContainedCellPatchEmbeddingDispersionStatus,
         ContainedPatchBinaryNucleusAreaContrastError,
         ContainedPatchBinaryNucleusAreaContrastStatus, DeclaredBinaryGroupNucleusAreaContrastError,
-        DeclaredCellPatchAssignment, EffectiveReceptiveField, ExpectedPatchSet,
-        PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
-        VerifiedCellPatchInputArtifactGraph, VerifiedCellPatchLinkArtifact,
+        DeclaredCellPatchAssignment, ExpectedPatchSet, PatchEmbeddingContext, PatchFootprint,
+        PatchFootprintSet, VerifiedCellPatchInputArtifactGraph, VerifiedCellPatchLinkArtifact,
     },
     marks::{
         BinaryMarkDeclaration, DeclaredScalarInputError, DeclaredScalarPatternInput,
@@ -100,118 +100,13 @@ impl LinkFixture {
     }
 }
 
-fn publish_domain_record(
-    store: &LocalArtifactStore,
-    schema: &str,
-    kind: &str,
-    bytes: &[u8],
-    dependencies: Vec<marklab::workflow::ArtifactId>,
-) -> ArtifactRecord {
-    let draft = ArtifactRecord::new(
-        ArtifactRef::from_bytes(kind, bytes).expect("artifact content"),
-        ArtifactSchema::new(schema, 1).expect("artifact schema"),
-        None,
-        dependencies,
-        BTreeMap::new(),
-        vec![ArtifactLocator::new(
-            StoreId::new("fixture-source").expect("source store"),
-            ArtifactKey::new(format!("fixtures/contained-cell-patch/{schema}"))
-                .expect("source key"),
-            None,
-        )
-        .expect("source locator")],
-    )
-    .expect("artifact record");
-    store
-        .publish(&draft, |writer| writer.write_all(bytes))
-        .expect("publish fixture artifact")
-        .into_record()
-}
-
 fn link_hierarchy(cells: &[CellId], patches: &[PatchId], slide_id: &SlideId) -> CohortHierarchy {
-    let patient =
-        HierarchyId::from(PatientId::new("contained-dispersion-patient").expect("patient ID"));
-    let slide = HierarchyId::from(slide_id.clone());
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(cells.iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(patches.iter().cloned().map(|patch_id| {
-        HierarchyNode::new(
-            HierarchyId::from(patch_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("contained-dispersion hierarchy")
-}
-
-fn patch_context(hierarchy: &CohortHierarchy, slide_id: SlideId) -> PatchEmbeddingContext {
-    let image_id =
-        CoordinateFrameId::new("contained-dispersion-image-pixels").expect("image frame");
-    let physical_id =
-        CoordinateFrameId::new("contained-dispersion-slide-micrometers").expect("physical frame");
-    let transform_id =
-        TransformId::new("contained-dispersion-pixel-to-micrometer").expect("transform");
-    let registry = CoordinateRegistry::new(
-        vec![
-            CoordinateFrame::new(
-                image_id.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Pixel,
-                CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-            )
-            .expect("image frame"),
-            CoordinateFrame::new(
-                physical_id.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Micrometer,
-                CoordinateSpace::Physical,
-            )
-            .expect("physical frame"),
-        ],
-        Vec::new(),
-        vec![FrameTransform::new(
-            transform_id.clone(),
-            image_id.clone(),
-            physical_id.clone(),
-            TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-            None,
-        )],
-        Vec::new(),
-    )
-    .expect("coordinate registry");
-    PatchEmbeddingContext::new(
-        hierarchy,
-        &registry,
+    let leaves = cells.iter().cloned().map(HierarchyId::from);
+    slide_hierarchy(
+        "contained-dispersion-patient",
         slide_id,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
-        [640, 256],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
-        PatchBoundaryPolicy::FullyContainedOnly,
-        DOMAIN_BUDGET,
+        leaves.chain(patches.iter().cloned().map(HierarchyId::from)),
     )
-    .expect("patch context")
 }
 
 fn derive_contained_link(
@@ -306,7 +201,7 @@ fn link_fixture(embedding: &Fixture) -> LinkFixture {
         DOMAIN_BUDGET,
     )
     .expect("expected patches");
-    let expected_patch_record = publish_domain_record(
+    let expected_patch_record = publish_source_record(
         &embedding.store,
         "marklab.expected_patch_set",
         "application/vnd.marklab.expected-patch-set.v1+json",
@@ -315,8 +210,19 @@ fn link_fixture(embedding: &Fixture) -> LinkFixture {
             .expect("expected-patch JSON"),
         Vec::new(),
     );
-    let context = patch_context(&hierarchy, slide_id);
-    let context_record = publish_domain_record(
+    let context = patch_context(
+        &hierarchy,
+        slide_id,
+        half_micron_registry(
+            "contained-dispersion-image-pixels",
+            "contained-dispersion-slide-micrometers",
+            "contained-dispersion-pixel-to-micrometer",
+        ),
+        [640, 256],
+        PatchBoundaryPolicy::FullyContainedOnly,
+        DOMAIN_BUDGET,
+    );
+    let context_record = publish_source_record(
         &embedding.store,
         "marklab.patch_embedding_context",
         "application/vnd.marklab.patch-embedding-context.v1+json",
@@ -345,28 +251,28 @@ fn link_fixture(embedding: &Fixture) -> LinkFixture {
     )
     .expect("publish footprints")
     .into_record();
-    let source_coordinates = publish_domain_record(
+    let source_coordinates = publish_source_record(
         &embedding.store,
         "marklab.cell_anchor_source_coordinates",
         "application/vnd.marklab.cell-anchor-source-coordinates.v1+binary",
         b"opaque-contained-dispersion-cell-anchors",
         Vec::new(),
     );
-    let run_config = publish_domain_record(
+    let run_config = publish_source_record(
         &embedding.store,
         "marklab.embedding_run_config",
         "application/json",
         b"contained-dispersion-run-config",
         Vec::new(),
     );
-    let environment = publish_domain_record(
+    let environment = publish_source_record(
         &embedding.store,
         "marklab.execution_environment",
         "application/json",
         b"contained-dispersion-environment",
         Vec::new(),
     );
-    let converter = publish_domain_record(
+    let converter = publish_source_record(
         &embedding.store,
         "marklab.converter_manifest",
         "application/json",
@@ -382,7 +288,7 @@ fn link_fixture(embedding: &Fixture) -> LinkFixture {
         DOMAIN_BUDGET,
     )
     .expect("cell-patch producer");
-    let producer_record = publish_domain_record(
+    let producer_record = publish_source_record(
         &embedding.store,
         "marklab.cell_patch_link_producer",
         "application/vnd.marklab.cell-patch-link-producer.v1+json",

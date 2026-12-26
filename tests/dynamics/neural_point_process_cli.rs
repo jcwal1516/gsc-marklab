@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn jax_neural_cox_and_marked_likelihood_learn_heldout_spatial_and_mark_structure() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patterns.json");
     let patterns = (0..12)
         .map(|patient| {
             let context = if (patient as usize).is_multiple_of(2) {
@@ -44,24 +40,8 @@ fn jax_neural_cox_and_marked_likelihood_learn_heldout_spatial_and_mark_structure
         "seed":73,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "neural",
-            "point-process",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("neural point-process", fixture.to_string());
     assert_eq!(result["format"], "marklab.neural_marked_cox_process");
     assert_eq!(result["backend"]["jax_version"], "0.11.1");
     assert!(

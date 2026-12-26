@@ -25,8 +25,8 @@ from marklab_worker_support.arbitrary_window import (
     statistic_check,
     validate_input_identity,
 )
+from marklab_worker_support.inhomogeneous_poisson import INPUT_LIMIT
 from marklab_worker_support.protocol import (
-    MIB,
     ContractError,
     backend_identity,
     envelope,
@@ -199,7 +199,7 @@ def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
     source_worker_digest = worker_digests(ipp.__file__)[1]
-    raw = read_request(16 * MIB)
+    raw = read_request(INPUT_LIMIT)
     request, config, observed, weights, pairs = validate(
         json.loads(raw), lock_digest, worker_digest, source_worker_digest
     )

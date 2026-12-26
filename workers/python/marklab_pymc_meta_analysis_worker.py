@@ -127,7 +127,9 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     max_iterations = integer(
         resources["maximum_total_iterations"], "resources.maximum_total_iterations", 1, 800_000
     )
-    integer(resources["maximum_output_bytes"], "resources.maximum_output_bytes", 1, MIB)
+    output_limit = integer(
+        resources["maximum_output_bytes"], "resources.maximum_output_bytes", 1, 16 * MIB
+    )
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     if sampling["chains"] * (sampling["tune"] + sampling["draws"]) > max_iterations:
         raise ContractError("sampling iterations exceed resource limit")
@@ -149,6 +151,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "standard_errors": np.asarray(standard_errors),
         "covariates": np.asarray(covariates),
         "new_site_covariate": new_site_covariate,
+        "output_limit": output_limit,
         **sampling,
     }
 
@@ -259,7 +262,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

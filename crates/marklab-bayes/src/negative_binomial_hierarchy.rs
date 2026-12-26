@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::model::numpyro_contract;
 use crate::ClaimStatus;
 use crate::{
-    hierarchical_agreement::JAX_VERSION,
-    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
+    backend_versions::JAX_VERSION,
+    validation::{
+        diagnostics_in_range, diagnostics_satisfy_policy, is_sha256, validate_scalar_summary,
+        SummarySupport,
+    },
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -509,23 +512,7 @@ impl NegativeBinomialHierarchyResult {
                 "negative-binomial hierarchy sampling or result dimensions mismatch".into(),
             ));
         }
-        if ![
-            self.diagnostics.r_hat,
-            self.diagnostics.ess_bulk,
-            self.diagnostics.ess_tail,
-            self.diagnostics.mcse_mean,
-            self.diagnostics.mcse_sd,
-            self.diagnostics.minimum_ebfmi,
-        ]
-        .iter()
-        .all(|value| value.is_finite())
-            || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
-        {
+        if !diagnostics_in_range(&self.diagnostics) {
             return Err(BayesError::WorkerContract(
                 "negative-binomial hierarchy diagnostics are invalid or nonfinite".into(),
             ));

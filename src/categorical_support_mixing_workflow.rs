@@ -1,15 +1,16 @@
 use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, declared_window_artifacts, json_artifact, verify_inputs, NodeAnalysis,
+    NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
     categorical_support_mixing::{configuration_digest, CATEGORICAL_SUPPORT_SEMANTICS},
-    marked_workflow::pattern_artifact,
     marks::{
         CategoricalSupportMixingConfig, CategoricalSupportMixingResult, DeclaredScalarPatternInput,
         ScalarMarkId,
@@ -24,7 +25,6 @@ const CONFIG_KIND: &str =
 const RESULT_KIND: &str = "application/vnd.marklab.categorical-support-mixing+json;version=1";
 const POLICY: &[u8] = b"serial;exact-physical-radius-graph;fixed-hard-labels;winner-type-pixel-support-product-sensitivity;not-class-posterior";
 
-/// Cache-addressed hard-label mixing node with continuous pixel-support sensitivity weights.
 pub struct CategoricalSupportMixingAnalysisNode<'a> {
     node: TypedNode<CategoricalSupportMixingAnalysis<'a>>,
 }
@@ -50,12 +50,6 @@ impl<'a> CategoricalSupportMixingAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref =
-            config_artifact(input, window, categorical_mark_id, support_mark_id, config)?;
-        let configuration_digest = config_ref.digest();
         let analysis = CategoricalSupportMixingAnalysis {
             input,
             window,
@@ -63,12 +57,14 @@ impl<'a> CategoricalSupportMixingAnalysisNode<'a> {
             support_mark_id,
             config,
         };
+        let inputs = analysis.input_artifacts()?;
+        let configuration_digest = inputs[3].digest();
         let node = TypedNode::register(
             project,
             id,
             NodeKind::fixed(NODE_KIND, 1, POLICY),
             analysis,
-            [pattern, declared, window_ref, config_ref],
+            inputs,
             configuration_digest,
             adapter_identity("categorical-support-mixing-node-v1"),
         )?;
@@ -77,6 +73,20 @@ impl<'a> CategoricalSupportMixingAnalysisNode<'a> {
 
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
+    }
+}
+
+impl CategoricalSupportMixingAnalysis<'_> {
+    fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
+        declared_window_artifacts(self.input, self.window, || {
+            config_artifact(
+                self.input,
+                self.window,
+                self.categorical_mark_id,
+                self.support_mark_id,
+                self.config,
+            )
+        })
     }
 }
 
@@ -89,21 +99,7 @@ impl NodeAnalysis for CategoricalSupportMixingAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(
-                self.input,
-                self.window,
-                self.categorical_mark_id,
-                self.support_mark_id,
-                self.config,
-            )?,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        verify_inputs(inputs, self.input_artifacts()?)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {
@@ -169,15 +165,16 @@ fn config_artifact(
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(input, window, categorical_mark_id, support_mark_id, config)
         .map_err(NodeError::input)?;
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        categorical_mark_id: categorical_mark_id.as_str(),
-        support_mark_id: support_mark_id.as_str(),
-        radius_um: config.radius_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            categorical_mark_id: categorical_mark_id.as_str(),
+            support_mark_id: support_mark_id.as_str(),
+            radius_um: config.radius_um(),
+            limits: config.limits(),
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(

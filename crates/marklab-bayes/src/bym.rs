@@ -4,14 +4,15 @@ use crate::areal_contract::{
     validate_scalar as validate_areal_scalar, validate_spec as validate_areal_spec, ArealSpec,
 };
 use crate::is_worker_timeout;
+use crate::validation::experimental_claim;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT, MODEL_VERSION,
-        PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT,
+        MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary,
     SarCoefficientSummary, ScalarSummary, WorkerBackend,
@@ -100,8 +101,7 @@ impl BymFitWorkerRequest {
             ));
         }
         let maximum_total_iterations = 400_000;
-        let iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let iterations = sampling.total_iterations();
         if iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "requested BYM NUTS iterations exceed 400000".into(),
@@ -110,12 +110,7 @@ impl BymFitWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: BymModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -289,25 +284,15 @@ impl BymFitWorkerResult {
             validate_scalar(&region.structured_effect, false)?;
             validate_scalar(&region.unstructured_effect, false)?;
             validate_scalar(&region.relative_risk, true)?;
-            if region.relative_risk.mean <= 0.0 || region.relative_risk.interval_lower <= 0.0 {
-                return Err(BayesError::WorkerContract(
-                    "BYM relative risk violates positive support".into(),
-                ));
-            }
         }
-        let pass = validate_predictive_and_diagnostics(
+        validate_predictive_and_diagnostics(
             &self.posterior_predictive,
             &self.diagnostics,
+            self.fit_state,
             &request.counts,
             &request.diagnostic_policy,
             "BYM",
-        )?;
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "BYM fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        )
     }
 
     pub fn into_fit(self, request: BymFitWorkerRequest, input: BymInputIdentity) -> BymFitResult {
@@ -318,11 +303,7 @@ impl BymFitWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             rank_deficiency: request.rank_deficiency,

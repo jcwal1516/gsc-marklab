@@ -1,13 +1,11 @@
 #![cfg(feature = "cli")]
 
-use assert_cmd::Command;
-use std::{fmt::Write as _, fs};
+use std::fmt::Write as _;
+
+use crate::support::command::run;
 
 #[test]
 fn complementarity_is_nested_patient_held_out_and_detects_patch_increment() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("patients.csv");
-    let output = directory.path().join("output.json");
     let mut csv = String::from(
         "patient_id,outer_fold,inner_fold,target,technical_0,clinical_0,compartment_0,acquisition_0,cell_0,patch_0,neighbor_0,measured_0\n",
     );
@@ -28,34 +26,7 @@ fn complementarity_is_nested_patient_held_out_and_detects_patch_increment() {
         )
         .unwrap();
     }
-    fs::write(&input, csv).unwrap();
-
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "test-cell-patch-complementarity",
-            "--input",
-            input.to_str().unwrap(),
-            "--outer-folds",
-            "4",
-            "--inner-folds",
-            "3",
-            "--ridge-alphas",
-            "0,0.01,0.1,1,10",
-            "--permutations",
-            "99",
-            "--seed",
-            "1409",
-            "--timeout-seconds",
-            "120",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = complementarity_result(&csv);
     assert_eq!(result["format"], "marklab.cell_patch_complementarity");
     assert_eq!(result["version"], 1);
     assert_eq!(result["backend"]["name"], "scipy");
@@ -149,44 +120,12 @@ fn complementarity_csv(technical_1: bool, constant_baseline: bool) -> String {
     csv
 }
 
-fn run_complementarity(
-    directory: &std::path::Path,
-    csv: &str,
-) -> (assert_cmd::assert::Assert, std::path::PathBuf) {
-    let input = directory.join("patients.csv");
-    let output = directory.join("output.json");
-    fs::write(&input, csv).unwrap();
-    let assert = Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "test-cell-patch-complementarity",
-            "--input",
-            input.to_str().unwrap(),
-            "--outer-folds",
-            "4",
-            "--inner-folds",
-            "3",
-            "--ridge-alphas",
-            "0,0.01,0.1,1,10",
-            "--permutations",
-            "99",
-            "--seed",
-            "1409",
-            "--timeout-seconds",
-            "120",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert();
-    (assert, output)
-}
-
 fn complementarity_result(csv: &str) -> serde_json::Value {
-    let directory = tempfile::tempdir().unwrap();
-    let (assert, output) = run_complementarity(directory.path(), csv);
-    assert.success();
-    serde_json::from_slice(&fs::read(output).unwrap()).unwrap()
+    run(
+        "bayes test-cell-patch-complementarity --outer-folds 4 --inner-folds 3 \
+         --ridge-alphas 0,0.01,0.1,1,10 --permutations 99 --seed 1409 --timeout-seconds 120",
+        csv,
+    )
 }
 
 /// `patch_0` fits the target exactly, so its inner RMSE needs an absolute rounding tolerance.

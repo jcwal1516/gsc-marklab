@@ -2,75 +2,46 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use marklab_numerics::summation::NeumaierSum;
-
 use crate::{
     classical::SpatialGeometryPlan2D,
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId, SoftNeighborhoodCompositionRow},
+    soft_neighborhood_composition::{
+        composition_rows, CompositionRows, SoftNeighborhoodCompositionError,
+    },
     ObservationWindow2D,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-/// Hard resource ceilings for one prespecified multiscale soft-neighborhood analysis.
 pub struct SoftMultiscaleNeighborhoodLimits {
-    /// Maximum accepted cell rows.
     pub maximum_points: usize,
-    /// Maximum ordered simplex classes.
     pub maximum_classes: usize,
-    /// Maximum prespecified physical radii.
     pub maximum_radii: usize,
-    /// Maximum contiguous simplex values across all rows.
     pub maximum_values: usize,
     /// Maximum directed neighbor visits summed across all radii.
     pub maximum_pair_visits: usize,
-    /// Maximum conservatively estimated retained and peak working bytes.
     pub maximum_retained_bytes: usize,
 }
 
-impl SoftMultiscaleNeighborhoodLimits {
-    /// Validate strictly positive resource ceilings.
-    pub fn new(
-        maximum_points: usize,
-        maximum_classes: usize,
-        maximum_radii: usize,
-        maximum_values: usize,
-        maximum_pair_visits: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, SoftMultiscaleNeighborhoodError> {
-        if [
-            maximum_points,
-            maximum_classes,
-            maximum_radii,
-            maximum_values,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(SoftMultiscaleNeighborhoodError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_classes,
-            maximum_radii,
-            maximum_values,
-            maximum_pair_visits,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    SoftMultiscaleNeighborhoodLimits,
+    SoftMultiscaleNeighborhoodError,
+    maximum_points,
+    maximum_classes,
+    maximum_radii,
+    maximum_values,
+    maximum_pair_visits,
+    maximum_retained_bytes,
+);
 
 #[derive(Clone, Debug, PartialEq)]
-/// A strictly increasing physical-radius schedule and its resource policy.
 pub struct SoftMultiscaleNeighborhoodConfig {
     radii_um: Box<[f64]>,
     limits: SoftMultiscaleNeighborhoodLimits,
 }
 
 impl SoftMultiscaleNeighborhoodConfig {
-    /// Validate a nonempty, finite, positive, strictly increasing radius schedule.
     pub fn new(
         radii_um: Vec<f64>,
         limits: SoftMultiscaleNeighborhoodLimits,
@@ -90,12 +61,10 @@ impl SoftMultiscaleNeighborhoodConfig {
         })
     }
 
-    /// Return the caller-prespecified radii in micrometres.
     pub fn radii_um(&self) -> &[f64] {
         &self.radii_um
     }
 
-    /// Return the exact resource policy bound into result identity.
     pub fn limits(&self) -> SoftMultiscaleNeighborhoodLimits {
         self.limits
     }
@@ -103,42 +72,27 @@ impl SoftMultiscaleNeighborhoodConfig {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-/// Complete per-cell and aggregate soft composition at one physical radius.
 pub struct SoftMultiscaleNeighborhoodScale {
-    /// Physical neighborhood radius in micrometres.
     pub radius_um: f64,
-    /// Directed neighbor incidences visited at this radius.
     pub directed_pair_visits: usize,
-    /// Number of focal cells with no neighbor at this radius.
     pub zero_neighbor_cell_count: usize,
     /// Directed-incidence-weighted target class mass, or `None` for an empty graph.
     pub mean_neighbor_class_mass: Option<Vec<f64>>,
-    /// Row-aligned focal-cell neighborhood summaries.
     pub rows: Vec<SoftNeighborhoodCompositionRow>,
-    /// Exact identity of this radius graph and its bound configuration.
     pub graph_digest: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-/// Prespecified multiscale soft-neighborhood result for one specimen pattern.
 pub struct SoftMultiscaleNeighborhoodResult {
-    /// Case identity inherited from the typed pattern.
     pub case_id: String,
-    /// Timepoint identity inherited from the typed pattern.
     pub timepoint: String,
-    /// Probability-simplex mark identifier.
     pub mark_id: String,
-    /// Declared measurement status for the simplex column.
     #[serde(with = "crate::measurement_status_wire")]
     pub measurement_status: marklab_data::MeasurementStatus,
-    /// Physical coordinate-frame identifier.
     pub coordinate_frame_id: String,
-    /// Exact observation-window identity.
     pub window_digest: String,
-    /// Ordered simplex class codebook.
     pub class_ids: Vec<String>,
-    /// Exact input, radius-list, and resource-policy identity.
     pub configuration_digest: String,
     /// Directed neighbor incidences summed across all scales.
     pub total_directed_pair_visits: usize,
@@ -148,9 +102,7 @@ pub struct SoftMultiscaleNeighborhoodResult {
     ///
     /// An entry is `None` when either adjacent radius has no neighbor incidences.
     pub adjacent_scale_total_variation_distance: Vec<Option<f64>>,
-    /// Conservative retained and peak working-byte estimate.
     pub estimated_storage_bytes: usize,
-    /// Exact resource ceilings applied to this execution.
     pub limits: SoftMultiscaleNeighborhoodLimits,
 }
 
@@ -332,66 +284,41 @@ fn evaluate_scale(
     total_visits: &mut usize,
     maximum_visits: usize,
 ) -> Result<SoftMultiscaleNeighborhoodScale, SoftMultiscaleNeighborhoodError> {
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(input.pattern().len())
-        .map_err(|_| SoftMultiscaleNeighborhoodError::AllocationFailed)?;
-    let mut mass = vec![NeumaierSum::new(); classes];
-    let mut visits = 0_usize;
-    let mut zeros = 0_usize;
-    for source in 0..input.pattern().len() {
-        let neighbors = plan
-            .index()
-            .within_radius(source, radius)
-            .map_err(geometry)?;
-        visits = visits
-            .checked_add(neighbors.len())
-            .ok_or(SoftMultiscaleNeighborhoodError::SizeOverflow)?;
-        *total_visits = total_visits
-            .checked_add(neighbors.len())
-            .ok_or(SoftMultiscaleNeighborhoodError::SizeOverflow)?;
-        if *total_visits > maximum_visits {
-            return Err(SoftMultiscaleNeighborhoodError::PairVisitLimitExceeded {
-                observed: *total_visits,
-                maximum: maximum_visits,
-            });
-        }
-        let mean = if neighbors.is_empty() {
-            zeros = zeros
-                .checked_add(1)
-                .ok_or(SoftMultiscaleNeighborhoodError::SizeOverflow)?;
-            None
-        } else {
-            let mut sums = vec![NeumaierSum::new(); classes];
-            for neighbor in &neighbors {
-                let start = neighbor.index * classes;
-                for class in 0..classes {
-                    let value = f64::from(values[start + class]);
-                    sums[class].add(value);
-                    mass[class].add(value);
-                }
+    let previous_visits = *total_visits;
+    let CompositionRows {
+        rows,
+        mean_neighbor_class_mass,
+        directed_pair_visits,
+        zero_neighbor_cell_count,
+    } = composition_rows(
+        plan.index(),
+        input.cell_ids(),
+        values,
+        classes,
+        radius,
+        maximum_visits - previous_visits,
+    )
+    .map_err(|error| match error {
+        // The visit ceiling covers all scales, so report the cumulative count.
+        SoftNeighborhoodCompositionError::PairVisitLimitExceeded { observed, .. } => {
+            match previous_visits.checked_add(observed) {
+                Some(observed) => SoftMultiscaleNeighborhoodError::PairVisitLimitExceeded {
+                    observed,
+                    maximum: maximum_visits,
+                },
+                None => SoftMultiscaleNeighborhoodError::SizeOverflow,
             }
-            Some(
-                sums.into_iter()
-                    .map(|sum| sum.total() / neighbors.len() as f64)
-                    .collect(),
-            )
-        };
-        rows.push(SoftNeighborhoodCompositionRow {
-            row: source,
-            cell_id: input.cell_ids()[source].as_str().into(),
-            neighbor_count: neighbors.len(),
-            mean_neighbor_probabilities: mean,
-        });
-    }
-    let mean_neighbor_class_mass = if visits == 0 {
-        None
-    } else {
-        Some(
-            mass.into_iter()
-                .map(|sum| sum.total() / visits as f64)
-                .collect(),
-        )
-    };
+        }
+        SoftNeighborhoodCompositionError::Geometry { reason } => {
+            SoftMultiscaleNeighborhoodError::Geometry { reason }
+        }
+        SoftNeighborhoodCompositionError::AllocationFailed => {
+            SoftMultiscaleNeighborhoodError::AllocationFailed
+        }
+        // `composition_rows` returns no other variant than size overflow.
+        _ => SoftMultiscaleNeighborhoodError::SizeOverflow,
+    })?;
+    *total_visits = previous_visits + directed_pair_visits;
     let graph_digest = ContentDigest::from_framed([
         b"marklab-soft-multiscale-radius-graph-v1".as_slice(),
         plan.logical_digest().as_bytes(),
@@ -400,8 +327,8 @@ fn evaluate_scale(
     ]);
     Ok(SoftMultiscaleNeighborhoodScale {
         radius_um: radius,
-        directed_pair_visits: visits,
-        zero_neighbor_cell_count: zeros,
+        directed_pair_visits,
+        zero_neighbor_cell_count,
         mean_neighbor_class_mass,
         rows,
         graph_digest: graph_digest.to_string(),
@@ -451,48 +378,34 @@ fn geometry(error: impl std::fmt::Display) -> SoftMultiscaleNeighborhoodError {
 }
 
 #[derive(Clone, Debug, Error, PartialEq)]
-/// Explicit validation, resource, geometry, and allocation failures for multiscale composition.
 pub enum SoftMultiscaleNeighborhoodError {
-    /// At least one resource ceiling was zero.
     #[error("soft multiscale neighborhood resource limits must be positive")]
     InvalidResourceLimit,
-    /// The radius schedule was empty, over limit, non-finite, non-positive, or non-increasing.
     #[error("soft multiscale radii must be nonempty, bounded, finite, positive, and increasing")]
     InvalidConfig,
-    /// The requested probability-simplex column was absent.
     #[error("typed probability-simplex column is missing")]
     MissingProbabilitySimplex,
-    /// The validated pattern contained no cell rows.
     #[error("soft multiscale neighborhood requires at least one row")]
     EmptyInput,
-    /// The pattern and window use different coordinate frames.
     #[error("soft multiscale input and window frames differ")]
     CoordinateFrameMismatch,
-    /// The point ceiling was exceeded.
     #[error("soft multiscale point limit exceeded")]
     PointLimitExceeded,
-    /// The simplex-class ceiling was exceeded.
     #[error("soft multiscale class limit exceeded")]
     ClassLimitExceeded,
     /// The contiguous simplex-value ceiling or expected shape was violated.
     #[error("soft multiscale value limit exceeded")]
     ValueLimitExceeded,
-    /// Total directed neighbor work exceeded its ceiling.
     #[error("soft multiscale pair visits exceeded {maximum} at {observed}")]
     PairVisitLimitExceeded { observed: usize, maximum: usize },
-    /// The conservative retained-byte estimate exceeded its ceiling.
     #[error("soft multiscale requires {required} bytes; maximum is {maximum}")]
     RetainedByteLimitExceeded { required: usize, maximum: usize },
-    /// The typed declared input failed revalidation.
     #[error("soft multiscale declared input is invalid: {reason}")]
     InvalidDeclaredInput { reason: String },
-    /// Exact spatial geometry construction or traversal failed.
     #[error("soft multiscale geometry failed: {reason}")]
     Geometry { reason: String },
-    /// Checked size or work arithmetic overflowed.
     #[error("soft multiscale size arithmetic overflow")]
     SizeOverflow,
-    /// A bounded allocation failed.
     #[error("soft multiscale allocation failed")]
     AllocationFailed,
 }

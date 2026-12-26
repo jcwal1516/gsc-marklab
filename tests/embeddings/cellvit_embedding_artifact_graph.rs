@@ -32,12 +32,12 @@ use marklab::{
         TableManifest, TableScalarType, VerifiedReaderError,
     },
     CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatientId, ReplicationRole, SlideId, SpatialAxis, TransformId,
-    TransformMatrix,
+    CoordinateSpace, CoordinateUnit, HierarchyId, SlideId, SpatialAxis,
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
+
+use crate::slide_domain::{cell_hierarchy, half_micron_registry, patch_context, slide_hierarchy};
 
 #[path = "cellvit_embedding_artifact_graph/fixture_support.rs"]
 mod fixture_support;

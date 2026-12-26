@@ -9,6 +9,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::{BetaBinomialSlideArgs, Fit, GroupContrast};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -43,6 +44,20 @@ pub(crate) type PreparedBetaBinomialGroupGenderSlideHierarchy = Prepared<
     BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
     BetaBinomialGroupGenderSlideHierarchyInputIdentity,
 >;
+
+checked_model_args!(
+    BetaBinomialSlideArgs,
+    BetaBinomialGroupGenderSlide,
+    PreparedBetaBinomialGroupGenderSlideHierarchy,
+    |self| prepare(self),
+    {
+        "intercept_sd" => intercept_prior_sd,
+        "group_effect_sd" => group_effect_prior_sd,
+        "gender_effect_sd" => gender_effect_prior_sd,
+        "patient_sd" => patient_log_odds_sd_prior_sd,
+        "slide_concentration_sd" => slide_concentration_prior_sd,
+    }
+);
 
 pub(crate) fn prepare(
     model: BetaBinomialSlideArgs,

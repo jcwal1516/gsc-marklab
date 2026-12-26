@@ -9,10 +9,10 @@
 //! HalfNormal(patient_sd_scale)` and `pattern_sd ~ HalfNormal(pattern_sd_scale)`. Effects are
 //! non-centred; pattern effects are centred within patient and `latent = L z` within pattern,
 //! where `L` is block-diagonal by pattern: a Matern-3/2 factor with the fixed `field_amplitude`,
-//! `field_length_scale_um` and `jitter` from `Priors` (constants, not priors). A complete fit
-//! claims `experimental_replicated_pattern_hierarchy`; the null is `group_effect = 0`.
+//! `field_length_scale_um` and `jitter` from `Priors` (constants, not priors). The null is
+//! `group_effect = 0`.
 
-use super::posterior_validation::{diagnostics_pass, summary_valid};
+use super::posterior_validation::{fit_state_valid, replicated_counts_valid, summary_valid};
 use crate::BackendContract;
 use crate::BayesError;
 use crate::DiagnosticPolicy;
@@ -61,7 +61,7 @@ pub struct Node {
     pub count: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Priors {
     pub intercept_mean: f64,
@@ -75,7 +75,7 @@ pub struct Priors {
     pub jitter: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resources {
     pub maximum_patients: usize,
@@ -116,7 +116,7 @@ impl WorkerRequest {
     }
 
     pub fn completed_draws(&self) -> u64 {
-        u64::from(self.sampling.chains) * u64::from(self.sampling.draws_per_chain)
+        self.sampling.completed_draws()
     }
 
     pub fn patient_count(&self) -> usize {
@@ -233,6 +233,21 @@ pub struct PatternPosteriorPredictive {
     pub node_variance_two_sided_tail_probability: f64,
 }
 
+impl PatternPosteriorPredictive {
+    fn replicates_valid(&self) -> bool {
+        replicated_counts_valid([
+            self.replicated_total_count_mean,
+            self.replicated_total_count_sd,
+            self.replicated_total_count_interval_lower,
+            self.replicated_total_count_interval_upper,
+            self.total_count_two_sided_tail_probability,
+            self.observed_node_count_variance,
+            self.replicated_node_count_variance_mean,
+            self.node_variance_two_sided_tail_probability,
+        ])
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerResult {
@@ -283,65 +298,41 @@ pub struct ResultDocument {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $request:expr, $request_sha256:expr) => {{
+        let (fit, request) = ($fit, $request);
+        let posterior = [
+            &fit.posterior.intercept,
+            &fit.posterior.group_effect,
+            &fit.posterior.covariate_effect,
+            &fit.posterior.patient_sd,
+            &fit.posterior.pattern_sd,
+        ];
+        fit.format == "marklab.bayesian_replicated_arbitrary_window_lgcp_fit"
+            && fit.version == 2
+            && fit.backend.matches(&request.backend)
+            && fit.input_sha256 == request.input_sha256
+            && fit.request_sha256 == $request_sha256
+            && fit.sampling.matches(&request.sampling)
+            && posterior.into_iter().all(summary_valid)
+            && request.patient_effects_valid(&fit.patient_effects)
+            && request.pattern_effects_valid(&fit.pattern_effects)
+            && request.nodes_valid(&fit.nodes)
+            && predictive_valid(
+                &fit.pattern_posterior_predictive,
+                request,
+                fit.sampling.completed_draws,
+            )
+            && fit_state_valid(fit.fit_state, &fit.diagnostics, &request.diagnostic_policy)
+    }};
+}
+
 pub fn validate_result(
     result: &WorkerResult,
     request: &WorkerRequest,
     request_sha256: &str,
 ) -> Result<(), BayesError> {
-    let policy = &request.diagnostic_policy;
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, policy);
-    let summaries = [
-        &result.posterior.intercept,
-        &result.posterior.group_effect,
-        &result.posterior.covariate_effect,
-        &result.posterior.patient_sd,
-        &result.posterior.pattern_sd,
-    ];
-    let patient_effects_valid =
-        result
-            .patient_effects
-            .iter()
-            .zip(&request.patients)
-            .all(|(effect, patient)| {
-                effect.patient_id == patient.patient_id && summary_valid(&effect.effect)
-            });
-    let pattern_effects_valid =
-        result
-            .pattern_effects
-            .iter()
-            .zip(&request.patterns)
-            .all(|(effect, pattern)| {
-                effect.pattern_id == pattern.pattern_id && summary_valid(&effect.effect)
-            });
-    let predictive_valid = predictive_valid(
-        &result.pattern_posterior_predictive,
-        request,
-        result.sampling.completed_draws,
-    );
-    let nodes_valid = result.nodes.len() == request.nodes.len()
-        && result.nodes.iter().zip(&request.nodes).all(|(row, node)| {
-            row.pattern_id == node.pattern_id
-                && row.node_id == node.node_id
-                && summary_valid(&row.latent_effect)
-                && summary_valid(&row.expected_count)
-                && row.expected_count.mean > 0.0
-        });
-    if result.format != "marklab.bayesian_replicated_arbitrary_window_lgcp_fit"
-        || result.version != 2
-        || !result.backend.matches(&request.backend)
-        || result.input_sha256 != request.input_sha256
-        || result.request_sha256 != request_sha256
-        || result.sampling.completed_draws
-            != u64::from(request.sampling.chains) * u64::from(request.sampling.draws_per_chain)
-        || result.patient_effects.len() != request.patients.len()
-        || result.pattern_effects.len() != request.patterns.len()
-        || summaries.iter().any(|summary| !summary_valid(summary))
-        || !patient_effects_valid
-        || !pattern_effects_valid
-        || !predictive_valid
-        || !nodes_valid
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
-    {
+    if !fit_matches!(result, request, request_sha256) {
         return Err(BayesError::WorkerContract(
             "replicated LGCP result differs".into(),
         ));
@@ -355,53 +346,17 @@ impl ResultDocument {
         request: &WorkerRequest,
         request_sha256: &str,
     ) -> Result<(), BayesError> {
-        let policy = &request.diagnostic_policy;
-        let diagnostics_pass = diagnostics_pass(&self.diagnostics, policy);
-        let patient_effects_valid =
-            self.patient_effects
-                .iter()
-                .zip(&request.patients)
-                .all(|(effect, patient)| {
-                    effect.patient_id == patient.patient_id && summary_valid(&effect.effect)
-                });
-        let pattern_effects_valid =
-            self.pattern_effects
-                .iter()
-                .zip(&request.patterns)
-                .all(|(effect, pattern)| {
-                    effect.pattern_id == pattern.pattern_id && summary_valid(&effect.effect)
-                });
-        let predictive_valid = predictive_valid(
-            &self.pattern_posterior_predictive,
-            request,
-            self.sampling.completed_draws,
-        );
-        let nodes_valid = self.nodes.len() == request.nodes.len()
-            && self.nodes.iter().zip(&request.nodes).all(|(row, node)| {
-                row.pattern_id == node.pattern_id
-                    && row.node_id == node.node_id
-                    && summary_valid(&row.latent_effect)
-                    && summary_valid(&row.expected_count)
-                    && row.expected_count.mean > 0.0
-            });
-        if self.format != "marklab.bayesian_replicated_arbitrary_window_lgcp_fit"
-            || self.version != 2
-            || !self.backend.matches(&request.backend)
-            || self.input_sha256 != request.input_sha256
-            || self.request_sha256 != request_sha256
-            || self.patient_count != request.patients.len()
-            || self.pattern_count != request.patterns.len()
-            || self.total_node_count != request.nodes.len()
-            || self.total_event_count != request.nodes.iter().map(|node| node.count).sum::<u64>()
-            || self.patient_effects.len() != request.patients.len()
-            || self.pattern_effects.len() != request.patterns.len()
-            || !patient_effects_valid
-            || !pattern_effects_valid
-            || !predictive_valid
-            || !nodes_valid
+        if !fit_matches!(self, request, request_sha256)
+            || self.patient_count != request.patient_count()
+            || self.pattern_count != request.pattern_count()
+            || self.total_node_count != request.node_count()
+            || self.total_event_count != request.event_count()
+            || self.groups != request.groups()
+            || self.cohort_count != request.cohort_count()
+            || self.priors != request.priors
+            || self.resources != request.resources
             || self.statistical_unit != StatisticalUnit::Patient
             || self.pattern_unit != "slide_pattern_nested_in_patient"
-            || (self.fit_state == FitState::Complete) != diagnostics_pass
         {
             return Err(BayesError::WorkerContract(
                 "replicated LGCP durable result identity or diagnostics differ".into(),
@@ -418,28 +373,9 @@ pub fn predictive_valid(
 ) -> bool {
     rows.len() == request.patterns.len()
         && rows.iter().zip(&request.patterns).all(|(row, pattern)| {
-            let finite = [
-                row.replicated_total_count_mean,
-                row.replicated_total_count_sd,
-                row.replicated_total_count_interval_lower,
-                row.replicated_total_count_interval_upper,
-                row.total_count_two_sided_tail_probability,
-                row.observed_node_count_variance,
-                row.replicated_node_count_variance_mean,
-                row.node_variance_two_sided_tail_probability,
-            ]
-            .into_iter()
-            .all(f64::is_finite);
             row.pattern_id == pattern.pattern_id
                 && row.observed_total_count == pattern.event_count
                 && row.replicate_count == completed_draws
-                && finite
-                && row.replicated_total_count_sd >= 0.0
-                && row.replicated_total_count_interval_lower
-                    <= row.replicated_total_count_interval_upper
-                && row.observed_node_count_variance >= 0.0
-                && row.replicated_node_count_variance_mean >= 0.0
-                && (0.0..=1.0).contains(&row.total_count_two_sided_tail_probability)
-                && (0.0..=1.0).contains(&row.node_variance_two_sided_tail_probability)
+                && row.replicates_valid()
         })
 }

@@ -7,7 +7,6 @@ use crate::multiscale::{
     records::codec::{require_retained, valid_token},
 };
 
-/// Model, checkpoint, reviewed-source, license, and extraction declarations for direct patches.
 #[derive(Clone, Eq, PartialEq)]
 pub struct MultiscaleDirectPatchModelProvenance {
     pub(super) model_family: Box<str>,
@@ -32,7 +31,6 @@ impl fmt::Debug for MultiscaleDirectPatchModelProvenance {
 }
 
 impl MultiscaleDirectPatchModelProvenance {
-    /// Validate all version-one direct model, license, citation, and extraction declarations.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         model_family: impl Into<String>,
@@ -94,44 +92,6 @@ impl MultiscaleDirectPatchModelProvenance {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn from_owned(
-        model_family: String,
-        model_version: String,
-        encoder_architecture: String,
-        checkpoint_artifact_id: ArtifactId,
-        checkpoint_content_sha256: ContentDigest,
-        source_snapshot_artifact_id: ArtifactId,
-        license_record_artifact_id: ArtifactId,
-        license_spdx: String,
-        citation: String,
-        extraction_tensor: String,
-        extraction_layer: u32,
-    ) -> Result<Self, MultiscaleEmbeddingError> {
-        validate_model_text(
-            &model_family,
-            &model_version,
-            &encoder_architecture,
-            &license_spdx,
-            &citation,
-            &extraction_tensor,
-            extraction_layer,
-        )?;
-        Ok(Self {
-            model_family: model_family.into_boxed_str(),
-            model_version: model_version.into_boxed_str(),
-            encoder_architecture: encoder_architecture.into_boxed_str(),
-            checkpoint_artifact_id,
-            checkpoint_content_sha256,
-            source_snapshot_artifact_id,
-            license_record_artifact_id,
-            license_spdx: license_spdx.into_boxed_str(),
-            citation: citation.into_boxed_str(),
-            extraction_tensor: extraction_tensor.into_boxed_str(),
-            extraction_layer,
-        })
-    }
-
     pub(super) fn heap_text_bytes(&self) -> Result<usize, MultiscaleEmbeddingError> {
         [
             self.model_family.len(),
@@ -146,7 +106,6 @@ impl MultiscaleDirectPatchModelProvenance {
     }
 }
 
-/// Shared run/environment/converter provenance for every multiscale provenance variant.
 #[derive(Clone, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingExecutionProvenance {
     pub(super) run_config_artifact_id: ArtifactId,
@@ -165,7 +124,6 @@ impl fmt::Debug for MultiscaleEmbeddingExecutionProvenance {
 }
 
 impl MultiscaleEmbeddingExecutionProvenance {
-    /// Validate exact execution roles and bounded converter identity tokens.
     pub fn new(
         run_config_artifact_id: ArtifactId,
         environment_artifact_id: ArtifactId,
@@ -191,23 +149,6 @@ impl MultiscaleEmbeddingExecutionProvenance {
         })
     }
 
-    pub(super) fn from_owned(
-        run_config_artifact_id: ArtifactId,
-        environment_artifact_id: ArtifactId,
-        converter_artifact_id: ArtifactId,
-        converter_name: String,
-        converter_version: String,
-    ) -> Result<Self, MultiscaleEmbeddingError> {
-        validate_execution_text(&converter_name, &converter_version)?;
-        Ok(Self {
-            run_config_artifact_id,
-            environment_artifact_id,
-            converter_artifact_id,
-            converter_name: converter_name.into_boxed_str(),
-            converter_version: converter_version.into_boxed_str(),
-        })
-    }
-
     pub(super) fn heap_text_bytes(&self) -> Result<usize, MultiscaleEmbeddingError> {
         self.converter_name
             .len()
@@ -216,7 +157,6 @@ impl MultiscaleEmbeddingExecutionProvenance {
     }
 }
 
-/// Exact seven artifact roles used only by direct-patch provenance.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct MultiscaleDirectPatchInputArtifacts {
     pub(super) input_normalization_artifact_id: ArtifactId,
@@ -237,7 +177,6 @@ impl fmt::Debug for MultiscaleDirectPatchInputArtifacts {
 }
 
 impl MultiscaleDirectPatchInputArtifacts {
-    /// Bind the normalization, source, identity, row-link, expected-set, and support roles.
     pub fn new(
         input_normalization_artifact_id: ArtifactId,
         source_entities_artifact_id: ArtifactId,

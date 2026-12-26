@@ -2,10 +2,10 @@ use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
 use super::super::topology::{publish_json, read_input};
+use super::check_feature_matrix;
 use super::schema::SpatialMatrixFactorSpec;
-use super::{check_feature_matrix, worker_assets};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_BACKEND;
@@ -19,7 +19,7 @@ pub(super) fn run_spatial_matrix_factor(input: PathBuf, out: PathBuf) -> Result<
         .edges
         .sort_by(|left, right| (&left.left, &left.right).cmp(&(&right.left, &right.right)));
     validate_spatial_matrix_factor(&spec)?;
-    let assets = worker_assets::load("marklab_scipy_spatial_matrix_factor_worker.py")?;
+    let assets = installed_worker("marklab_scipy_spatial_matrix_factor_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.scipy_spatial_matrix_factor_request",
         "version": 1,

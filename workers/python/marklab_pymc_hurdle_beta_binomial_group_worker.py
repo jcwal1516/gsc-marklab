@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for patient-level hurdle beta-binomial group regression."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -29,7 +27,6 @@ from marklab_worker_support.protocol import (
     backend_identity,
     exact,
     integer,
-    is_identifier,
     number,
     obj,
     require_versions,
@@ -104,41 +101,18 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     for key, expected in MODEL_CONSTANTS.items():
         exact(model[key], expected, f"model.{key}")
-    reference_group = model["reference_group"]
-    comparison_group = model["comparison_group"]
-    if (
-        not is_identifier(reference_group)
-        or not is_identifier(comparison_group)
-        or reference_group == comparison_group
-    ):
-        raise ContractError("group identities are invalid")
+    group_names = pymc_request.two_groups(model)
     priors = {name: number(model[key], f"model.{key}") for name, key in PRIOR_SCALES.items()}
     if min(value for name, value in priors.items() if name.endswith("_sd")) <= 0.0:
         raise ContractError("model prior scales must be positive")
-    patients = request["patients"]
-    if not isinstance(patients, list) or not 8 <= len(patients) <= 512:
-        raise ContractError("patient count is invalid")
-    patient_ids: list[str] = []
-    groups: list[str] = []
-    successes: list[int] = []
-    trials: list[int] = []
-    for index, raw in enumerate(patients):
-        row = obj(raw, {"patient_id", "group", "successes", "trials"}, f"patients[{index}]")
-        patient_id = row["patient_id"]
-        group = row["group"]
-        if not is_identifier(patient_id) or group not in {
-            reference_group,
-            comparison_group,
-        }:
-            raise ContractError("patient identity or group is invalid")
-        trial = integer(row["trials"], "patient.trials", 1, 10_000_000)
-        patient_ids.append(patient_id)
-        groups.append(group)
-        successes.append(integer(row["successes"], "patient.successes", 0, trial))
-        trials.append(trial)
-    if patient_ids != sorted(patient_ids) or len(set(patient_ids)) != len(patient_ids):
-        raise ContractError("patient identities must be unique and sorted")
-    for group in (reference_group, comparison_group):
+    patients = pymc_request.binomial_patients(
+        request["patients"],
+        8,
+        {"group": set(group_names)},
+        "patient identity or group is invalid",
+    )
+    groups, successes, trials = patients["group"], patients["successes"], patients["trials"]
+    for group in group_names:
         values = [
             success
             for success, observed_group in zip(successes, groups, strict=True)
@@ -163,28 +137,23 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         },
         "resources",
     )
-    if len(patients) > integer(resources["maximum_patients"], "resources.patients", 8, 512):
-        raise ContractError("patient limit exceeded")
+    pymc_request.check_patient_limit(resources, len(trials), 8)
     if sum(trials) > integer(resources["maximum_total_trials"], "resources.trials", 1, 10_000_000):
         raise ContractError("trial limit exceeded")
-    chains, draws = sampling["chains"], sampling["draws"]
-    if chains * (sampling["tune"] + draws) > integer(
-        resources["maximum_total_iterations"], "resources.iterations", 1, 400_000
-    ):
-        raise ContractError("iteration limit exceeded")
+    pymc_request.check_iteration_limit(resources, sampling)
     maximum_quantile_evaluations = integer(
         resources["maximum_predictive_quantile_evaluations"],
         "resources.predictive_quantiles",
         1,
         5_000_000,
     )
-    if chains * draws * len(patients) > maximum_quantile_evaluations:
+    if sampling["chains"] * sampling["draws"] * len(trials) > maximum_quantile_evaluations:
         raise ContractError("predictive quantile work limit exceeded")
     output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 2 * MIB)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
         **priors,
-        "indicator": np.asarray([group == comparison_group for group in groups], dtype=np.float64),
+        "indicator": np.asarray([group == group_names[1] for group in groups], dtype=np.float64),
         "successes": np.asarray(successes, dtype=np.int64),
         "trials": np.asarray(trials, dtype=np.int64),
         **sampling,

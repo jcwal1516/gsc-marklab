@@ -1,18 +1,17 @@
 use super::{codec::DecodedRecord, *};
 
-pub(super) fn validate_record_dependencies(
-    artifacts: &BTreeMap<ArtifactId, ArtifactRecord>,
-    record: &ArtifactRecord,
+pub(super) fn validate_dependencies<T>(
+    known: &BTreeMap<ArtifactId, T>,
+    artifact: ArtifactId,
+    dependencies: &[ArtifactId],
 ) -> Result<(), ArtifactCatalogError> {
-    for dependency in record.dependencies() {
-        if *dependency == record.id() {
-            return Err(ArtifactCatalogError::SelfDependency {
-                artifact: record.id(),
-            });
+    for dependency in dependencies {
+        if *dependency == artifact {
+            return Err(ArtifactCatalogError::SelfDependency { artifact });
         }
-        if !artifacts.contains_key(dependency) {
+        if !known.contains_key(dependency) {
             return Err(ArtifactCatalogError::MissingDependency {
-                artifact: record.id(),
+                artifact,
                 dependency: *dependency,
             });
         }
@@ -24,7 +23,7 @@ pub(super) fn validate_graph(
     artifacts: &BTreeMap<ArtifactId, ArtifactRecord>,
 ) -> Result<(), ArtifactCatalogError> {
     for record in artifacts.values() {
-        validate_record_dependencies(artifacts, record)?;
+        validate_dependencies(artifacts, record.id(), record.dependencies())?;
     }
     validate_acyclic(
         artifacts
@@ -37,17 +36,7 @@ pub(super) fn validate_decoded_graph(
     records: &BTreeMap<ArtifactId, DecodedRecord>,
 ) -> Result<(), ArtifactCatalogError> {
     for (id, decoded) in records {
-        for dependency in decoded.record.dependencies() {
-            if dependency == id {
-                return Err(ArtifactCatalogError::SelfDependency { artifact: *id });
-            }
-            if !records.contains_key(dependency) {
-                return Err(ArtifactCatalogError::MissingDependency {
-                    artifact: *id,
-                    dependency: *dependency,
-                });
-            }
-        }
+        validate_dependencies(records, *id, decoded.record.dependencies())?;
     }
     validate_acyclic(
         records

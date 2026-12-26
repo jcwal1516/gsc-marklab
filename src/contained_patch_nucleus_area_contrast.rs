@@ -12,19 +12,16 @@ use crate::{
         declared_binary_group_nucleus_area_contrast, DeclaredBinaryGroupNucleusAreaContrast,
         DeclaredBinaryGroupNucleusAreaContrastError,
     },
+    common::finite::canonical_zero,
     scalar_mark::{DeclaredScalarPatternInput, NucleusAreaUm2MarkDeclaration},
 };
 
-/// Availability of the equal-patch contained nucleus-area contrast.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainedPatchBinaryNucleusAreaContrastStatus {
-    /// At least one represented patch contains both exact binary groups.
     Available,
-    /// No represented patch contains both exact binary groups.
     InsufficientEligiblePatches,
 }
 
-/// Descriptive equal-patch mean of contained binary-group nucleus-area contrasts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainedPatchBinaryNucleusAreaContrast {
     status: ContainedPatchBinaryNucleusAreaContrastStatus,
@@ -49,22 +46,18 @@ pub struct ContainedPatchBinaryNucleusAreaContrast {
 }
 
 impl ContainedPatchBinaryNucleusAreaContrast {
-    /// Whether at least one patch contains marked and unmarked incidences.
     pub fn status(&self) -> ContainedPatchBinaryNucleusAreaContrastStatus {
         self.status
     }
 
-    /// Exact whole-input validation, declarations, value identity, and contrast.
     pub fn whole_input_contrast(&self) -> &DeclaredBinaryGroupNucleusAreaContrast {
         &self.whole_input_contrast
     }
 
-    /// Exact expected-cell assignment-row count.
     pub fn assignment_count(&self) -> u64 {
         self.assignment_count
     }
 
-    /// Exact contained cell-patch incidence count.
     pub fn edge_count(&self) -> u64 {
         self.edge_count
     }
@@ -79,17 +72,14 @@ impl ContainedPatchBinaryNucleusAreaContrast {
         self.eligible_patch_count
     }
 
-    /// Marked incidences belonging to eligible patches.
     pub fn eligible_marked_incidence_count(&self) -> u64 {
         self.eligible_marked_incidence_count
     }
 
-    /// Unmarked incidences belonging to eligible patches.
     pub fn eligible_unmarked_incidence_count(&self) -> u64 {
         self.eligible_unmarked_incidence_count
     }
 
-    /// All marked and unmarked incidences belonging to eligible patches.
     pub fn eligible_incidence_count(&self) -> u64 {
         self.eligible_incidence_count
     }
@@ -99,7 +89,6 @@ impl ContainedPatchBinaryNucleusAreaContrast {
         self.excluded_incidence_count
     }
 
-    /// Equal-patch mean of marked-minus-unmarked nucleus-area contrasts.
     pub fn equal_patch_mean_marked_minus_unmarked_nucleus_area_um2(&self) -> Option<f64> {
         self.equal_patch_mean_marked_minus_unmarked_nucleus_area_um2
     }
@@ -109,96 +98,58 @@ impl ContainedPatchBinaryNucleusAreaContrast {
         self.cell_patch_logical_digest
     }
 
-    /// Expected-cell artifact identity bound by the link.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Expected-patch artifact identity bound by the link.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Exact patch-context artifact identity bound by the link.
     pub fn patch_context_artifact_id(&self) -> ArtifactId {
         self.patch_context_artifact_id
     }
 
-    /// Exact patch-footprint artifact identity bound by the link.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 
-    /// Exact verified physical assignment-table identity.
     pub fn cell_patch_assignment_artifact_id(&self) -> ArtifactId {
         self.cell_patch_assignment_artifact_id
     }
 
-    /// Exact verified physical edge-table identity.
     pub fn cell_patch_edge_artifact_id(&self) -> ArtifactId {
         self.cell_patch_edge_artifact_id
     }
 }
 
-/// Invalid scalar/link binding, unsupported mode, caller limit, or allocation.
 #[derive(Debug, Error)]
 pub enum ContainedPatchBinaryNucleusAreaContrastError {
-    /// Exact project, provenance, value, identity, or row admission failed.
     #[error(transparent)]
     WholeInputContrast(#[from] DeclaredBinaryGroupNucleusAreaContrastError),
     /// Declared interpolation is not a supported patch-local comparison weight.
     #[error("contained-patch binary nucleus-area contrast requires contained-shared assignments")]
     UnsupportedAssignmentMode,
-    /// The declared scalar input and cell-patch link name different owning slides.
     #[error("contained-patch binary nucleus-area owning slides disagree")]
     OwningSlideBindingMismatch,
-    /// One declared row and cell-patch assignment name different cells.
     #[error("contained-patch binary nucleus-area cell identity disagrees at row {row}")]
-    CellIdBindingMismatch {
-        /// First mismatched or absent assignment row.
-        row: usize,
-    },
-    /// The verified managed input graph does not describe the live link.
+    CellIdBindingMismatch { row: usize },
     #[error("contained-patch binary nucleus-area graph disagrees with the live link")]
     CellPatchGraphBindingMismatch,
-    /// The paired physical assignment/edge artifacts do not describe the live link.
     #[error("contained-patch binary nucleus-area link artifacts disagree with the live link")]
     CellPatchReceiptBindingMismatch,
-    /// Assignment traversal exceeds the caller maximum.
     #[error("contained-patch binary nucleus-area assignments {required} exceed caller maximum {maximum}")]
-    AssignmentCountBudgetExceeded {
-        /// Exact assignment-row count.
-        required: usize,
-        /// Caller-provided assignment maximum.
-        maximum: usize,
-    },
-    /// Edge traversal exceeds the caller maximum.
+    AssignmentCountBudgetExceeded { required: usize, maximum: usize },
     #[error(
         "contained-patch binary nucleus-area edges {required} exceed caller maximum {maximum}"
     )]
-    EdgeCountBudgetExceeded {
-        /// Exact incidence count.
-        required: usize,
-        /// Caller-provided edge maximum.
-        maximum: usize,
-    },
-    /// Exact edge-index storage exceeds the caller maximum.
+    EdgeCountBudgetExceeded { required: usize, maximum: usize },
     #[error("contained-patch binary nucleus-area working bytes {required} exceed caller maximum {maximum}")]
-    WorkingByteBudgetExceeded {
-        /// Exact incremental heap byte count.
-        required: usize,
-        /// Caller-provided working-byte maximum.
-        maximum: usize,
-    },
-    /// A checked count or byte computation overflowed.
+    WorkingByteBudgetExceeded { required: usize, maximum: usize },
     #[error("contained-patch binary nucleus-area size computation overflowed")]
     SizeOverflow,
-    /// Exact bounded edge-index allocation failed.
     #[error("contained-patch binary nucleus-area allocation failed for {requested} bytes")]
-    AllocationFailed {
-        /// Exact requested working bytes.
-        requested: usize,
-    },
+    AllocationFailed { requested: usize },
 }
 
 /// Compare declared nucleus area by binary group within exact contained patches.
@@ -210,12 +161,6 @@ pub enum ContainedPatchBinaryNucleusAreaContrastError {
 /// `O(N + E log E)` with one `E`-element edge-index allocation. The result proves no observation
 /// window, spatial association, segmentation accuracy, patient effect, inference, real-source
 /// result, or biological meaning.
-///
-/// # Errors
-///
-/// Returns a typed category when declared-input validation fails, assignment mode, slide, ordered CellIds,
-/// graph, or link artifacts disagree, a caller limit is insufficient, a checked size overflows, or the
-/// bounded edge-index allocation fails.
 #[allow(clippy::too_many_arguments)]
 pub fn contained_patch_binary_nucleus_area_contrast(
     project: &MarklabProject,
@@ -393,15 +338,8 @@ pub fn contained_patch_binary_nucleus_area_contrast(
     } else {
         ContainedPatchBinaryNucleusAreaContrastStatus::Available
     };
-    let equal_patch_mean_marked_minus_unmarked_nucleus_area_um2 =
-        (eligible_patch_count > 0).then(|| {
-            let value = total_patch_contrast / eligible_patch_count as f64;
-            if value == 0.0 {
-                0.0
-            } else {
-                value
-            }
-        });
+    let equal_patch_mean_marked_minus_unmarked_nucleus_area_um2 = (eligible_patch_count > 0)
+        .then(|| canonical_zero(total_patch_contrast / eligible_patch_count as f64));
 
     Ok(ContainedPatchBinaryNucleusAreaContrast {
         status,

@@ -1,19 +1,18 @@
-use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
+use crate::workflow_node::{json_artifact, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{
         DeclaredScalarPatternInput, ScalarMarkId, SoftNeighborhoodCompositionConfig,
         SoftNeighborhoodCompositionResult,
     },
     soft_neighborhood_composition::configuration_digest,
+    soft_simplex_workflow::{SoftSimplexAnalysis, SoftSimplexEstimator},
     ObservationWindow2D,
 };
 
@@ -24,14 +23,7 @@ const RESULT_KIND: &str = "application/vnd.marklab.soft-neighborhood-composition
 const POLICY: &[u8] = b"serial;exact-undirected-physical-radius-graph;complete-simplex-target-rows;typed-zero-neighbor";
 
 pub struct SoftNeighborhoodCompositionAnalysisNode<'a> {
-    node: TypedNode<SoftNeighborhoodCompositionAnalysis<'a>>,
-}
-
-struct SoftNeighborhoodCompositionAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    mark_id: &'a ScalarMarkId,
-    config: &'a SoftNeighborhoodCompositionConfig,
+    node: TypedNode<SoftSimplexAnalysis<'a, SoftNeighborhoodCompositionConfig>>,
 }
 
 impl<'a> SoftNeighborhoodCompositionAnalysisNode<'a> {
@@ -43,28 +35,13 @@ impl<'a> SoftNeighborhoodCompositionAnalysisNode<'a> {
         mark_id: &'a ScalarMarkId,
         config: &'a SoftNeighborhoodCompositionConfig,
     ) -> Result<Self, NodeError> {
-        let declared = input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(declared.digest(), window, mark_id, config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = SoftNeighborhoodCompositionAnalysis {
+        let node = SoftSimplexAnalysis {
             input,
             window,
             mark_id,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity("soft-neighborhood-composition-node-v1"),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
@@ -73,44 +50,48 @@ impl<'a> SoftNeighborhoodCompositionAnalysisNode<'a> {
     }
 }
 
-impl NodeAnalysis for SoftNeighborhoodCompositionAnalysis<'_> {
+impl SoftSimplexEstimator for SoftNeighborhoodCompositionConfig {
     type Output = SoftNeighborhoodCompositionResult;
-    type Inputs = [ArtifactRef; 4];
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, POLICY);
+    const IMPLEMENTATION: &'static str = "soft-neighborhood-composition-node-v1";
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
-    }
-
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
-        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
-        crate::marks::soft_neighborhood_composition(
-            self.input,
-            self.window,
-            self.mark_id,
-            self.config,
+    fn config_artifact(
+        &self,
+        declared_digest: ContentDigest,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<ArtifactRef, NodeError> {
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                mark_id: mark_id.as_str(),
+                radius_um: self.radius_um(),
+                limits: self.limits(),
+                logical_digest: configuration_digest(declared_digest, window, mark_id, self)
+                    .to_string(),
+            },
         )
-        .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate(output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(output)
+    fn analyze(
+        &self,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<Self::Output, NodeError> {
+        crate::marks::soft_neighborhood_composition(input, window, mark_id, self)
+            .map_err(NodeError::execution)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let output = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        validate(&output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::decode)?;
-        Ok(output)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+    fn validate(
+        &self,
+        result: &Self::Output,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> io::Result<()> {
+        validate(result, input, window, mark_id, self)
     }
 }
 
@@ -122,23 +103,6 @@ struct ConfigArtifact<'a> {
     radius_um: f64,
     limits: crate::marks::SoftNeighborhoodCompositionLimits,
     logical_digest: String,
-}
-
-fn config_artifact(
-    declared_digest: marklab_project::ContentDigest,
-    window: &ObservationWindow2D,
-    mark_id: &ScalarMarkId,
-    config: &SoftNeighborhoodCompositionConfig,
-) -> Result<ArtifactRef, NodeError> {
-    let digest = configuration_digest(declared_digest, window, mark_id, config);
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        radius_um: config.radius_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
 }
 
 fn validate(
@@ -215,8 +179,6 @@ fn validate(
 
 pub(crate) fn valid_probability_vector(values: &[f64], classes: usize) -> bool {
     values.len() == classes
-        && values
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        && values.iter().all(|value| unit_interval(*value))
         && (values.iter().sum::<f64>() - 1.0).abs() <= 1e-5
 }

@@ -3,7 +3,9 @@
 use std::{fs, path::Path};
 
 use assert_cmd::Command;
-use marklab::spatial::NearestSpaceResultDocument;
+use marklab::spatial::{NearestSpaceResult, SpatialCacheStatus, SpatialResultDocument};
+
+type Document = SpatialResultDocument<NearestSpaceResult>;
 
 fn write_fixture(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let cells = root.join("cells.csv");
@@ -89,30 +91,26 @@ fn nearest_space_cli_runs_once_and_durable_project_replays_without_a_second_exec
         .assert()
         .success();
 
-    let direct = NearestSpaceResultDocument::from_json(
+    let direct = Document::from_json(
         &fs::read_to_string(direct_out.join("result.json")).expect("direct result"),
     )
     .expect("direct document");
-    let miss = NearestSpaceResultDocument::from_json(
+    let miss = Document::from_json(
         &fs::read_to_string(miss_out.join("result.json")).expect("miss result"),
     )
     .expect("miss document");
-    let hit = NearestSpaceResultDocument::from_json(
-        &fs::read_to_string(hit_out.join("result.json")).expect("hit result"),
-    )
-    .expect("hit document");
+    let hit =
+        Document::from_json(&fs::read_to_string(hit_out.join("result.json")).expect("hit result"))
+            .expect("hit document");
     assert_eq!(direct.analysis(), miss.analysis());
     assert_eq!(miss.analysis(), hit.analysis());
     assert_eq!(
-        miss.workflow()
-            .expect("miss identity")
-            .cache_status
-            .as_str(),
-        "miss"
+        miss.workflow().expect("miss identity").cache_status,
+        SpatialCacheStatus::Miss
     );
     assert_eq!(
-        hit.workflow().expect("hit identity").cache_status.as_str(),
-        "hit"
+        hit.workflow().expect("hit identity").cache_status,
+        SpatialCacheStatus::Hit
     );
     assert_eq!(
         miss.workflow().expect("miss identity").cache_key,
@@ -130,17 +128,13 @@ fn nearest_space_cli_runs_once_and_durable_project_replays_without_a_second_exec
     command(Some(&project), &cells, &window, &changed_out, "20260828")
         .assert()
         .success();
-    let changed = NearestSpaceResultDocument::from_json(
+    let changed = Document::from_json(
         &fs::read_to_string(changed_out.join("result.json")).expect("changed result"),
     )
     .expect("changed document");
     assert_eq!(
-        changed
-            .workflow()
-            .expect("changed identity")
-            .cache_status
-            .as_str(),
-        "miss"
+        changed.workflow().expect("changed identity").cache_status,
+        SpatialCacheStatus::Miss
     );
     assert_ne!(
         changed.workflow().expect("changed identity").cache_key,

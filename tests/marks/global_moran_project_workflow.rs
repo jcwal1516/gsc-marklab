@@ -4,37 +4,27 @@ use marklab::{
         GlobalMoranPrePostNode, GlobalMoranPrePostResult, GlobalMoranWeightPolicy,
     },
     marks::{
-        BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        BinaryMarkDeclaration, MarkTable, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
+        ScalarMarkUnit,
     },
     workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
+        execute_algorithm_with_store, ArtifactSchema, CacheStatus, DurableProject,
+        DurableProjectLimits, LocalScheduler, NodeId, SchedulerLimits, WorkflowGraph,
     },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    MeasurementStatus,
 };
 use tempfile::TempDir;
 
 use crate::support::declared_scalar as support;
+use crate::support::{
+    durable_node::runtime,
+    mark_columns::{declared_input, framed_window},
+};
 use support::*;
 
 struct GraphRun {
     statuses: [CacheStatus; 3],
     result: GlobalMoranPrePostResult,
-}
-
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".to_owned()],
-        ArtifactRef::from_bytes("application/vnd.marklab.executable", b"moran-workflow-test")
-            .expect("executable identity"),
-    )
-    .expect("runtime")
 }
 
 fn run_graph(fixture: &mut Fixture, durable: &mut DurableProject, seed: u64) -> GraphRun {
@@ -109,32 +99,12 @@ fn run_graph(fixture: &mut Fixture, durable: &mut DurableProject, seed: u64) -> 
     };
     let pre_table = table(&pre_pattern);
     let post_table = table(&post_pattern);
-    let pre_input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pre_pattern,
-        &pre_table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("pre input");
-    let post_input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &post_pattern,
-        &post_table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("post input");
-    let window = ObservationWindow2D::from_geojson_str(
+    let pre_input = declared_input(fixture, &pre_pattern, &pre_table);
+    let post_input = declared_input(fixture, &post_pattern, &post_table);
+    let window = framed_window(
+        fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
+    );
     let mark_id = ScalarMarkId::new("nucleus_area_um2").expect("area mark ID");
     let design = GlobalMoranDesign::random_labeling(31, seed, GlobalMoranAlternative::TwoSided)
         .expect("design");

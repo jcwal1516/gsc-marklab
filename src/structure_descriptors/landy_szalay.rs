@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, request_window, require_cell_ids, valid_bin_edges};
+use crate::errors::Result;
 use crate::geom::spatial_index::SpatialIndex2D;
-use crate::{ObservationWindow2D, ObservationWindowLimits};
 
-/// Result format of [`landy_szalay_from_json`].
 pub const LANDY_SZALAY_FORMAT: &str = "marklab.landy_szalay";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +36,6 @@ struct Limits {
     maximum_pair_evaluations: u64,
 }
 
-/// One distance bin.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrelationBin {
@@ -50,7 +47,6 @@ pub struct CorrelationBin {
     pub xi: Option<f64>,
 }
 
-/// Landy–Szalay correlation of one pattern.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandySzalayResult {
@@ -64,16 +60,8 @@ pub struct LandySzalayResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.landy_szalay_request` version 1 and estimate `ξ`.
 pub fn landy_szalay_from_json(input: &[u8]) -> Result<LandySzalayResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("Landy-Szalay input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "Landy-Szalay")?;
     let (n, n_random) = (request.cells.len(), request.random_points.len());
     let edges = &request.bin_edges_um;
     // Worst case: every pair of every kind lies within the last edge.
@@ -87,10 +75,7 @@ pub fn landy_szalay_from_json(input: &[u8]) -> Result<LandySzalayResult> {
         || !(2..=request.limits.maximum_cells).contains(&n)
         || !(2..=request.limits.maximum_random_points).contains(&n_random)
         || work > request.limits.maximum_pair_evaluations
-        || !(2..=257).contains(&edges.len())
-        || !edges.iter().all(|edge| edge.is_finite())
-        || edges[0] < 0.0
-        || edges.windows(2).any(|pair| pair[0] >= pair[1])
+        || !valid_bin_edges(edges, 257)
     {
         return Err(invalid(
             "Landy-Szalay format, catalog sizes, bin edges (2 to 257, increasing, from 0) or \
@@ -101,17 +86,8 @@ pub fn landy_szalay_from_json(input: &[u8]) -> Result<LandySzalayResult> {
         ("coordinate_frame_id", request.coordinate_frame_id.as_str()),
         ("random_catalog_id", request.random_catalog_id.as_str()),
     ])?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
-    let window = ObservationWindow2D::from_geojson_str(
-        &serde_json::to_string(&request.window)?,
-        ObservationWindowLimits::default(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
+    let window = request_window(&request.window)?;
     let mut ids = std::collections::HashSet::new();
     if !request
         .cells

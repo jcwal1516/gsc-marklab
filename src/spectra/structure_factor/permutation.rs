@@ -390,9 +390,7 @@ pub fn permutation_whitened_spectrum(
     if pattern.len() < 2
         || pattern.n_marked() == 0
         || pattern.n_unmarked() == 0
-        || options.n_shells == 0
-        || options.n_permutations == 0
-        || options.k_chunk_modes == 0
+        || has_empty_design(options)
     {
         return Ok(None);
     }
@@ -413,9 +411,7 @@ pub fn permutation_whitened_value_spectrum(
     if pattern.len() != values.len()
         || pattern.len() < 2
         || values.iter().any(|value| !value.is_finite())
-        || options.n_shells == 0
-        || options.n_permutations == 0
-        || options.k_chunk_modes == 0
+        || has_empty_design(options)
     {
         return Ok(None);
     }
@@ -445,9 +441,7 @@ pub fn permutation_whitened_spectrum_from_observed_modes(
     if pattern.len() < 2
         || pattern.n_marked() == 0
         || pattern.n_unmarked() == 0
-        || options.n_shells == 0
-        || options.n_permutations == 0
-        || options.k_chunk_modes == 0
+        || has_empty_design(options)
         || modes.is_empty()
         || observed_mode_power.len() != modes.len()
     {
@@ -457,25 +451,11 @@ pub fn permutation_whitened_spectrum_from_observed_modes(
     let Some(context) = BinaryMarkContext::new(pattern.len(), pattern.n_marked()) else {
         return Ok(None);
     };
-    let Some(shell_plan) = ShellPlan::new(modes, options.n_shells) else {
-        return Ok(None);
-    };
-    let Some(observed_shell_power) = shell_plan.aggregate_mode_powers(&observed_mode_power) else {
-        return Ok(None);
-    };
-    let permutation_shell_powers = permutation_shell_powers(
+    whitened_spectrum(
         pattern,
         modes,
-        &shell_plan,
+        &observed_mode_power,
         MarkField::Binary(context),
-        options,
-    )?;
-
-    summarize_permutation_whitening_from_shells(
-        &shell_plan,
-        observed_shell_power,
-        permutation_shell_powers,
-        modes.len(),
         options,
     )
 }
@@ -490,34 +470,18 @@ pub fn permutation_whitened_value_spectrum_from_observed_modes(
     if pattern.len() != values.len()
         || pattern.len() < 2
         || values.iter().any(|value| !value.is_finite())
-        || options.n_shells == 0
-        || options.n_permutations == 0
-        || options.k_chunk_modes == 0
+        || has_empty_design(options)
         || modes.is_empty()
         || observed_mode_power.len() != modes.len()
     {
         return Ok(None);
     }
 
-    let Some(shell_plan) = ShellPlan::new(modes, options.n_shells) else {
-        return Ok(None);
-    };
-    let Some(observed_shell_power) = shell_plan.aggregate_mode_powers(&observed_mode_power) else {
-        return Ok(None);
-    };
-    let permutation_shell_powers = permutation_shell_powers(
+    whitened_spectrum(
         pattern,
         modes,
-        &shell_plan,
+        &observed_mode_power,
         MarkField::Continuous(values),
-        options,
-    )?;
-
-    summarize_permutation_whitening_from_shells(
-        &shell_plan,
-        observed_shell_power,
-        permutation_shell_powers,
-        modes.len(),
         options,
     )
 }
@@ -536,9 +500,7 @@ where
         || pattern.len() < 2
         || pattern.n_marked() == 0
         || pattern.n_unmarked() == 0
-        || options.n_shells == 0
-        || options.n_permutations == 0
-        || options.k_chunk_modes == 0
+        || has_empty_design(options)
         || modes.is_empty()
         || observed_mode_power.len() != modes.len()
     {
@@ -549,22 +511,37 @@ where
         return Ok(None);
     };
     let stratified_plan = StratifiedPermutationPlan::new(&pattern.mark, strata)?;
-    let Some(shell_plan) = ShellPlan::new(modes, options.n_shells) else {
-        return Ok(None);
-    };
-    let Some(observed_shell_power) = shell_plan.aggregate_mode_powers(&observed_mode_power) else {
-        return Ok(None);
-    };
-    let permutation_shell_powers = permutation_shell_powers(
+    whitened_spectrum(
         pattern,
         modes,
-        &shell_plan,
+        &observed_mode_power,
         MarkField::Stratified {
             context,
             plan: &stratified_plan,
         },
         options,
-    )?;
+    )
+}
+
+fn has_empty_design(options: SpectrumPermutationOptions) -> bool {
+    options.n_shells == 0 || options.n_permutations == 0 || options.k_chunk_modes == 0
+}
+
+fn whitened_spectrum(
+    pattern: &Pattern,
+    modes: &[KMode],
+    observed_mode_power: &[f64],
+    mark_field: MarkField<'_>,
+    options: SpectrumPermutationOptions,
+) -> Result<Option<PermutationWhitenedSpectrum>> {
+    let Some(shell_plan) = ShellPlan::new(modes, options.n_shells) else {
+        return Ok(None);
+    };
+    let Some(observed_shell_power) = shell_plan.aggregate_mode_powers(observed_mode_power) else {
+        return Ok(None);
+    };
+    let permutation_shell_powers =
+        permutation_shell_powers(pattern, modes, &shell_plan, mark_field, options)?;
 
     summarize_permutation_whitening_from_shells(
         &shell_plan,
@@ -578,7 +555,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::PatternMeta;
+    use crate::common::test_pattern_meta;
 
     #[test]
     fn permutation_shells_match_direct_phase_evaluation_for_every_mark_field() {
@@ -587,16 +564,7 @@ mod tests {
             (0..n).map(|i| i as f64 * 0.73).collect(),
             (0..n).map(|i| (i % 4) as f64 * 1.17).collect(),
             vec![0; n],
-            PatternMeta {
-                case_id: "phase-cache".into(),
-                timepoint: "post".into(),
-                protein: "mark".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            test_pattern_meta("phase-cache"),
         )
         .unwrap();
         let modes = [(0.3_f64, 0.7_f64), (-1.1, 0.9), (2.3, -0.4), (-0.1, -3.2)]

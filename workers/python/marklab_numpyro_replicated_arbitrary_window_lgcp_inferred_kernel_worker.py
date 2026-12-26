@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the inferred-kernel replicated patient LGCP."""
 
 from __future__ import annotations
 
@@ -14,25 +13,16 @@ import jax
 jax.config.update("jax_enable_x64", True)
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import arviz as az
 import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import NUTS
 
-from marklab_worker_support.diagnostics import (
-    divergence_count,
-    mcse_extremes,
-    minimum_ebfmi,
-    rank_convergence,
-    tree_depth_hits,
-)
-from marklab_worker_support.numpyro_nuts import run_chains
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, sample_nuts
+from marklab_worker_support.nuts_contract import sampling_record
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
-    backend_identity,
     read_request,
     require_versions,
     run_worker,
@@ -48,6 +38,7 @@ from marklab_worker_support.replicated_lgcp import (
     _fit_is_complete,
     _validate_numpyro_envelope,
     center_within_groups,
+    draws_are_valid,
     effect_summaries,
     inferred_kernel_prior_is_finite,
     matern32,
@@ -89,19 +80,7 @@ seed_for = seeder("marklab-numpyro-replicated-inferred-kernel-v1")
 
 
 def make_model(config: dict[str, Any]) -> Callable[[], None]:
-    """Build the inferred-kernel replicated patient LGCP for the counts in ``config``.
-
-    Likelihood: node counts ``y ~ Poisson(weight * exp(eta))`` with
-    ``eta = intercept + group_effect * group + covariate_effect * covariate
-    + patient_effect + pattern_effect + latent``.
-    Priors: ``intercept ~ Normal(intercept_mean, intercept_sd)``, group and covariate effects
-    ``~ Normal(0, sd)``, ``patient_sd, pattern_sd ~ HalfNormal(scale)``,
-    ``field_amplitude ~ HalfNormal(amplitude_scale)``, and
-    ``field_length_scale_um ~ HalfNormal(length_scale_scale)``.
-    Parameterization: non-centred hierarchy (pattern effects centred within patient); each
-    pattern's latent block is ``chol(K + jitter I) z_field`` centred within the pattern, with
-    ``K`` the Matérn-3/2 covariance of the node distances. Nodes of one pattern are contiguous.
-    """
+    """Nodes of one pattern are contiguous."""
     patient_index = jnp.asarray(config["patient_index"])
     pattern_index = jnp.asarray(config["pattern_index"])
     pattern_patient_index = jnp.asarray(config["pattern_patient_index"])
@@ -179,23 +158,10 @@ def fit(
     config: dict[str, Any], request_sha: str, source_sha: str, lock_sha: str, worker_sha: str
 ) -> dict[str, Any]:
     maximum_tree_depth = config["numpyro_maximum_tree_depth"]
-    kernel = NUTS(
-        make_model(config),
-        target_accept_prob=config["target_accept"],
-        max_tree_depth=maximum_tree_depth,
+    samples, extra = sample_nuts(
+        make_model(config), config, maximum_tree_depth, seed_for(config["seed"], "nuts")
     )
-    sampler, samples = run_chains(
-        kernel,
-        config,
-        jax.random.PRNGKey(seed_for(config["seed"], "nuts")),
-    )
-    posterior = az.from_dict({"posterior": samples})
-    r_hat, bulk, tail = rank_convergence(posterior, MONITORED)
-    mcse_mean, mcse_sd = mcse_extremes(posterior, MONITORED)
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    ebfmi = minimum_ebfmi(np.asarray(extra["energy"], dtype=np.float64))
-    divergences = divergence_count(extra["diverging"])
-    depth_hits = tree_depth_hits(extra["num_steps"], maximum_tree_depth)
+    convergence = nuts_diagnostics(samples, MONITORED, extra, maximum_tree_depth, mcse=True)
     patient_effect = samples["patient_sd"][..., None] * samples["patient_raw"]
     pattern_centered = center_within_groups(
         samples["pattern_raw"].copy(),
@@ -203,34 +169,21 @@ def fit(
         len(config["patient_ids"]),
     )
     pattern_effect = samples["pattern_sd"][..., None] * pattern_centered
-    policy = config["policy"]
     prior_finite = inferred_kernel_prior_is_finite(config)
-    finite = all(np.isfinite(value).all() for value in samples.values())
-    convergence = {
-        "r_hat": r_hat,
-        "ess_bulk": bulk,
-        "ess_tail": tail,
-        "minimum_ebfmi": ebfmi,
-        "divergences": divergences,
-        "max_tree_depth_hits": depth_hits,
-    }
-    complete = _fit_is_complete(prior_finite, finite, policy, convergence)
+    finite = draws_are_valid(samples, MONITORED)
+    complete = _fit_is_complete(prior_finite, finite, config["policy"], convergence)
     return {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_sha, worker_sha),
-        "jax_version": jax.__version__,
-        "request_sha256": request_sha,
-        "source_request_sha256": source_sha,
-        "input_sha256": config["request"]["input_sha256"],
-        "maximum_tree_depth": maximum_tree_depth,
+        **result_header(
+            RESULT_FORMAT,
+            lock_sha,
+            worker_sha,
+            request_sha,
+            source_sha,
+            input_sha256=config["request"]["input_sha256"],
+            maximum_tree_depth=maximum_tree_depth,
+        ),
         "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        "sampling": sampling_record(config),
         "posterior": {
             name: summary(samples[name], dtype=np.float64, chains=config["chains"])
             for name in (*HIERARCHY_PARAMETERS, *KERNEL_PARAMETERS)
@@ -246,8 +199,6 @@ def fit(
             "prior_predictive_finite": prior_finite,
             "posterior_finite": finite,
             **convergence,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
             "constraints_valid": finite,
             "identifiability_checks_passed": True,
         },

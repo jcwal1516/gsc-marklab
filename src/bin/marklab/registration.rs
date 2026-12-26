@@ -40,6 +40,23 @@ struct RegistrationImage {
     pixels: Vec<Vec<f64>>,
 }
 
+impl RegistrationImage {
+    fn size(&self) -> (usize, usize) {
+        (self.pixels.len(), self.pixels.first().map_or(0, Vec::len))
+    }
+
+    fn is_finite_grid(&self, (height, width): (usize, usize)) -> bool {
+        self.spacing_um
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+            && self.pixels.len() == height
+            && self
+                .pixels
+                .iter()
+                .all(|row| row.len() == width && row.iter().all(|value| value.is_finite()))
+    }
+}
+
 pub(crate) fn run_cli(command: RegistrationCommand) -> Result<(), CliError> {
     match command {
         RegistrationCommand::Nonrigid(SpecFiles { input, out }) => run_nonrigid(input, out),

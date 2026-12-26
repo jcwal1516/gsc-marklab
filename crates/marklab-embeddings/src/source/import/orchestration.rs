@@ -18,7 +18,6 @@ use super::{
     CellVitHeImportCandidate, CellVitHeImportRequest, ImportFailure, MAX_NPY_HEADER_RETAINED_BYTES,
 };
 
-/// Import complete borrowed NPY/CSV bytes through the same bounded seekable-reader path.
 pub fn import_cellvit_he_bundle_bytes(
     npy_bytes: &[u8],
     csv_bytes: &[u8],
@@ -29,7 +28,6 @@ pub fn import_cellvit_he_bundle_bytes(
     import_cellvit_he_bundle_readers(&mut npy_reader, &mut csv_reader, request)
 }
 
-/// Import bounded seekable NPY/CSV readers into one canonical allocation.
 pub fn import_cellvit_he_bundle_readers(
     npy_reader: &mut dyn ArtifactReadSeek,
     csv_reader: &mut dyn ArtifactReadSeek,
@@ -46,7 +44,6 @@ pub fn import_cellvit_he_bundle_readers(
     finish_import(npy_reader, parsed, request)
 }
 
-/// Import bound managed source records through post-verified store readers.
 pub fn import_cellvit_he_bundle_from_store(
     store: &LocalArtifactStore,
     request: CellVitHeImportRequest<'_>,

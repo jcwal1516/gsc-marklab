@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 use marklab_graph::{
     graph_group_centrality_workflow, GraphGroupCentralityNode, GraphGroupCentralitySpec,
 };
@@ -167,9 +165,6 @@ fn disconnected_closeness_matches_networkx_and_invalid_groups_fail_closed() {
 
 #[test]
 fn group_centrality_cli_publishes_the_compact_typed_result() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("centrality.json");
-    let output = directory.path().join("result.json");
     let nodes = triangle_with_tail()
         .into_iter()
         .map(|node| {
@@ -180,37 +175,18 @@ fn group_centrality_cli_publishes_the_compact_typed_result() {
             })
         })
         .collect::<Vec<_>>();
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "nodes": nodes,
-            "radius_um": 1.01,
-            "maximum_nodes": 8,
-            "maximum_candidate_pairs": 28,
-            "maximum_edges": 16,
-            "maximum_group_distance_work": 1_000,
-            "maximum_clustering_wedges": 100,
-            "maximum_working_bytes": 131_072
-        }))
-        .expect("spec JSON"),
-    )
-    .expect("fixture");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "group-centrality",
-            "--input",
-            input.to_str().expect("input path"),
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("result JSON");
+    let input = serde_json::json!({
+        "nodes": nodes,
+        "radius_um": 1.01,
+        "maximum_nodes": 8,
+        "maximum_candidate_pairs": 28,
+        "maximum_edges": 16,
+        "maximum_group_distance_work": 1_000,
+        "maximum_clustering_wedges": 100,
+        "maximum_working_bytes": 131_072
+    });
+    let result = run("graph group-centrality", input.to_string());
     assert_eq!(result["format"], "marklab.graph_group_centrality");
     assert_eq!(result["version"], 1);
     assert_eq!(result["node_count"], 4);

@@ -1,64 +1,18 @@
 #![cfg(feature = "cli")]
 
-use assert_cmd::Command;
-use std::{fmt::Write as _, fs};
+use std::fmt::Write as _;
+
+use crate::support::{
+    bayes_inputs::projected_variograms::{embeddings, BINS, PROJECTED_VARIOGRAMS},
+    input_files::InputFiles,
+};
 
 #[test]
 fn projected_variograms_fit_pca_on_training_units_and_apply_max_t() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("embeddings.csv");
-    let bins = directory.path().join("bins.csv");
-    let output = directory.path().join("output.json");
-    let mut csv = String::from(
-        "object_id,biological_unit,split,permutation_stratum,x_um,y_um,embedding_0,embedding_1\n",
-    );
-    for (unit, split, second) in [
-        ("training-unit", "train", [0.0, 0.0, 0.0, 0.0]),
-        ("held-out-unit", "test", [0.0, 1000.0, -1000.0, 500.0]),
-    ] {
-        for index in 0..4 {
-            writeln!(
-                csv,
-                "{unit}-{index},{unit},{split},{unit},{},0,{index},{}",
-                [0, 1, 3, 6][index],
-                second[index]
-            )
-            .unwrap();
-        }
-    }
-    fs::write(&input, csv).unwrap();
-    fs::write(
-        &bins,
-        "bin_id,lower_um,upper_um\nnear,0,2\nmid,2,4\nfar,4,7\n",
-    )
-    .unwrap();
-
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "projected-embedding-variograms",
-            "--input",
-            input.to_str().unwrap(),
-            "--bins",
-            bins.to_str().unwrap(),
-            "--components",
-            "1",
-            "--permutations",
-            "20",
-            "--seed",
-            "731",
-            "--maximum-pair-visits",
-            "12",
-            "--timeout-seconds",
-            "120",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[("--input", &embeddings()), ("--bins", BINS)]);
+    let result = inputs.run(&format!(
+        "bayes projected-embedding-variograms {PROJECTED_VARIOGRAMS} --maximum-pair-visits 12"
+    ));
     assert_eq!(result["format"], "marklab.projected_embedding_variograms");
     assert_eq!(result["version"], 1);
     assert_eq!(result["backend"]["name"], "scipy");
@@ -119,13 +73,8 @@ fn projected_variograms_fit_pca_on_training_units_and_apply_max_t() {
 
 #[test]
 fn projected_variograms_keep_biological_units_separate_in_pairs_and_permutations() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("embeddings.csv");
-    let bins = directory.path().join("bins.csv");
-    fs::write(&bins, "bin_id,lower_um,upper_um\nnear,0,2\nfar,2,2000\n").unwrap();
     let mut curves = Vec::new();
-    for (run, shift) in [(0, 0), (1, 1000)] {
-        let output = directory.path().join(format!("output-{run}.json"));
+    for shift in [0, 1000] {
         let mut csv = String::from(
             "object_id,biological_unit,split,permutation_stratum,x_um,y_um,embedding_0,embedding_1\n",
         );
@@ -145,32 +94,14 @@ fn projected_variograms_keep_biological_units_separate_in_pairs_and_permutations
                 .unwrap();
             }
         }
-        fs::write(&input, csv).unwrap();
-        Command::cargo_bin("marklab")
-            .unwrap()
-            .args([
-                "bayes",
-                "projected-embedding-variograms",
-                "--input",
-                input.to_str().unwrap(),
-                "--bins",
-                bins.to_str().unwrap(),
-                "--components",
-                "1",
-                "--permutations",
-                "20",
-                "--seed",
-                "731",
-                "--maximum-pair-visits",
-                "4",
-                "--timeout-seconds",
-                "120",
-                "--out",
-                output.to_str().unwrap(),
-            ])
-            .assert()
-            .success();
-        let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+        let inputs = InputFiles::new(&[
+            ("--input", &csv),
+            ("--bins", "bin_id,lower_um,upper_um\nnear,0,2\nfar,2,2000\n"),
+        ]);
+        let result = inputs.run(&format!(
+            "bayes projected-embedding-variograms {PROJECTED_VARIOGRAMS} \
+             --maximum-pair-visits 4"
+        ));
         for curve in result["curves"].as_array().unwrap() {
             assert_eq!(curve["pair_visits"], 2);
             assert_eq!(curve["family_size"], 1);
@@ -192,10 +123,6 @@ fn projected_variograms_keep_biological_units_separate_in_pairs_and_permutations
 
 #[test]
 fn projected_variograms_accept_opposite_sign_loadings_with_tied_magnitudes() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("embeddings.csv");
-    let bins = directory.path().join("bins.csv");
-    let output = directory.path().join("output.json");
     let mut csv = String::from(
         "object_id,biological_unit,split,permutation_stratum,x_um,y_um,embedding_0,embedding_1\n",
     );
@@ -209,33 +136,13 @@ fn projected_variograms_accept_opposite_sign_loadings_with_tied_magnitudes() {
             .unwrap();
         }
     }
-    fs::write(&input, csv).unwrap();
-    fs::write(&bins, "bin_id,lower_um,upper_um\nall,0,10\n").unwrap();
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "projected-embedding-variograms",
-            "--input",
-            input.to_str().unwrap(),
-            "--bins",
-            bins.to_str().unwrap(),
-            "--components",
-            "1",
-            "--permutations",
-            "20",
-            "--seed",
-            "731",
-            "--maximum-pair-visits",
-            "12",
-            "--timeout-seconds",
-            "120",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[
+        ("--input", &csv),
+        ("--bins", "bin_id,lower_um,upper_um\nall,0,10\n"),
+    ]);
+    let result = inputs.run(&format!(
+        "bayes projected-embedding-variograms {PROJECTED_VARIOGRAMS} --maximum-pair-visits 12"
+    ));
     let loading = &result["projection_artifact"]["components"][0];
     assert!((loading[0].as_f64().unwrap() - 0.5_f64.sqrt()).abs() < 1e-12);
     assert!((loading[1].as_f64().unwrap() + 0.5_f64.sqrt()).abs() < 1e-12);

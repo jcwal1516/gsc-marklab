@@ -1,10 +1,14 @@
 #[path = "../support"]
 mod support {
+    #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod command;
     pub mod pattern;
     #[cfg(feature = "cli")]
     pub mod worker_sources;
 }
 
+mod analyze_inputs;
 mod api_contract;
 mod binary_file_contract;
 mod cli;

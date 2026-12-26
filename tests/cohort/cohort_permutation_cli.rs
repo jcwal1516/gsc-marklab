@@ -1,55 +1,19 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
-use predicates::prelude::*;
+use crate::support::command::{reject, run_twice_bytes};
 
 #[test]
 fn patient_level_cli_matches_the_hand_oracle_and_is_byte_deterministic() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("endpoints.csv");
-    fs::write(
-        &input,
-        "patient_id,group,endpoint,block\n\
+    let line = "cohort permutation --group-a A --group-b B --permutations 99 --seed 17 \
+                --alternative less";
+    let csv = "patient_id,group,endpoint,block\n\
 a-1,A,8,\n\
 a-2,A,9,\n\
 b-1,B,1,\n\
-b-2,B,2,\n",
-    )
-    .expect("fixture");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    for output in [&first, &second] {
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "cohort",
-                "permutation",
-                "--input",
-                input.to_str().expect("input path"),
-                "--group-a",
-                "A",
-                "--group-b",
-                "B",
-                "--permutations",
-                "99",
-                "--seed",
-                "17",
-                "--alternative",
-                "less",
-                "--out",
-                output.to_str().expect("output path"),
-            ])
-            .assert()
-            .success();
-    }
-
-    let first_bytes = fs::read(&first).expect("first result");
-    assert_eq!(first_bytes, fs::read(&second).expect("second result"));
-    assert_eq!(first_bytes.last(), Some(&b'\n'));
-    let result: serde_json::Value = serde_json::from_slice(&first_bytes).expect("result JSON");
+b-2,B,2,\n";
+    let bytes = run_twice_bytes(line, csv.as_bytes());
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("result JSON");
     assert_eq!(result["format"], "marklab.cohort_permutation");
     assert_eq!(result["version"], 1);
     assert_eq!(result["design"]["randomization_unit"], "patient");
@@ -70,41 +34,14 @@ b-2,B,2,\n",
 
 #[test]
 fn duplicate_patient_is_rejected_before_result_publication() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("endpoints.csv");
-    let output = directory.path().join("result.json");
-    fs::write(
-        &input,
+    reject(
+        "cohort permutation --group-a A --group-b B --permutations 19 --seed 17 \
+         --alternative two-sided",
         "patient_id,group,endpoint\n\
 same,A,1\n\
 same,B,2\n\
 a-2,A,3\n\
 b-2,B,4\n",
-    )
-    .expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "permutation",
-            "--input",
-            input.to_str().expect("input path"),
-            "--group-a",
-            "A",
-            "--group-b",
-            "B",
-            "--permutations",
-            "19",
-            "--seed",
-            "17",
-            "--alternative",
-            "two-sided",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("duplicate patient_id"));
-    assert!(!output.exists());
+        "duplicate patient_id",
+    );
 }

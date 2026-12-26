@@ -1,17 +1,3 @@
-"""Simulation-based calibration (SBC) driver of the NumPyro SBC workers.
-
-``calibrate`` runs the replicates from a worker's model pieces: replicate ``index`` draws the
-truth from the prior and simulates data with ``simulate(config, rng)``, ``rng`` seeded by
-``seed_for(seed, "simulate", index)``; refits the data with ``fit(config, data, seed_for(seed,
-"fit", index))``; holds the fit to the diagnostic policy; and records ``ranks(config, samples,
-truth, data, index)``. A fit that misses the policy, or an exception, makes the replicate a
-failure. ``result`` assembles the result.
-
-The beta-binomial, Dirichlet-multinomial, and Student-t workers refit PyMC source contracts and
-also share the request contract (a PyMC source request plus ``calibration`` and ``resources``
-blocks), the dense-mass NUTS fit, and the output; they answer through ``serve``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,6 +11,7 @@ import numpyro
 from numpyro.infer import NUTS
 
 from .numpyro_nuts import nuts_diagnostics, run_chains, validate_source_request
+from .nuts_contract import convergence_passes
 from .protocol import (
     MIB,
     ContractError,
@@ -63,7 +50,6 @@ CALIBRATION_KEYS = frozenset(
 
 
 def total_trials(config: dict[str, Any]) -> int:
-    """Binomial trials simulated per replicate."""
     return int(np.asarray(config["trials"]).sum())
 
 
@@ -78,11 +64,6 @@ def validate_request(
     simulated_limit: int = 200_000_000,
     simulated_per_replicate: Callable[[dict[str, Any]], int] = total_trials,
 ) -> dict[str, Any]:
-    """Validate an SBC request and return the source configuration extended for SBC.
-
-    ``resources[simulated_resource]`` (at most ``simulated_limit``) bounds the number of
-    simulated units over all replicates, ``replicates * simulated_per_replicate(config)``.
-    """
     request, config, _ = validate_source_request(
         request,
         request_format,
@@ -137,11 +118,43 @@ def validate_request(
     config["maximum_output_bytes"] = integer(
         resources["maximum_output_bytes"], "resources.output", 1, 2 * 1_048_576
     )
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
+    return config
+
+
+def validate_calibration(
+    value: Any, latent_index: str | None = None, latent_count: int = 0
+) -> dict[str, Any]:
+    """``latent_index`` names a further field that selects one of ``latent_count`` latent values."""
+    selected = set() if latent_index is None else {latent_index}
+    calibration = obj(value, (CALIBRATION_KEYS - {"maximum_tree_depth"}) | selected, "calibration")
+    config = {
+        "replicates": integer(calibration["replicates"], "calibration.replicates", 20, 100),
+        "rank_bins": integer(calibration["rank_bins"], "calibration.rank_bins", 2, 20),
+    }
+    if latent_index is not None:
+        config[latent_index] = integer(
+            calibration[latent_index], f"calibration.{latent_index}", 0, latent_count - 1
+        )
+    exact(number(calibration["interval_probability"], "calibration.interval"), 0.9, "interval")
+    config["minimum_rank_p"] = number(
+        calibration["minimum_rank_uniformity_p_value"], "calibration.minimum_rank_p"
+    )
+    config["minimum_coverage"] = number(
+        calibration["minimum_coverage"], "calibration.minimum_coverage"
+    )
+    config["maximum_coverage"] = number(
+        calibration["maximum_coverage"], "calibration.maximum_coverage"
+    )
+    if (
+        not 0 <= config["minimum_rank_p"] <= 1
+        or not 0 <= config["minimum_coverage"] <= config["maximum_coverage"] <= 1
+    ):
+        raise ContractError("calibration thresholds are invalid")
     return config
 
 
 def nuts_kernel(model: Callable[..., None], config: dict[str, Any]) -> NUTS:
-    """The dense-mass NUTS kernel reused by every replicate."""
     return NUTS(
         model,
         target_accept_prob=config["target_accept"],
@@ -158,11 +171,6 @@ def sample_replicate(
     arguments: dict[str, Any],
     derive: Callable[[dict[str, np.ndarray]], dict[str, np.ndarray]] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Fit one simulated data set; return float64 samples by chain and their convergence.
-
-    ``derive`` maps the samples to derived quantities that join (or replace) the sampled sites
-    before the convergence of ``names`` is summarized (without MCSE).
-    """
     sampler, samples = run_chains(kernel, config, rng_key, arguments)
     if derive is not None:
         samples = {**samples, **derive(samples)}
@@ -171,7 +179,6 @@ def sample_replicate(
 
 
 def failure_reason(diagnostics: dict[str, Any]) -> str:
-    """The failure reason of a replicate whose fit misses the diagnostic policy."""
     return (
         f"diagnostics_failed:r_hat={diagnostics['r_hat']:.17g},"
         f"bulk={diagnostics['ess_bulk']:.17g},"
@@ -183,23 +190,21 @@ def failure_reason(diagnostics: dict[str, Any]) -> str:
 
 
 def diagnostics_failure(diagnostics: dict[str, Any], config: dict[str, Any]) -> str | None:
-    """The failure reason when a replicate's fit misses the policy in ``config``, else None."""
-    if (
-        diagnostics["r_hat"] <= config["maximum_r_hat"]
-        and diagnostics["ess_bulk"] >= config["minimum_bulk_ess"]
-        and diagnostics["ess_tail"] >= config["minimum_tail_ess"]
-        and diagnostics["minimum_ebfmi"] >= config["minimum_ebfmi"]
-        and diagnostics["divergences"] <= config["maximum_divergences"]
-        and diagnostics["max_tree_depth_hits"] <= config["maximum_tree_depth_hits"]
-    ):
-        return None
+    return None if convergence_passes(config, diagnostics) else failure_reason(diagnostics)
+
+
+def finite_failure(config: dict[str, Any], diagnostics: dict[str, Any]) -> str | None:
+    """``diagnostics_failure``, which an infinite ESS or E-BFMI would otherwise pass."""
+    names = ("r_hat", "ess_bulk", "ess_tail", "minimum_ebfmi")
+    if np.isfinite([diagnostics[name] for name in names]).all():
+        return diagnostics_failure(diagnostics, config)
     return failure_reason(diagnostics)
 
 
 def run_replicates(
     count: int, replicate: Callable[[int], dict[str, Any] | str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run ``replicate`` for each index; a returned string or a raised exception is a failure."""
+    """A string returned by ``replicate`` is a failure reason."""
     completed: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     for index in range(count):
@@ -225,15 +230,6 @@ def calibrate(
     ranks: Ranks,
     failure: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run the ``config["replicates"]`` SBC replicates; return the completed rows and failures.
-
-    Replicate ``index`` draws its truth and data with ``simulate(config, rng)``, ``rng`` seeded
-    by ``seed_for(config["seed"], "simulate", index)``, and refits the data with ``fit(config,
-    data, seed_for(config["seed"], "fit", index))``. ``failure(diagnostics)``, by default
-    ``diagnostics_failure`` under the policy in ``config``, names a fit that misses the policy.
-    A completed row holds the index, ``ranks(config, samples, truth, data, index)``, and the
-    diagnostics.
-    """
 
     def replicate(index: int) -> dict[str, Any] | str:
         rng = np.random.default_rng(seed_for(config["seed"], "simulate", index))
@@ -250,7 +246,6 @@ def calibrate(
 
 
 def scalar_ranks(truth: dict[str, Any], draws: dict[str, Any]) -> dict[str, Any]:
-    """``true_<name>``, ``<name>_rank``, and ``<name>_covered`` of each named draw array."""
     row: dict[str, Any] = {}
     for name, values in draws.items():
         row[f"true_{name}"] = truth[name]
@@ -261,7 +256,6 @@ def scalar_ranks(truth: dict[str, Any], draws: dict[str, Any]) -> dict[str, Any]
 def summarize(
     names: Iterable[str], completed: list[dict[str, Any]], config: dict[str, Any]
 ) -> dict[str, dict[str, Any]]:
-    """Rank and coverage summaries of the scalar quantities ``names``."""
     total_draws = config["chains"] * config["draws"]
     return {
         name: rank_summary(
@@ -286,8 +280,7 @@ def result(
     summaries: Iterable[dict[str, Any]],
     **fields: Any,
 ) -> dict[str, Any]:
-    """The SBC result; ``summaries`` are the rank summaries the calibration policy covers and
-    ``fields`` are the worker's further result fields."""
+    """``summaries`` are the rank summaries the calibration policy covers."""
     passes = calibration_passes(
         summaries,
         failures,
@@ -316,11 +309,6 @@ def answer(
     parameters: Iterable[str],
     result_format: str,
 ) -> None:
-    """Answer one SBC request of at most 2 MiB whose ranks are of the scalar ``parameters``.
-
-    ``validate(request, lock, worker)`` returns the configuration and ``run(config)`` the
-    completed replicates and the failures.
-    """
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(worker_file)
     raw = read_request(2 * MIB)
@@ -354,19 +342,12 @@ def serve(
     rank_summaries: Callable[[list[dict[str, Any]], dict[str, Any]], dict[str, Any]],
     *,
     derive: Callable[[dict[str, np.ndarray]], dict[str, np.ndarray]] | None = None,
+    input_limit: int = 2 * MIB,
     **validation: Any,
 ) -> None:
-    """Answer one SBC request of a worker that refits a PyMC source contract.
-
-    ``simulate`` returns the truth and the keyword arguments of ``model``, which one dense-mass
-    NUTS kernel refits; the fit converges when the ``monitored`` sites do, ``derive`` as in
-    ``sample_replicate``. ``rank_summaries(completed, config)`` returns the rank summaries by
-    quantity, a list of summaries for a vector quantity, and the calibration policy covers each
-    summary. ``validation`` goes to ``validate_request``.
-    """
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(worker_file)
-    raw = read_request(2 * MIB)
+    raw = read_request(input_limit)
     config = validate_request(
         json.loads(raw), request_format, lock_sha, worker_sha, source_contract, **validation
     )

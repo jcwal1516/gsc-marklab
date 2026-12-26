@@ -1,26 +1,15 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_agreement::{
-    compare, validate_numpyro, FitView, NumpyroView, Output,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::FitState;
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_agreement::agreement;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
-use super::publish_json;
+use super::numpyro_replay::{self, FieldThresholdArgs};
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
-use super::replicated_arbitrary_window_multitype_lgcp;
-use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
-use super::replicated_arbitrary_window_multitype_lgcp::Output as FitOutput;
 use super::replicated_arbitrary_window_multitype_lgcp::{
-    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+    self, Args as FitArgs, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs, Output as FitOutput,
 };
-use super::replicated_arbitrary_window_multitype_lgcp_numpyro;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::AgreementStatus;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
+use super::{publish_json, CliError, PosteriorSamplingArgs};
+use crate::input_file::read_regular_file;
 
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
 
@@ -45,15 +34,8 @@ pub(crate) struct Args {
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
-    /// Largest standardized difference accepted between backend estimates.
-    #[arg(long)]
-    maximum_standardized_difference: f64,
-    /// Minimum absolute comparison tolerance for parameter.
-    #[arg(long)]
-    minimum_parameter_tolerance: f64,
-    /// Minimum absolute comparison tolerance for field.
-    #[arg(long)]
-    minimum_field_tolerance: f64,
+    #[command(flatten)]
+    thresholds: FieldThresholdArgs,
     /// Maximum NUTS tree depth for the NumPyro fit.
     #[arg(long)]
     numpyro_maximum_tree_depth: u32,
@@ -63,91 +45,28 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    for value in [
-        args.maximum_standardized_difference,
-        args.minimum_parameter_tolerance,
-        args.minimum_field_tolerance,
-    ] {
-        if !value.is_finite() || value <= 0.0 {
-            return Err(CliError::Input(
-                "replicated multitype LGCP agreement controls are invalid".into(),
-            ));
-        }
-    }
-    let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(fit_args(&args))?;
-    let pymc_bytes = crate::input_file::read_regular_file(
+    let thresholds = args
+        .thresholds
+        .checked("replicated multitype LGCP agreement controls are invalid")?;
+    let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(FitArgs {
+        input: args.input,
+        levels: args.levels,
+        priors: args.priors,
+        field: args.field,
+        nuts: args.nuts,
+        limits: args.limits,
+        timeout_seconds: args.timeout_seconds,
+        out: PathBuf::new(),
+    })?;
+    let pymc: FitOutput = serde_json::from_slice(&read_regular_file(
         &args.pymc_result,
         MAXIMUM_RESULT_BYTES,
         "PyMC replicated multitype LGCP result is absent or oversized",
-    )?;
-    let pymc: FitOutput = serde_json::from_slice(&pymc_bytes)?;
+    )?)?;
     prepared.validate_result(&pymc)?;
-    let pymc_view: FitView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
-    let execution = replicated_arbitrary_window_multitype_lgcp_numpyro::execute(
-        &prepared,
-        args.numpyro_maximum_tree_depth,
-        args.timeout_seconds,
-    )?;
-    let numpyro: NumpyroView = serde_json::from_value(execution.result.clone())?;
-    validate_numpyro(
-        &numpyro,
-        &pymc_view,
-        &execution.backend,
-        &execution.request_sha256,
-        prepared.request_sha256(),
-        args.numpyro_maximum_tree_depth,
-    )
-    .map_err(super::protocol_error)?;
-    let comparison = compare(
-        &pymc_view,
-        &numpyro,
-        args.maximum_standardized_difference,
-        args.minimum_parameter_tolerance,
-        args.minimum_field_tolerance,
-    );
-    let complete = pymc_view.fit_state == FitState::Complete
-        && numpyro.fit_state == FitState::Complete
-        && comparison.all_pass;
-    publish_json(
-        &args.out,
-        &Output {
-            format: "marklab.replicated_arbitrary_window_multitype_lgcp_backend_agreement",
-            version: 1,
-            pymc,
-            numpyro: execution.result,
-            comparison,
-            fit_state: if complete {
-                FitState::Complete
-            } else {
-                FitState::Nonconverged
-            },
-            agreement_status: if complete {
-                AgreementStatus::AgreeWithinMonteCarloError
-            } else {
-                AgreementStatus::DiagnosticOnlyDisagreementOrNonconvergence
-            },
-            statistical_unit: StatisticalUnit::Patient,
-            assumptions: [
-                "same_exact_patients_patterns_windows_types_nodes_priors_draws_target_accept_and_seed",
-                "numpyro_tree_depth_capacity_is_explicit_and_sampler_specific",
-                "independent_pymc_and_numpyro_hierarchy_and_likelihood_implementations",
-                "patients_not_patterns_nodes_types_or_cells_are_population_replicates",
-            ],
-            finite_result_policy: "both_backends_finite_complete_and_monte_carlo_compatible",
-            claim_status: ClaimStatus::ExperimentalCrossBackendValidation,
-        },
-    )
-}
-
-fn fit_args(args: &Args) -> FitArgs {
-    FitArgs {
-        input: args.input.clone(),
-        levels: args.levels.clone(),
-        priors: args.priors.clone(),
-        field: args.field.clone(),
-        nuts: args.nuts.clone(),
-        limits: args.limits.clone(),
-        timeout_seconds: args.timeout_seconds,
-        out: PathBuf::new(),
-    }
+    let depth = args.numpyro_maximum_tree_depth;
+    let (reply, replay) =
+        numpyro_replay::execute_replicated_multitype_lgcp(&prepared, depth, args.timeout_seconds)?;
+    let report = agreement(pymc, reply, &replay, &thresholds).map_err(super::protocol_error)?;
+    publish_json(&args.out, &report)
 }

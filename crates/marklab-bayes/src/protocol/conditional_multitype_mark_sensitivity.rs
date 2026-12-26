@@ -1,32 +1,9 @@
-//! Scenarios and standardized affinity and score shifts under alternative mark priors.
-
 use super::conditional_multitype_mark::Output as FitOutput;
 use crate::FitState;
-use crate::McseScalarSummary;
 use crate::SensitivityStatus;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
-use serde::Deserialize;
 use serde::Serialize;
-
-#[derive(Debug, Deserialize)]
-pub struct AffinityRow {
-    pub type_a: String,
-    pub type_b: String,
-    pub contrast: McseScalarSummary,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ScoreRows {
-    pub spatial_composite_log_score: McseScalarSummary,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct View {
-    pub fit_state: FitState,
-    pub pair_affinity_contrasts: Vec<AffinityRow>,
-    pub comparison: ScoreRows,
-}
 
 #[derive(Debug, Serialize)]
 pub struct Scenario {

@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import sys
 import unittest
@@ -7,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workers/python"))
 from marklab_worker_support.protocol import ContractError, identifier, is_identifier
+
+from worker_loading import load_worker
 
 CASES = ROOT / "tests/fixtures/identifier_rule_cases.json"
 
@@ -57,11 +58,7 @@ class IdentifierRuleTests(unittest.TestCase):
             self.assertFalse(is_identifier(value))
 
     def test_psis_loo_worker_checks_the_held_out_unit_kind_with_the_rule(self):
-        spec = importlib.util.spec_from_file_location(
-            "psis_loo_worker", ROOT / "workers/python/marklab_arviz_psis_loo_worker.py"
-        )
-        worker = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(worker)
+        worker = load_worker("marklab_arviz_psis_loo_worker")
         digest = "0" * 64
 
         def request(heldout_unit):

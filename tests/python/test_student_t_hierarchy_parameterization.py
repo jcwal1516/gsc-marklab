@@ -1,21 +1,10 @@
-import importlib.util
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import arviz as az
 import numpy as np
 
-WORKER_DIRECTORY = Path(__file__).resolve().parents[2] / "workers" / "python"
-
-
-def load_worker(name: str):
-    path = WORKER_DIRECTORY / name
-    specification = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(specification)
-    assert specification.loader is not None
-    specification.loader.exec_module(module)
-    return module
+from worker_loading import load_worker
 
 
 class StudentTObservationSdTest(unittest.TestCase):
@@ -27,8 +16,8 @@ class StudentTObservationSdTest(unittest.TestCase):
         )
 
         for worker_name in (
-            "marklab_pymc_student_t_hierarchy_worker.py",
-            "marklab_numpyro_student_t_hierarchy_worker.py",
+            "marklab_pymc_student_t_hierarchy_worker",
+            "marklab_numpyro_student_t_hierarchy_worker",
         ):
             with self.subTest(worker=worker_name):
                 worker = load_worker(worker_name)
@@ -46,7 +35,7 @@ class StudentTObservationSdTest(unittest.TestCase):
                 )
 
     def test_numpyro_model_likelihood_uses_converted_scale(self):
-        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker.py")
+        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker")
         observation_sd = 3.0
         degrees_of_freedom = 5.0
         expected_scale = observation_sd * np.sqrt(
@@ -85,7 +74,7 @@ class StudentTObservationSdTest(unittest.TestCase):
     def test_numpyro_scale_coordinates_keep_the_declared_observation_sd_prior(self):
         from numpyro.infer.util import potential_energy
 
-        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker.py")
+        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker")
         numpyro, dist, jnp = worker.numpyro, worker.dist, worker.jnp
 
         def declared_sd_model(
@@ -159,7 +148,7 @@ class StudentTObservationSdTest(unittest.TestCase):
                 )
 
     def test_prior_diagnostics_check_generated_observations(self):
-        pymc_worker = load_worker("marklab_pymc_student_t_hierarchy_worker.py")
+        pymc_worker = load_worker("marklab_pymc_student_t_hierarchy_worker")
         prior = az.from_dict(
             {
                 "prior": {"global_mean": np.zeros((1, 2))},
@@ -170,7 +159,7 @@ class StudentTObservationSdTest(unittest.TestCase):
         prior.prior_predictive["observation"].values[0, 0, 0] = np.inf
         self.assertFalse(pymc_worker.prior_predictive_is_finite(prior))
 
-        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker.py")
+        worker = load_worker("marklab_numpyro_student_t_hierarchy_worker")
 
         class NonfiniteObservationRng:
             def normal(self, loc=0.0, scale=1.0, size=None):

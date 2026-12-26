@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn biological_similarity_atlas_maps_queries_and_validates_leave_one_patient_out() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("atlas.json");
     let mut reference = Vec::new();
     for patient in 0..6 {
         let offset = (patient as f64 - 2.5) * 0.03;
@@ -40,24 +36,8 @@ fn biological_similarity_atlas_maps_queries_and_validates_leave_one_patient_out(
         "seed":71,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "registration",
-            "atlas",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("registration atlas", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.spatial_atlas_mapping_and_validation"

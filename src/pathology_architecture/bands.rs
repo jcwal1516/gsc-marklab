@@ -1,13 +1,14 @@
 use geo::{Area, BooleanOps};
 use marklab_numerics::summation::neumaier_sum;
 
-use crate::Result;
+use crate::{
+    geom::window::{overlay_area_error, polygon_vertices},
+    Result,
+};
 
 use super::{
     front::Front,
-    geometry::{
-        bounded, buffered, charge_overlay, line_vertices, overlay_area_error, polygon_vertices,
-    },
+    geometry::{bounded, buffered, charge_overlay, line_vertices},
     input::Recipe,
     invalid, nuclei,
     preparation::SlideGeometry,

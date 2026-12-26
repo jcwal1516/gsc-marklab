@@ -125,14 +125,12 @@ pub enum SparseCarError {
 }
 
 impl SparseCarSpec {
-    /// Validate model and retained-memory admission without fitting or creating durable state.
     pub fn validate(&self) -> Result<(), SparseCarError> {
         Prepared::new(self).map(|_| ())
     }
 }
 
 impl SparseCarResult {
-    /// Validate typed finite replay against the exact cache-bound source specification.
     pub fn validate_for(&self, spec: &SparseCarSpec) -> Result<(), SparseCarError> {
         self.validate_prepared(spec, &Prepared::new(spec)?)
     }

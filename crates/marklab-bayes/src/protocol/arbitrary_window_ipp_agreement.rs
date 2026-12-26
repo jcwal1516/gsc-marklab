@@ -1,9 +1,8 @@
-//! PyMC–NumPyro posterior agreement for arbitrary-window Poisson intensities.
 use crate::InhomogeneousPoissonFitWorkerRequest;
 
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitPosterior;
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitResult;
-use super::posterior_validation::diagnostics_pass;
+use super::posterior_validation::fit_state_valid;
 use crate::backend_versions::JAX_VERSION;
 use crate::BackendContract;
 use crate::BayesError;
@@ -49,7 +48,6 @@ pub fn validate_numpyro(
     source_request: &InhomogeneousPoissonFitWorkerRequest,
     source_request_sha256: &str,
 ) -> Result<(), BayesError> {
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, &source_request.diagnostic_policy);
     let finite = [
         result.posterior.intercept.mean,
         result.posterior.intercept.sd,
@@ -78,7 +76,11 @@ pub fn validate_numpyro(
         || result.total_expected_count_mean <= 0.0
         || result.replicated_total_mean < 0.0
         || result.replicated_total_sd < 0.0
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+        || !fit_state_valid(
+            result.fit_state,
+            &result.diagnostics,
+            &source_request.diagnostic_policy,
+        )
     {
         return Err(BayesError::WorkerContract(
             "NumPyro arbitrary-window IPP result identity or diagnostics differ".into(),
@@ -107,39 +109,37 @@ pub struct AgreementComparison {
     pub all_within_tolerance: bool,
 }
 
+/// The fits report no Monte Carlo errors, so the tolerances are absolute.
 pub fn compare(
     pymc: &ArbitraryWindowIppFitResult,
     numpyro: &NumpyroResult,
     parameter_tolerance: f64,
     total_tolerance: f64,
 ) -> AgreementComparison {
+    let parameter = |pymc, numpyro| scalar(pymc, numpyro, parameter_tolerance);
+    let intercept = parameter(&pymc.posterior.intercept, &numpyro.posterior.intercept);
+    let coefficient = parameter(&pymc.posterior.coefficient, &numpyro.posterior.coefficient);
+    let pymc_total = pymc.posterior_predictive.total_expected_count_mean;
+    let total_difference = (pymc_total - numpyro.total_expected_count_mean).abs();
+    let total_expected_count = ScalarComparison {
+        pymc_mean: pymc_total,
+        numpyro_mean: numpyro.total_expected_count_mean,
+        absolute_difference: total_difference,
+        tolerance: total_tolerance,
+        intervals_overlap: true,
+        passes: total_difference <= total_tolerance,
+    };
     AgreementComparison {
-        intercept: scalar(
-            &pymc.posterior.intercept,
-            &numpyro.posterior.intercept,
-            parameter_tolerance,
-        ),
-        coefficient: scalar(
-            &pymc.posterior.coefficient,
-            &numpyro.posterior.coefficient,
-            parameter_tolerance,
-        ),
-        total_expected_count: ScalarComparison {
-            pymc_mean: pymc.posterior_predictive.total_expected_count_mean,
-            numpyro_mean: numpyro.total_expected_count_mean,
-            absolute_difference: (pymc.posterior_predictive.total_expected_count_mean
-                - numpyro.total_expected_count_mean)
-                .abs(),
-            tolerance: total_tolerance,
-            intervals_overlap: true,
-            passes: (pymc.posterior_predictive.total_expected_count_mean
-                - numpyro.total_expected_count_mean)
-                .abs()
-                <= total_tolerance,
-        },
+        all_within_tolerance: pymc.fit_state == FitState::Complete
+            && numpyro.fit_state == FitState::Complete
+            && intercept.passes
+            && coefficient.passes
+            && total_expected_count.passes,
+        intercept,
+        coefficient,
+        total_expected_count,
         parameter_absolute_tolerance: parameter_tolerance,
         total_count_absolute_tolerance: total_tolerance,
-        all_within_tolerance: false,
     }
 }
 

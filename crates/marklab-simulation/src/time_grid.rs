@@ -1,3 +1,5 @@
+use super::SimulationError;
+
 #[derive(Clone, Copy)]
 pub(crate) struct TimeStep {
     pub(crate) completed_steps: u32,
@@ -57,6 +59,30 @@ impl Iterator for TimeGrid {
         self.time = time;
         Some(step)
     }
+}
+
+/// At least one step, also when the quotient underflows to zero.
+pub(crate) fn planned_steps(
+    final_time: f64,
+    time_step: f64,
+    model: &str,
+) -> Result<u32, SimulationError> {
+    let steps = (final_time / time_step).ceil();
+    if !steps.is_finite() || steps > f64::from(u32::MAX) {
+        return Err(SimulationError::Invalid(format!(
+            "{model} step count is invalid"
+        )));
+    }
+    Ok((steps as u32).max(1))
+}
+
+pub(crate) fn admit_work(work: u64, maximum: u64, unit: &str) -> Result<(), SimulationError> {
+    if work > maximum {
+        return Err(SimulationError::Invalid(format!(
+            "{work} {unit} exceed the declared resource bound"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn retained_snapshot_count(steps: u32, record_every_steps: u32) -> u64 {

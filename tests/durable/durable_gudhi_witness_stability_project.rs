@@ -1,31 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "witness-persistence-stability",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::{durable_gudhi_witness_project::dense_field, support::input_files::InputFiles};
 
 #[test]
 fn witness_stability_replays_without_more_gudhi_executions() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("stability.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let spec = serde_json::json!({
         "points":[
             {"id":"a","coordinates_um":[0.0]},
@@ -54,52 +32,23 @@ fn witness_stability_replays_without_more_gudhi_executions() {
         "maximum_total_simplex_budget":300,
         "maximum_total_timeout_seconds":90
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[("--input", &spec.to_string())]);
+    let result = inputs.assert_replays("witness-persistence-stability");
     assert_eq!(result["format"], "marklab.witness_persistence_stability");
     assert_eq!(result["backend_executions"], 3);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }
 
 #[test]
 fn dense_witness_stability_above_one_mib_replays_without_more_gudhi_executions() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("dense-stability.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let points = (0..512)
-        .map(|index| {
-            let column = index % 32;
-            let row = index / 32;
-            serde_json::json!({
-                "id":format!("dense-field:{index:09}"),
-                "coordinates_um":[
-                    column as f64 * 7.0 + (row % 3) as f64 * 0.37,
-                    row as f64 * 7.0 + (column % 5) as f64 * 0.23
-                ]
-            })
-        })
-        .collect::<Vec<_>>();
-    let spec = serde_json::json!({
-        "points":points,
+    let inputs = InputFiles::new(&[("--input", &dense_stability_spec().to_string())]);
+    let result = inputs.replay_bytes("witness-persistence-stability");
+    assert!(result.len() > 1024 * 1024);
+}
+
+/// Its result is larger than 1 MiB.
+pub fn dense_stability_spec() -> serde_json::Value {
+    serde_json::json!({
+        "points":dense_field(),
         "landmark_method":"farthest_point",
         "landmark_count":64,
         "maximum_dimension":2,
@@ -119,25 +68,5 @@ fn dense_witness_stability_above_one_mib_replays_without_more_gudhi_executions()
         "maximum_total_point_work":1024,
         "maximum_total_simplex_budget":1000000,
         "maximum_total_timeout_seconds":360
-    });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    assert!(fs::metadata(&first).unwrap().len() > 1024 * 1024);
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    })
 }

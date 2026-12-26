@@ -38,11 +38,6 @@ impl F64Matrix {
         self.columns
     }
 
-    pub(crate) fn row(&self, row: usize) -> Option<&[f64]> {
-        let start = row.checked_mul(self.columns)?;
-        self.values.get(start..start.checked_add(self.columns)?)
-    }
-
     pub(crate) fn row_mut(&mut self, row: usize) -> Option<&mut [f64]> {
         let start = row.checked_mul(self.columns)?;
         self.values.get_mut(start..start.checked_add(self.columns)?)
@@ -90,6 +85,6 @@ mod tests {
         assert_eq!(matrix.column_count(), 3);
         assert_eq!(matrix.values(), &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
         assert_eq!(matrix.estimated_storage_bytes(), 6 * 8);
-        assert!(matrix.row(2).is_none());
+        assert!(matrix.row_mut(2).is_none());
     }
 }

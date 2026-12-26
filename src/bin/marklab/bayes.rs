@@ -42,9 +42,9 @@ mod conditional_multitype_mark;
 mod conditional_multitype_mark_agreement;
 mod conditional_multitype_mark_sbc;
 mod conditional_multitype_mark_sensitivity;
+mod numpyro_replay;
 mod replicated_conditional_multitype_mark;
 mod replicated_conditional_multitype_mark_agreement;
-mod replicated_conditional_multitype_mark_numpyro;
 mod replicated_conditional_multitype_mark_sbc;
 mod replicated_conditional_multitype_mark_sensitivity;
 mod uncertain_multitype_mark;
@@ -68,13 +68,7 @@ pub(super) use beta_binomial_group_gender_regression::{
     execute as execute_beta_binomial_group_gender_regression,
     prepare as prepare_beta_binomial_group_gender_regression,
 };
-mod beta_binomial_group_gender_agreement;
-mod beta_binomial_group_gender_sbc;
-mod beta_binomial_group_gender_sensitivity;
-mod beta_binomial_group_gender_slide_agreement;
 mod beta_binomial_group_gender_slide_hierarchy;
-mod beta_binomial_group_gender_slide_sbc;
-mod beta_binomial_group_gender_slide_sensitivity;
 pub(super) use beta_binomial_group_gender_slide_hierarchy::{
     execute as execute_beta_binomial_group_gender_slide_hierarchy,
     prepare as prepare_beta_binomial_group_gender_slide_hierarchy,
@@ -84,19 +78,10 @@ pub(super) use beta_binomial_group_regression::{
     execute as execute_beta_binomial_group_regression,
     prepare as prepare_beta_binomial_group_regression,
 };
-mod beta_binomial_group_regression_agreement;
-mod beta_binomial_group_regression_sbc;
-mod beta_binomial_group_regression_sensitivity;
 mod dirichlet_multinomial_group;
-mod dirichlet_multinomial_group_agreement;
-mod dirichlet_multinomial_group_sbc;
-mod dirichlet_multinomial_group_sensitivity;
 pub(super) use dirichlet_multinomial_group::{
     execute as execute_dirichlet_multinomial_group, prepare as prepare_dirichlet_multinomial_group,
 };
-mod beta_binomial_hierarchy_agreement;
-mod beta_binomial_hierarchy_sbc;
-mod beta_binomial_hierarchy_sensitivity;
 mod bym;
 mod bym2;
 mod car;
@@ -114,20 +99,16 @@ mod gmrf;
 mod gp;
 mod graph_signal;
 mod gridded_lgcp;
-mod gridded_lgcp_agreement;
 mod gridded_lgcp_fit;
+mod growth_front_input;
 pub(super) use gridded_lgcp_fit::{
     execute as execute_gridded_lgcp, prepare as prepare_gridded_lgcp,
 };
-mod gridded_lgcp_sbc;
-mod gridded_lgcp_sensitivity;
 mod gridded_lgcp_spatial_ppc;
 mod grouped_conformal;
 mod hierarchical;
 pub(super) use hierarchical::{execute as execute_hierarchical, prepare as prepare_hierarchical};
-mod hierarchical_agreement;
 mod hierarchical_sbc;
-mod hierarchical_sensitivity;
 mod hurdle_beta_binomial_group;
 mod inhomogeneous_poisson;
 mod inhomogeneous_poisson_fit;
@@ -176,7 +157,6 @@ mod replicated_arbitrary_window_multitype_lgcp;
 mod replicated_arbitrary_window_multitype_lgcp_agreement;
 mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement;
-mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration;
 pub(crate) mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc;
 pub(super) use replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
     execute as execute_replicated_arbitrary_window_multitype_lgcp_inferred_kernel,
@@ -184,7 +164,6 @@ pub(super) use replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
     Args as ReplicatedArbitraryWindowMultitypeLgcpInferredKernelArgs,
     Output as ReplicatedArbitraryWindowMultitypeLgcpInferredKernelOutput,
 };
-mod replicated_arbitrary_window_multitype_lgcp_numpyro;
 mod replicated_arbitrary_window_multitype_lgcp_prior_calibration;
 mod replicated_arbitrary_window_multitype_lgcp_sensitivity;
 pub(super) use replicated_arbitrary_window_lgcp_fit::{
@@ -219,9 +198,6 @@ mod student_t_hierarchy;
 pub(super) use student_t_hierarchy::{
     execute as execute_student_t_hierarchy, prepare as prepare_student_t_hierarchy,
 };
-mod student_t_hierarchy_agreement;
-mod student_t_hierarchy_sbc;
-mod student_t_hierarchy_sensitivity;
 mod synthetic_likelihood;
 mod thomas;
 mod thomas_minimum_contrast;
@@ -284,7 +260,23 @@ pub(crate) struct PosteriorSamplingArgs {
     pub(crate) seed: u64,
 }
 
+impl From<NutsArgs> for PosteriorSamplingArgs {
+    fn from(nuts: NutsArgs) -> Self {
+        Self {
+            chains: nuts.chains,
+            tune: nuts.tune,
+            draws: nuts.draws,
+            target_accept: nuts.target_accept,
+            seed: nuts.seed,
+        }
+    }
+}
+
 impl PosteriorSamplingArgs {
+    pub(crate) fn completed_draws(&self) -> u64 {
+        u64::from(self.chains) * u64::from(self.draws)
+    }
+
     pub(crate) fn spec(&self) -> NutsSamplingSpec {
         NutsSamplingSpec {
             chains: self.chains,
@@ -333,6 +325,7 @@ pub(super) use ordinal_group_site_hierarchy::{
 pub(super) use ordinal_site_heldout::{
     execute as execute_ordinal_site_heldout, prepare as prepare_ordinal_site_heldout,
 };
+use worker_process::{call_worker, call_worker_at, exchange};
 pub(super) use worker_process::{publish_json, run_worker, worker_identity, Prepared};
 
 use normal_mean::{observations_digest, read_observations};

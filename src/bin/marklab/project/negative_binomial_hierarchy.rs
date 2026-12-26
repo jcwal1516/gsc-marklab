@@ -4,17 +4,17 @@ use marklab_bayes::NegativeBinomialHierarchyResult;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::NegativeBinomialHierarchyProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     bayes::negative_binomial_hierarchy::{self, Prepared},
     durable::{self, Codec, NodeContract, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-negative-binomial-hierarchy-v1";
 
-pub(super) fn run(args: NegativeBinomialHierarchyProjectArgs) -> Result<(), CliError> {
-    let NegativeBinomialHierarchyProjectArgs {
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
+    let SpecProjectArgs {
         project: project_path,
         input,
         out: output,
@@ -58,16 +58,11 @@ pub(super) fn run(args: NegativeBinomialHierarchyProjectArgs) -> Result<(), CliE
                 .map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "negative-binomial-hierarchy",
         &project_path,
         &node,
         ("marklab.negative_binomial_hierarchy", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "negative-binomial-hierarchy",
         &output,
-        &run.output,
-        run.cache_status,
     )
 }

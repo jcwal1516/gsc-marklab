@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn bayesian_landmark_posterior_propagates_uncertainty_and_recovers_soft_matches() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("landmark_uncertainty.json");
     let fixture = serde_json::json!({
         "source_frame":"source_slide_um",
         "target_frame":"target_slide_um",
@@ -34,24 +30,8 @@ fn bayesian_landmark_posterior_propagates_uncertainty_and_recovers_soft_matches(
         "seed":67,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "registration",
-            "landmark-uncertainty",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("registration landmark-uncertainty", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.landmark_uncertainty_and_correspondence"

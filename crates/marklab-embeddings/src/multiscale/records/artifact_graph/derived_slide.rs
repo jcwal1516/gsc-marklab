@@ -1,11 +1,12 @@
 use marklab_project::{ArtifactCatalog, ArtifactId, LocalArtifactStore};
 
 use super::{
-    managed::{require_available, require_canonical_payload},
+    managed::{require_available_roles, require_canonical_payload_for},
     record::{
-        require_dependencies, require_distinct_roles, require_record_profile,
+        require_dependencies_for, require_distinct_roles, require_record_profile, require_roots,
         require_source_matrix_profile, required_record,
     },
+    role::binding_mismatch,
     MultiscaleEmbeddingArtifactGraphError, MultiscaleEmbeddingArtifactRole,
     VerifiedDerivedSlideEmbeddingArtifactGraph,
 };
@@ -22,11 +23,6 @@ use crate::multiscale::{
 impl MultiscaleEmbeddingProvenance {
     /// Validate the exact patch-sourced derived-slide graph over one verified slide-support
     /// capability.
-    ///
-    /// # Errors
-    ///
-    /// Returns a role-only error for provenance variant, record, dependency, payload, managed
-    /// availability, receipt, lineage, algorithm, or dimension drift.
     pub fn validate_derived_slide_from_patches_artifact_graph(
         &self,
         provenance_artifact_id: ArtifactId,
@@ -55,11 +51,6 @@ impl MultiscaleEmbeddingProvenance {
 
     /// Validate the exact region-sourced derived-slide graph over one verified slide-support
     /// capability.
-    ///
-    /// # Errors
-    ///
-    /// Returns a role-only error for provenance variant, record, dependency, payload, managed
-    /// availability, receipt, lineage, algorithm, or dimension drift.
     pub fn validate_derived_slide_from_regions_artifact_graph(
         &self,
         provenance_artifact_id: ArtifactId,
@@ -99,12 +90,9 @@ fn validate_derived_slide_graph(
     catalog: &ArtifactCatalog,
     store: &LocalArtifactStore,
 ) -> Result<VerifiedDerivedSlideEmbeddingArtifactGraph, MultiscaleEmbeddingArtifactGraphError> {
-    let support = slide_support.bindings();
-    let provenance_slide_binding = slide_lineage_digest(provenance.owning_slide_id());
-    let expected_slide_binding = slide_lineage_digest(expected_slides.owning_slide_id());
+    let support = slide_support;
     if provenance.owning_slide_id() != expected_slides.owning_slide_id()
-        || support.owning_slide_binding_digest != provenance_slide_binding
-        || support.owning_slide_binding_digest != expected_slide_binding
+        || support.owning_slide_binding_digest != slide_lineage_digest(provenance.owning_slide_id())
         || provenance.pooling_or_aggregation() != "arithmetic_mean"
         || derivation.algorithm() != "arithmetic_mean"
         || support.source_entity_kind != expected_source_kind
@@ -148,7 +136,7 @@ fn validate_derived_slide_graph(
             require_source_matrix_profile(
                 record,
                 role,
-                source_profile(expected_source_kind)?,
+                MatrixPhysicalProfile::from_entity_kind(expected_source_kind),
                 support.source_row_count,
                 support.source_dimension,
             )?;
@@ -157,114 +145,77 @@ fn validate_derived_slide_graph(
         }
     }
 
-    for (role, id) in [
-        (MultiscaleEmbeddingArtifactRole::RunConfig, roles.run_config),
-        (
+    require_roots(
+        catalog,
+        &role_ids,
+        &[
+            MultiscaleEmbeddingArtifactRole::RunConfig,
             MultiscaleEmbeddingArtifactRole::Environment,
-            roles.environment,
-        ),
-        (MultiscaleEmbeddingArtifactRole::Converter, roles.converter),
-        (
+            MultiscaleEmbeddingArtifactRole::Converter,
             MultiscaleEmbeddingArtifactRole::ExpectedSlides,
-            roles.expected_slides,
-        ),
-        (
             MultiscaleEmbeddingArtifactRole::Derivation,
-            roles.derivation_contract,
-        ),
-    ] {
-        require_dependencies(required_record(catalog, role, id)?, role, &[])?;
-    }
-    let mut source_dependencies = [
-        support.source_expected_artifact_id,
-        support.source_support_artifact_id,
-        support.source_provenance_artifact_id,
-    ];
-    source_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(catalog, source_role, roles.source_table)?,
+        ],
+    )?;
+    require_dependencies_for(
+        catalog,
         source_role,
-        &source_dependencies,
-    )?;
-    let mut support_dependencies = [
-        support.source_support_artifact_id,
-        support.source_table_artifact_id,
-    ];
-    support_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::SlideSupport,
-            roles.slide_support,
-        )?,
-        MultiscaleEmbeddingArtifactRole::SlideSupport,
-        &support_dependencies,
-    )?;
-    let mut provenance_dependencies = [
-        roles.run_config,
-        roles.environment,
-        roles.converter,
         roles.source_table,
-        roles.expected_slides,
+        [
+            support.source_expected_artifact_id,
+            support.source_support_artifact_id,
+            support.source_provenance_artifact_id,
+        ],
+    )?;
+    require_dependencies_for(
+        catalog,
+        MultiscaleEmbeddingArtifactRole::SlideSupport,
         roles.slide_support,
-        roles.derivation_contract,
-    ];
-    provenance_dependencies.sort_unstable();
-    require_dependencies(
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::Provenance,
-            provenance_artifact_id,
-        )?,
+        [
+            support.source_support_artifact_id,
+            support.source_table_artifact_id,
+        ],
+    )?;
+    let [_, provenance_dependencies @ ..] = role_ids.map(|(_, id)| id);
+    require_dependencies_for(
+        catalog,
         MultiscaleEmbeddingArtifactRole::Provenance,
-        &provenance_dependencies,
+        provenance_artifact_id,
+        provenance_dependencies,
     )?;
 
-    require_canonical_payload(
+    require_canonical_payload_for(
         store,
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::Provenance,
-            provenance_artifact_id,
-        )?,
+        catalog,
         MultiscaleEmbeddingArtifactRole::Provenance,
+        provenance_artifact_id,
         |reader| provenance.compare_canonical_json_reader(reader),
     )?;
-    require_canonical_payload(
+    require_canonical_payload_for(
         store,
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::ExpectedSlides,
-            roles.expected_slides,
-        )?,
+        catalog,
         MultiscaleEmbeddingArtifactRole::ExpectedSlides,
+        roles.expected_slides,
         |reader| expected_slides.compare_canonical_json_reader(reader),
     )?;
-    require_canonical_payload(
+    require_canonical_payload_for(
         store,
-        required_record(
-            catalog,
-            MultiscaleEmbeddingArtifactRole::Derivation,
-            roles.derivation_contract,
-        )?,
+        catalog,
         MultiscaleEmbeddingArtifactRole::Derivation,
+        roles.derivation_contract,
         |reader| derivation.compare_canonical_json_reader(reader),
     )?;
-    for (role, id) in [
-        (MultiscaleEmbeddingArtifactRole::RunConfig, roles.run_config),
-        (
+    require_available_roles(
+        store,
+        catalog,
+        &role_ids,
+        &[
+            MultiscaleEmbeddingArtifactRole::RunConfig,
             MultiscaleEmbeddingArtifactRole::Environment,
-            roles.environment,
-        ),
-        (MultiscaleEmbeddingArtifactRole::Converter, roles.converter),
-        (source_role, roles.source_table),
-        (
+            MultiscaleEmbeddingArtifactRole::Converter,
+            source_role,
             MultiscaleEmbeddingArtifactRole::SlideSupport,
-            roles.slide_support,
-        ),
-    ] {
-        require_available(store, required_record(catalog, role, id)?, role)?;
-    }
+        ],
+    )?;
 
     Ok(VerifiedDerivedSlideEmbeddingArtifactGraph {
         provenance_artifact_id,
@@ -295,20 +246,4 @@ fn source_role(
         EmbeddingEntityKind::Region => Ok(MultiscaleEmbeddingArtifactRole::SourceRegionTable),
         EmbeddingEntityKind::Slide => binding_mismatch(MultiscaleEmbeddingArtifactRole::Provenance),
     }
-}
-
-fn source_profile(
-    kind: EmbeddingEntityKind,
-) -> Result<MatrixPhysicalProfile, MultiscaleEmbeddingArtifactGraphError> {
-    match kind {
-        EmbeddingEntityKind::Patch => Ok(MatrixPhysicalProfile::Patch),
-        EmbeddingEntityKind::Region => Ok(MatrixPhysicalProfile::Region),
-        EmbeddingEntityKind::Slide => binding_mismatch(MultiscaleEmbeddingArtifactRole::Provenance),
-    }
-}
-
-fn binding_mismatch<T>(
-    role: MultiscaleEmbeddingArtifactRole,
-) -> Result<T, MultiscaleEmbeddingArtifactGraphError> {
-    Err(MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch { role })
 }

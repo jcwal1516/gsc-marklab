@@ -1,34 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::WorkflowError;
-use marklab_project::ContentDigest;
+use marklab_project::{is_identifier, ContentDigest};
 
 /// Stable workflow node identity. The grammar permits `.` and `..`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(String);
 
 impl NodeId {
-    /// Validate a 1–128 byte ID using `[A-Za-z0-9_.-]`.
     pub fn new(value: impl Into<String>) -> Result<Self, WorkflowError> {
         let value = value.into();
-        if value.is_empty()
-            || value.len() > 128
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
-        {
+        if !is_identifier(&value) {
             return Err(WorkflowError::InvalidNodeId { value });
         }
         Ok(Self(value))
     }
 
-    /// Borrow the validated ID text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// Versioned node specification and dependency declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NodeSpec {
     id: NodeId,
@@ -38,7 +30,6 @@ pub struct NodeSpec {
 }
 
 impl NodeSpec {
-    /// Validate a versioned node specification and canonicalize dependency order.
     pub fn new(
         id: NodeId,
         kind: impl Into<String>,
@@ -72,17 +63,14 @@ impl NodeSpec {
         })
     }
 
-    /// Node identity.
     pub fn id(&self) -> &NodeId {
         &self.id
     }
 
-    /// Stable node-kind identifier.
     pub fn kind(&self) -> &str {
         &self.kind
     }
 
-    /// Positive node implementation version.
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -92,7 +80,6 @@ impl NodeSpec {
         &self.dependencies
     }
 
-    /// Deterministic digest of ID, kind, version, and sorted dependencies.
     pub fn digest(&self) -> ContentDigest {
         let version = self.version.to_be_bytes();
         let mut fields = vec![
@@ -108,13 +95,11 @@ impl NodeSpec {
     }
 }
 
-/// A dependency-valid, acyclic workflow graph.
 pub struct WorkflowGraph {
     nodes: BTreeMap<NodeId, NodeSpec>,
 }
 
 impl WorkflowGraph {
-    /// Build a graph after rejecting duplicate IDs, invalid edges, and cycles.
     pub fn new(nodes: impl IntoIterator<Item = NodeSpec>) -> Result<Self, WorkflowError> {
         let mut by_id = BTreeMap::new();
         for node in nodes {
@@ -144,7 +129,6 @@ impl WorkflowGraph {
         Ok(Self { nodes: by_id })
     }
 
-    /// Find a validated node specification by ID.
     pub fn node(&self, id: &NodeId) -> Option<&NodeSpec> {
         self.nodes.get(id)
     }

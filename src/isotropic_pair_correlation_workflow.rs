@@ -1,13 +1,15 @@
-use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, json_artifact, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
+    edge_corrected::document::SpatialResultDocument,
     isotropic_pair_correlation::{
         analyze_isotropic_pair_correlation, isotropic_pair_correlation_configuration_digest,
         IsotropicPairCorrelationConfig, IsotropicPairCorrelationResult,
-        IsotropicPairCorrelationResultDocument,
     },
     spatial::PairCorrelationKernel,
     ObservationWindow2D, Pattern,
@@ -16,13 +18,11 @@ use crate::{
 const CONFIG_KIND: &str =
     "application/vnd.marklab.isotropic-pair-correlation-config+json;version=1";
 
-/// Cache-addressed exact isotropic homogeneous pair-correlation node.
 pub struct IsotropicPairCorrelationAnalysisNode<'a> {
     node: TypedNode<PatternWindowAnalysis<'a, IsotropicPairCorrelationConfig>>,
 }
 
 impl<'a> IsotropicPairCorrelationAnalysisNode<'a> {
-    /// Catalog exact pattern, window, bandwidth, null, and resource identities.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -47,16 +47,12 @@ impl<'a> IsotropicPairCorrelationAnalysisNode<'a> {
             pattern,
             window,
             config,
-            format!(
-                "marklab/{};adapter=isotropic-pair-correlation-node-v4",
-                env!("CARGO_PKG_VERSION")
-            ),
+            adapter_identity("isotropic-pair-correlation-node-v4"),
             source_artifacts,
         )?;
         Ok(Self { node })
     }
 
-    /// Dependency-free graph specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -71,18 +67,19 @@ impl PatternWindowEstimator for IsotropicPairCorrelationConfig {
         b"serial;exact-visible-arcs;epanechnikov;explicit-bandwidth;whole-pattern-conditional-csr;erl";
 
     fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
-        let encoded = serde_json::to_vec(&ConfigArtifact {
-            radii_um: self.radii_um(),
-            bandwidth_um: self.bandwidth_um(),
-            kernel: PairCorrelationKernel::Epanechnikov,
-            simulations: self.simulations(),
-            seed: self.seed(),
-            alpha: self.alpha(),
-            limits: self.limits(),
-            logical_digest: isotropic_pair_correlation_configuration_digest(self).to_string(),
-        })
-        .map_err(NodeError::input)?;
-        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                radii_um: self.radii_um(),
+                bandwidth_um: self.bandwidth_um(),
+                kernel: PairCorrelationKernel::Epanechnikov,
+                simulations: self.simulations(),
+                seed: self.seed(),
+                alpha: self.alpha(),
+                limits: self.limits(),
+                logical_digest: isotropic_pair_correlation_configuration_digest(self).to_string(),
+            },
+        )
     }
 
     fn analyze(
@@ -94,12 +91,11 @@ impl PatternWindowEstimator for IsotropicPairCorrelationConfig {
     }
 
     fn encode(output: &Self::Output) -> crate::errors::Result<String> {
-        IsotropicPairCorrelationResultDocument::new(output.clone())?.to_json_pretty()
+        SpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
     fn decode(text: &str) -> crate::errors::Result<Self::Output> {
-        IsotropicPairCorrelationResultDocument::from_json(text)
-            .map(IsotropicPairCorrelationResultDocument::into_analysis)
+        SpatialResultDocument::from_json(text).map(SpatialResultDocument::into_analysis)
     }
 }
 

@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, io};
 
 use marklab_project::{ArtifactId, ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{CacheKeyMaterial, NodeError, NodeId, NodeSpec, WorkflowNode};
@@ -9,6 +9,8 @@ use crate::{
     marked_workflow::pattern_artifact,
     observation_window_artifact::{frame_bound_window_artifact, full_window_artifact},
     scalar_mark::{DeclaredScalarPatternInput, MarkTable},
+    spatial::ClassicalWindowSummary,
+    workflow_codec::invalid,
     Pattern,
 };
 
@@ -152,6 +154,20 @@ pub(crate) fn verify_inputs(
     Ok(())
 }
 
+/// Pattern, declared marks, frame-bound window and configuration, in node input order.
+pub(crate) fn declared_window_artifacts(
+    input: &DeclaredScalarPatternInput<'_>,
+    window: &ObservationWindow2D,
+    config: impl FnOnce() -> Result<ArtifactRef, NodeError>,
+) -> Result<[ArtifactRef; 4], NodeError> {
+    Ok([
+        pattern_artifact(input.pattern())?,
+        input.declared_artifact_ref().map_err(NodeError::input)?,
+        frame_bound_window_artifact(window)?,
+        config()?,
+    ])
+}
+
 pub(crate) fn verify_declared_window_inputs(
     inputs: &[ArtifactRef],
     input: &DeclaredScalarPatternInput<'_>,
@@ -183,6 +199,14 @@ pub(crate) fn verify_declared_window_group(
     verify_inputs(inputs, current)
 }
 
+pub(crate) fn json_artifact(
+    kind: &str,
+    value: &impl serde::Serialize,
+) -> Result<ArtifactRef, NodeError> {
+    let encoded = serde_json::to_vec(value).map_err(NodeError::input)?;
+    ArtifactRef::from_bytes(kind, &encoded).map_err(NodeError::input)
+}
+
 pub(crate) fn pretty_json(output: &impl serde::Serialize) -> Result<Box<[u8]>, NodeError> {
     serde_json::to_vec_pretty(output)
         .map(Vec::into_boxed_slice)
@@ -197,13 +221,59 @@ pub(crate) trait MarkCurveEstimator {
 
     fn config_artifact(&self) -> Result<ArtifactRef, NodeError>;
     fn analyze(&self) -> Result<Self::Curve, NodeError>;
-    fn validate(result: &Self::Curve) -> std::io::Result<()>;
+    fn validate(result: &Self::Curve) -> io::Result<()>;
     fn validate_binding(&self, table: &MarkTable, result: &Self::Curve) -> Result<(), NodeError>;
 
     fn encode(result: &Self::Curve) -> Result<Box<[u8]>, NodeError> {
         Self::validate(result).map_err(NodeError::encoding)?;
         pretty_json(&result.store())
     }
+}
+
+pub(crate) fn nonnegative_finite(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+/// Count of inference-eligible points this point adds, after checking its envelope.
+pub(crate) fn validate_envelope(
+    eligible: bool,
+    observed: Option<f64>,
+    [lower, upper]: [Option<f64>; 2],
+    in_range: fn(f64) -> bool,
+    invalid_envelope: &str,
+    ineligible_envelope: &str,
+) -> io::Result<usize> {
+    if eligible {
+        if observed.is_none()
+            || !lower.is_some_and(in_range)
+            || !upper.is_some_and(in_range)
+            || lower > upper
+        {
+            return Err(invalid(invalid_envelope));
+        }
+        Ok(1)
+    } else if lower.is_some() || upper.is_some() {
+        Err(invalid(ineligible_envelope))
+    } else {
+        Ok(0)
+    }
+}
+
+pub(crate) fn window_matches(
+    summary: &ClassicalWindowSummary,
+    window: &ObservationWindow2D,
+) -> bool {
+    let descriptor = window.descriptor();
+    summary.logical_digest == descriptor.logical_digest.to_string()
+        && summary.area_um2.to_bits() == descriptor.area_um2.to_bits()
+        && summary.perimeter_um.to_bits() == descriptor.perimeter_um.to_bits()
+}
+
+pub(crate) fn radii_match(observed: impl ExactSizeIterator<Item = f64>, requested: &[f64]) -> bool {
+    observed.len() == requested.len()
+        && observed
+            .zip(requested)
+            .all(|(observed, requested)| observed.to_bits() == requested.to_bits())
 }
 
 pub(crate) struct MarkCurve<'a, C> {
@@ -224,20 +294,14 @@ where
         self.input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(self.input.pattern())?;
-        let declared = self
-            .input
-            .declared_artifact_ref()
-            .map_err(NodeError::input)?;
-        let window = frame_bound_window_artifact(self.window)?;
-        let config = self.config_artifact()?;
-        let digest = config.digest();
+        let inputs = declared_window_artifacts(self.input, self.window, || self.config_artifact())?;
+        let digest = inputs[3].digest();
         TypedNode::register(
             project,
             id,
             Self::KIND,
             self,
-            [pattern, declared, window, config],
+            inputs,
             digest,
             adapter_identity(Self::IMPLEMENTATION),
         )
@@ -271,9 +335,10 @@ where
         let wire = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
         let result = Self::Output::load(wire).map_err(NodeError::decode)?;
         Self::validate(&result).map_err(NodeError::decode)?;
-        let table = self.input.mark_table().ok_or_else(|| {
-            NodeError::decode(crate::workflow_codec::invalid("typed MarkTable is absent"))
-        })?;
+        let table = self
+            .input
+            .mark_table()
+            .ok_or_else(|| NodeError::decode(invalid("typed MarkTable is absent")))?;
         self.validate_binding(table, &result)?;
         Ok(result)
     }

@@ -1,14 +1,16 @@
 use marklab_data::{CellId, CohortHierarchy, HierarchyId};
 use marklab_project::{ArtifactId, ContentDigest};
 
-use crate::{digest::FramedDigest, EmbeddingError, EmbeddingStatus, ExpectedCellSet};
+use crate::{
+    digest::{sort_distinct, FramedDigest},
+    EmbeddingError, EmbeddingStatus, ExpectedCellSet,
+};
 
 const DIGEST_DOMAIN: &[u8] = b"marklab-cell-embedding-row-link-v1";
 const PRESENT_MARKER: &[u8] = b"embedding-row-present";
 const ABSENT_MARKER: &[u8] = b"embedding-row-absent";
 const MAX_ROW_COUNT: usize = 100_000_000;
 
-/// One canonical cell's explicit source-row correspondence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingRowLinkEntry {
     cell_id: CellId,
@@ -18,18 +20,13 @@ pub struct CellEmbeddingRowLinkEntry {
 }
 
 impl CellEmbeddingRowLinkEntry {
-    /// Validate one source-row link against the closed status/index rule.
     pub fn new(
         cell_id: CellId,
         status: EmbeddingStatus,
         source_cell_row: u64,
         source_embedding_row: Option<u64>,
     ) -> Result<Self, EmbeddingError> {
-        if matches!(
-            status,
-            EmbeddingStatus::Present | EmbeddingStatus::QcRejected
-        ) != source_embedding_row.is_some()
-        {
+        if status.has_source_vector() != source_embedding_row.is_some() {
             return Err(EmbeddingError::StatusEmbeddingRowMismatch);
         }
         Ok(Self {
@@ -40,7 +37,6 @@ impl CellEmbeddingRowLinkEntry {
         })
     }
 
-    /// Link a cell to a source row carrying an accepted vector.
     pub fn present(cell_id: CellId, source_cell_row: u64, source_embedding_row: u64) -> Self {
         Self {
             cell_id,
@@ -50,7 +46,6 @@ impl CellEmbeddingRowLinkEntry {
         }
     }
 
-    /// Link a cell whose source explicitly has no vector row.
     pub fn missing_vector(cell_id: CellId, source_cell_row: u64) -> Self {
         Self {
             cell_id,
@@ -60,7 +55,6 @@ impl CellEmbeddingRowLinkEntry {
         }
     }
 
-    /// Link a cell whose extraction failed before producing a vector row.
     pub fn extraction_failed(cell_id: CellId, source_cell_row: u64) -> Self {
         Self {
             cell_id,
@@ -70,7 +64,6 @@ impl CellEmbeddingRowLinkEntry {
         }
     }
 
-    /// Link a cell to a source vector row that explicit QC rejected.
     pub fn qc_rejected(cell_id: CellId, source_cell_row: u64, source_embedding_row: u64) -> Self {
         Self {
             cell_id,
@@ -80,12 +73,10 @@ impl CellEmbeddingRowLinkEntry {
         }
     }
 
-    /// Canonical cell identity.
     pub fn cell_id(&self) -> &CellId {
         &self.cell_id
     }
 
-    /// Closed extraction status governing embedding-row presence.
     pub fn status(&self) -> EmbeddingStatus {
         self.status
     }
@@ -101,7 +92,6 @@ impl CellEmbeddingRowLinkEntry {
     }
 }
 
-/// Immutable exact correspondence between canonical cells and source rows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingRowLink {
     source_cells_artifact_id: ArtifactId,
@@ -116,7 +106,6 @@ pub struct CellEmbeddingRowLink {
 }
 
 impl CellEmbeddingRowLink {
-    /// Validate exact cells, hierarchy membership, row domains, dependencies, and retained bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source_cells_artifact_id: ArtifactId,
@@ -168,12 +157,10 @@ impl CellEmbeddingRowLink {
         }) {
             return Err(EmbeddingError::RowLinkCellMissingFromHierarchy);
         }
-        if entries.iter().any(|entry| {
-            matches!(
-                entry.status,
-                EmbeddingStatus::Present | EmbeddingStatus::QcRejected
-            ) != entry.source_embedding_row.is_some()
-        }) {
+        if entries
+            .iter()
+            .any(|entry| entry.status.has_source_vector() != entry.source_embedding_row.is_some())
+        {
             return Err(EmbeddingError::StatusEmbeddingRowMismatch);
         }
         entries.sort_unstable_by_key(|entry| entry.source_cell_row);
@@ -201,7 +188,8 @@ impl CellEmbeddingRowLink {
             identity_map_artifact_id,
             converter_artifact_id,
         ];
-        if !all_distinct(dependencies) {
+        let mut sorted = dependencies;
+        if !sort_distinct(&mut sorted) {
             return Err(EmbeddingError::DuplicateArtifactDependency);
         }
         let count = u64::try_from(entries.len()).map_err(|_| EmbeddingError::SizeOverflow)?;
@@ -219,47 +207,38 @@ impl CellEmbeddingRowLink {
         })
     }
 
-    /// Source-cell artifact dependency.
     pub fn source_cells_artifact_id(&self) -> ArtifactId {
         self.source_cells_artifact_id
     }
 
-    /// Source-vector artifact dependency.
     pub fn source_vectors_artifact_id(&self) -> ArtifactId {
         self.source_vectors_artifact_id
     }
 
-    /// Expected-cell artifact dependency.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Explicit source-to-canonical identity-map dependency.
     pub fn identity_map_artifact_id(&self) -> ArtifactId {
         self.identity_map_artifact_id
     }
 
-    /// Converter-manifest artifact dependency.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.converter_artifact_id
     }
 
-    /// Logical expected-set identity validated when this link was constructed.
     pub fn expected_cells_logical_digest(&self) -> ContentDigest {
         self.expected_cells_logical_digest
     }
 
-    /// Canonically ordered linkage entries.
     pub fn entries(&self) -> &[CellEmbeddingRowLinkEntry] {
         &self.entries
     }
 
-    /// Number of linked canonical cells.
     pub fn row_count(&self) -> u64 {
         self.row_count
     }
 
-    /// Sorted exact direct dependency set.
     pub fn direct_dependencies(&self) -> [ArtifactId; 5] {
         let mut dependencies = [
             self.source_cells_artifact_id,
@@ -272,15 +251,9 @@ impl CellEmbeddingRowLink {
         dependencies
     }
 
-    /// Domain-separated logical digest over dependencies and exact row correspondence.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
-}
-
-fn all_distinct<const N: usize>(mut values: [ArtifactId; N]) -> bool {
-    values.sort_unstable();
-    values.windows(2).all(|pair| pair[0] != pair[1])
 }
 
 fn digest(

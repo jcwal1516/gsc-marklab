@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pinned POT worker for bounded entropic partial FGW sensitivity."""
 
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ from marklab_worker_support import fused_gromov
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    integer,
     read_request,
     require_versions,
     run_worker,
@@ -212,6 +212,9 @@ def main() -> None:
         lock_sha256=lock_digest,
         worker_sha256=worker_digest,
     )
+    output_limit = integer(
+        request["resources"]["maximum_output_bytes"], "maximum_output_bytes", 1, 16 * MIB
+    )
     initialization_sensitivity, parameter_sensitivity = run(request)
     best = min(initialization_sensitivity, key=lambda fit: float(fit["regularized_objective"]))
     all_fits = initialization_sensitivity + parameter_sensitivity
@@ -232,7 +235,7 @@ def main() -> None:
         "parameter_sensitivity": parameter_sensitivity,
         "claim_status": "ensemble_descriptive_alignment_not_correspondence",
     }
-    write_result(result, sort_keys=False, newline=False)
+    write_result(result, max_bytes=output_limit, sort_keys=False, newline=False)
 
 
 if __name__ == "__main__":

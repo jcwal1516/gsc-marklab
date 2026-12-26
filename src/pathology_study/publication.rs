@@ -2,9 +2,9 @@ use super::composition::PathologyCompositionResult;
 use super::scan::PathologyScanResult;
 use super::spatial::PathologySpatialStudyResult;
 use crate::output::quoted_csv_field as csv;
-use crate::{output::OutputTransaction, MarklabError, Result};
+use crate::{output::OutputTransaction, Result};
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub(super) use crate::output::xml_text as xml;
 
@@ -26,17 +26,13 @@ pub(super) fn publish<T: Serialize>(
     files: Vec<(String, String)>,
 ) -> Result<()> {
     let transaction = OutputTransaction::new(output)?;
-    let path = transaction.staging_path().join("result.json");
-    let file = fs::File::create(&path).map_err(|e| MarklabError::io(&path, e))?;
-    serde_json::to_writer_pretty(file, result)?;
+    transaction.write_pretty_json("result.json", result)?;
     for (name, contents) in files {
-        let path = transaction.staging_path().join(name);
-        fs::write(&path, contents).map_err(|e| MarklabError::io(&path, e))?;
+        transaction.write(&name, contents)?;
     }
     transaction.commit()
 }
 
-/// Publish composition tables, grid overlays and the interpretation report atomically.
 pub fn publish_pathology_composition(
     result: &PathologyCompositionResult,
     output: &Path,
@@ -110,7 +106,6 @@ pub fn publish_pathology_composition(
     publish(result, output, files)
 }
 
-/// Publish common-axis patient curves and their distinct within-slide and cohort inference.
 pub fn publish_pathology_spatial_study(
     result: &PathologySpatialStudyResult,
     output: &Path,
@@ -213,7 +208,6 @@ pub fn publish_pathology_spatial_study(
     )
 }
 
-/// Publish scan maxima, stratum-specific enrichment and clipped physical-coordinate maps.
 pub fn publish_pathology_scan(result: &PathologyScanResult, output: &Path) -> Result<()> {
     let mut table = String::from(
         "slide_id,patient_id,center_cell_id,radius_um,score,scan_p,slide_family_p,unavailable\n",

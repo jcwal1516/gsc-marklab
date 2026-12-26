@@ -2,12 +2,11 @@ import importlib
 import importlib.util
 import unittest
 from contextlib import ExitStack
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
-WORKERS = Path(__file__).resolve().parents[2] / "workers" / "python"
+from worker_loading import load_worker
 
 
 class SbcDiagnosticFailuresTest(unittest.TestCase):
@@ -43,10 +42,7 @@ class SbcDiagnosticFailuresTest(unittest.TestCase):
             "maximum_tree_depth_hits": 0,
         }
         for model in ("hierarchical", "gridded_lgcp"):
-            path = WORKERS / f"marklab_numpyro_{model}_sbc_worker.py"
-            spec = importlib.util.spec_from_file_location(path.stem, path)
-            worker = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(worker)
+            worker = load_worker(f"marklab_numpyro_{model}_sbc_worker")
             nuts = importlib.import_module("marklab_worker_support.numpyro_nuts")
             sbc_driver = worker.numpyro_sbc
             samples = {

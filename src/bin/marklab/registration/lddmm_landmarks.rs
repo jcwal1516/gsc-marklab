@@ -1,4 +1,5 @@
 use marklab_bayes::is_worker_timeout;
+use marklab_numerics::canonical_zero;
 use std::{collections::HashSet, path::PathBuf};
 
 use serde::Deserialize;
@@ -6,7 +7,7 @@ use serde::Deserialize;
 use super::super::topology::{publish_json, read_input};
 pub(super) use crate::cli_error::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -30,10 +31,7 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
     let bytes = read_input(&input)?;
     let spec: LddmmLandmarkSpec = serde_json::from_slice(&bytes)?;
     validate_lddmm_landmarks(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_jax_lddmm_landmark_worker.py",
-    )?;
+    let assets = installed_worker("marklab_jax_lddmm_landmark_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_lddmm_landmark_request",
         "version": 1,
@@ -72,11 +70,10 @@ pub(super) fn run_lddmm_landmarks(input: PathBuf, out: PathBuf) -> Result<(), Cl
 }
 
 pub(super) fn unique_points(points: &[[f64; 2]]) -> bool {
-    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
     let mut unique = HashSet::new();
     points.iter().all(|point| {
         point.iter().all(|value| value.is_finite())
-            && unique.insert(point.map(|value| canonical(value).to_bits()))
+            && unique.insert(point.map(|value| canonical_zero(value).to_bits()))
     })
 }
 

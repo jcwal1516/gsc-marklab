@@ -1,16 +1,15 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs};
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
+use crate::support::{
+    bayes_inputs::exact_window::{ipp_events, IPP, IPP_QUADRATURE, IPP_WINDOW},
+    command::{command, MARKLAB},
+    input_files::InputFiles,
+};
 
 #[test]
 fn pymc_weighted_exact_window_fit_recovers_positive_covariate_effect() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let events = directory.path().join("events.csv");
-    let quadrature = directory.path().join("quadrature.csv");
-    let window = directory.path().join("window.geojson");
-    let output = directory.path().join("fit.json");
     let mut event_csv = String::from("event_id,x_um,y_um,covariate,offset\n");
     for index in 0..10 {
         writeln!(
@@ -30,63 +29,16 @@ fn pymc_weighted_exact_window_fit_recovers_positive_covariate_effect() {
         )
         .unwrap();
     }
-    fs::write(&events, event_csv).unwrap();
-    fs::write(
-        &quadrature,
-        "node_id,x_um,y_um,weight_um2,covariate,offset\nleft-a,0.25,0.5,0.5,-1,0\nleft-b,0.75,0.5,0.5,-1,0\nright-a,3.25,0.5,0.5,1,0\nright-b,3.75,0.5,0.5,1,0\n",
-    )
-    .unwrap();
-    fs::write(
-        &window,
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,1],[0,0]]],[[[3,0],[4,0],[4,1],[3,1],[3,0]]]]}"#,
-    )
-    .unwrap();
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "fit-arbitrary-window-ipp",
-            "--events",
-            events.to_str().unwrap(),
-            "--quadrature",
-            quadrature.to_str().unwrap(),
-            "--window",
-            window.to_str().unwrap(),
-            "--intercept-prior-mean",
-            "0",
-            "--intercept-prior-sd",
-            "3",
-            "--coefficient-prior-mean",
-            "0",
-            "--coefficient-prior-sd",
-            "2",
-            "--chains",
-            "2",
-            "--tune",
-            "500",
-            "--draws",
-            "1000",
-            "--target-accept",
-            "0.9",
-            "--seed",
-            "20260828",
-            "--maximum-events",
-            "50",
-            "--maximum-quadrature-nodes",
-            "4",
-            "--maximum-draw-node-work",
-            "8000",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("result JSON");
+    let inputs = InputFiles::new(&[
+        ("--events", &event_csv),
+        ("--quadrature", IPP_QUADRATURE),
+        ("--window", IPP_WINDOW),
+    ]);
+    let result = inputs.run(&format!(
+        "bayes fit-arbitrary-window-ipp {IPP} --coefficient-prior-sd 2 --tune 500 --draws 1000 \
+         --maximum-quadrature-nodes 4 --maximum-draw-node-work 8000"
+    ));
     assert_eq!(
         result["format"],
         "marklab.bayesian_arbitrary_window_ipp_fit"
@@ -108,4 +60,59 @@ fn pymc_weighted_exact_window_fit_recovers_positive_covariate_effect() {
         result["claim_status"],
         "experimental_single_pattern_association"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn weighted_exact_window_ipp_sensitivity_rejects_events_changed_between_scenarios() {
+    use std::{env, ffi::OsString, fs, os::unix::fs::PermissionsExt as _};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = |name: &str| directory.path().join(name);
+    let events = ipp_events();
+    let (shortened, _) = events.trim_end().rsplit_once('\n').expect("event rows");
+    fs::write(path("events"), &events).expect("events");
+    fs::write(path("shortened"), format!("{shortened}\n")).expect("shortened events");
+    fs::write(path("quadrature"), IPP_QUADRATURE).expect("quadrature");
+    fs::write(path("window"), IPP_WINDOW).expect("window");
+
+    let python = env::var_os("MARKLAB_PYTHON").unwrap_or_else(|| {
+        OsString::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/target/pymc-venv/bin/python"
+        ))
+    });
+    fs::write(
+        path("python"),
+        format!(
+            "#!/bin/sh\n'{}' \"$@\"\nstatus=$?\n/bin/cp '{}' '{}'\nexit $status\n",
+            python.to_str().expect("interpreter path"),
+            path("shortened").display(),
+            path("events").display(),
+        ),
+    )
+    .expect("interpreter");
+    fs::set_permissions(path("python"), fs::Permissions::from_mode(0o755)).expect("executable");
+
+    command(
+        MARKLAB,
+        &format!(
+            "bayes arbitrary-window-ipp-sensitivity {IPP} --coefficient-prior-sd 2 --tune 500 \
+             --draws 1000 --maximum-quadrature-nodes 4 --maximum-draw-node-work 8000 \
+             --material-standardized-shift 0.75"
+        ),
+        &[
+            ("--events", &path("events")),
+            ("--quadrature", &path("quadrature")),
+            ("--window", &path("window")),
+            ("--out", &path("output")),
+        ],
+    )
+    .env("MARKLAB_PYTHON", path("python"))
+    .assert()
+    .code(1)
+    .stderr(predicates::str::contains(
+        "arbitrary-window IPP input changed across sensitivity scenarios",
+    ));
+    assert!(!path("output").exists());
 }

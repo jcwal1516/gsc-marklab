@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, SmcAbcGrowthFrontProjectArgs, MAXIMUM_RESULT_BYTES,
+    CliError, InProject,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.smc-abc-growth-front+json;version=1";
@@ -33,9 +33,11 @@ struct Configuration<'a> {
     seed: u64,
 }
 
-pub(super) fn run(arguments: SmcAbcGrowthFrontProjectArgs) -> Result<(), CliError> {
+pub(super) fn run(
+    arguments: InProject<crate::bayes::SmcAbcGrowthFrontArgs>,
+) -> Result<(), CliError> {
     const LABEL: &str = "SMC-ABC input";
-    let SmcAbcGrowthFrontProjectArgs { project, command } = arguments;
+    let InProject { project, command } = arguments;
     let (input_bytes, spec) = bayes::smc_abc::read_spec(&command)?;
     let source = Source::from_bytes(command.input, INPUT_KIND, &input_bytes)?;
     let configuration_bytes = serde_json::to_vec(&Configuration {
@@ -79,17 +81,12 @@ pub(super) fn run(arguments: SmcAbcGrowthFrontProjectArgs) -> Result<(), CliErro
                 .map_err(|message| NodeError::decode(CliError::Backend(message)))
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "smc-abc-growth-front",
         &project,
         &node,
         ("marklab.smc_abc_growth_front", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "smc-abc-growth-front",
         &command.out,
-        &run.output,
-        run.cache_status,
     )
 }
 

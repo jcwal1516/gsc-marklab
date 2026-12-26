@@ -150,10 +150,6 @@ impl SpatialIndex2D {
         Ok(candidates)
     }
 
-    #[allow(
-        dead_code,
-        reason = "required deterministic materialized query; allocation-sensitive domain paths use the visitor variant"
-    )]
     pub fn within_radius(&self, index: usize, radius_um: f64) -> Result<Vec<Neighbor>> {
         let mut neighbors = Vec::new();
         self.visit_within_radius(index, radius_um, |neighbor| neighbors.push(neighbor))?;
@@ -161,10 +157,6 @@ impl SpatialIndex2D {
         Ok(neighbors)
     }
 
-    #[allow(
-        dead_code,
-        reason = "required deterministic materialized query; allocation-sensitive domain paths use the visitor variant"
-    )]
     pub fn points_within_radius(&self, x: f64, y: f64, radius_um: f64) -> Result<Vec<Neighbor>> {
         let mut neighbors = Vec::new();
         self.visit_points_within_radius(x, y, radius_um, |neighbor| neighbors.push(neighbor))?;
@@ -238,7 +230,6 @@ impl SpatialIndex2D {
     }
 }
 
-/// Mean distance from each point to its nearest neighbor, or `None` for fewer than two points.
 pub fn mean_nearest_neighbor_distance(x: &[f64], y: &[f64]) -> Result<Option<f64>> {
     let index = SpatialIndex2D::new(x, y)?;
     if index.len() < 2 {

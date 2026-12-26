@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn declared_single_pixel_segmentation_perturbation_is_replayed_and_quantified() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("stability.json");
-    fs::write(
-        &input,
+    let result = run(
+        "topology stability",
         r#"{
   "base_mask":[
     [false,false,false,false,false],
@@ -29,25 +25,7 @@ fn declared_single_pixel_segmentation_perturbation_is_replayed_and_quantified() 
   "seed":99,
   "timeout_seconds":30
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "stability",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.topology_stability");
     assert_eq!(result["seed"], 99);
     assert_eq!(result["results"].as_array().unwrap().len(), 1);

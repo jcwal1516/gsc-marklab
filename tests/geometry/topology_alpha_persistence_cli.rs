@@ -1,16 +1,13 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn equilateral_triangle_alpha_persistence_and_transforms_match_oracles() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("alpha.json");
     let height = 3.0_f64.sqrt();
-    fs::write(
-        &input,
+
+    let result = run(
+        "topology alpha-persistence",
         format!(
             r#"{{
   "points":[
@@ -32,25 +29,7 @@ fn equilateral_triangle_alpha_persistence_and_transforms_match_oracles() {
   "timeout_seconds":30
 }}"#
         ),
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "alpha-persistence",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.alpha_persistence");
     assert_eq!(result["backend"]["name"], "gudhi");
     assert_eq!(result["backend"]["version"], "3.13.0");

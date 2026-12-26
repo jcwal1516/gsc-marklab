@@ -1,42 +1,34 @@
 #!/usr/bin/env python3
-"""PyMC worker for a variational (VFE) inducing-point Matern-3/2 Gaussian process."""
 
 from __future__ import annotations
 
-import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
 import numpy as np
 import pymc as pm
 
-from marklab_worker_support import versions
+from marklab_worker_support import gp, versions
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
-    is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 RESULT_FORMAT = "marklab.pymc_variational_gp_worker_result"
@@ -44,7 +36,7 @@ PARAMETERS = ["mean", "amplitude", "length_scale_um", "noise_sd"]
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -56,17 +48,9 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
             "inference",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=versions.PYMC,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+        "marklab.pymc_worker_request",
+        ("pymc", versions.PYMC, lock_sha, worker_sha),
+        integer_version=True,
     )
     model = obj(
         request["model"],
@@ -114,31 +98,27 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     observations = request["observations"]
     if not isinstance(observations, list) or not 8 <= len(observations) <= 2_000:
         raise ContractError("observations must contain 8-2000 rows")
-    observation_ids, x, y = [], [], []
-    coordinate_bits: set[int] = set()
+    observation_ids: list[str] = []
+    x, y = [], []
+    coordinate_keys: set[int] = set()
     for index, value in enumerate(observations):
         row = obj(value, {"observation_id", "x_um", "value"}, f"observations[{index}]")
-        row_id = row["observation_id"]
         coordinate = number(row["x_um"], "observation coordinate")
-        if not is_identifier(row_id) or (observation_ids and row_id <= observation_ids[-1]):
-            raise ContractError("observation IDs must be exact and strictly increasing")
-        bits = np.float64(coordinate).view(np.uint64).item()
-        if bits in coordinate_bits:
+        gp.append_id(observation_ids, row["observation_id"], "observation")
+        key = gp.coordinate_key(coordinate)
+        if key in coordinate_keys:
             raise ContractError("observation coordinates must be unique")
-        coordinate_bits.add(bits)
-        observation_ids.append(row_id)
+        coordinate_keys.add(key)
         x.append(coordinate)
         y.append(number(row["value"], "observation value"))
     predictions = request["predictions"]
     if not isinstance(predictions, list) or not 1 <= len(predictions) <= 2_048:
         raise ContractError("predictions must contain 1-2048 rows")
-    prediction_ids, x_new = [], []
+    prediction_ids: list[str] = []
+    x_new = []
     for index, value in enumerate(predictions):
         row = obj(value, {"prediction_id", "x_um"}, f"predictions[{index}]")
-        row_id = row["prediction_id"]
-        if not is_identifier(row_id) or (prediction_ids and row_id <= prediction_ids[-1]):
-            raise ContractError("prediction IDs must be exact and strictly increasing")
-        prediction_ids.append(row_id)
+        gp.append_id(prediction_ids, row["prediction_id"], "prediction")
         x_new.append(number(row["x_um"], "prediction coordinate"))
 
     inference = obj(
@@ -190,7 +170,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     max_p = integer(resources["maximum_predictions"], "resources.predictions", 1, 2_048)
     max_m = integer(resources["maximum_inducing_points"], "resources.inducing", 3, 64)
     max_work = integer(resources["maximum_variational_work"], "resources.work", 1, 5_000_000_000)
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     work = (
         starts * iterations * (len(x) * inducing_points**2 + inducing_points**3)
@@ -217,6 +197,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         "maximum_cross_start_prediction_rmse": maximum_cross_start_prediction_rmse,
         "maximum_tail_relative_change": maximum_tail_relative_change,
         "seed": seed,
+        "output_limit": output_limit,
     }
 
 
@@ -249,10 +230,10 @@ def run_start(config: dict[str, Any], start_index: int) -> dict[str, Any]:
             initval=quantiles,
         )
         covariance = amplitude**2 * pm.gp.cov.Matern32(1, ls=length_scale_um)
-        gp = pm.gp.MarginalApprox(
+        process = pm.gp.MarginalApprox(
             mean_func=pm.gp.mean.Constant(mean), cov_func=covariance, approx="VFE"
         )
-        gp.marginal_likelihood(
+        process.marginal_likelihood(
             "y",
             X=config["x"][:, None],
             Xu=inducing[:, None],
@@ -271,8 +252,8 @@ def run_start(config: dict[str, Any], start_index: int) -> dict[str, Any]:
             config["posterior_draws"],
             random_seed=seed_for(config["seed"], "draws", start_index),
         )
-        gp.conditional("f_pred", Xnew=config["x_new"][:, None], jitter=config["jitter"])
-        gp.conditional(
+        process.conditional("f_pred", Xnew=config["x_new"][:, None], jitter=config["jitter"])
+        process.conditional(
             "y_rep",
             Xnew=config["x"][:, None],
             pred_noise=True,
@@ -323,8 +304,7 @@ def prior_predictive_finite(config: dict[str, Any]) -> bool:
         amplitude = abs(rng.normal(0.0, config["amplitude_prior_sd"]))
         length = max(abs(rng.normal(0.0, config["length_prior_sd"])), 1e-12)
         noise = abs(rng.normal(0.0, config["noise_prior_sd"]))
-        scaled = math.sqrt(3.0) * np.abs(config["x"][:, None] - config["x"][None, :]) / length
-        covariance = amplitude**2 * (1.0 + scaled) * np.exp(-scaled)
+        covariance = gp.matern32(config["x"], config["x"], amplitude, length)
         covariance += (noise**2 + config["jitter"]) * np.eye(len(config["x"]))
         draw = rng.multivariate_normal(np.full(len(config["x"]), mean), covariance)
         if not np.isfinite(draw).all():
@@ -365,9 +345,10 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         and np.isfinite(selected["prediction_draws"]).all()
         and np.isfinite(replicated).all()
     )
+    prior_finite = prior_predictive_finite(config)
     approximation_pass = (
         posterior_finite
-        and prior_predictive_finite(config)
+        and prior_finite
         and cross_start_rmse <= config["maximum_cross_start_prediction_rmse"]
         and all(
             start["final_elbo"] > start["initial_elbo"]
@@ -397,7 +378,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
             ],
             "selected_start": selected_index,
             "all_finite": True,
-            "prior_predictive_finite": prior_predictive_finite(config),
+            "prior_predictive_finite": prior_finite,
             "posterior_finite": posterior_finite,
             "cross_start_prediction_rmse": cross_start_rmse,
             "gradient_norm_available": False,
@@ -414,10 +395,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    write_result(fit(config, sha256_hex(raw), lock_sha, worker_sha))
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

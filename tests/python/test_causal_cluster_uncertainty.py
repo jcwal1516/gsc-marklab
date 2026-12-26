@@ -1,28 +1,17 @@
-import importlib.util
 import unittest
-from pathlib import Path
 
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "workers/python/marklab_scipy_causal_active_worker.py"
-)
+from worker_loading import load_worker
 
-
-def load_module():
-    spec = importlib.util.spec_from_file_location("causal_active_worker", MODULE_PATH)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+WORKER = "marklab_scipy_causal_active_worker"
 
 
 class ClusterUncertaintyTest(unittest.TestCase):
     def test_validation_does_not_report_unexecuted_controls_as_passed(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         result = worker.validation(229)
         entries = {entry["validation_id"]: entry for entry in result["entries"]}
         for name in (
@@ -46,7 +35,7 @@ class ClusterUncertaintyTest(unittest.TestCase):
         )
 
     def test_observational_standard_error_uses_independent_clusters(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         rows = []
         for cluster in range(8):
             for unit in range(12):
@@ -160,7 +149,7 @@ class ClusterUncertaintyTest(unittest.TestCase):
         )
 
     def test_cluster_mean_standard_error_uses_cluster_sums(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         values = np.asarray([1.0, 1.0, -1.0, -1.0, 2.0, 2.0, -2.0, -2.0])
         clusters = np.repeat(["a", "b", "c", "d"], 2)
 
@@ -177,7 +166,7 @@ class ClusterUncertaintyTest(unittest.TestCase):
         self.assertAlmostEqual(repeated, actual, places=15)
 
     def test_cluster_randomized_regression_does_not_count_rows_as_replicates(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         rows = []
         for cluster in range(8):
             treatment = float(cluster % 2)

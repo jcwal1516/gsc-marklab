@@ -1,85 +1,17 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn annealed_smc_matches_conjugate_posterior_and_evidence() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("observations.csv");
-    fs::write(&input, "observation\n1\n2\n3\n4\n").expect("input");
-    let output = directory.path().join("smc.json");
-    let repeated_output = directory.path().join("smc-repeated.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "normal-mean-smc",
-            "--input",
-            input.to_str().unwrap(),
-            "--prior-mean",
-            "0",
-            "--prior-sd",
-            "1",
-            "--known-sigma",
-            "1",
-            "--particles",
-            "1000",
-            "--chains",
-            "2",
-            "--ess-target",
-            "0.5",
-            "--correlation-threshold",
-            "0.01",
-            "--seed",
-            "10101",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "normal-mean-smc",
-            "--input",
-            input.to_str().unwrap(),
-            "--prior-mean",
-            "0",
-            "--prior-sd",
-            "1",
-            "--known-sigma",
-            "1",
-            "--particles",
-            "1000",
-            "--chains",
-            "2",
-            "--ess-target",
-            "0.5",
-            "--correlation-threshold",
-            "0.01",
-            "--seed",
-            "10101",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            repeated_output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    assert_eq!(
-        fs::read(&output).unwrap(),
-        fs::read(repeated_output).unwrap()
-    );
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("SMC JSON");
+    let inputs = InputFiles::new(&[("--input", "observation\n1\n2\n3\n4\n")]);
+    let line =
+        "bayes normal-mean-smc --prior-mean 0 --prior-sd 1 --known-sigma 1 --particles 1000 \
+         --chains 2 --ess-target 0.5 --correlation-threshold 0.01 --seed 10101 \
+         --timeout-seconds 180";
+    let bytes = inputs.run_bytes(line);
+    assert_eq!(bytes, inputs.run_bytes(line));
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("SMC JSON");
     assert_eq!(result["format"], "marklab.bayesian_normal_mean_smc");
     assert_eq!(result["fit_state"], "complete");
     assert!((result["posterior"]["mean"].as_f64().unwrap() - 2.0).abs() <= 0.1);

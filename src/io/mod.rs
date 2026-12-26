@@ -66,7 +66,6 @@ pub(crate) fn bounded_input_error(
     }
 }
 
-/// Timings for format decoding/filtering and indexed geometry finalization.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatternLoadDiagnostics {
     /// Time spent decoding physical rows, validating/filtering them, and building retained arrays.
@@ -75,31 +74,26 @@ pub struct PatternLoadDiagnostics {
     pub nearest_neighbor: Duration,
 }
 
-/// A validated domain pattern together with input-adapter timings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatternLoadResult {
     pub pattern: Pattern,
     pub diagnostics: PatternLoadDiagnostics,
 }
 
-/// Filesystem input adapter that builds validated [`Pattern`] values against one tumor mask.
 #[derive(Clone, Copy, Debug)]
 pub struct PatternLoader<'mask> {
     mask: &'mask TumorMask,
 }
 
 impl<'mask> PatternLoader<'mask> {
-    /// Bind subsequent cell-table loads to `mask`.
     pub fn new(mask: &'mask TumorMask) -> Self {
         Self { mask }
     }
 
-    /// Decode and validate a `.csv` or `.parquet` cell table.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<Pattern> {
         Ok(self.load_with_diagnostics(path)?.pattern)
     }
 
-    /// Decode a cell table while retaining adapter-stage timings.
     pub fn load_with_diagnostics(&self, path: impl AsRef<Path>) -> Result<PatternLoadResult> {
         load_cells(path.as_ref(), self.mask, false, None)
     }

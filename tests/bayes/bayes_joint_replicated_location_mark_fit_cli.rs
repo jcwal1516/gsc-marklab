@@ -1,87 +1,15 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs};
-
-use assert_cmd::Command;
+use crate::support::{bayes_inputs::joint_location_mark, input_files::InputFiles};
 
 #[test]
 fn joint_location_mark_fit_uses_prespecified_pattern_holdout_and_patient_ecology() {
-    let directory = tempfile::tempdir().unwrap();
-    let location = directory.path().join("location.csv");
-    let marks = directory.path().join("marks.csv");
-    let output = directory.path().join("joint.json");
-    let (location_csv, mark_csv) = fixtures();
-    fs::write(&location, location_csv).unwrap();
-    fs::write(&marks, mark_csv).unwrap();
-
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "bayes",
-            "fit-joint-replicated-location-mark",
-            "--location-input",
-            location.to_str().unwrap(),
-            "--mark-input",
-            marks.to_str().unwrap(),
-            "--reference-group",
-            "reference",
-            "--comparison-group",
-            "comparison",
-            "--reference-type",
-            "A",
-            "--neighbor-radius-um",
-            "1.1",
-            "--location-prior-sd",
-            "1",
-            "--group-prior-sd",
-            "1",
-            "--patient-ecology-prior-scale",
-            "0.5",
-            "--mark-intercept-prior-sd",
-            "1",
-            "--mark-group-prior-sd",
-            "1",
-            "--mark-loading-prior-sd",
-            "0.5",
-            "--interaction-prior-sd",
-            "0.5",
-            "--chains",
-            "2",
-            "--tune",
-            "100",
-            "--draws",
-            "100",
-            "--target-accept",
-            "0.9",
-            "--seed",
-            "20260831",
-            "--maximum-patients",
-            "8",
-            "--maximum-patterns",
-            "16",
-            "--maximum-types",
-            "3",
-            "--maximum-location-rows",
-            "192",
-            "--maximum-mark-points",
-            "1000",
-            "--maximum-neighbor-visits",
-            "100000",
-            "--maximum-draw-observation-work",
-            "1000000",
-            "--maximum-working-bytes",
-            "536870912",
-            "--maximum-tree-depth",
-            "10",
-            "--timeout-seconds",
-            "600",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let (location, marks) = joint_location_mark::tables();
+    let inputs = InputFiles::new(&[("--location-input", &location), ("--mark-input", &marks)]);
+    let result = inputs.run(&format!(
+        "bayes fit-joint-replicated-location-mark {}",
+        joint_location_mark::FIT
+    ));
     assert_eq!(
         result["format"],
         "marklab.joint_replicated_location_mark_fit"
@@ -134,47 +62,33 @@ fn joint_location_mark_fit_uses_prespecified_pattern_holdout_and_patient_ecology
     }
 }
 
-fn fixtures() -> (String, String) {
-    let mut location = String::from(
-        "pattern_id,patient_id,group,cohort,node_id,type_id,x_um,y_um,weight_um2,window_area_um2,covariate,count,window_sha256,event_sha256\n",
+#[test]
+fn joint_location_mark_fit_rejects_a_single_chain_and_timeouts_outside_the_worker_range() {
+    let (location, marks) = joint_location_mark::tables();
+    let inputs = InputFiles::new(&[("--location-input", &location), ("--mark-input", &marks)]);
+    let line = format!(
+        "bayes fit-joint-replicated-location-mark {}",
+        joint_location_mark::FIT
     );
-    let mut marks = String::from("pattern_id,patient_id,group,point_id,x_um,y_um,type_id\n");
-    for group_index in 0..2 {
-        let group = if group_index == 0 {
-            "reference"
-        } else {
-            "comparison"
-        };
-        for patient_index in 0..2 {
-            let patient = format!("{group}-p{patient_index}");
-            for pattern_index in 0..2 {
-                let pattern = format!("{patient}-s{pattern_index}");
-                for node_index in 0..4 {
-                    let x = (node_index % 2) as f64 + 0.5;
-                    let y = (node_index / 2) as f64 + 0.5;
-                    for (type_index, type_id) in ["A", "B", "C"].into_iter().enumerate() {
-                        let count =
-                            2 + type_index + usize::from(group_index == 1 && type_id == "A");
-                        writeln!(location,
-                            "{pattern},{patient},{group},synthetic,q-{node_index},{type_id},{x},{y},1,4,{}, {count},{:064x},{:064x}",
-                            node_index % 2 * 2 - 1,
-                            group_index * 100 + patient_index * 10 + pattern_index + 1,
-                            group_index * 1000 + patient_index * 100 + pattern_index + 1,
-                        ).unwrap();
-                    }
-                }
-                for point_index in 0..18 {
-                    let type_id = ["A", "B", "C"][(point_index + group_index) % 3];
-                    let x = (point_index % 6) as f64 * 0.3 + 0.1;
-                    let y = (point_index / 6) as f64 * 0.6 + 0.1;
-                    writeln!(
-                        marks,
-                        "{pattern},{patient},{group},{pattern}:{point_index:03},{x},{y},{type_id}"
-                    )
-                    .unwrap();
-                }
-            }
-        }
+    for (option, invalid, message) in [
+        (
+            "--chains 2",
+            "--chains 1",
+            "NUTS requires between 2 and 8 chains",
+        ),
+        (
+            "--timeout-seconds 600",
+            "--timeout-seconds 0",
+            "joint location-mark controls or resources differ",
+        ),
+        (
+            "--timeout-seconds 600",
+            "--timeout-seconds 3601",
+            "joint location-mark controls or resources differ",
+        ),
+    ] {
+        let changed = line.replace(option, invalid);
+        assert_ne!(changed, line);
+        inputs.assert_rejected(&changed, message);
     }
-    (location, marks)
 }

@@ -50,6 +50,29 @@ def category_probabilities(cutpoints: np.ndarray, eta: np.ndarray) -> np.ndarray
     return np.diff(bounded, axis=-1)
 
 
+def prior_cutpoints(
+    rng: np.random.Generator, initial: np.ndarray, sd: float, draws: int
+) -> np.ndarray:
+    """Sorted independent normal draws, one row per prior draw.
+
+    This approximates the prior of ``ordered_cutpoints``, whose density is restricted to ordered
+    values: the two laws differ when the means differ.
+    """
+    return np.sort(rng.normal(initial, sd, size=(draws, len(initial))), axis=1)
+
+
+def probabilities_are_valid(*groups: np.ndarray) -> bool:
+    """Whether level probabilities (last axis) are finite, nonnegative and sum to one."""
+    return all(
+        bool(
+            np.isfinite(values).all()
+            and np.all(values >= 0.0)
+            and np.allclose(values.sum(axis=-1), 1.0)
+        )
+        for values in groups
+    )
+
+
 def cutpoint_summaries(levels: list[str], cutpoint_draws: np.ndarray) -> list[dict[str, Any]]:
     """Posterior summary of each cutpoint, labelled by the levels it separates."""
     return [

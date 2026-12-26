@@ -238,8 +238,30 @@ fn input_normalization_has_a_bounded_decimal_grammar_and_fixed_identity() {
     ] {
         assert!(PatchNormalizationDecimal::new(invalid).is_err());
     }
-    assert!(PatchNormalizationDecimal::new("1".repeat(65)).is_err());
-    let decimal = |value| PatchNormalizationDecimal::new(value).expect("decimal");
+    let decimal = |value: &str| PatchNormalizationDecimal::new(value).expect("decimal");
+    let with_mean = |mean: String| {
+        PatchEmbeddingInputNormalization::he_srgb(
+            [decimal(&mean), decimal("0"), decimal("0")],
+            [decimal("0.1"), decimal("0.1"), decimal("0.1")],
+            BUDGET,
+        )
+    };
+    // The longest shortest-round-trip f64 needs 326 bytes; the record size is the only cap.
+    for digits in [65, 326, 60_000] {
+        let long = with_mean("1".repeat(digits)).expect("long decimal");
+        let bytes = long.to_canonical_json().expect("long decimal JSON");
+        assert_eq!(
+            PatchEmbeddingInputNormalization::from_canonical_json(&bytes, BUDGET, BUDGET, BUDGET),
+            Ok(long)
+        );
+    }
+    assert!(matches!(
+        with_mean("1".repeat(64 * 1024)),
+        Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
+            maximum: 65_536,
+            ..
+        })
+    ));
     assert!(PatchEmbeddingInputNormalization::he_srgb(
         [decimal("0"), decimal("0"), decimal("0")],
         [decimal("0.1"), decimal("0"), decimal("0.1")],

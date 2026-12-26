@@ -1,11 +1,13 @@
 #![cfg(feature = "parquet")]
 
-use std::{
-    fs,
-    io::{self, Write},
-    process::Command,
-    str::FromStr,
-};
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/parquet_file.rs"]
+mod parquet_file;
+#[path = "support/cell_embedding_table.rs"]
+mod support;
+
+use std::fs;
 
 use marklab::{
     embeddings::{
@@ -15,21 +17,14 @@ use marklab::{
         CellEmbeddingTablePhysicalBindings, ColumnarError, EmbeddingColumnarBudgets,
         EmbeddingStatus, ExpectedCellSet, ParquetFailure,
     },
-    workflow::{
-        ArtifactId, ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat,
-    },
-    CellId,
+    workflow::{ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat},
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-fn artifact_id(label: &[u8]) -> ArtifactId {
-    ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
-}
-
-fn cell(value: &str) -> CellId {
-    CellId::new(value).expect("cell ID")
-}
+use columnar_writers::{fresh_process_output, FragmentingWriter};
+use parquet_file::parquet_footer_start;
+use support::{bound_table, cell, TableLabels};
 
 fn fixture() -> (
     ExpectedCellSet,
@@ -38,32 +33,22 @@ fn fixture() -> (
 ) {
     let expected = ExpectedCellSet::new("all.v1", vec![cell("cell-a"), cell("cell-b")])
         .expect("expected cells");
-    let expected_id = artifact_id(b"parquet-expected");
-    let provenance_id = artifact_id(b"parquet-provenance");
-    let row_link_id = artifact_id(b"parquet-row-link");
-    let row_link_digest = ContentDigest::from_bytes(b"parquet-row-link-logical");
-    let table = CellEmbeddingTable::from_rows(
+    let (table, bindings) = bound_table(
         3,
         &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
+        TableLabels {
+            expected: b"parquet-expected",
+            provenance: b"parquet-provenance",
+            row_link: b"parquet-row-link",
+            row_link_logical: b"parquet-row-link-logical",
+        },
         vec![
             CellEmbeddingRow::present(cell("cell-a"), vec![1.0, 0.0, 3.5]),
             CellEmbeddingRow::non_present(cell("cell-b"), EmbeddingStatus::MissingVector)
                 .expect("missing row"),
         ],
         1024 * 1024,
-    )
-    .expect("table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_id,
-        provenance_id,
-        row_link_id,
-        row_link_digest,
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    );
     (expected, table, bindings)
 }
 
@@ -100,10 +85,6 @@ fn fixture_with_rows(
         .map(|index| cell(&format!("cell-{index:05}")))
         .collect::<Vec<_>>();
     let expected = ExpectedCellSet::new("row-groups.v1", cells.clone()).expect("expected cells");
-    let expected_id = artifact_id(b"row-groups-expected");
-    let provenance_id = artifact_id(b"row-groups-provenance");
-    let row_link_id = artifact_id(b"row-groups-row-link");
-    let row_link_digest = ContentDigest::from_bytes(b"row-groups-row-link-logical");
     let rows = cells
         .into_iter()
         .enumerate()
@@ -116,24 +97,18 @@ fn fixture_with_rows(
             }
         })
         .collect();
-    let table = CellEmbeddingTable::from_rows(
+    let (table, bindings) = bound_table(
         3,
         &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
+        TableLabels {
+            expected: b"row-groups-expected",
+            provenance: b"row-groups-provenance",
+            row_link: b"row-groups-row-link",
+            row_link_logical: b"row-groups-row-link-logical",
+        },
         rows,
         16 * 1024 * 1024,
-    )
-    .expect("table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_id,
-        provenance_id,
-        row_link_id,
-        row_link_digest,
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    );
     (expected, table, bindings)
 }
 
@@ -144,37 +119,6 @@ fn scale_budgets() -> EmbeddingColumnarBudgets {
         128 * 1024 * 1024,
         128 * 1024 * 1024,
     )
-}
-
-#[derive(Default)]
-struct FragmentingWriter {
-    bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = buffer.len().min(maximum);
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn footer_start(bytes: &[u8]) -> usize {
-    let length_offset = bytes.len() - 8;
-    let length = u32::from_le_bytes(
-        bytes[length_offset..length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    ) as usize;
-    length_offset - length
 }
 
 #[test]
@@ -221,22 +165,10 @@ fn canonical_embedding_parquet_writer_is_deterministic_and_preflights() {
 
 #[test]
 fn canonical_embedding_parquet_writer_is_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("current test executable");
-    let first_path = temporary.path().join("first.parquet");
-    let second_path = temporary.path().join("second.parquet");
-    for path in [&first_path, &second_path] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("canonical_embedding_parquet_writer_child")
-            .env("MARKLAB_EMBEDDING_PARQUET_CHILD_OUTPUT", path)
-            .status()
-            .expect("run fresh Parquet writer");
-        assert!(status.success());
-    }
-    let first = fs::read(first_path).expect("first child output");
-    let second = fs::read(second_path).expect("second child output");
-    assert_eq!(first, second);
+    let first = fresh_process_output(
+        "canonical_embedding_parquet_writer_child",
+        "MARKLAB_EMBEDDING_PARQUET_CHILD_OUTPUT",
+    );
     assert_eq!(
         ContentDigest::from_bytes(&first).to_string(),
         "740ef800539b70ce9df8f263cd1989400190b04836d1a8790a54f7cb34e1ec5d"
@@ -260,7 +192,7 @@ fn parquet_preflight_rejects_wrong_compact_wire_types_before_stock_decode() {
     let (expected, table, bindings, canonical) = canonical_bytes();
 
     let mut footer_wrong_type = canonical.clone();
-    let footer = footer_start(&footer_wrong_type);
+    let footer = parquet_footer_start(&footer_wrong_type);
     assert_eq!(footer_wrong_type[footer] & 0x0f, 5, "version is i32");
     footer_wrong_type[footer] = (footer_wrong_type[footer] & 0xf0) | 8;
     assert!(matches!(
@@ -301,32 +233,22 @@ fn parquet_writer_charges_input_and_pages() {
         .map(|index| cell(&format!("cell-{index:04}")))
         .collect::<Vec<_>>();
     let expected = ExpectedCellSet::new("writer-memory.v1", cells.clone()).expect("expected cells");
-    let expected_id = artifact_id(b"writer-memory-expected");
-    let provenance_id = artifact_id(b"writer-memory-provenance");
-    let row_link_id = artifact_id(b"writer-memory-row-link");
-    let row_link_digest = ContentDigest::from_bytes(b"writer-memory-row-link-logical");
     let rows = cells
         .into_iter()
         .map(|cell_id| CellEmbeddingRow::present(cell_id, vec![1.0; dimension as usize]))
         .collect();
-    let table = CellEmbeddingTable::from_rows(
+    let (table, bindings) = bound_table(
         dimension,
         &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
+        TableLabels {
+            expected: b"writer-memory-expected",
+            provenance: b"writer-memory-provenance",
+            row_link: b"writer-memory-row-link",
+            row_link_logical: b"writer-memory-row-link-logical",
+        },
         rows,
         8 * 1024 * 1024,
-    )
-    .expect("table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_id,
-        provenance_id,
-        row_link_id,
-        row_link_digest,
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    );
     let write = |retained| {
         let limits = EmbeddingColumnarBudgets::new(
             64 * 1024 * 1024,

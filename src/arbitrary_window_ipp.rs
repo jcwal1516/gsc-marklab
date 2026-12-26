@@ -2,13 +2,13 @@ use crate::result_vocabulary::{
     FiniteResultPolicy, IppClaimStatus, IppStatisticalUnit, LikelihoodNullModel,
 };
 pub use marklab_data::{ArbitraryWindowIppQuadratureNode, ArbitraryWindowIppWindowSummary};
+use marklab_numerics::summation::NeumaierSum;
 use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ObservationWindow2D;
 
-/// One observed event with a fixed log-linear predictor value.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArbitraryWindowIppEvent {
@@ -104,7 +104,7 @@ pub fn arbitrary_window_ipp_log_likelihood(
     let quadrature_weight_um2 = stable_sum(spec.quadrature.iter().map(|node| node.weight_um2))?;
     let window_area_um2 = window.area_um2();
     let quadrature_area_absolute_error_um2 = (quadrature_weight_um2 - window_area_um2).abs();
-    let area_tolerance = window_area_um2.max(1.0) * 1e-10;
+    let area_tolerance = window_area_um2.max(1.0) * 1e-10 + window.area_rounding_um2();
     if quadrature_area_absolute_error_um2 > area_tolerance {
         return Err(ArbitraryWindowIppError::Invalid(format!(
             "quadrature weights do not sum to exact window area within tolerance: error={quadrature_area_absolute_error_um2}, tolerance={area_tolerance}"
@@ -127,14 +127,8 @@ pub fn arbitrary_window_ipp_log_likelihood(
         ));
     }
     let descriptor = window.descriptor();
-    let events_digest = ContentDigest::from_bytes(
-        &serde_json::to_vec(&spec.events)
-            .map_err(|error| ArbitraryWindowIppError::Invalid(error.to_string()))?,
-    );
-    let quadrature_digest = ContentDigest::from_bytes(
-        &serde_json::to_vec(&spec.quadrature)
-            .map_err(|error| ArbitraryWindowIppError::Invalid(error.to_string()))?,
-    );
+    let events_digest = digest(&spec.events)?;
+    let quadrature_digest = digest(&spec.quadrature)?;
     Ok(ArbitraryWindowIppLikelihoodResult {
         format: "marklab.arbitrary_window_ipp_likelihood".into(),
         version: 1,
@@ -148,8 +142,8 @@ pub fn arbitrary_window_ipp_log_likelihood(
             vertex_count: descriptor.vertex_count,
             logical_digest: descriptor.logical_digest.to_string(),
         },
-        events_digest: events_digest.to_string(),
-        quadrature_digest: quadrature_digest.to_string(),
+        events_digest,
+        quadrature_digest,
         event_count: spec.events.len(),
         quadrature_node_count: spec.quadrature.len(),
         quadrature_weight_um2,
@@ -347,23 +341,16 @@ fn digest<T: Serialize>(value: &T) -> Result<String, ArbitraryWindowIppError> {
 }
 
 fn stable_sum(values: impl Iterator<Item = f64>) -> Result<f64, ArbitraryWindowIppError> {
-    let mut sum = 0.0;
-    let mut correction = 0.0;
+    let mut sum = NeumaierSum::new();
     for value in values {
         if !value.is_finite() {
             return Err(ArbitraryWindowIppError::Numerical(
                 "summand is non-finite".into(),
             ));
         }
-        let next = sum + value;
-        correction += if sum.abs() >= value.abs() {
-            (sum - next) + value
-        } else {
-            (value - next) + sum
-        };
-        sum = next;
+        sum.add(value);
     }
-    let result = sum + correction;
+    let result = sum.total();
     if result.is_finite() {
         Ok(result)
     } else {

@@ -1,8 +1,9 @@
 use std::mem::size_of;
 
-use marklab_project::ArtifactId;
+use marklab_project::{ArtifactId, ArtifactRecord};
 
 use crate::{
+    digest::sort_distinct,
     multiscale::{
         physical::SpatialPhysicalEncoding, MatrixSummaryAccumulator, MultiscaleEmbeddingQcSummary,
     },
@@ -34,8 +35,7 @@ pub(crate) fn matrix_dependencies(
         table.support_artifact_id(),
         table.provenance_artifact_id(),
     ];
-    dependencies.sort_unstable();
-    if dependencies.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(&mut dependencies) {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(dependencies)
@@ -139,6 +139,46 @@ pub(crate) fn matrix_decoded_bytes(
         .and_then(|value| value.checked_add(status_bytes))
         .and_then(|value| value.checked_add(values))
         .ok_or(ColumnarError::SizeOverflow)
+}
+
+pub(crate) fn matrix_table_decoded_bytes(
+    table: &dyn MultiscaleMatrixTable,
+    batch_rows: usize,
+) -> Result<u64, ColumnarError> {
+    let mut total = 0_u64;
+    let mut start = 0_usize;
+    while start < table.row_count() {
+        let end = start
+            .checked_add(batch_rows)
+            .map(|value| value.min(table.row_count()))
+            .ok_or(ColumnarError::SizeOverflow)?;
+        total = total
+            .checked_add(
+                u64::try_from(matrix_decoded_bytes(table, start, end)?)
+                    .map_err(|_| ColumnarError::SizeOverflow)?,
+            )
+            .ok_or(ColumnarError::SizeOverflow)?;
+        start = end;
+    }
+    Ok(total)
+}
+
+pub(crate) fn validate_matrix_record(
+    record: &ArtifactRecord,
+    encoded_len: u64,
+    encoding: SpatialPhysicalEncoding,
+    table: &dyn MultiscaleMatrixTable,
+) -> Result<(), ColumnarError> {
+    let row_count = u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?;
+    if !table
+        .profile()
+        .record_matches_encoding(record, encoding, row_count, table.dimension())
+        || record.content().byte_len() != encoded_len
+        || record.dependencies() != matrix_dependencies(table)?
+    {
+        return Err(ColumnarError::ArtifactBindingMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) struct MatrixPhysicalAccumulator(MatrixSummaryAccumulator);

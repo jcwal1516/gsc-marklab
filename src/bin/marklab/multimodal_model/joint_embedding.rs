@@ -2,12 +2,11 @@ use std::{fs, path::PathBuf};
 
 use clap::{Args, Subcommand};
 use marklab_bayes::{backend_versions, is_worker_timeout};
-use marklab_topology::sha256_hex;
+use marklab_core::backend::sha256_hex;
 
 use super::super::topology::{publish_json, read_input};
-use super::worker_assets;
 use crate::cli_error::CliError;
-use crate::worker_process::{run_python_worker, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerBackend};
 
 #[derive(Debug, Args)]
 pub(crate) struct JointEmbeddingArgs {
@@ -68,7 +67,7 @@ pub(super) fn run(command: JointEmbeddingCommand) -> Result<(), CliError> {
     let model: Option<serde_json::Value> = model
         .map(|path| -> Result<_, CliError> { Ok(serde_json::from_slice(&read_input(&path)?)?) })
         .transpose()?;
-    let assets = worker_assets::load("marklab_jax_joint_embedding_worker.py")?;
+    let assets = installed_worker("marklab_jax_joint_embedding_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.joint_embedding_request", "version": 1,
         "backend": {

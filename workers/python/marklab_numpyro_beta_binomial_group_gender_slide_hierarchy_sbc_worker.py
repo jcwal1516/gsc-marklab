@@ -131,6 +131,7 @@ def main() -> None:
         simulate,
         ranks,
         partial(numpyro_sbc.summarize, CALIBRATED),
+        input_limit=source_contract.INPUT_LIMIT,
     )
 
 

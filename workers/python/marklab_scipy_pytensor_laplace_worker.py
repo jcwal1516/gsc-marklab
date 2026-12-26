@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""SciPy/PyTensor worker for a Laplace approximation of a Poisson log-rate model."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before it is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -143,7 +141,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         resources["maximum_total_iterations"], "resources.iterations", 1, 100_000
     ):
         raise ContractError("iterations exceed resource limit")
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     seed = integer(request["seed"], "request.seed", 0, 2**64 - 1)
     return {
@@ -155,6 +153,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "max_iterations": max_iterations,
         "tolerance": tolerance,
         "seed": seed,
+        "output_limit": output_limit,
     }
 
 
@@ -278,7 +277,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(scipy=scipy.__version__, pytensor=pytensor.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

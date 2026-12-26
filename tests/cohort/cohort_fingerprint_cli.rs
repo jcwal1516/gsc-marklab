@@ -1,45 +1,17 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn fingerprint_distance_matches_the_hand_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("components.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort fingerprint-distance --left-sample left --right-sample right --spec-version v1",
         "sample_id,component,axis,value,uncertainty,weight\n\
 left,c1,0,0,0.1,2\n\
 left,c1,1,0,0.1,2\n\
 right,c1,0,3,0.2,2\n\
 right,c1,1,4,0.2,2\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "fingerprint-distance",
-            "--input",
-            input.to_str().expect("input path"),
-            "--left-sample",
-            "left",
-            "--right-sample",
-            "right",
-            "--spec-version",
-            "v1",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.spatial_fingerprint_distance");
     assert_eq!(result["version"], 1);
     assert_eq!(result["specification"]["version"], "v1");

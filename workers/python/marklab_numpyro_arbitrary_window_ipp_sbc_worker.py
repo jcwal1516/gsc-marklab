@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Prior-generative SBC for the weighted exact-window IPP likelihood."""
 
 from __future__ import annotations
 
@@ -23,15 +22,12 @@ from numpyro.infer import MCMC, NUTS
 sys.path.append(str(Path(__file__).resolve().parent))
 
 from marklab_worker_support import inhomogeneous_poisson as source_contract
-from marklab_worker_support import versions
 from marklab_worker_support.diagnostics import divergence_count
 from marklab_worker_support.protocol import (
-    MIB,
     ContractError,
     backend_identity,
-    envelope,
-    exact,
     integer,
+    numpyro_envelope,
     read_request,
     require_versions,
     run_worker,
@@ -50,13 +46,9 @@ SBC_PARAMETERS = ("intercept", "coefficient", "total_expected_count")
 def validate(
     request: Any, lock_digest: str, worker_digest: str, pymc_worker_digest: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
         {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
             "source_request_sha256",
             "source_request",
             "replicates",
@@ -64,9 +56,9 @@ def validate(
             "maximum_total_work",
         },
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        lock_digest,
+        worker_digest,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     config = source_contract.validate_request(
         request["source_request"], lock_digest, pymc_worker_digest
     )
@@ -107,12 +99,7 @@ def model(
     coefficient_mean: float,
     coefficient_sd: float,
 ) -> None:
-    """Gridded Poisson approximation of the log-linear IPP used to refit SBC replicates.
-
-    Likelihood: ``n_k ~ Poisson(A * exp(alpha + beta * covariate_k + offset_k))`` for each
-    quadrature node of area ``A``. Priors: ``alpha ~ Normal(intercept_mean, intercept_sd)`` and
-    ``beta ~ Normal(coefficient_mean, coefficient_sd)``.
-    """
+    """Gridded Poisson approximation of the log-linear IPP used to refit SBC replicates."""
     intercept = numpyro.sample("intercept", dist.Normal(intercept_mean, intercept_sd))
     coefficient = numpyro.sample("coefficient", dist.Normal(coefficient_mean, coefficient_sd))
     expected = cell_area * jnp.exp(intercept + coefficient * covariate + offset)
@@ -120,8 +107,6 @@ def model(
 
 
 def calibration(values: list[dict[str, Any]], name: str, draws: int) -> dict[str, Any]:
-    """Accept a parameter when its mean normalized rank is in [0.25, 0.75] and its 90%
-    coverage is in [0.65, 1]."""
     if not values:
         return {
             "replicates": 0,
@@ -150,7 +135,6 @@ def run_sbc(
     lock_digest: str,
     worker_digest: str,
 ) -> dict[str, Any]:
-    """Draw intercept and coefficient from their priors, simulate node counts, and refit."""
     completed: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     covariate = np.asarray(config["grid_covariate"], dtype=np.float64)
@@ -305,7 +289,7 @@ def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_digest, worker_digest = worker_digests(__file__)
     pymc_worker_digest = worker_digests(Path(__file__).with_name(source_contract.SOURCE_WORKER))[1]
-    raw = read_request(16 * MIB)
+    raw = read_request(source_contract.INPUT_LIMIT)
     request, config = validate(json.loads(raw), lock_digest, worker_digest, pymc_worker_digest)
     result = run_sbc(
         config,

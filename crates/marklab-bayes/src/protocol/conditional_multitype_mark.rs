@@ -7,11 +7,12 @@
 //! first type is `reference_type`, with `intercept_0 = 0` and `potential_00 = 0`; the potential
 //! matrix is symmetric, leaving `T - 1` free intercepts and `T (T + 1) / 2 - 1` free potentials
 //! with priors `Normal(0, intercept_sd)` and `Normal(0, interaction_sd)`. Affinity contrasts are
-//! `potential_ab - (potential_aa + potential_bb) / 2`. `fit_state` requires finite summaries and
-//! R-hat at most 1.01, bulk and tail ESS at least 400, E-BFMI at least 0.2, and no divergences or
-//! depth hits. The log-score gain is in-sample, against independent labels at the observed type
-//! proportions, and the experimental claim does not depend on `fit_state`.
+//! `potential_ab - (potential_aa + potential_bb) / 2`. The log-score gain is in-sample, against
+//! independent labels at the observed type proportions, and the experimental claim does not
+//! depend on `fit_state`.
 
+use super::posterior_validation::{fit_state_valid, summary_valid};
+use crate::validation::position_key;
 use crate::BackendContract;
 use crate::BayesError;
 use crate::FitState;
@@ -67,7 +68,21 @@ pub struct DiagnosticPolicy {
     pub maximum_tree_depth_hits: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+impl Default for DiagnosticPolicy {
+    fn default() -> Self {
+        let shared = crate::DiagnosticPolicy::default();
+        Self {
+            maximum_r_hat: shared.maximum_r_hat,
+            minimum_bulk_ess: shared.minimum_bulk_ess,
+            minimum_tail_ess: shared.minimum_tail_ess,
+            minimum_ebfmi: shared.minimum_ebfmi,
+            maximum_divergences: shared.maximum_divergences,
+            maximum_tree_depth_hits: shared.maximum_tree_depth_hits,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resources {
     pub maximum_points: usize,
@@ -191,42 +206,64 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $input_sha256:expr, $types:expr, $backend:expr, $sampling:expr) => {{
+        let (fit, types) = ($fit, $types);
+        let predictive = &fit.posterior_predictive;
+        let summaries = fit
+            .type_intercepts
+            .iter()
+            .map(|row| &row.intercept)
+            .chain(fit.pair_potentials.iter().map(|row| &row.potential))
+            .chain(fit.pair_affinity_contrasts.iter().map(|row| &row.contrast))
+            .chain(&predictive.expected_type_counts)
+            .chain([
+                &fit.comparison.spatial_composite_log_score,
+                &predictive.expected_same_type_edges,
+            ]);
+        fit.version == 1
+            && fit.backend.matches($backend)
+            && fit.input_sha256 == $input_sha256
+            && fit.sampling.matches($sampling)
+            && fit.type_intercepts.len() == types
+            && fit.pair_potentials.len() == types * (types + 1) / 2
+            && fit.pair_affinity_contrasts.len() == types * types.saturating_sub(1) / 2
+            && predictive.observed_type_counts.len() == types
+            && predictive.expected_type_counts.len() == types
+            && predictive.mode == "one_step_conditionals_given_observed_neighbors"
+            && summaries.into_iter().all(summary_valid)
+            && fit
+                .comparison
+                .independent_label_composite_log_score
+                .is_finite()
+            && fit
+                .comparison
+                .mean_composite_log_score_improvement
+                .is_finite()
+            && fit_state_valid(
+                fit.fit_state,
+                &fit.diagnostics,
+                &crate::DiagnosticPolicy::default(),
+            )
+    }};
+}
+
 impl Output {
     pub fn validate_for(
         &self,
         input_sha256: &str,
         reference_type: &str,
         radius_um: f64,
+        sampling: &NutsSamplingSpec,
         backend: &BackendContract,
     ) -> Result<(), BayesError> {
-        let complete = self.diagnostics.prior_predictive_finite
-            && self.diagnostics.posterior_finite
-            && self.diagnostics.constraints_valid
-            && self.diagnostics.identifiability_checks_passed
-            && self.diagnostics.r_hat <= 1.01
-            && self.diagnostics.ess_bulk >= 400.0
-            && self.diagnostics.ess_tail >= 400.0
-            && self.diagnostics.minimum_ebfmi >= 0.2
-            && self.diagnostics.divergences == 0
-            && self.diagnostics.max_tree_depth_hits == 0;
-        let expected_potentials = self.type_count * (self.type_count + 1) / 2;
-        let expected_affinities = self.type_count * (self.type_count - 1) / 2;
         if self.format != "marklab.conditional_multitype_mark_fit"
-            || self.version != 1
-            || !self.backend.matches(backend)
-            || self.input_sha256 != input_sha256
+            || !fit_matches!(self, input_sha256, self.type_ids.len(), backend, sampling)
             || self.reference_type != reference_type
             || self.type_ids.first().map(String::as_str) != Some(reference_type)
             || self.radius_um.to_bits() != radius_um.to_bits()
             || self.point_count < 6
             || self.type_count != self.type_ids.len()
-            || self.type_intercepts.len() != self.type_count
-            || self.pair_potentials.len() != expected_potentials
-            || self.pair_affinity_contrasts.len() != expected_affinities
-            || self.posterior_predictive.mode != "one_step_conditionals_given_observed_neighbors"
-            || self.posterior_predictive.observed_type_counts.len() != self.type_count
-            || self.posterior_predictive.expected_type_counts.len() != self.type_count
-            || (self.fit_state == FitState::Complete) != complete
         {
             return Err(BayesError::WorkerContract(
                 "conditional multitype durable result differs".into(),
@@ -234,11 +271,6 @@ impl Output {
         }
         Ok(())
     }
-}
-
-fn position_key(x: f64, y: f64) -> (u64, u64) {
-    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
-    (canonical(x).to_bits(), canonical(y).to_bits())
 }
 
 pub fn validate_points(points: &[CsvPoint]) -> Result<(), BayesError> {
@@ -249,7 +281,7 @@ pub fn validate_points(points: &[CsvPoint]) -> Result<(), BayesError> {
             || !is_valid_identifier(&point.type_id)
             || ![point.x_um, point.y_um].into_iter().all(f64::is_finite)
             || !ids.insert(point.point_id.as_str())
-            || !coordinates.insert(position_key(point.x_um, point.y_um))
+            || !coordinates.insert(position_key([point.x_um, point.y_um]))
         {
             return Err(BayesError::InvalidSpec(
                 "conditional multitype points require unique exact IDs/coordinates and finite values"
@@ -266,70 +298,15 @@ pub fn validate_result(
     backend: &BackendContract,
     request_sha: &str,
 ) -> Result<(), BayesError> {
-    let summary_valid = |summary: &McseScalarSummary| {
-        [
-            summary.mean,
-            summary.sd,
-            summary.interval_lower,
-            summary.interval_upper,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-            && summary.sd >= 0.0
-            && summary.interval_lower <= summary.interval_upper
-    };
-    let diagnostics = &result.diagnostics;
-    let complete = diagnostics.prior_predictive_finite
-        && diagnostics.posterior_finite
-        && diagnostics.constraints_valid
-        && diagnostics.identifiability_checks_passed
-        && diagnostics.r_hat <= request.diagnostic_policy.maximum_r_hat
-        && diagnostics.ess_bulk >= request.diagnostic_policy.minimum_bulk_ess
-        && diagnostics.ess_tail >= request.diagnostic_policy.minimum_tail_ess
-        && diagnostics.minimum_ebfmi >= request.diagnostic_policy.minimum_ebfmi
-        && diagnostics.divergences <= request.diagnostic_policy.maximum_divergences
-        && diagnostics.max_tree_depth_hits <= request.diagnostic_policy.maximum_tree_depth_hits;
-    let expected_potentials = request.type_ids.len() * (request.type_ids.len() + 1) / 2;
-    let expected_affinities = request.type_ids.len() * (request.type_ids.len() - 1) / 2;
-    let summaries_valid = result
-        .type_intercepts
-        .iter()
-        .all(|row| summary_valid(&row.intercept))
-        && result
-            .pair_potentials
-            .iter()
-            .all(|row| summary_valid(&row.potential))
-        && result
-            .pair_affinity_contrasts
-            .iter()
-            .all(|row| summary_valid(&row.contrast))
-        && summary_valid(&result.comparison.spatial_composite_log_score)
-        && summary_valid(&result.posterior_predictive.expected_same_type_edges)
-        && result
-            .posterior_predictive
-            .expected_type_counts
-            .iter()
-            .all(summary_valid);
-    let finite = [
-        result.comparison.independent_label_composite_log_score,
-        result.comparison.mean_composite_log_score_improvement,
-    ]
-    .into_iter()
-    .all(f64::is_finite);
     if result.format != "marklab.pymc_conditional_multitype_mark_result"
-        || result.version != 1
-        || !result.backend.matches(backend)
-        || result.input_sha256 != request.input_sha256
         || result.request_sha256 != request_sha
-        || result.type_intercepts.len() != request.type_ids.len()
-        || result.pair_potentials.len() != expected_potentials
-        || result.pair_affinity_contrasts.len() != expected_affinities
-        || result.posterior_predictive.observed_type_counts.len() != request.type_ids.len()
-        || result.posterior_predictive.expected_type_counts.len() != request.type_ids.len()
-        || result.posterior_predictive.mode != "one_step_conditionals_given_observed_neighbors"
-        || !summaries_valid
-        || !finite
-        || (result.fit_state == FitState::Complete) != complete
+        || !fit_matches!(
+            result,
+            request.input_sha256,
+            request.type_ids.len(),
+            backend,
+            &request.sampling
+        )
     {
         return Err(BayesError::WorkerContract(
             "conditional multitype backend result differs".into(),

@@ -1,6 +1,6 @@
 use crate::is_worker_timeout;
-use crate::validation::all_finite as finite;
 use crate::validation::require_identifier;
+use crate::validation::{all_finite as finite, experimental_claim};
 
 use serde::{Deserialize, Serialize};
 
@@ -350,11 +350,7 @@ impl PoissonLaplaceWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::Complete => ClaimStatus::Experimental,
-            },
+            claim_status: experimental_claim(self.fit_state),
             optimizer: self.optimizer,
             mode: self.mode,
             hessian: self.hessian,

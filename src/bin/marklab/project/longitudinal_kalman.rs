@@ -3,7 +3,7 @@ use marklab_longitudinal::{
 };
 use marklab_workflow::NodeError;
 
-use super::cli_schema::LongitudinalKalmanSmoothProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_spec, Codec, NativeSpecCommand},
     CliError,
@@ -24,17 +24,10 @@ const COMMAND: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::PrettyJson,
 };
 
-pub(super) fn run(args: LongitudinalKalmanSmoothProjectArgs) -> Result<(), CliError> {
-    let LongitudinalKalmanSmoothProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &COMMAND,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |analysis: &LinearGaussianStateSpaceSpec| {
             kalman_filter_and_smooth(analysis.clone()).map_err(NodeError::execution)
         },

@@ -1,9 +1,8 @@
 use marklab::{
     marks::{
-        BinaryMarkDeclaration, DeclaredScalarInputError, DeclaredScalarPatternInput, MarkTable,
-        MissingnessPolicy, NucleusAreaUm2MarkDeclaration, ProbabilityMarkDeclaration,
-        ProbabilityThresholdComparator, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
-        ScalarMarkUnit, ScalarMarkValueKind,
+        BinaryMarkDeclaration, DeclaredScalarInputError, MarkTable, MissingnessPolicy,
+        NucleusAreaUm2MarkDeclaration, ProbabilityMarkDeclaration, ProbabilityThresholdComparator,
+        ScalarMarkColumn, ScalarMarkModality, ScalarMarkUnit, ScalarMarkValueKind,
     },
     workflow::{
         CacheStatus, DeclaredMarkedAnalysisNode, LocalScheduler, NodeError, NodeId,
@@ -12,32 +11,17 @@ use marklab::{
     AnalysisEngine, MeasurementStatus, ResultDocument,
 };
 
+use super::scalar_declarations::{self, scalar_input, ROW_LIMIT};
 use crate::support::declared_scalar as support;
+use crate::support::mark_columns::declared_input;
 use support::*;
-
-const ROW_LIMIT: usize = 4;
 
 fn independent_binary(
     fixture: &mut Fixture,
     status: MeasurementStatus,
     content: &[u8],
 ) -> BinaryMarkDeclaration {
-    let provenance = publish_record(
-        fixture,
-        content,
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata("mmr_loss", "MMR loss", status, "independent"),
-    );
-    BinaryMarkDeclaration::independent(
-        ScalarMarkId::new("mmr_loss").expect("binary ID"),
-        "MMR loss",
-        status,
-        provenance,
-    )
-    .expect("independent binary")
+    scalar_declarations::independent_binary(fixture, content, "mmr_loss", "MMR loss", status)
 }
 
 fn paired_declarations(
@@ -55,84 +39,16 @@ fn paired_declarations_with_threshold(
     comparator: ProbabilityThresholdComparator,
     threshold: f32,
 ) -> (BinaryMarkDeclaration, ProbabilityMarkDeclaration) {
-    let status = MeasurementStatus::ImportedPrediction;
-    let probability_provenance = publish_record(
+    scalar_declarations::paired_declarations(
         fixture,
-        b"workflow-probability-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        probability_metadata("mmr_loss_probability", status),
-    );
-    let probability = ProbabilityMarkDeclaration::new(
-        ScalarMarkId::new("mmr_loss_probability").expect("probability ID"),
-        status,
-        probability_provenance,
-    )
-    .expect("probability declaration");
-    let comparator_name = match comparator {
-        ProbabilityThresholdComparator::GreaterThan => "greater_than",
-        ProbabilityThresholdComparator::GreaterThanOrEqual => "greater_than_or_equal",
-    };
-    let threshold_provenance = publish_record(
-        fixture,
-        b"workflow-threshold-provenance",
-        THRESHOLD_SCHEMA,
-        1,
-        None,
-        vec![probability_provenance],
-        threshold_metadata(
-            "mmr_loss",
-            probability.mark_id().as_str(),
-            comparator_name,
-            threshold,
-        ),
-    );
-    let binary_provenance = publish_record(
-        fixture,
-        b"workflow-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        vec![probability_provenance, threshold_provenance],
-        binary_metadata("mmr_loss", "MMR loss", status, "thresholded"),
-    );
-    let binary = BinaryMarkDeclaration::thresholded(
-        ScalarMarkId::new("mmr_loss").expect("binary ID"),
+        "workflow",
+        "mmr_loss",
         "MMR loss",
-        status,
-        binary_provenance,
-        probability.mark_id().clone(),
+        "mmr_loss_probability",
+        MeasurementStatus::ImportedPrediction,
         comparator,
         threshold,
-        Some(threshold_provenance),
     )
-    .expect("thresholded binary");
-    (binary, probability)
-}
-
-fn input<'a>(
-    project: &marklab::workflow::MarklabProject,
-    pattern: &'a marklab::Pattern,
-    cell_ids: &'a [marklab::CellId],
-    slide_id: &marklab::SlideId,
-    frame_id: &marklab::CoordinateFrameId,
-    binary: BinaryMarkDeclaration,
-    probability: Option<ProbabilityMarkDeclaration>,
-) -> DeclaredScalarPatternInput<'a> {
-    DeclaredScalarPatternInput::new(
-        project,
-        pattern,
-        cell_ids,
-        slide_id.clone(),
-        frame_id.clone(),
-        binary,
-        probability,
-        ROW_LIMIT,
-        cell_id_text_bytes(cell_ids),
-    )
-    .expect("declared input")
 }
 
 fn without_timings(mut result: marklab::MarkedPatternResult) -> marklab::MarkedPatternResult {
@@ -148,7 +64,7 @@ fn declared_binary_engine_path_is_numerically_identical_to_legacy() {
         MeasurementStatus::Measured,
         b"engine-binary-provenance",
     );
-    let input = input(
+    let input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -198,7 +114,7 @@ fn declared_probability_routes_only_structure_factor_and_matches_legacy() {
     let mut fixture = fixture();
     fixture.pattern.mark_prob = Some(vec![0.1, 0.8, 0.7, 0.2].into_boxed_slice());
     let (binary, probability) = paired_declarations(&mut fixture);
-    let input = input(
+    let input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -286,14 +202,7 @@ fn declared_probability_workflow_is_constructed_from_one_typed_mark_table() {
         cell_id_text_bytes(&fixture.cell_ids),
     )
     .expect("typed mark table");
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &mark_table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared table input");
+    let input = declared_input(&fixture, &fixture.pattern, &mark_table);
     let config = analysis_config(true);
     let node = DeclaredMarkedAnalysisNode::new(
         &mut fixture.project,
@@ -344,7 +253,7 @@ fn config_label_and_probability_mode_mismatch_fail_before_analysis() {
         MeasurementStatus::Measured,
         b"mismatch-binary-provenance",
     );
-    let input = input(
+    let input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -377,7 +286,7 @@ fn declared_node_revalidates_the_target_project_before_cataloging_inputs() {
         MeasurementStatus::Measured,
         b"target-project-provenance",
     );
-    let input = input(
+    let input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -407,7 +316,7 @@ fn scheduler_miss_hit_preserves_mark_use_and_exact_result_codec() {
     let mut fixture = fixture();
     fixture.pattern.mark_prob = Some(vec![0.1, 0.8, 0.7, 0.2].into_boxed_slice());
     let (binary, probability) = paired_declarations(&mut fixture);
-    let input = input(
+    let input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -499,7 +408,7 @@ fn declared_identity_changes_cache_key_without_changing_legacy_numerics() {
         MeasurementStatus::MorphologyPrediction,
         b"cache-predicted-provenance",
     );
-    let measured_input = input(
+    let measured_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -508,7 +417,7 @@ fn declared_identity_changes_cache_key_without_changing_legacy_numerics() {
         measured.clone(),
         None,
     );
-    let alternate_cells_input = input(
+    let alternate_cells_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.alternate_cell_ids,
@@ -517,7 +426,7 @@ fn declared_identity_changes_cache_key_without_changing_legacy_numerics() {
         measured.clone(),
         None,
     );
-    let alternate_frame_input = input(
+    let alternate_frame_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -526,7 +435,7 @@ fn declared_identity_changes_cache_key_without_changing_legacy_numerics() {
         measured,
         None,
     );
-    let alternate_provenance_input = input(
+    let alternate_provenance_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -535,7 +444,7 @@ fn declared_identity_changes_cache_key_without_changing_legacy_numerics() {
         alternate_provenance,
         None,
     );
-    let predicted_input = input(
+    let predicted_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -697,7 +606,7 @@ fn threshold_semantics_change_cache_identity_without_changing_legacy_numerics() 
         ProbabilityThresholdComparator::GreaterThan,
         0.6,
     );
-    let inclusive_input = input(
+    let inclusive_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -706,7 +615,7 @@ fn threshold_semantics_change_cache_identity_without_changing_legacy_numerics() 
         inclusive_binary,
         Some(inclusive_probability),
     );
-    let strict_input = input(
+    let strict_input = scalar_input(
         &fixture.project,
         &fixture.pattern,
         &fixture.cell_ids,
@@ -773,7 +682,7 @@ fn missing_or_corrupt_semantic_provenance_prevents_execution_and_success_commit(
             b"unavailable-binary-provenance",
         );
         let binary_provenance = binary.provenance_artifact_id();
-        let input = input(
+        let input = scalar_input(
             &fixture.project,
             &fixture.pattern,
             &fixture.cell_ids,

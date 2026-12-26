@@ -1,13 +1,13 @@
 #![cfg(feature = "csv")]
 
-use std::io::{Cursor, Read, Seek, SeekFrom};
-
 use marklab::{
     embeddings::{
         CellVitCsvField, CellVitCsvSummary, CsvFailure, SourceBundleBudgets, SourceBundleError,
     },
     workflow::ContentDigest,
 };
+
+use crate::cellvit_source_support::ChunkedCursor;
 
 const HEADER: [&str; 23] = [
     "cell_id",
@@ -100,33 +100,6 @@ fn csv_with_header(header: &[&str], rows: &[Vec<String>]) -> Vec<u8> {
 
 fn valid_csv() -> Vec<u8> {
     csv_with_header(&HEADER, &[row(0, "source,one"), row(1, "source-two")])
-}
-
-struct ChunkedCursor {
-    inner: Cursor<Vec<u8>>,
-    maximum_chunk: usize,
-}
-
-impl ChunkedCursor {
-    fn new(bytes: Vec<u8>, maximum_chunk: usize) -> Self {
-        Self {
-            inner: Cursor::new(bytes),
-            maximum_chunk,
-        }
-    }
-}
-
-impl Read for ChunkedCursor {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let length = buffer.len().min(self.maximum_chunk);
-        self.inner.read(&mut buffer[..length])
-    }
-}
-
-impl Seek for ChunkedCursor {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(position)
-    }
 }
 
 #[test]

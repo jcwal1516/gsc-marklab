@@ -30,6 +30,7 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     derive_seed,
+    envelope,
     exact,
     integer,
     is_identifier,
@@ -39,7 +40,6 @@ from marklab_worker_support.protocol import (
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -72,9 +72,6 @@ MODEL = {
     "pooling": "lognormal_hierarchy_over_patterns",
     "parent_sampler": "spatial_birth_death_move_metropolis_hastings",
 }
-
-
-# Request validation
 
 
 def window_box(value: Any, path: str) -> tuple[float, float, float, float]:
@@ -267,16 +264,12 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
         keys = common | {"patterns", "posterior_predictive_draws", "finite_gibbs"}
     else:
         keys = common | {"sbc"}
-    obj(request, keys, "request")
-    exact(request["format"], REQUEST_FORMAT, "request.format")
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="numpy_scipy_arviz",
-        version=BACKEND_VERSION,
-        lock_sha256=lock_sha,
-        worker_sha256=worker_sha,
+    envelope(
+        request,
+        keys,
+        REQUEST_FORMAT,
+        ("numpy_scipy_arviz", BACKEND_VERSION, lock_sha, worker_sha),
+        integer_version=True,
     )
     config = {
         "mode": mode,
@@ -355,9 +348,6 @@ def validate_sbc(value: Any, maximum_points: int) -> dict[str, Any]:
         "minimum_rank_p_value": number(sbc["minimum_rank_p_value"], "sbc.minimum_rank_p", 0, 1),
         "coverage_90_bounds": (low, high),
     }
-
-
-# Diagnostics and summaries
 
 
 def diagnostics_for(draws: np.ndarray) -> dict[str, float]:
@@ -443,9 +433,6 @@ def run_chains(patterns, config):
     ]
 
 
-# Posterior predictive checks
-
-
 def posterior_predictive(patterns, theta, config):
     """Count and mean nearest-neighbour distance checks from evenly spaced posterior draws."""
     flat = theta.reshape(-1, theta.shape[2], 3)
@@ -488,9 +475,6 @@ def posterior_predictive(patterns, theta, config):
             }
         )
     return rows
-
-
-# Finite binary Gibbs exchange fit (unchanged from the earlier heuristic command)
 
 
 def validate_finite_gibbs(value: Any) -> dict[str, Any]:
@@ -583,9 +567,6 @@ def exact_exchange(spec):
         "auxiliary_draw_status": "exact_finite_state_enumeration",
         "relationship_to_cluster_model": "independent_of_the_thomas_cluster_model",
     }
-
-
-# Fit mode
 
 
 def fit(config: dict[str, Any]) -> dict[str, Any]:
@@ -690,9 +671,6 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
     if config["finite_gibbs"] is not None:
         result["finite_binary_gibbs_exchange"] = exact_exchange(config["finite_gibbs"])
     return result
-
-
-# SBC mode
 
 
 def prior_draw(rng, priors, count):

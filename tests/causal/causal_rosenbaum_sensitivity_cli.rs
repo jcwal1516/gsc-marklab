@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn five_positive_pairs_match_exact_hidden_bias_bounds() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("input.json");
     let sets = (0..5)
         .map(|index| {
             serde_json::json!({
@@ -19,31 +15,13 @@ fn five_positive_pairs_match_exact_hidden_bias_bounds() {
             })
         })
         .collect::<Vec<_>>();
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "matched_sets": sets,
-            "gamma_grid": [1.0, 2.0, 4.0],
-            "alpha": 0.05,
-            "maximum_set_gamma_evaluations": 100
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let output = directory.path().join("output.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "causal",
-            "rosenbaum-sign-sensitivity",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let input = serde_json::json!({
+        "matched_sets": sets,
+        "gamma_grid": [1.0, 2.0, 4.0],
+        "alpha": 0.05,
+        "maximum_set_gamma_evaluations": 100
+    });
+    let result = run("causal rosenbaum-sign-sensitivity", input.to_string());
     assert_eq!(
         result["format"],
         "marklab.rosenbaum_matched_pair_sign_sensitivity"

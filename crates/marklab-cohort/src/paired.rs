@@ -1,75 +1,51 @@
 use std::collections::BTreeMap;
 
 use super::{
-    inference_design::validate_permutation_count, neumaier_sum, numeric::zero_spread_statistic,
+    inference_design::{
+        design_error, validate_label_pair, validate_permutation_count, validate_permutation_work,
+    },
+    numeric::{sample_variance, scaled_mean, zero_spread_statistic, TailCounts},
     CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
-    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
 };
 
 const PAIRED_SIGN_FLIP_NAMESPACE: u64 = 0x7061_6972_5f73_6967;
 
-/// One condition-specific scalar endpoint belonging to one patient pair.
 #[derive(Clone, Debug)]
 pub struct PairedPatientEndpoint {
-    /// Stable patient identifier supplied by the caller.
     pub patient_id: String,
-    /// Exact declared condition label.
     pub condition: String,
-    /// Prespecified finite scalar endpoint.
     pub endpoint: f64,
 }
 
-/// Frozen design and deterministic settings for paired scalar sign-flip inference.
 #[derive(Clone, Debug)]
 pub struct PairedPatientPermutationSpec {
-    /// First condition label; effects are condition B minus condition A.
     pub condition_a: String,
-    /// Second condition label.
     pub condition_b: String,
-    /// Positive bounded number of requested sign-flip replicates.
     pub permutations: usize,
-    /// Base seed for domain-separated replicate streams.
     pub seed: u64,
-    /// Prespecified alternative.
     pub alternative: PermutationAlternative,
 }
 
-/// Summary of one condition across complete patient pairs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairedConditionSummary {
-    /// Exact declared condition label.
     pub label: String,
-    /// Stable arithmetic mean over complete pairs.
     pub mean: f64,
 }
 
-/// Cohort-valid paired patient sign-flip result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairedPatientPermutationResult {
-    /// Exact paired sign-flip inference design.
     pub inference_design: InferenceDesign,
-    /// Number of complete independent patient pairs.
     pub pair_count: usize,
-    /// Condition A summary.
     pub condition_a: PairedConditionSummary,
-    /// Condition B summary.
     pub condition_b: PairedConditionSummary,
-    /// Mean of exact condition-B-minus-condition-A patient differences.
     pub effect_condition_b_minus_condition_a: f64,
-    /// Studentized mean paired difference.
     pub studentized_statistic: f64,
-    /// Inclusive-plus-one permutation p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
-    /// Prespecified alternative.
     pub alternative: PermutationAlternative,
 }
 
-/// Compare two complete scalar observations per patient using deterministic sign flips.
-///
 /// Observed differences with zero spread are an error. A replicate whose flipped differences
 /// have zero spread counts as infinitely extreme in the direction of its nonzero mean.
 pub fn paired_patient_permutation_test(
@@ -84,25 +60,8 @@ pub fn paired_patient_permutation_test(
         )));
     }
     let pairs = pair_by_patient(records, &spec.condition_a, &spec.condition_b)?;
-    let evaluations = pairs.len().checked_mul(spec.permutations).ok_or_else(|| {
-        CohortInferenceError::InvalidInput(
-            "pair-by-permutation work exceeds the supported limit".into(),
-        )
-    })?;
-    if evaluations > MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "pair-by-permutation work exceeds the {MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS}-evaluation limit"
-        )));
-    }
+    validate_permutation_work(pairs.len(), spec.permutations, "pair-by-permutation work")?;
 
-    let condition_a_values = pairs
-        .iter()
-        .map(|pair| pair.condition_a.endpoint)
-        .collect::<Vec<_>>();
-    let condition_b_values = pairs
-        .iter()
-        .map(|pair| pair.condition_b.endpoint)
-        .collect::<Vec<_>>();
     let differences = pairs
         .iter()
         .map(|pair| pair.condition_b.endpoint - pair.condition_a.endpoint)
@@ -120,41 +79,31 @@ pub fn paired_patient_permutation_test(
         PAIRED_SIGN_FLIP_NAMESPACE,
         spec.alternative,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+    .map_err(design_error)?;
 
-    let mut lower_tail = 0usize;
-    let mut upper_tail = 0usize;
+    let mut tails = TailCounts::default();
     let mut signed = vec![0.0; differences.len()];
     for replicate in 0..spec.permutations {
         let signs = inference_design
             .paired_difference_signs(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+            .map_err(design_error)?;
         for ((target, difference), sign) in signed.iter_mut().zip(&differences).zip(signs.iter()) {
             *target = *difference * f64::from(*sign);
         }
-        let statistic = replicate_statistic(&signed)?;
-        lower_tail += usize::from(statistic <= observed.statistic);
-        upper_tail += usize::from(statistic >= observed.statistic);
+        tails.record(replicate_statistic(&signed)?, observed.statistic);
     }
-    let denominator = (spec.permutations + 1) as f64;
-    let p_value = match spec.alternative {
-        PermutationAlternative::Less => (lower_tail as f64 + 1.0) / denominator,
-        PermutationAlternative::Greater => (upper_tail as f64 + 1.0) / denominator,
-        PermutationAlternative::TwoSided => {
-            (2.0 * ((lower_tail.min(upper_tail) as f64 + 1.0) / denominator)).min(1.0)
-        }
-    };
+    let p_value = tails.p_value(&inference_design);
 
     Ok(PairedPatientPermutationResult {
         inference_design,
         pair_count: pairs.len(),
         condition_a: PairedConditionSummary {
             label: spec.condition_a.clone(),
-            mean: stable_mean(&condition_a_values),
+            mean: scaled_mean(pairs.iter().map(|pair| pair.condition_a.endpoint)).1,
         },
         condition_b: PairedConditionSummary {
             label: spec.condition_b.clone(),
-            mean: stable_mean(&condition_b_values),
+            mean: scaled_mean(pairs.iter().map(|pair| pair.condition_b.endpoint)).1,
         },
         effect_condition_b_minus_condition_a: observed.mean,
         studentized_statistic: observed.statistic,
@@ -170,13 +119,12 @@ pub(super) fn validate_conditions(
     condition_b: &str,
     permutations: usize,
 ) -> Result<(), CohortInferenceError> {
-    crate::require_identifier("condition label", condition_a)?;
-    crate::require_identifier("condition label", condition_b)?;
-    if condition_a == condition_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "condition labels must be distinct".into(),
-        ));
-    }
+    validate_label_pair(
+        "condition label",
+        condition_a,
+        condition_b,
+        "must be distinct",
+    )?;
     validate_permutation_count(permutations)
 }
 
@@ -274,12 +222,9 @@ fn replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
 }
 
 fn mean_and_standard_error(values: &[f64]) -> (f64, f64) {
-    let mean = stable_mean(values);
-    let variance = neumaier_sum(values.iter().map(|value| {
-        let centered = value - mean;
-        centered * centered
-    })) / (values.len() - 1) as f64;
-    (mean, (variance / values.len() as f64).sqrt())
+    let (count, mean) = scaled_mean(values.iter().copied());
+    let variance = sample_variance(values.iter().copied(), mean, count);
+    (mean, (variance / count as f64).sqrt())
 }
 
 fn studentize(mean: f64, standard_error: f64) -> Result<StudentizedMean, CohortInferenceError> {
@@ -295,17 +240,6 @@ fn studentize(mean: f64, standard_error: f64) -> Result<StudentizedMean, CohortI
         ));
     }
     Ok(StudentizedMean { mean, statistic })
-}
-
-fn stable_mean(values: &[f64]) -> f64 {
-    let scale = values
-        .iter()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
-    if scale == 0.0 {
-        return 0.0;
-    }
-    (neumaier_sum(values.iter().map(|value| value / scale)) / values.len() as f64) * scale
 }
 
 #[cfg(test)]

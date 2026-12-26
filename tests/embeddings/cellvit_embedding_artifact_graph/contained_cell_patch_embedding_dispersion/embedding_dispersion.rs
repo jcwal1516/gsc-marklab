@@ -278,7 +278,7 @@ fn contained_cell_patch_embedding_dispersion_rejects_artifact_and_expected_cell_
         Err(ContainedCellPatchEmbeddingDispersionError::EmbeddingArtifactBindingMismatch)
     );
 
-    let drift_record = publish_domain_record(
+    let drift_record = publish_source_record(
         &embedding.store,
         "marklab.expected_cell_binding_drift_fixture",
         "application/octet-stream",

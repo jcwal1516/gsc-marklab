@@ -23,7 +23,6 @@ use super::{
 
 pub use types::{PatchRegionAssessmentBindings, PatchRegionDeclaration, PatchRegionRelation};
 
-/// Complete expected-patch by expected-region producer assessment with sparse nonzero rows.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchRegionAssessment {
     common: CommonBindings,
@@ -43,7 +42,6 @@ impl fmt::Debug for PatchRegionAssessment {
 }
 
 impl PatchRegionAssessment {
-    /// Validate exact support bindings and one exhaustive sparse nonzero declaration set.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         expected_patches: &ExpectedPatchSet,
@@ -86,12 +84,10 @@ impl PatchRegionAssessment {
         })
     }
 
-    /// Frozen exhaustive assessment policy.
     pub fn assessment_policy(&self) -> &'static str {
         "expected_cartesian_exhaustive"
     }
 
-    /// Owning slide shared by every expected patch and region.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.common.owning_slide_id
     }
@@ -101,7 +97,6 @@ impl PatchRegionAssessment {
         self.common.assessed_pair_count
     }
 
-    /// Number of stored nonzero declarations.
     pub fn nonzero_relation_count(&self) -> usize {
         self.nonzero_relations.len()
     }
@@ -111,12 +106,10 @@ impl PatchRegionAssessment {
         &self.nonzero_relations
     }
 
-    /// Domain-separated digest over canonical nonzero declaration rows.
     pub fn nonzero_relations_digest(&self) -> ContentDigest {
         self.nonzero_relations_digest
     }
 
-    /// Encode the exact canonical assessment descriptor with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         wire::to_canonical_json(self)
     }
@@ -143,7 +136,6 @@ impl PatchRegionAssessment {
         wire::compare_canonical_json_reader(self, reader)
     }
 
-    /// Sorted distinct artifact dependency IDs for the provenance record boundary.
     pub fn direct_dependencies(&self) -> impl ExactSizeIterator<Item = ArtifactId> {
         let mut dependencies = [
             self.common.expected_patches_artifact_id,
@@ -179,7 +171,6 @@ impl fmt::Debug for PatchRegionLink {
 }
 
 impl PatchRegionLink {
-    /// Copy the exact nonzero rows from one exhaustive assessment; no separate link rows exist.
     pub fn from_exhaustive_assessment(
         assessment: &PatchRegionAssessment,
         assessment_artifact_id: ArtifactId,
@@ -224,87 +215,70 @@ impl PatchRegionLink {
         })
     }
 
-    /// Owning slide.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.common.owning_slide_id
     }
 
-    /// Exact assessed Cartesian pair count.
     pub fn assessed_pair_count(&self) -> u64 {
         self.common.assessed_pair_count
     }
 
-    /// Number of sparse nonzero relations.
     pub fn nonzero_relation_count(&self) -> usize {
         self.nonzero_relations.len()
     }
 
-    /// Canonical nonzero relation rows.
     pub fn nonzero_relations(&self) -> &[PatchRegionDeclaration] {
         &self.nonzero_relations
     }
 
-    /// Expected-patch artifact identity.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.common.expected_patches_artifact_id
     }
 
-    /// Expected-patch logical identity.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.common.expected_patches_logical_digest
     }
 
-    /// Expected-region artifact identity.
     pub fn expected_regions_artifact_id(&self) -> ArtifactId {
         self.common.expected_regions_artifact_id
     }
 
-    /// Expected-region logical identity.
     pub fn expected_regions_logical_digest(&self) -> ContentDigest {
         self.common.expected_regions_logical_digest
     }
 
-    /// Patch-context artifact identity.
     pub fn patch_context_artifact_id(&self) -> ArtifactId {
         self.common.patch_context_artifact_id
     }
 
-    /// Patch-context logical identity.
     pub fn patch_context_logical_digest(&self) -> ContentDigest {
         self.common.patch_context_logical_digest
     }
 
-    /// Patch-footprint artifact identity.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.common.patch_footprints_artifact_id
     }
 
-    /// Patch-footprint logical identity.
     pub fn patch_footprints_logical_digest(&self) -> ContentDigest {
         self.common.patch_footprints_logical_digest
     }
 
-    /// Converter artifact identity.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.common.converter_artifact_id
     }
 
-    /// Converter exact content digest.
     pub fn converter_content_digest(&self) -> ContentDigest {
         self.common.converter_content_digest
     }
 
-    /// Exhaustive-assessment artifact identity.
     pub fn assessment_artifact_id(&self) -> ArtifactId {
         self.assessment_artifact_id
     }
 
-    /// Exhaustive-assessment exact content digest.
     pub fn assessment_content_digest(&self) -> ContentDigest {
         self.assessment_content_digest
     }
 
-    /// Domain-separated logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }

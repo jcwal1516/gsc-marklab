@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exact finite-state SBC for patient/pattern hierarchical conditional marks."""
 
 from __future__ import annotations
 
@@ -20,9 +19,10 @@ import numpy as np
 import numpyro
 
 import marklab_numpyro_replicated_conditional_multitype_mark_worker as fit_worker
-from marklab_worker_support import numpyro_sbc, versions
+from marklab_worker_support import numpyro_sbc
 from marklab_worker_support.conditional_mark import (
     HIERARCHY_PARAMETERS,
+    REPLICATED_INPUT_LIMIT,
     affinity_contrast,
     distinct_pairs,
     potential_design,
@@ -32,12 +32,10 @@ from marklab_worker_support.conditional_mark import (
 )
 from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
 from marklab_worker_support.protocol import (
-    MIB,
     ContractError,
-    envelope,
     exact,
     integer,
-    number,
+    numpyro_envelope,
     obj,
     read_request,
     require_versions,
@@ -60,22 +58,13 @@ SCALE_PARAMETERS = [
 
 
 def validate(request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str) -> dict[str, Any]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "calibration",
-            "resources",
-        },
+        {"source_request_sha256", "source_request", "calibration", "resources"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     source_sha = sha256_digest(request["source_request_sha256"], "source_request_sha256")
     config = validate_replicated_request(request["source_request"], lock_sha, pymc_worker_sha)
     source_patterns = request["source_request"]["patterns"]
@@ -88,35 +77,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str)
     ):
         raise ContractError("exact SBC pattern dimensions are invalid")
 
-    calibration = obj(
-        request["calibration"],
-        {
-            "replicates",
-            "rank_bins",
-            "interval_probability",
-            "minimum_rank_uniformity_p_value",
-            "minimum_coverage",
-            "maximum_coverage",
-        },
-        "calibration",
-    )
-    config["replicates"] = integer(calibration["replicates"], "calibration.replicates", 20, 100)
-    config["rank_bins"] = integer(calibration["rank_bins"], "calibration.rank_bins", 2, 20)
-    exact(number(calibration["interval_probability"], "calibration.interval"), 0.9, "interval")
-    config["minimum_rank_p"] = number(
-        calibration["minimum_rank_uniformity_p_value"], "calibration.minimum_rank_p"
-    )
-    config["minimum_coverage"] = number(
-        calibration["minimum_coverage"], "calibration.minimum_coverage"
-    )
-    config["maximum_coverage"] = number(
-        calibration["maximum_coverage"], "calibration.maximum_coverage"
-    )
-    if (
-        not 0 <= config["minimum_rank_p"] <= 1
-        or not 0 <= config["minimum_coverage"] <= config["maximum_coverage"] <= 1
-    ):
-        raise ContractError("calibration thresholds are invalid")
+    config.update(numpyro_sbc.validate_calibration(request["calibration"]))
 
     resources = obj(
         request["resources"],
@@ -188,7 +149,6 @@ seed_for = seeder("marklab-replicated-conditional-multitype-sbc-v1")
 
 
 def state_table(config: dict[str, Any]) -> np.ndarray:
-    """Every joint labelling of one pattern's sites, one row per state."""
     labellings = itertools.product(range(len(config["types"])), repeat=config["points_per_pattern"])
     return np.asarray(list(labellings), dtype=np.int16)
 
@@ -205,9 +165,7 @@ def parameter_names(type_ids: list[str]) -> list[str]:
 def simulate(
     config: dict[str, Any], rng: np.random.Generator, states: np.ndarray
 ) -> tuple[dict[str, float], tuple[np.ndarray, np.ndarray, list[list[int]]]]:
-    """Draw hierarchy parameters from the prior and exact labellings for every pattern.
-
-    Each pattern's labelling has probability proportional to
+    """Each pattern's labelling has probability proportional to
     ``exp(sum_i intercept_p[y_i] + sum_edges potential_p[y_left, y_right])`` over all states.
     """
     types = len(config["types"])
@@ -310,7 +268,6 @@ def posterior_parameter_draws(
 def fit(
     config: dict[str, Any], data: tuple[np.ndarray, np.ndarray, list[list[int]]], seed: int
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Refit one simulated set of labellings; return the samples and the diagnostics."""
     observed, counts, _ = data
     depth = config["numpyro_maximum_tree_depth"]
     fit_config = dict(config)
@@ -320,15 +277,6 @@ def fit(
     return samples, nuts_diagnostics(samples, HIERARCHY_PARAMETERS, extra, depth)
 
 
-def failure(config: dict[str, Any], diagnostics: dict[str, Any]) -> str | None:
-    """The failure reason when a convergence statistic is not finite or the fit misses the
-    diagnostic policy, else None."""
-    convergence = [diagnostics[key] for key in ("r_hat", "ess_bulk", "ess_tail")]
-    if np.isfinite([*convergence, diagnostics["minimum_ebfmi"]]).all():
-        return numpyro_sbc.diagnostics_failure(diagnostics, config)
-    return numpyro_sbc.failure_reason(diagnostics)
-
-
 def ranks(
     config: dict[str, Any],
     samples: dict[str, np.ndarray],
@@ -336,7 +284,6 @@ def ranks(
     data: tuple[np.ndarray, np.ndarray, list[list[int]]],
     index: int,
 ) -> dict[str, Any]:
-    """Each pattern's simulated type counts and the rank of every parameter's true value."""
     draws = posterior_parameter_draws(samples, config)
     return {
         "simulated_pattern_type_counts": data[2],
@@ -348,11 +295,16 @@ def main() -> int:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
     pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
-    raw = read_request(64 * MIB)
+    raw = read_request(REPLICATED_INPUT_LIMIT)
     config = validate(json.loads(raw), lock_sha, worker_sha, pymc_worker_sha)
     states = state_table(config)
     completed, failures = numpyro_sbc.calibrate(
-        config, seed_for, partial(simulate, states=states), fit, ranks, partial(failure, config)
+        config,
+        seed_for,
+        partial(simulate, states=states),
+        fit,
+        ranks,
+        partial(numpyro_sbc.finite_failure, config),
     )
     diagnostics = sbc_parameter_summaries(
         completed,

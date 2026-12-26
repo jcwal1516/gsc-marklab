@@ -76,7 +76,7 @@ def main() -> None:
     if version("squidpy") != "1.8.3":
         raise ValueError("this comparison requires Squidpy 1.8.3")
     source = fixture.validate_source(args.source)
-    output = fixture.new_external_directory(args.out)
+    output = fixture.new_external_directory(args.out, "validation output")
     cells, coordinates, labels = fixture.read_fixture(source)
     classes = fixture.LEVELS
     n, k = len(cells), len(classes)

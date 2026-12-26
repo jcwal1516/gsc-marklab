@@ -1,7 +1,8 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    all_finite as finite, diagnostics_satisfy_policy, validate_mcse_summary, SummarySupport,
+    all_finite as finite, diagnostics_in_range, differs_from_observed, experimental_claim,
+    mean_and_sample_sd, validate_fit_state, validate_mcse_summary, SummarySupport,
 };
 
 use serde::{Deserialize, Serialize};
@@ -9,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::ClaimStatus;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT, MODEL_VERSION,
-        PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT,
+        MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, McseScalarSummary, NutsSamplingSpec, PosteriorDiagnostics,
     SamplingSummary, WorkerBackend,
@@ -18,10 +19,84 @@ use crate::{
 use marklab_core::backend::BackendCapability;
 use marklab_core::backend::ModelMaturity;
 
+const MIB: u64 = 1_048_576;
+/// The CLI stops reading a worker's standard output here (src/bin/marklab/worker_process.rs).
+pub(crate) const MAXIMUM_WORKER_RESULT_BYTES: u64 = 16 * MIB;
+/// More than either hierarchy's result takes on either backend without its patient rows.
+pub(crate) const RESULT_ENVELOPE_BYTES: u64 = 4_096;
+
+/// Python's `json.dumps` writes every non-ASCII UTF-16 unit as a six-byte escape.
+pub(crate) fn python_json_bytes(value: &impl Serialize) -> u64 {
+    serde_json::to_string(value)
+        .expect("strings and finite numbers serialize")
+        .chars()
+        .map(|character| match character.is_ascii() {
+            true => 1,
+            false => 6 * character.len_utf16() as u64,
+        })
+        .sum()
+}
+
+fn maximum_result_bytes(patients: &[HierarchicalPatientData]) -> u64 {
+    let rows = patients
+        .iter()
+        .map(|patient| python_json_bytes(&PartialPoolingSummary::longest(patient)) + 1)
+        .sum::<u64>();
+    RESULT_ENVELOPE_BYTES + rows
+}
+
+pub(crate) fn declared_output_bytes(patients: &[HierarchicalPatientData]) -> u64 {
+    maximum_result_bytes(patients).clamp(15 * MIB, MAXIMUM_WORKER_RESULT_BYTES)
+}
+
+pub(crate) fn check_result_size(patients: &[HierarchicalPatientData]) -> Result<(), BayesError> {
+    let bytes = maximum_result_bytes(patients);
+    if bytes > MAXIMUM_WORKER_RESULT_BYTES {
+        return Err(BayesError::InvalidSpec(format!(
+            "a result for {} patients can take {:.1} MiB, more than the {} MiB a worker may return",
+            patients.len(),
+            bytes as f64 / MIB as f64,
+            MAXIMUM_WORKER_RESULT_BYTES / MIB
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct HierarchicalPatientData {
     pub patient_id: String,
     pub observations: Vec<f64>,
+}
+
+impl HierarchicalPatientData {
+    pub(crate) fn observed_mean(&self) -> f64 {
+        self.observations.iter().sum::<f64>() / self.observations.len() as f64
+    }
+}
+
+pub(crate) struct ObservedPatientMeans {
+    pub(crate) global_mean: f64,
+    pub(crate) patient_means: Vec<f64>,
+    pub(crate) patient_mean_sd: f64,
+}
+
+impl ObservedPatientMeans {
+    pub(crate) fn new(patients: &[HierarchicalPatientData]) -> Self {
+        let observations = patients
+            .iter()
+            .flat_map(|patient| patient.observations.iter().copied())
+            .collect::<Vec<_>>();
+        let patient_means = patients
+            .iter()
+            .map(HierarchicalPatientData::observed_mean)
+            .collect::<Vec<_>>();
+        let (_, patient_mean_sd) = mean_and_sample_sd(patient_means.iter().copied());
+        Self {
+            global_mean: observations.iter().sum::<f64>() / observations.len() as f64,
+            patient_means,
+            patient_mean_sd,
+        }
+    }
 }
 
 /// Gaussian observations nested in patients with a shared, known observation SD.
@@ -172,23 +247,18 @@ impl GaussianHierarchyWorkerRequest {
                 "worker timeout must be between 1 and 3600 seconds".into(),
             ));
         }
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let maximum_total_iterations = 800_000;
         if total_iterations > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(format!(
                 "requested {total_iterations} NUTS iterations exceed the {maximum_total_iterations} limit"
             )));
         }
+        let maximum_output_bytes = declared_output_bytes(&spec.patients);
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: GaussianHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -229,11 +299,16 @@ impl GaussianHierarchyWorkerRequest {
             resources: WorkerResourceLimits {
                 maximum_observations: 100_000,
                 maximum_total_iterations,
-                maximum_output_bytes: 1_048_576,
+                maximum_output_bytes,
                 timeout_seconds,
             },
             diagnostic_policy: DiagnosticPolicy::default(),
         })
+    }
+
+    /// Fails if this request's result could pass the worker output limit.
+    pub fn check_result_size(&self) -> Result<(), BayesError> {
+        check_result_size(&self.patients)
     }
 
     pub fn observation_count(&self) -> usize {
@@ -252,6 +327,8 @@ pub struct GaussianHierarchyPosterior {
     pub variance_partition_mean: f64,
 }
 
+const POOLING_WARNING: &str = "shrinkage_is_model_dependent_not_a_quality_score";
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartialPoolingSummary {
@@ -268,7 +345,23 @@ pub struct PartialPoolingSummary {
 }
 
 impl PartialPoolingSummary {
-    /// The patient's posterior mean as a summary with its Monte Carlo standard error.
+    /// The valid row of `patient` that takes the most bytes as JSON.
+    pub(crate) fn longest(patient: &HierarchicalPatientData) -> Self {
+        let positive = f64::MIN_POSITIVE;
+        Self {
+            patient_id: patient.patient_id.clone(),
+            observation_count: patient.observations.len(),
+            raw_mean: -positive,
+            posterior_mean: -positive,
+            posterior_sd: positive,
+            interval_lower: -positive,
+            interval_upper: -positive,
+            mcse_mean: positive,
+            shrinkage: -positive,
+            warning: POOLING_WARNING.into(),
+        }
+    }
+
     pub fn posterior(&self) -> McseScalarSummary {
         McseScalarSummary {
             mean: self.posterior_mean,
@@ -277,6 +370,25 @@ impl PartialPoolingSummary {
             interval_upper: self.interval_upper,
             mcse_mean: self.mcse_mean,
         }
+    }
+
+    pub(crate) fn matches(&self, patient: &HierarchicalPatientData) -> bool {
+        self.patient_id == patient.patient_id
+            && self.observation_count == patient.observations.len()
+            && self.warning == POOLING_WARNING
+            && finite(&[
+                self.raw_mean,
+                self.posterior_mean,
+                self.posterior_sd,
+                self.mcse_mean,
+                self.interval_lower,
+                self.interval_upper,
+                self.shrinkage,
+            ])
+            && self.posterior_sd > 0.0
+            && self.mcse_mean >= 0.0
+            && self.interval_lower <= self.interval_upper
+            && !differs_from_observed(self.raw_mean, patient.observed_mean())
     }
 }
 
@@ -294,8 +406,8 @@ pub struct HierarchicalPosteriorPredictive {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HierarchicalWorkerResult {
-    format: String,
-    version: u32,
+    pub(crate) format: String,
+    pub(crate) version: u32,
     pub backend: WorkerBackend,
     pub request_sha256: String,
     pub fit_state: FitState,
@@ -312,17 +424,32 @@ impl HierarchicalWorkerResult {
         request: &GaussianHierarchyWorkerRequest,
         expected_request_sha256: &str,
     ) -> Result<(), BayesError> {
+        self.validate_for_backend(
+            request,
+            expected_request_sha256,
+            "marklab.pymc_hierarchical_worker_result",
+            &request.backend,
+        )
+    }
+
+    pub(crate) fn validate_for_backend(
+        &self,
+        request: &GaussianHierarchyWorkerRequest,
+        expected_request_sha256: &str,
+        expected_format: &str,
+        expected_backend: &BackendContract,
+    ) -> Result<(), BayesError> {
         if self.fit_state == FitState::ApproximateOnly {
             return Err(BayesError::WorkerContract(
                 "hierarchical NUTS cannot return approximate-only state".into(),
             ));
         }
-        if self.format != "marklab.pymc_hierarchical_worker_result" || self.version != 1 {
+        if self.format != expected_format || self.version != 1 {
             return Err(BayesError::WorkerContract(
                 "unsupported hierarchical worker result".into(),
             ));
         }
-        if !self.backend.matches(&request.backend) || self.request_sha256 != expected_request_sha256
+        if !self.backend.matches(expected_backend) || self.request_sha256 != expected_request_sha256
         {
             return Err(BayesError::WorkerContract(
                 "hierarchical backend or request identity mismatch".into(),
@@ -346,37 +473,13 @@ impl HierarchicalWorkerResult {
             ));
         }
         for (summary, patient) in self.partial_pooling.iter().zip(&request.patients) {
-            let raw_mean =
-                patient.observations.iter().sum::<f64>() / patient.observations.len() as f64;
-            if summary.patient_id != patient.patient_id
-                || summary.observation_count != patient.observations.len()
-                || summary.warning != "shrinkage_is_model_dependent_not_a_quality_score"
-                || !finite(&[
-                    summary.raw_mean,
-                    summary.posterior_mean,
-                    summary.posterior_sd,
-                    summary.mcse_mean,
-                    summary.interval_lower,
-                    summary.interval_upper,
-                    summary.shrinkage,
-                ])
-                || summary.posterior_sd <= 0.0
-                || summary.mcse_mean < 0.0
-                || summary.interval_lower > summary.interval_upper
-                || (summary.raw_mean - raw_mean).abs() > 1e-12 * raw_mean.abs().max(1.0)
-            {
+            if !summary.matches(patient) {
                 return Err(BayesError::WorkerContract(
                     "invalid partial-pooling summary".into(),
                 ));
             }
         }
         if !finite(&[
-            self.diagnostics.r_hat,
-            self.diagnostics.ess_bulk,
-            self.diagnostics.ess_tail,
-            self.diagnostics.mcse_mean,
-            self.diagnostics.mcse_sd,
-            self.diagnostics.minimum_ebfmi,
             self.posterior_predictive.observed_global_mean,
             self.posterior_predictive.replicated_global_mean_mean,
             self.posterior_predictive.replicated_global_mean_sd,
@@ -387,12 +490,7 @@ impl HierarchicalWorkerResult {
         ]) || self.posterior_predictive.replicated_global_mean_sd < 0.0
             || self.posterior_predictive.observed_patient_mean_sd < 0.0
             || self.posterior_predictive.replicated_patient_mean_sd_mean < 0.0
-            || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+            || !diagnostics_in_range(&self.diagnostics)
             || !(0.0..=1.0).contains(
                 &self
                     .posterior_predictive
@@ -403,43 +501,24 @@ impl HierarchicalWorkerResult {
                 "invalid hierarchical diagnostics or predictive result".into(),
             ));
         }
-        let observations = request
-            .patients
-            .iter()
-            .flat_map(|patient| patient.observations.iter().copied())
-            .collect::<Vec<_>>();
-        let observed_global_mean = observations.iter().sum::<f64>() / observations.len() as f64;
-        let patient_means = request
-            .patients
-            .iter()
-            .map(|patient| {
-                patient.observations.iter().sum::<f64>() / patient.observations.len() as f64
-            })
-            .collect::<Vec<_>>();
-        let patient_mean = patient_means.iter().sum::<f64>() / patient_means.len() as f64;
-        let observed_patient_mean_sd = (patient_means
-            .iter()
-            .map(|value| (value - patient_mean).powi(2))
-            .sum::<f64>()
-            / (patient_means.len() - 1) as f64)
-            .sqrt();
-        if (self.posterior_predictive.observed_global_mean - observed_global_mean).abs()
-            > 1e-12 * observed_global_mean.abs().max(1.0)
-            || (self.posterior_predictive.observed_patient_mean_sd - observed_patient_mean_sd).abs()
-                > 1e-12 * observed_patient_mean_sd.abs().max(1.0)
-        {
+        let observed = ObservedPatientMeans::new(&request.patients);
+        if differs_from_observed(
+            self.posterior_predictive.observed_global_mean,
+            observed.global_mean,
+        ) || differs_from_observed(
+            self.posterior_predictive.observed_patient_mean_sd,
+            observed.patient_mean_sd,
+        ) {
             return Err(BayesError::WorkerContract(
                 "hierarchical posterior predictive changed observed summaries".into(),
             ));
         }
-        let diagnostics_pass =
-            diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != diagnostics_pass {
-            return Err(BayesError::WorkerContract(
-                "hierarchical fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "hierarchical fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -454,11 +533,7 @@ impl HierarchicalWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             partial_pooling: self.partial_pooling,

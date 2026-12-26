@@ -18,7 +18,6 @@ use crate::{
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
 };
 
-/// Compute an observed scalar semivariogram in exact caller-declared physical lag bins.
 pub fn scalar_semivariogram(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -102,7 +101,6 @@ pub fn scalar_semivariogram(
     })
 }
 
-/// Compute a deterministic ERL envelope by shuffling whole values globally or within compartments.
 pub fn scalar_semivariogram_permutation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,

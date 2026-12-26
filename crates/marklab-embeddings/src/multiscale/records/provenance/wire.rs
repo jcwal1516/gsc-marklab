@@ -2,7 +2,7 @@ use std::fmt;
 
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, Visitor},
     Deserializer,
 };
 
@@ -20,7 +20,7 @@ use super::{
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
     json::deserialize_canonical_json,
-    records::codec::{expect_header, expect_key, parse_artifact, parse_digest, require_hex},
+    records::codec::{expect_end, expect_header, expect_key, parse_artifact, parse_digest},
 };
 
 pub(super) struct Parsed {
@@ -88,7 +88,7 @@ impl ParsedEvidence {
     ) -> Result<ProvenanceEvidence, MultiscaleEmbeddingError> {
         match self {
             Self::DirectPatch(value) => {
-                let model = MultiscaleDirectPatchModelProvenance::from_owned(
+                let model = MultiscaleDirectPatchModelProvenance::new(
                     value.model_family,
                     value.model_version,
                     value.encoder_architecture,
@@ -100,6 +100,7 @@ impl ParsedEvidence {
                     value.citation,
                     value.extraction_tensor,
                     value.extraction_layer,
+                    CHARGED_BY_RECORD,
                 )?;
                 Ok(ProvenanceEvidence::DirectPatch(DirectPatchEvidence {
                     pooling: pooling.into_boxed_str(),
@@ -145,6 +146,9 @@ fn sum_text_bytes(values: &[&str]) -> Result<usize, MultiscaleEmbeddingError> {
     })
 }
 
+/// The record's own retained-byte check already covers the parts it is decoded into.
+const CHARGED_BY_RECORD: usize = usize::MAX;
+
 pub(super) struct ParsedExecution {
     run_config_artifact_id: ArtifactId,
     environment_artifact_id: ArtifactId,
@@ -157,12 +161,13 @@ impl ParsedExecution {
     fn into_execution(
         self,
     ) -> Result<MultiscaleEmbeddingExecutionProvenance, MultiscaleEmbeddingError> {
-        MultiscaleEmbeddingExecutionProvenance::from_owned(
+        MultiscaleEmbeddingExecutionProvenance::new(
             self.run_config_artifact_id,
             self.environment_artifact_id,
             self.converter_artifact_id,
             self.converter_name,
             self.converter_version,
+            CHARGED_BY_RECORD,
         )
     }
 }
@@ -267,9 +272,7 @@ impl<'de> Visitor<'de> for ParsedVisitor {
             }
             _ => return Err(A::Error::custom("unsupported provenance variant")),
         };
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Parsed {
             variant,
             entity_kind,
@@ -290,13 +293,13 @@ fn parse_direct<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedDirectPatch
     expect_key(map, "encoder_architecture")?;
     let encoder_architecture = map.next_value()?;
     expect_key(map, "checkpoint_artifact_id")?;
-    let checkpoint_artifact_id = parse_id(map.next_value()?)?;
+    let checkpoint_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "checkpoint_content_sha256")?;
-    let checkpoint_content_sha256 = parse_content_digest(map.next_value()?)?;
+    let checkpoint_content_sha256 = parse_digest(map.next_value()?)?;
     expect_key(map, "source_snapshot_artifact_id")?;
-    let source_snapshot_artifact_id = parse_id(map.next_value()?)?;
+    let source_snapshot_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "license_record_artifact_id")?;
-    let license_record_artifact_id = parse_id(map.next_value()?)?;
+    let license_record_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "license_spdx")?;
     let license_spdx = map.next_value()?;
     expect_key(map, "citation")?;
@@ -306,22 +309,22 @@ fn parse_direct<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedDirectPatch
     expect_key(map, "extraction_layer")?;
     let extraction_layer = map.next_value()?;
     expect_key(map, "input_normalization_artifact_id")?;
-    let input_normalization_artifact_id = parse_id(map.next_value()?)?;
+    let input_normalization_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "preprocessing_artifact_id")?;
-    let preprocessing_artifact_id = parse_id(map.next_value()?)?;
+    let preprocessing_artifact_id = parse_artifact(map.next_value()?)?;
     let execution = parse_execution(map)?;
     expect_key(map, "source_entities_artifact_id")?;
-    let source_entities_artifact_id = parse_id(map.next_value()?)?;
+    let source_entities_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "source_vectors_artifact_id")?;
-    let source_vectors_artifact_id = parse_id(map.next_value()?)?;
+    let source_vectors_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "expected_patches_artifact_id")?;
-    let expected_patches_artifact_id = parse_id(map.next_value()?)?;
+    let expected_patches_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "identity_map_artifact_id")?;
-    let identity_map_artifact_id = parse_id(map.next_value()?)?;
+    let identity_map_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "source_row_link_artifact_id")?;
-    let source_row_link_artifact_id = parse_id(map.next_value()?)?;
+    let source_row_link_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "patch_support_artifact_id")?;
-    let patch_support_artifact_id = parse_id(map.next_value()?)?;
+    let patch_support_artifact_id = parse_artifact(map.next_value()?)?;
     Ok(ParsedDirectPatch {
         model_family,
         model_version,
@@ -348,11 +351,11 @@ fn parse_direct<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedDirectPatch
 
 fn parse_execution<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedExecution, A::Error> {
     expect_key(map, "run_config_artifact_id")?;
-    let run_config_artifact_id = parse_id(map.next_value()?)?;
+    let run_config_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "environment_artifact_id")?;
-    let environment_artifact_id = parse_id(map.next_value()?)?;
+    let environment_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "converter_artifact_id")?;
-    let converter_artifact_id = parse_id(map.next_value()?)?;
+    let converter_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "converter_name")?;
     let converter_name = map.next_value()?;
     expect_key(map, "converter_version")?;
@@ -369,15 +372,15 @@ fn parse_execution<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedExecutio
 fn parse_region<'de, A: MapAccess<'de>>(map: &mut A) -> Result<ParsedDerivedRegion, A::Error> {
     let execution = parse_execution(map)?;
     expect_key(map, "source_patch_table_artifact_id")?;
-    let source_patch_table_artifact_id = parse_id(map.next_value()?)?;
+    let source_patch_table_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "patch_region_link_artifact_id")?;
-    let patch_region_link_artifact_id = parse_id(map.next_value()?)?;
+    let patch_region_link_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "expected_regions_artifact_id")?;
-    let expected_regions_artifact_id = parse_id(map.next_value()?)?;
+    let expected_regions_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "region_support_artifact_id")?;
-    let region_support_artifact_id = parse_id(map.next_value()?)?;
+    let region_support_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "derivation_contract_artifact_id")?;
-    let derivation_contract_artifact_id = parse_id(map.next_value()?)?;
+    let derivation_contract_artifact_id = parse_artifact(map.next_value()?)?;
     Ok(ParsedDerivedRegion {
         execution,
         source_patch_table_artifact_id,
@@ -401,13 +404,13 @@ fn parse_slide<'de, A: MapAccess<'de>>(
             "source_region_table_artifact_id"
         },
     )?;
-    let source_table_artifact_id = parse_id(map.next_value()?)?;
+    let source_table_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "expected_slides_artifact_id")?;
-    let expected_slides_artifact_id = parse_id(map.next_value()?)?;
+    let expected_slides_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "slide_support_artifact_id")?;
-    let slide_support_artifact_id = parse_id(map.next_value()?)?;
+    let slide_support_artifact_id = parse_artifact(map.next_value()?)?;
     expect_key(map, "derivation_contract_artifact_id")?;
-    let derivation_contract_artifact_id = parse_id(map.next_value()?)?;
+    let derivation_contract_artifact_id = parse_artifact(map.next_value()?)?;
     Ok(ParsedDerivedSlide {
         execution,
         source_table_artifact_id,
@@ -415,14 +418,4 @@ fn parse_slide<'de, A: MapAccess<'de>>(
         slide_support_artifact_id,
         derivation_contract_artifact_id,
     })
-}
-
-fn parse_id<E: serde::de::Error>(value: &str) -> Result<ArtifactId, E> {
-    require_hex::<E>(value)?;
-    parse_artifact::<E>(value)
-}
-
-fn parse_content_digest<E: serde::de::Error>(value: &str) -> Result<ContentDigest, E> {
-    require_hex::<E>(value)?;
-    parse_digest::<E>(value)
 }

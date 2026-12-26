@@ -6,10 +6,9 @@ use crate::support::multiscale_matrix_columnar as support;
 use std::{collections::BTreeMap, io::Cursor, mem::size_of};
 
 use adversarial_support::{
-    arrow_buffer_location, arrow_footer_bounds, first_arrow_block as shared_first_arrow_block,
-    one_byte_validity,
+    arrow_metadata_pairs, one_byte_validity,
     parquet_format::{CompressionCodec, Encoding, Statistics},
-    rewrite_parquet_footer, trusted_parquet_metadata,
+    rewrite_parquet_footer,
 };
 use arrow::ipc::reader::FileReader;
 use marklab::{
@@ -29,6 +28,10 @@ use marklab::{
     },
 };
 
+use crate::support::{
+    arrow_ipc::{body_buffer_range, record_block, replace_all_same_length},
+    parquet_file::{page_v2_layout, parquet_column_start, parquet_metadata_pairs},
+};
 use support::{matrix_fixture, LARGE};
 
 fn budgets() -> EmbeddingColumnarBudgets {
@@ -120,92 +123,6 @@ fn expected_metadata(encoding: &str, values: MetadataValues<'_>) -> BTreeMap<Str
     ])
 }
 
-fn first_arrow_block(bytes: &[u8]) -> (usize, usize) {
-    let (offset, metadata, _) = shared_first_arrow_block(bytes);
-    (offset, metadata)
-}
-
-fn arrow_buffer_range(bytes: &[u8], index: usize) -> std::ops::Range<usize> {
-    arrow_buffer_location(bytes, index).1
-}
-
-fn replace_all_same_length(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
-    assert_eq!(from.len(), to.len());
-    let offsets = bytes
-        .windows(from.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == from).then_some(index))
-        .collect::<Vec<_>>();
-    for offset in &offsets {
-        bytes[*offset..*offset + to.len()].copy_from_slice(to);
-    }
-    offsets.len()
-}
-
-fn read_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
-    let mut value = 0_u64;
-    for shift in (0..35).step_by(7) {
-        let byte = bytes[*cursor];
-        *cursor += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return value;
-        }
-    }
-    panic!("oversized fixture varint")
-}
-
-fn read_compact_i32(bytes: &[u8], cursor: &mut usize) -> i32 {
-    let encoded = read_varint(bytes, cursor);
-    ((encoded >> 1) as i64 ^ -((encoded & 1) as i64)) as i32
-}
-
-fn expect_field(bytes: &[u8], cursor: &mut usize, delta: u8, compact_type: u8) {
-    let header = bytes[*cursor];
-    *cursor += 1;
-    assert_eq!(header >> 4, delta);
-    assert_eq!(header & 0x0f, compact_type);
-}
-
-fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize, usize) {
-    let mut cursor = start;
-    for _ in 0..3 {
-        expect_field(bytes, &mut cursor, 1, 5);
-        read_compact_i32(bytes, &mut cursor);
-    }
-    expect_field(bytes, &mut cursor, 5, 12);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let null_count_at = cursor;
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let definition_length =
-        usize::try_from(read_compact_i32(bytes, &mut cursor)).expect("definition length");
-    expect_field(bytes, &mut cursor, 1, 5);
-    let repetition_length =
-        usize::try_from(read_compact_i32(bytes, &mut cursor)).expect("repetition length");
-    expect_field(bytes, &mut cursor, 1, 2);
-    assert_eq!(bytes[cursor], 0, "nested stop");
-    cursor += 1;
-    assert_eq!(bytes[cursor], 0, "page-header stop");
-    cursor += 1;
-    (null_count_at, cursor, definition_length, repetition_length)
-}
-
-fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
-    usize::try_from(
-        trusted_parquet_metadata(bytes).row_groups()[0]
-            .column(column)
-            .data_page_offset(),
-    )
-    .expect("column offset")
-}
-
 macro_rules! assert_metadata {
     ($table:expr, $entity:expr, $schema:expr, $arrow_writer:path, $parquet_writer:path,
         $arrow_encoding:expr, $parquet_encoding:expr) => {{
@@ -231,42 +148,15 @@ macro_rules! assert_metadata {
             BTreeMap::from_iter(reader.schema().metadata().clone()),
             expected($arrow_encoding)
         );
-        let (footer_start, footer_length) = arrow_footer_bounds(&arrow);
-        let footer = arrow::ipc::root_as_footer(&arrow[footer_start..footer_start + footer_length])
-            .expect("Arrow footer");
-        let pairs = footer
-            .schema()
-            .expect("Arrow schema")
-            .custom_metadata()
-            .expect("Arrow metadata")
-            .iter()
-            .map(|entry| {
-                (
-                    entry.key().expect("key").to_owned(),
-                    entry.value().expect("value").to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
         assert_eq!(
-            pairs,
+            arrow_metadata_pairs(&arrow),
             expected($arrow_encoding).into_iter().collect::<Vec<_>>()
         );
 
         let mut parquet = Vec::new();
         $parquet_writer(&mut parquet, table, budgets()).expect("Parquet matrix");
-        let pairs = trusted_parquet_metadata(&parquet)
-            .key_value_metadata()
-            .expect("Parquet metadata")
-            .iter()
-            .map(|entry| {
-                (
-                    entry.key.clone(),
-                    entry.value.clone().expect("metadata value"),
-                )
-            })
-            .collect::<Vec<_>>();
         assert_eq!(
-            pairs,
+            parquet_metadata_pairs(&parquet),
             expected($parquet_encoding).into_iter().collect::<Vec<_>>()
         );
     }};
@@ -322,7 +212,7 @@ fn matrix_arrow_preflight_rejects_profile_rows_buffers_fillers_and_padding() {
     ));
 
     let mut wrong_id = canonical.clone();
-    let ids = arrow_buffer_range(&wrong_id, 2);
+    let ids = body_buffer_range(&wrong_id, 0, 2);
     wrong_id[ids.start + "patch-".len()] = b'z';
     assert!(matches!(
         preflight_patch_embedding_table_arrow_bytes(&wrong_id, table, budgets()),
@@ -332,7 +222,7 @@ fn matrix_arrow_preflight_rejects_profile_rows_buffers_fillers_and_padding() {
     ));
 
     let mut wrong_status = canonical.clone();
-    let statuses = arrow_buffer_range(&wrong_status, 8);
+    let statuses = body_buffer_range(&wrong_status, 0, 8);
     wrong_status[statuses.start] = b'x';
     assert!(matches!(
         preflight_patch_embedding_table_arrow_bytes(&wrong_status, table, budgets()),
@@ -347,7 +237,7 @@ fn matrix_arrow_preflight_rejects_profile_rows_buffers_fillers_and_padding() {
         (3, 1.0_f32.to_bits()),
     ] {
         let mut wrong_component = canonical.clone();
-        let values = arrow_buffer_range(&wrong_component, 5);
+        let values = body_buffer_range(&wrong_component, 0, 5);
         let at = values.start + component * size_of::<f32>();
         wrong_component[at..at + 4].copy_from_slice(&bits.to_le_bytes());
         let rebound = changed_content(&record, &wrong_component);
@@ -381,8 +271,8 @@ fn matrix_arrow_preflight_rejects_profile_rows_buffers_fillers_and_padding() {
     }
 
     let mut wrong_padding = canonical.clone();
-    let offsets = arrow_buffer_range(&wrong_padding, 1);
-    let ids = arrow_buffer_range(&wrong_padding, 2);
+    let offsets = body_buffer_range(&wrong_padding, 0, 1);
+    let ids = body_buffer_range(&wrong_padding, 0, 2);
     assert!(offsets.end < ids.start);
     wrong_padding[offsets.end] = 1;
     assert!(matches!(
@@ -393,7 +283,7 @@ fn matrix_arrow_preflight_rejects_profile_rows_buffers_fillers_and_padding() {
     ));
 
     let mut wrong_message_padding = canonical.clone();
-    let (message_start, message_length) = first_arrow_block(&wrong_message_padding);
+    let (message_start, message_length, _) = record_block(&wrong_message_padding, 0);
     let padding_at = message_start + message_length - 1;
     assert_eq!(wrong_message_padding[padding_at], 0);
     wrong_message_padding[padding_at] = 1;

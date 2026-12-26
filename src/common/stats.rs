@@ -87,6 +87,35 @@ fn variance_with_denominator(values: &[f64], denominator: usize) -> Option<f64> 
     variance.is_finite().then_some(variance)
 }
 
+pub(crate) struct CenteredSums {
+    pub mean_x: f64,
+    pub mean_y: f64,
+    pub xx: f64,
+    pub xy: f64,
+    pub yy: f64,
+}
+
+impl CenteredSums {
+    pub(crate) fn new(points: &[(f64, f64)]) -> Self {
+        let count = points.len() as f64;
+        let mean_x = points.iter().map(|(x, _)| x).sum::<f64>() / count;
+        let mean_y = points.iter().map(|(_, y)| y).sum::<f64>() / count;
+        let sum = |term: fn(f64, f64) -> f64| {
+            points
+                .iter()
+                .map(|(x, y)| term(x - mean_x, y - mean_y))
+                .sum::<f64>()
+        };
+        Self {
+            mean_x,
+            mean_y,
+            xx: sum(|dx, _| dx * dx),
+            xy: sum(|dx, dy| dx * dy),
+            yy: sum(|_, dy| dy * dy),
+        }
+    }
+}
+
 pub(crate) fn min_max_ignoring_nonfinite(values: &[f64]) -> Option<(f64, f64)> {
     let mut finite = values.iter().copied().filter(|value| value.is_finite());
     let first = finite.next()?;

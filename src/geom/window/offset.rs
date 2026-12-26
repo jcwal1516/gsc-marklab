@@ -3,7 +3,7 @@ use geo::{
     Area, BooleanOps, Buffer,
 };
 
-use super::{ObservationWindow2D, ObservationWindowError};
+use super::{bounded_vertices, ObservationWindow2D, ObservationWindowError};
 
 pub(crate) const PROFILE_BUFFER_ANGLE: f64 = 0.05;
 
@@ -16,12 +16,13 @@ pub(crate) fn buffer_chord_error_bound_um(distance_um: f64) -> f64 {
 }
 
 impl ObservationWindow2D {
+    /// The area and the most that rounding can have moved it.
     pub(crate) fn clipped_annotation_offset_area(
         &self,
         annotation: &Self,
         distance_um: f64,
         maximum_vertices: usize,
-    ) -> Result<f64, ObservationWindowError> {
+    ) -> Result<(f64, f64), ObservationWindowError> {
         let offset = if distance_um == 0.0 {
             annotation.translation_geometry.clone()
         } else {
@@ -29,35 +30,16 @@ impl ObservationWindow2D {
                 BufferStyle::new(distance_um).line_join(LineJoin::Round(PROFILE_BUFFER_ANGLE)),
             )
         };
-        let count = |geometry: &geo::MultiPolygon<f64>| {
-            geometry
-                .0
-                .iter()
-                .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-                .map(|ring| ring.0.len())
-                .sum::<usize>()
-        };
-        let observed = count(&offset);
-        if observed > maximum_vertices {
-            return Err(ObservationWindowError::VertexLimitExceeded {
-                observed,
-                maximum: maximum_vertices,
-            });
-        }
+        bounded_vertices(&offset, maximum_vertices)?;
         let clipped = self.translation_geometry.intersection(&offset);
-        let observed = count(&clipped);
-        if observed > maximum_vertices {
-            return Err(ObservationWindowError::VertexLimitExceeded {
-                observed,
-                maximum: maximum_vertices,
-            });
-        }
+        bounded_vertices(&clipped, maximum_vertices)?;
         let area = clipped.unsigned_area();
-        if !area.is_finite() || area < 0.0 || area > self.area_um2() * (1.0 + 1e-10) {
+        let rounding = self.clip_area_rounding_um2(&offset, &clipped);
+        if !area.is_finite() || area < 0.0 || area > self.area_um2() + rounding {
             return Err(ObservationWindowError::InvalidTopology {
                 reason: "nonfinite or inconsistent clipped annotation offset area".into(),
             });
         }
-        Ok(area.min(self.area_um2()))
+        Ok((area.min(self.area_um2()), rounding))
     }
 }

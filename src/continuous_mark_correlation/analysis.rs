@@ -4,7 +4,7 @@ use crate::result_vocabulary::{
 use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
 use crate::{
     classical::window_summary,
@@ -16,7 +16,6 @@ use crate::{
 
 use super::types::*;
 
-/// Estimate global-mean normalized continuous mark correlation with random labeling.
 pub fn continuous_mark_correlation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -200,31 +199,19 @@ fn evaluate(
 }
 
 pub(crate) fn configuration_digest(config: &ContinuousMarkCorrelationConfig) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-continuous-mark-correlation-config-v1".to_vec(),
-        config.mark_id.as_str().as_bytes().to_vec(),
-    ];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        b"global_arithmetic_mean_product".to_vec(),
-        (config.permutations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_directed_pairs as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_permutation_pair_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-continuous-mark-correlation-config-v1")
+        .bytes(config.mark_id.as_str().as_bytes())
+        .floats(&config.radii_um)
+        .bytes(b"global_arithmetic_mean_product")
+        .count(config.permutations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_directed_pairs,
+            config.limits.maximum_permutation_pair_evaluations,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }

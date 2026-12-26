@@ -2,39 +2,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::compartments::BinaryCompartmentPartition2D;
 
-/// One compartment's exact shared-interface contact fraction.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompartmentContactFraction {
-    /// Exact oriented compartment identity.
     pub compartment_id: String,
-    /// Shared internal interface length in micrometres.
     pub shared_interface_length_um: f64,
     /// Boundary length coincident with the analyzed tissue edge.
     pub outer_tissue_boundary_length_um: f64,
     /// Complete compartment polygon boundary denominator.
     pub denominator_boundary_length_um: f64,
-    /// Shared interface divided by complete compartment boundary.
     pub contact_fraction: f64,
 }
 
-/// Exact role-preserving binary compartment contact result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompartmentContactResult {
-    /// Exact partition identity.
     pub partition_digest: String,
-    /// Shared physical coordinate frame.
     pub coordinate_frame_id: String,
-    /// Fixed denominator semantics.
     pub denominator: String,
-    /// Declared negative-side compartment contact.
     pub negative: CompartmentContactFraction,
-    /// Declared positive-side compartment contact.
     pub positive: CompartmentContactFraction,
 }
 
-/// Derive exact role-specific contact fractions from one validated partition.
 pub fn compartment_contact_fractions(
     partition: &BinaryCompartmentPartition2D,
 ) -> CompartmentContactResult {

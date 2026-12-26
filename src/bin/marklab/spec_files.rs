@@ -36,3 +36,14 @@ impl SpecFiles {
         exclusive_json_output::publish_json(&self.out, &result, namespace)
     }
 }
+
+/// Use with `mut_args`. `mut_arg` would move `--input` to the end of the usage line.
+pub(crate) fn input_help(help: &'static str) -> impl FnMut(clap::Arg) -> clap::Arg {
+    move |arg| {
+        if arg.get_id() == "input" {
+            arg.help(help)
+        } else {
+            arg
+        }
+    }
+}

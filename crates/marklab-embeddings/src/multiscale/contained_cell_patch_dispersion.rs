@@ -1,5 +1,6 @@
 use std::mem::size_of;
 
+use marklab_numerics::canonical_zero;
 use marklab_project::{ArtifactId, ContentDigest};
 use thiserror::Error;
 
@@ -10,16 +11,12 @@ use super::{
     VerifiedCellPatchLinkArtifact,
 };
 
-/// Availability of contained-patch cell-embedding local dispersion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainedCellPatchEmbeddingDispersionStatus {
-    /// Some patch has at least two present cell-embedding incidences.
     Available,
-    /// Every patch has fewer than two present cell-embedding incidences.
     InsufficientEligiblePatches,
 }
 
-/// Descriptive cell-embedding dispersion within exact contained-patch incidences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContainedCellPatchEmbeddingDispersion {
     status: ContainedCellPatchEmbeddingDispersionStatus,
@@ -48,184 +45,125 @@ pub struct ContainedCellPatchEmbeddingDispersion {
 }
 
 impl ContainedCellPatchEmbeddingDispersion {
-    /// Whether a numeric dispersion is available and, if not, why.
     pub fn status(self) -> ContainedCellPatchEmbeddingDispersionStatus {
         self.status
     }
 
-    /// Exact expected-cell assignment-row count.
     pub fn assignment_count(self) -> u64 {
         self.assignment_count
     }
 
-    /// Exact cell-patch incidence count.
     pub fn edge_count(self) -> u64 {
         self.edge_count
     }
 
-    /// Number of distinct patches represented by at least one incidence.
     pub fn represented_patch_count(self) -> u64 {
         self.represented_patch_count
     }
 
-    /// Number of represented patches with at least two present incidences.
     pub fn eligible_patch_count(self) -> u64 {
         self.eligible_patch_count
     }
 
-    /// Present incidences belonging to eligible patches.
     pub fn eligible_incidence_count(self) -> u64 {
         self.eligible_incidence_count
     }
 
-    /// Incidences excluded by non-present vectors or under-supported patches.
     pub fn excluded_incidence_count(self) -> u64 {
         self.excluded_incidence_count
     }
 
-    /// Exact positive cell-embedding dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Incidence-weighted mean squared component deviation, when available.
     pub fn mean_squared_component_dispersion(self) -> Option<f64> {
         self.mean_squared_component_dispersion
     }
 
-    /// Factual status, shape, zero-vector, and logical embedding summary.
     pub fn embedding_qc_summary(self) -> EmbeddingQcSummary {
         self.embedding_qc_summary
     }
 
-    /// Format-independent identity of the exact cell-embedding table.
     pub fn embedding_table_logical_digest(self) -> ContentDigest {
         self.embedding_table_logical_digest
     }
 
-    /// Expected-cell artifact identity shared by both joined inputs.
     pub fn expected_cells_artifact_id(self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Format-independent expected-cell identity and order.
     pub fn expected_cells_logical_digest(self) -> ContentDigest {
         self.expected_cells_logical_digest
     }
 
-    /// Exact verified physical cell-embedding table identity.
     pub fn embedding_artifact_id(self) -> ArtifactId {
         self.embedding_artifact_id
     }
 
-    /// Exact verified physical cell-embedding row-link identity.
     pub fn row_link_artifact_id(self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Exact cell-embedding model/provenance identity.
     pub fn embedding_provenance_artifact_id(self) -> ArtifactId {
         self.embedding_provenance_artifact_id
     }
 
-    /// Format-independent identity of the exact contained cell-patch link.
     pub fn cell_patch_logical_digest(self) -> ContentDigest {
         self.cell_patch_logical_digest
     }
 
-    /// Exact verified physical assignment-table identity.
     pub fn cell_patch_assignment_artifact_id(self) -> ArtifactId {
         self.cell_patch_assignment_artifact_id
     }
 
-    /// Exact verified physical edge-table identity.
     pub fn cell_patch_edge_artifact_id(self) -> ArtifactId {
         self.cell_patch_edge_artifact_id
     }
 
-    /// Exact expected-patch artifact identity bound by the link.
     pub fn expected_patches_artifact_id(self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Exact calibrated patch-context artifact identity bound by the link.
     pub fn patch_context_artifact_id(self) -> ArtifactId {
         self.patch_context_artifact_id
     }
 
-    /// Exact patch-footprint artifact identity bound by the link.
     pub fn patch_footprints_artifact_id(self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 }
 
-/// Invalid joined input binding, unsupported mode, caller limit, or allocation.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum ContainedCellPatchEmbeddingDispersionError {
     /// Declared weighted interpolation is not a supported local-dispersion weight.
     #[error("contained cell-patch embedding dispersion requires contained-shared assignments")]
     UnsupportedAssignmentMode,
-    /// The materialized embedding table and its verified artifact disagree.
     #[error("contained cell-patch embedding table and verified artifact disagree")]
     EmbeddingArtifactBindingMismatch,
-    /// The embedding artifact and cell-patch link name different expected cells.
     #[error("contained cell-patch embedding expected-cell bindings disagree")]
     ExpectedCellBindingMismatch,
-    /// One ordered embedding row and cell-patch assignment name different cells.
     #[error("contained cell-patch embedding cell identity disagrees at row {row}")]
-    CellIdBindingMismatch {
-        /// First mismatched or absent assignment row.
-        row: usize,
-    },
-    /// The verified managed input graph does not describe the live link.
+    CellIdBindingMismatch { row: usize },
     #[error("contained cell-patch verified input graph disagrees with the live link")]
     CellPatchGraphBindingMismatch,
-    /// The paired physical assignment/edge receipt does not describe the live link.
     #[error("contained cell-patch physical receipt disagrees with the live link")]
     CellPatchReceiptBindingMismatch,
-    /// Assignment traversal exceeds the caller maximum.
     #[error("contained cell-patch assignments {required} exceed caller maximum {maximum}")]
-    AssignmentCountBudgetExceeded {
-        /// Exact expected-cell assignment count.
-        required: usize,
-        /// Caller-provided assignment maximum.
-        maximum: usize,
-    },
-    /// Edge traversal exceeds the caller maximum.
+    AssignmentCountBudgetExceeded { required: usize, maximum: usize },
     #[error("contained cell-patch edges {required} exceed caller maximum {maximum}")]
-    EdgeCountBudgetExceeded {
-        /// Exact incidence count.
-        required: usize,
-        /// Caller-provided edge maximum.
-        maximum: usize,
-    },
+    EdgeCountBudgetExceeded { required: usize, maximum: usize },
     /// Conservative component work exceeds the caller maximum.
     #[error(
         "contained cell-patch component operations {required} exceed caller maximum {maximum}"
     )]
-    ComponentOperationBudgetExceeded {
-        /// Conservative three-pass edge/component count.
-        required: u64,
-        /// Caller-provided component-operation maximum.
-        maximum: u64,
-    },
-    /// Exact edge-index and centroid storage exceeds the caller maximum.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error("contained cell-patch working bytes {required} exceed caller maximum {maximum}")]
-    WorkingByteBudgetExceeded {
-        /// Exact incremental working bytes.
-        required: usize,
-        /// Caller-provided working-byte maximum.
-        maximum: usize,
-    },
-    /// A checked count or byte computation overflowed.
+    WorkingByteBudgetExceeded { required: usize, maximum: usize },
     #[error("contained cell-patch dispersion size computation overflowed")]
     SizeOverflow,
-    /// One exact bounded working allocation failed.
     #[error("contained cell-patch dispersion allocation failed for {requested} bytes")]
-    AllocationFailed {
-        /// Exact accepted total working bytes.
-        requested: usize,
-    },
+    AllocationFailed { requested: usize },
 }
 
 /// Measure cell-embedding dispersion over contained-shared patch incidences.
@@ -235,11 +173,6 @@ pub enum ContainedCellPatchEmbeddingDispersionError {
 /// component deviation from patch-local present-cell centroids. Overlapping patches repeat exact
 /// incidences and are not independent replicates. For C assignments, E edges and dimension D,
 /// runtime is `O(C + E log E + E*D)`. Scratch holds E edge indices and one `f64[D]` centroid.
-///
-/// # Errors
-///
-/// Returns a typed category for unsupported interpolation, embedding/expected-cell/CellId/graph/
-/// receipt drift, insufficient caller limits, checked size overflow, or bounded allocation failure.
 #[allow(clippy::too_many_arguments)]
 pub fn contained_cell_patch_embedding_dispersion(
     table: &CellEmbeddingTable,
@@ -439,7 +372,7 @@ pub fn contained_cell_patch_embedding_dispersion(
         }
         let denominator = eligible_incidence_count as f64 * f64::from(dimension);
         let dispersion = total_squared_deviation / denominator;
-        Some(if dispersion == 0.0 { 0.0 } else { dispersion })
+        Some(canonical_zero(dispersion))
     } else {
         None
     };

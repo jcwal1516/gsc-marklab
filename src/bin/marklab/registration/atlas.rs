@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::super::topology::{publish_json, read_input};
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
 use marklab_bayes::backend_versions::SCIPY_VERSION;
@@ -75,10 +75,7 @@ pub(super) fn run_atlas(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.perturbations
         .sort_by(|left, right| left.perturbation_id.cmp(&right.perturbation_id));
     validate_atlas(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_scipy_atlas_worker.py",
-    )?;
+    let assets = installed_worker("marklab_scipy_atlas_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.scipy_atlas_request",
         "version": 1,

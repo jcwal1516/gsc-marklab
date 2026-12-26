@@ -9,7 +9,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Write the exact deterministic Parquet patch-region-link profile.
 pub fn write_patch_region_link_parquet(
     output: &mut (dyn Write + Send),
     link: &PatchRegionLink,

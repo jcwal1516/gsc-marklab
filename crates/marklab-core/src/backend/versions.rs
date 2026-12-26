@@ -1,46 +1,26 @@
 //! Worker package versions follow `workers/python/uv.lock`. The Python series follows
 //! `workers/python/pyproject.toml`. Workers reject mismatches and record their versions.
 
-/// Pinned python version for the worker protocol.
 pub const PYTHON_VERSION: &str = "3.12";
-/// Pinned pymc version for the worker protocol.
 pub const PYMC_VERSION: &str = "6.3.0";
-/// Pinned pytensor version for the worker protocol.
 pub const PYTENSOR_VERSION: &str = "3.2.4";
-/// Pinned numpyro version for the worker protocol.
 pub const NUMPYRO_VERSION: &str = "0.21.0";
-/// Pinned jax version for the worker protocol.
 pub const JAX_VERSION: &str = "0.11.1";
-/// Pinned numpy version for the worker protocol.
 pub const NUMPY_VERSION: &str = "2.4.6";
-/// Pinned scipy version for the worker protocol.
 pub const SCIPY_VERSION: &str = "1.18.1";
-/// Pinned pot version for the worker protocol.
 pub const POT_VERSION: &str = "0.9.7.post1";
-/// Pinned gudhi version for the worker protocol.
 pub const GUDHI_VERSION: &str = "3.13.0";
-/// Pinned arviz version for the worker protocol.
 pub const ARVIZ_VERSION: &str = "1.3.0";
-/// Pinned arviz stats version for the worker protocol.
 pub const ARVIZ_STATS_VERSION: &str = "1.3.1";
-/// Pinned torch version for the worker protocol.
 pub const TORCH_VERSION: &str = "2.13.0";
 
-/// Pinned SciPy backend identity.
 pub const SCIPY_BACKEND: &str = "scipy-1.18.1";
-/// Pinned numpy scipy backend for the worker protocol.
 pub const NUMPY_SCIPY_BACKEND: &str = "numpy-2.4.6+scipy-1.18.1";
-/// Pinned scipy pytensor backend for the worker protocol.
 pub const SCIPY_PYTENSOR_BACKEND: &str = "scipy-1.18.1+pytensor-3.2.4";
-/// Pinned scipy pytensor pymc backend for the worker protocol.
 pub const SCIPY_PYTENSOR_PYMC_BACKEND: &str = "scipy-1.18.1+pytensor-3.2.4+pymc-6.3.0";
-/// Pinned arviz backend for the worker protocol.
 pub const ARVIZ_BACKEND: &str = "arviz-1.3.0+arviz-stats-1.3.1";
-/// Pinned sbi backend for the worker protocol.
 pub const SBI_BACKEND: &str = "sbi-0.26.1";
-/// Pinned gudhi backend for the worker protocol.
 pub const GUDHI_BACKEND: &str = "gudhi-3.13.0";
-/// Pinned gudhi scikit image scipy backend for the worker protocol.
 pub const GUDHI_SCIKIT_IMAGE_SCIPY_BACKEND: &str = "gudhi-3.13.0+scikit-image-0.26.0+scipy-1.18.1";
 
 #[cfg(test)]

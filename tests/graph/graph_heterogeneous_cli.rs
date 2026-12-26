@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn typed_spatial_relation_drives_one_explicit_message_layer() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("heterogeneous.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph heterogeneous-message",
         r#"{
   "nodes":[
     {"id":"cell-1","node_type":"cell","coordinates_um":[0.0,0.0],"features":[1.0,2.0]},
@@ -20,25 +16,7 @@ fn typed_spatial_relation_drives_one_explicit_message_layer() {
   ],
   "maximum_pair_evaluations":10
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "heterogeneous-message",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.heterogeneous_graph_message");
     assert_eq!(result["nodes"][0]["id"], "cell-1");
     assert_eq!(result["edges"].as_array().unwrap().len(), 1);

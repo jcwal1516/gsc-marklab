@@ -2,7 +2,10 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNormalization, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
 use crate::workflow_codec::{invalid, nearly_equal};
-use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
+use crate::workflow_node::{
+    json_artifact, nonnegative_finite, radii_match, validate_envelope, window_matches, MarkCurve,
+    MarkCurveEstimator, NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -21,6 +24,7 @@ use crate::{
         DeclaredScalarPatternInput, MarkTable, ScalarMarkId,
     },
     spatial::ClassicalWindowSummary,
+    spatial_config::resolvable_inference,
     ObservationWindow2D,
 };
 
@@ -32,13 +36,11 @@ const RESULT_KIND: &str =
 const EXECUTION_POLICY: &[u8] = b"serial;exact-rstar;retained-directed-pairs;standard-border;global-arithmetic-mean-product;complete-continuous-row-random-labeling;erl";
 const IMPLEMENTATION: &str = "continuous-mark-correlation-analysis-node-v3";
 
-/// Exact typed continuous mark-correlation node with store-verified MarkTable provenance.
 pub struct ContinuousMarkCorrelationAnalysisNode<'a> {
     node: TypedNode<MarkCurve<'a, ContinuousMarkCorrelationConfig>>,
 }
 
 impl<'a> ContinuousMarkCorrelationAnalysisNode<'a> {
-    /// Bind exact typed marks, physical window, normalization, null controls, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -55,7 +57,6 @@ impl<'a> ContinuousMarkCorrelationAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Exact versioned node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -85,7 +86,6 @@ impl MarkCurveEstimator for MarkCurve<'_, ContinuousMarkCorrelationConfig> {
             .continuous_values(self.config.mark_id())
             .ok_or_else(|| NodeError::decode(invalid("cache-bound continuous mark is absent")))?;
         let (mean, variance, expected) = mark_statistics(marks).map_err(NodeError::decode)?;
-        let descriptor = self.window.descriptor();
         if result.configuration_digest != configuration_digest(self.config)
             || result.mark_id != *self.config.mark_id()
             || result.limits != self.config.limits()
@@ -101,15 +101,11 @@ impl MarkCurveEstimator for MarkCurve<'_, ContinuousMarkCorrelationConfig> {
             || !nearly_equal(result.global_mark_population_variance, variance)
             || !nearly_equal(result.expected_random_label_correlation, expected)
             || result.geometry.point_count != self.input.pattern().len()
-            || result.window.logical_digest != descriptor.logical_digest.to_string()
-            || result.window.area_um2.to_bits() != descriptor.area_um2.to_bits()
-            || result.window.perimeter_um.to_bits() != descriptor.perimeter_um.to_bits()
-            || result.curve.len() != self.config.radii_um().len()
-            || result
-                .curve
-                .iter()
-                .zip(self.config.radii_um())
-                .any(|(point, radius)| point.radius_um.to_bits() != radius.to_bits())
+            || !window_matches(&result.window, self.window)
+            || !radii_match(
+                result.curve.iter().map(|point| point.radius_um),
+                self.config.radii_um(),
+            )
         {
             return Err(NodeError::decode(invalid(
                 "decoded continuous mark-correlation result does not match its cache-bound request",
@@ -134,18 +130,19 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &ContinuousMarkCorrelationConfig) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&ConfigArtifact {
-        mark_id: config.mark_id().as_str(),
-        radii_um: config.radii_um(),
-        normalization: MarkNormalization::GlobalArithmeticMeanProduct,
-        permutations: config.permutations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits().store(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            mark_id: config.mark_id().as_str(),
+            radii_um: config.radii_um(),
+            normalization: MarkNormalization::GlobalArithmeticMeanProduct,
+            permutations: config.permutations(),
+            seed: config.seed(),
+            alpha: config.alpha(),
+            limits: config.limits().store(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 mirror! {
@@ -222,19 +219,16 @@ fn validate_result(result: &ContinuousMarkCorrelationResult) -> io::Result<()> {
         || result.geometry.estimated_storage_bytes > result.limits.maximum_retained_bytes
         || result.curve.is_empty()
         || result.curve.len() > result.limits.maximum_radii
-        || result.inference.permutations_requested == 0
         || result.inference.permutation_pair_evaluations
             > result.limits.maximum_permutation_pair_evaluations
         || result.inference.null_model != MarkNullModel::RandomLabeling
         || result.inference.permutation_unit != MarkPermutationUnit::CompleteContinuousMarkRow
         || result.inference.alternative != marklab_cohort::InferenceAlternative::TwoSided
         || result.inference.multiplicity != MultiplicityCorrection::SingleCorrelationErlFamily
-        || !result.inference.alpha.is_finite()
-        || result.inference.alpha <= 0.0
-        || result.inference.alpha >= 1.0
-        || (result.inference.permutations_requested.saturating_add(1) as f64)
-            * result.inference.alpha
-            < 1.0
+        || !resolvable_inference(
+            result.inference.permutations_requested,
+            result.inference.alpha,
+        )
         || result.inference.permutation_pair_evaluations
             != result
                 .geometry
@@ -291,7 +285,14 @@ fn validate_result(result: &ContinuousMarkCorrelationResult) -> io::Result<()> {
                 }
             }
         }
-        eligible += validate_envelope(point)?;
+        eligible += validate_envelope(
+            point.inference_eligible,
+            point.correlation,
+            [point.lower_correlation, point.upper_correlation],
+            nonnegative_finite,
+            "invalid continuous mark-correlation envelope",
+            "ineligible continuous correlation radius contains an envelope",
+        )?;
     }
     validate_component(
         result.inference.correlation.as_ref(),
@@ -299,27 +300,4 @@ fn validate_result(result: &ContinuousMarkCorrelationResult) -> io::Result<()> {
         result.inference.permutations_requested,
         "invalid continuous mark-correlation inference",
     )
-}
-
-fn validate_envelope(point: &ContinuousMarkCorrelationPoint) -> io::Result<usize> {
-    if point.inference_eligible {
-        if point.correlation.is_none()
-            || !point.lower_correlation.is_some_and(nonnegative_finite)
-            || !point.upper_correlation.is_some_and(nonnegative_finite)
-            || point.lower_correlation > point.upper_correlation
-        {
-            return Err(invalid("invalid continuous mark-correlation envelope"));
-        }
-        Ok(1)
-    } else if point.lower_correlation.is_some() || point.upper_correlation.is_some() {
-        Err(invalid(
-            "ineligible continuous correlation radius contains an envelope",
-        ))
-    } else {
-        Ok(0)
-    }
-}
-
-fn nonnegative_finite(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
 }

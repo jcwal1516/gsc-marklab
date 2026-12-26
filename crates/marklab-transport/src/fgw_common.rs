@@ -21,6 +21,9 @@ pub struct FgwPlanEntry {
     pub feature_cost: f64,
 }
 
+pub(crate) const INITIALIZATIONS: [&str; 3] =
+    ["independent_mass", "feature_emd", "structure_profile_emd"];
+
 pub(crate) struct PlanMarginals {
     pub(crate) source: Vec<f64>,
     pub(crate) target: Vec<f64>,

@@ -23,28 +23,20 @@ pub(crate) fn graph_build_call_count() -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-/// Configuration for spatial neighborhood graph construction.
-///
 /// `radius_um` creates undirected edges for all cell pairs whose registered
 /// coordinate distance is less than or equal to the radius. `k_nearest` adds
 /// the union of each node's per-node nearest-neighbor choices, with ties broken
 /// by lower target index. When both options are set, the graph contains the
 /// union of both edge sets.
 pub struct GraphConfig {
-    /// Inclusive maximum pair distance, in microns, for radius edges.
     pub radius_um: Option<f64>,
-    /// Number of nearest neighbors selected independently for each node.
     pub k_nearest: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-/// A single undirected spatial edge stored once as a sorted node-index pair.
 pub struct SpatialEdge {
-    /// Lower endpoint index into the input cell slice.
     pub source: usize,
-    /// Higher endpoint index into the input cell slice.
     pub target: usize,
-    /// Euclidean distance between endpoint registered coordinates, in microns.
     pub distance_um: f64,
     /// Angle from `source` to `target` in radians.
     pub angle_rad: f64,
@@ -56,14 +48,10 @@ pub struct SpatialEdge {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-/// Spatial graph over the input cell order.
-///
 /// Edges are undirected and stored once as sorted `(source, target)` index
 /// pairs, ordered deterministically by ascending source and then target.
 pub struct SpatialGraph {
-    /// Number of input cells represented by graph nodes.
     pub n_nodes: usize,
-    /// Deterministically ordered undirected edges.
     pub edges: Vec<SpatialEdge>,
 }
 
@@ -303,7 +291,7 @@ fn build_edge(cells: &[FusedCell], source: usize, target: usize, distance_um: f6
     }
 }
 
-fn normalized_pair(left: usize, right: usize) -> (usize, usize) {
+pub(super) fn normalized_pair(left: usize, right: usize) -> (usize, usize) {
     if left < right {
         (left, right)
     } else {

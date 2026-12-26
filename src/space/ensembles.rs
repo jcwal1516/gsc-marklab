@@ -14,6 +14,41 @@ pub(crate) struct EnsembleOptions<'a> {
     pub(crate) not: &'a [String],
 }
 
+/// SPACE's defaults and the ensemble options of a parameter type; `$list` names its extra lists.
+macro_rules! ensemble_parameters {
+    ($parameters:ident $(, $list:ident)*) => {
+        impl $parameters {
+            fn options(&self) -> $crate::space::ensembles::EnsembleOptions<'_> {
+                $crate::space::ensembles::EnsembleOptions {
+                    depth: self.depth,
+                    bootstraps: self.bootstraps,
+                    max_bins: self.max_bins,
+                    all: &self.all,
+                    alo: &self.alo,
+                    not: &self.not,
+                }
+            }
+        }
+
+        impl Default for $parameters {
+            fn default() -> Self {
+                Self {
+                    depth: 3,
+                    bootstraps: 100,
+                    all: Vec::new(),
+                    alo: Vec::new(),
+                    not: Vec::new(),
+                    max_bins: 100,
+                    radii_um: Vec::new(),
+                    specimens: Vec::new(),
+                    $($list: Vec::new(),)*
+                }
+            }
+        }
+    };
+}
+pub(super) use ensemble_parameters;
+
 impl EnsembleOptions<'_> {
     pub(crate) fn validate(&self, input: &SpaceInput) -> Result<(), SpaceError> {
         if self.depth == 0 {
@@ -172,6 +207,12 @@ impl Ensembles {
 
     pub(crate) fn total(&self) -> usize {
         (1..=self.depth).map(|size| self.count(size)).sum()
+    }
+
+    pub(crate) fn rows(&self) -> Vec<(usize, usize)> {
+        (1..=self.depth)
+            .flat_map(|size| (0..self.count(size)).map(move |index| (size, index)))
+            .collect()
     }
 
     pub(crate) fn table_bytes(&self) -> usize {

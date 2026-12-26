@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""JAX worker for variational Bayesian translation-SVF registration of two images."""
 
-import json
 import sys
 from pathlib import Path
 
@@ -10,25 +8,12 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 from jax.scipy.ndimage import map_coordinates
-from scipy.optimize import minimize
 
-from marklab_worker_support.protocol import (
-    CONTRACT_ERRORS,
-    MIB,
-    ContractError,
-    read_request,
-    require_versions,
-    run_worker,
-    sha256_hex,
-    write_result,
-)
-from marklab_worker_support.registration import (
-    center_of_mass_translation,
-    pixel_grid,
-    scipy_objective,
-)
+from marklab_worker_support.factor_models import jax_objective, minimize_lbfgs
+from marklab_worker_support.jax_request import serve_registration
+from marklab_worker_support.protocol import CONTRACT_ERRORS, MIB, run_worker
+from marklab_worker_support.registration import center_of_mass_translation, pixel_grid
 
 Z_975 = 1.959963984540054
 
@@ -81,23 +66,17 @@ def register(request, request_sha256):
 
         return jnp.mean(jax.vmap(draw_term)(translations, epsilon))
 
-    def negative_elbo(parameters):
-        return -elbo(parameters)
-
-    fit_objective = scipy_objective(jax.jit(jax.value_and_grad(negative_elbo)))
-
     initial = np.concatenate([known_translation_yx, np.log([0.5, 0.5])])
     initial_elbo = float(elbo(jnp.asarray(initial)))
-    fit = minimize(
-        fit_objective,
+    _, fit = minimize_lbfgs(
+        jax_objective(lambda parameters: -elbo(parameters)),
         initial,
-        jac=True,
-        method="L-BFGS-B",
+        maximum_iterations=request["maximum_iterations"],
+        ftol=1e-12,
+        gtol=1e-7,
+        failure="probabilistic SVF optimization did not converge",
         bounds=[(None, None), (None, None), (-8.0, 2.0), (-8.0, 2.0)],
-        options={"maxiter": request["maximum_iterations"], "ftol": 1e-12, "gtol": 1e-7},
     )
-    if not fit.success or not np.isfinite(fit.x).all():
-        raise ContractError(f"probabilistic SVF optimization did not converge: {fit.message}")
     mean_yx = fit.x[:2]
     sd_yx = np.exp(fit.x[2:])
     posterior_random = np.random.default_rng(request["seed"] + 1)
@@ -162,13 +141,7 @@ def register(request, request_sha256):
 
 
 def main():
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(32 * MIB)
-    request = json.loads(request_bytes)
-    if request["format"] != "marklab.jax_probabilistic_svf_request" or request["version"] != 1:
-        raise ContractError("request identity mismatch")
-    write_result(register(request, sha256_hex(request_bytes)))
+    serve_registration(32 * MIB, "marklab.jax_probabilistic_svf_request", register)
 
 
 if __name__ == "__main__":

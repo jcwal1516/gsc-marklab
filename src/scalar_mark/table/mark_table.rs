@@ -1,6 +1,5 @@
 use super::*;
 
-/// Stable `CellId` rows with row-aligned typed mark columns.
 pub struct MarkTable {
     pub(super) cell_ids: Box<[CellId]>,
     pub(super) columns: Box<[ScalarMarkColumn]>,
@@ -8,7 +7,6 @@ pub struct MarkTable {
 }
 
 impl MarkTable {
-    /// Construct a bounded row-aligned table and validate every retained value or artifact binding.
     pub fn new(
         cell_ids: Vec<CellId>,
         columns: Vec<ScalarMarkColumn>,
@@ -87,12 +85,10 @@ impl MarkTable {
         Ok(table)
     }
 
-    /// Ordered stable row identities.
     pub fn cell_ids(&self) -> &[CellId] {
         &self.cell_ids
     }
 
-    /// Borrow one exact dense continuous column by stable mark identity.
     pub fn continuous_values(&self, mark_id: &ScalarMarkId) -> Option<&[f32]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Continuous {
@@ -103,7 +99,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow one exact dense probability column by stable mark identity.
     pub fn probability_values(&self, mark_id: &ScalarMarkId) -> Option<&[f32]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Probability {
@@ -114,7 +109,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow one exact dense categorical column by stable mark identity.
     pub fn categorical_values(&self, mark_id: &ScalarMarkId) -> Option<&[u32]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Categorical {
@@ -125,7 +119,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow the exact ordered level codebook of one categorical column.
     pub fn categorical_levels(&self, mark_id: &ScalarMarkId) -> Option<&[String]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Categorical { declaration, .. }
@@ -149,7 +142,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow the ordered class codebook for one simplex column.
     pub fn probability_simplex_levels(&self, mark_id: &ScalarMarkId) -> Option<&[String]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::ProbabilitySimplex { declaration, .. }
@@ -161,7 +153,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow one exact dense ordinal code column by stable mark identity.
     pub fn ordinal_values(&self, mark_id: &ScalarMarkId) -> Option<&[u32]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Ordinal {
@@ -172,7 +163,6 @@ impl MarkTable {
         })
     }
 
-    /// Borrow the exact ordered level codebook for one ordinal mark.
     pub fn ordinal_levels(&self, mark_id: &ScalarMarkId) -> Option<&[String]> {
         self.columns.iter().find_map(|column| match &column.values {
             ScalarMarkColumnValues::Ordinal { declaration, .. }

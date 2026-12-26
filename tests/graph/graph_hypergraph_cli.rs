@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn normalized_hypergraph_laplacian_matches_two_edge_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("hypergraph.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph hypergraph",
         r#"{
   "nodes":[
     {"id":"a","signal":1.0},
@@ -23,25 +19,7 @@ fn normalized_hypergraph_laplacian_matches_two_edge_oracle() {
   "epsilon":0.000000000001,
   "maximum_incidence_entries":100
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "hypergraph",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.hypergraph_signal");
     assert_eq!(result["node_degrees"], serde_json::json!([1.0, 2.0, 1.0]));
     assert_eq!(result["hyperedge_degrees"], serde_json::json!([2.0, 2.0]));

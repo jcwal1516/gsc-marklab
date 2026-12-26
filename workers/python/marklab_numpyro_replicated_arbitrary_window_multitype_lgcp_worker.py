@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Independent NumPyro fit for replicated exact-window multitype LGCPs."""
 
 from __future__ import annotations
 
@@ -15,26 +14,23 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
+import numpy as np
 import numpyro
 
 from marklab_worker_support import multitype_lgcp as lgcp
-from marklab_worker_support import versions
 from marklab_worker_support.multitype_lgcp_numpyro import (
     FIXED_KERNEL_SEED_DOMAIN,
-    diagnostic_report,
-    fit_disposition,
     hierarchical_model,
     prior_is_finite,
-    result_header,
     sample_posterior,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header
+from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    envelope,
-    exact,
     integer,
+    numpyro_envelope,
     read_request,
     require_versions,
     run_worker,
@@ -63,21 +59,13 @@ MONITORED = [
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "maximum_tree_depth",
-        },
+        {"source_request_sha256", "source_request", "maximum_tree_depth"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source request digest")
     depth = integer(request["maximum_tree_depth"], "maximum tree depth", 10, 14)
     config = lgcp.validate_fixed_kernel_request(
@@ -91,11 +79,6 @@ seed_for = seeder(FIXED_KERNEL_SEED_DOMAIN)
 
 
 def make_model(config: dict[str, Any]) -> Any:
-    """Fixed-kernel NumPyro model; see ``multitype_lgcp_numpyro.hierarchical_model``.
-
-    The latent field is ``field_raw @ L.T`` for the request's fixed block Cholesky factor ``L``,
-    centred within each pattern.
-    """
     patterns = len(config["pattern_ids"])
     node_patterns = jnp.asarray(config["node_patterns"])
     cholesky = jnp.asarray(config["cholesky"])
@@ -118,7 +101,7 @@ def fit(
 ) -> dict[str, Any]:
     model = make_model(config)
     prior_finite = prior_is_finite(
-        model, int(config["policy"]["prior_predictive_draws"]), seed_for(config["seed"], "prior")
+        model, config["policy"]["prior_draws"], seed_for(config["seed"], "prior")
     )
     if not prior_finite:
         raise ContractError("prior predictive counts are non-finite or outside the Poisson range")
@@ -128,47 +111,34 @@ def fit(
         config, flat["patient_sd"], flat["patient_raw"], flat["pattern_sd"], flat["pattern_raw"]
     )
     latent = lgcp.fixed_kernel_latent_draws(config, flat["field_raw"])
-    expected = lgcp.expected_count_draws(
-        config,
-        flat["intercept"],
-        flat["group_effect"],
-        flat["covariate_effect"],
-        patient_effect,
-        pattern_effect,
-        latent,
+    expected = lgcp.expected_count_rows(
+        config, lgcp.log_expected_counts(config, flat, patient_effect, pattern_effect, latent)
     )
-    diagnostics = nuts_diagnostics(
-        samples,
-        MONITORED,
-        extra,
-        maximum_tree_depth,
-        mcse=True,
-    )
+    diagnostics = nuts_diagnostics(samples, MONITORED, extra, maximum_tree_depth, mcse=True)
     constraints = bool(lgcp.centering_constraints_hold(config, pattern_effect, latent))
-    finite, complete = fit_disposition(
-        config, diagnostics, constraints, (patient_effect, pattern_effect, latent, expected)
+    finite = all(
+        np.isfinite(value).all() for value in (patient_effect, pattern_effect, latent, expected)
     )
     return {
         **result_header(
             RESULT_FORMAT,
-            config,
-            request_sha,
-            source_sha,
             lock_sha,
             worker_sha,
-            complete,
-            report_maximum_tree_depth=True,
+            request_sha,
+            source_sha,
+            input_sha256=config["input_sha"],
+            maximum_tree_depth=maximum_tree_depth,
         ),
-        "type_posteriors": lgcp.type_rows(config, flat),
-        "group_effect_differences": lgcp.group_effect_differences(config, flat["group_effect"]),
-        "patient_type_effects": lgcp.owner_type_effects(
-            config["patient_ids"], config["types"], patient_effect, config["chains"]
+        **fit_summary(
+            diagnostics,
+            config,
+            prior_finite,
+            finite,
+            constraints,
+            policy=config["policy"],
+            identifiable=constraints,
         ),
-        "pattern_type_effects": lgcp.owner_type_effects(
-            config["pattern_ids"], config["types"], pattern_effect, config["chains"]
-        ),
-        "node_type_posteriors": lgcp.node_type_rows(config, latent, expected),
-        "diagnostics": diagnostic_report(prior_finite, finite, diagnostics, constraints),
+        **lgcp.posterior_sections(config, flat, patient_effect, pattern_effect, latent, expected),
     }
 
 

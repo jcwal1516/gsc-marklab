@@ -5,13 +5,16 @@ pub(crate) mod inference;
 
 use std::collections::BTreeMap;
 
+use inference::{CsrError, CurveEvaluation};
+
 use crate::{
-    classical::{ClassicalSpatialLimits, SpatialGeometryPlan2D},
+    classical::{has_complete_rows, ClassicalSpatialLimits, SpatialGeometryPlan2D},
+    common::finite::canonical_zero,
     cross_pair_correlation::{
         CategoricalCrossPairCorrelationConfig, CategoricalCrossPairCorrelationError,
     },
     isotropic_spatial::edge::IsotropicArcBudget,
-    mark_pair_plan::MarkPairPlan,
+    mark_pair_plan::{erl_workspace_bytes, MarkPairPlan},
     marks::DeclaredScalarPatternInput,
     pair_correlation::epanechnikov_weight,
     spatial::{
@@ -39,6 +42,10 @@ pub(crate) trait EdgeWeighting {
     fn storage_limit(required: usize, maximum: usize) -> Self::Error;
     const NAME: &'static str;
     const EVALUATIONS_PER_PAIR: usize;
+    const NON_FINITE_KL: &'static str;
+    /// Coordinate arrays alive at once, counted by the storage estimate.
+    const COORDINATE_COPIES: usize;
+    fn scratch_bytes(window: &ObservationWindow2D, limits: Self::Limits) -> Option<usize>;
     fn charge_pair(&mut self) -> Result<(), Self::Error>;
     fn pair(
         &mut self,
@@ -49,6 +56,7 @@ pub(crate) trait EdgeWeighting {
     fn ordered_weight(values: [f64; 2], area: f64) -> f64;
     fn directed_weight(value: f64, area: f64, kernel: f64) -> f64;
     fn overflow() -> Self::Error;
+    fn allocation_failed() -> Self::Error;
     fn invalid(reason: String) -> Self::Error;
 }
 
@@ -66,6 +74,14 @@ impl EdgeWeighting for IsotropicArcBudget {
     }
     const NAME: &'static str = "isotropic";
     const EVALUATIONS_PER_PAIR: usize = 2;
+    const NON_FINITE_KL: &'static str = "isotropic K/L is non-finite";
+    const COORDINATE_COPIES: usize = 7;
+    fn scratch_bytes(window: &ObservationWindow2D, _: Self::Limits) -> Option<usize> {
+        window
+            .translation_segment_count()
+            .checked_mul(2)?
+            .checked_mul(size_of::<f64>())
+    }
     fn charge_pair(&mut self) -> Result<(), Self::Error> {
         self.charge_pair()
     }
@@ -105,8 +121,24 @@ impl EdgeWeighting for IsotropicArcBudget {
     fn overflow() -> Self::Error {
         IsotropicSpatialError::SizeOverflow
     }
+    fn allocation_failed() -> Self::Error {
+        IsotropicSpatialError::AllocationFailed
+    }
     fn invalid(reason: String) -> Self::Error {
         IsotropicSpatialError::InvalidPattern { reason }
+    }
+}
+
+impl From<CsrError<IsotropicSpatialError>> for IsotropicSpatialError {
+    fn from(error: CsrError<Self>) -> Self {
+        match error {
+            CsrError::Allocation => Self::AllocationFailed,
+            CsrError::Simulation(error) => Self::Csr {
+                reason: error.to_string(),
+            },
+            CsrError::Evaluation(error) => error,
+            CsrError::Inference(reason) => Self::Inference { reason },
+        }
     }
 }
 
@@ -124,6 +156,14 @@ impl EdgeWeighting for TranslationOverlapBudget {
     }
     const NAME: &'static str = "translation";
     const EVALUATIONS_PER_PAIR: usize = 1;
+    const NON_FINITE_KL: &'static str = "translation-corrected K/L is non-finite";
+    const COORDINATE_COPIES: usize = 5;
+    fn scratch_bytes(_: &ObservationWindow2D, limits: Self::Limits) -> Option<usize> {
+        limits
+            .maximum_overlap_output_vertices
+            .checked_mul(size_of::<[f64; 2]>())?
+            .checked_mul(3)
+    }
     fn charge_pair(&mut self) -> Result<(), Self::Error> {
         self.charge_pair()
     }
@@ -155,8 +195,24 @@ impl EdgeWeighting for TranslationOverlapBudget {
     fn overflow() -> Self::Error {
         TranslationSpatialError::SizeOverflow
     }
+    fn allocation_failed() -> Self::Error {
+        TranslationSpatialError::AllocationFailed
+    }
     fn invalid(reason: String) -> Self::Error {
         TranslationSpatialError::InvalidPattern { reason }
+    }
+}
+
+impl From<CsrError<TranslationSpatialError>> for TranslationSpatialError {
+    fn from(error: CsrError<Self>) -> Self {
+        match error {
+            CsrError::Allocation => Self::AllocationFailed,
+            CsrError::Simulation(error) => Self::Csr {
+                reason: error.to_string(),
+            },
+            CsrError::Evaluation(error) => error,
+            CsrError::Inference(reason) => Self::Inference { reason },
+        }
     }
 }
 
@@ -171,14 +227,10 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     limits: C::Limits,
-    estimate: impl FnOnce() -> Result<usize, C::Error>,
+    estimate: impl FnOnce() -> Option<usize>,
 ) -> Result<PreparedGeometry, C::Error> {
     let points = pattern.len();
-    if pattern.x_um.len() != points
-        || pattern.y_um.len() != points
-        || pattern.valid.len() != points
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
+    if !has_complete_rows(pattern) {
         return Err(C::invalid(
             "coordinate and validity arrays must match complete rows".into(),
         ));
@@ -188,7 +240,7 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
         return Err(C::point_limit(points, classical.maximum_points));
     }
     C::check_window(window, limits)?;
-    let estimated_storage_bytes = estimate()?;
+    let estimated_storage_bytes = estimate().ok_or_else(C::overflow)?;
     if estimated_storage_bytes > classical.maximum_retained_bytes {
         return Err(C::storage_limit(
             estimated_storage_bytes,
@@ -207,16 +259,128 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
     })
 }
 
-pub(crate) struct CurveWork {
+/// Coordinates, window, curves and envelope workspace alive during one analysis.
+pub(crate) fn retained_bytes<C: EdgeWeighting, P>(
+    points: usize,
+    window: &ObservationWindow2D,
+    limits: C::Limits,
+    radii: usize,
+    simulations: usize,
+) -> Option<usize> {
+    let coordinates = points
+        .checked_mul(size_of::<[f64; 2]>())?
+        .checked_mul(C::COORDINATE_COPIES)?;
+    let boundary = window
+        .descriptor()
+        .vertex_count
+        .checked_mul(size_of::<[f64; 2]>())?
+        .checked_mul(3)?
+        .checked_add(window.boundary_storage_bytes())?;
+    let curves = radii.checked_mul(size_of::<P>())?.checked_mul(5)?;
+    let simulated = simulations
+        .checked_mul(radii)?
+        .checked_mul(size_of::<f64>())?;
+    coordinates
+        .checked_add(boundary)?
+        .checked_add(curves)?
+        .checked_add(simulated)?
+        .checked_add(erl_workspace_bytes(simulations, radii)?)?
+        .checked_add(C::scratch_bytes(window, limits)?)
+}
+
+pub(crate) struct CorrectedRadius {
+    pub(crate) radius_um: f64,
+    pub(crate) ordered_pairs: usize,
+    pub(crate) evaluations: usize,
+    pub(crate) measure_sum: f64,
+    pub(crate) weighted_sum: f64,
+    /// K, or g when a kernel bandwidth is set. Absent with fewer than two points.
+    pub(crate) statistic: Option<f64>,
+    /// The value the envelope tests: L for K, g itself for g.
+    pub(crate) tested: Option<f64>,
+}
+
+/// Estimate K/L, or g when `bandwidth` is set, for a pattern of at least two points.
+pub(crate) fn evaluate_curve<C: EdgeWeighting, P>(
+    x: &[f64],
+    y: &[f64],
+    window: &ObservationWindow2D,
+    radii: &[f64],
+    bandwidth: Option<f64>,
+    correction: &mut C,
+    make_point: impl Fn(CorrectedRadius) -> P,
+) -> Result<CurveEvaluation<P>, C::Error> {
+    let work = estimate_curve(x, y, window, radii, bandwidth, correction)?;
+    let ordered_point_pairs = x
+        .len()
+        .checked_mul(x.len().saturating_sub(1))
+        .ok_or_else(C::overflow)? as f64;
+    let mut curve =
+        CurveEvaluation::try_with_capacity(radii.len()).map_err(|_| C::allocation_failed())?;
+    for (index, radius_um) in radii.iter().copied().enumerate() {
+        let scaled = window.area_um2() * work.weighted_sums[index];
+        let (statistic, tested) = if bandwidth.is_some() {
+            let g =
+                canonical_zero(scaled / (std::f64::consts::TAU * radius_um * ordered_point_pairs));
+            (g, g)
+        } else {
+            let k = canonical_zero(scaled / ordered_point_pairs);
+            (k, (k / std::f64::consts::PI).sqrt())
+        };
+        if !statistic.is_finite() || !tested.is_finite() {
+            return Err(C::invalid(if bandwidth.is_some() {
+                format!("{} pair-correlation normalization is non-finite", C::NAME)
+            } else {
+                C::NON_FINITE_KL.into()
+            }));
+        }
+        curve.points.push(make_point(CorrectedRadius {
+            radius_um,
+            ordered_pairs: work.pair_counts[index]
+                .checked_mul(2 / C::EVALUATIONS_PER_PAIR)
+                .ok_or_else(C::overflow)?,
+            evaluations: work.evaluations[index],
+            measure_sum: canonical_zero(work.measure_sums[index]),
+            weighted_sum: canonical_zero(work.weighted_sums[index]),
+            statistic: Some(statistic),
+            tested: Some(tested),
+        }));
+        curve.values.push(tested);
+        curve.eligible.push(true);
+    }
+    Ok(curve)
+}
+
+pub(crate) fn unavailable_curve<P>(
+    radii: &[f64],
+    make_point: impl Fn(CorrectedRadius) -> P,
+) -> Vec<P> {
+    radii
+        .iter()
+        .map(|&radius_um| {
+            make_point(CorrectedRadius {
+                radius_um,
+                ordered_pairs: 0,
+                evaluations: 0,
+                measure_sum: 0.0,
+                weighted_sum: 0.0,
+                statistic: None,
+                tested: None,
+            })
+        })
+        .collect()
+}
+
+struct CurveWork {
     /// Directed counts for isotropic correction, unordered counts for translation.
-    pub(crate) pair_counts: Vec<usize>,
-    pub(crate) evaluations: Vec<usize>,
-    pub(crate) measure_sums: Vec<f64>,
-    pub(crate) weighted_sums: Vec<f64>,
+    pair_counts: Vec<usize>,
+    evaluations: Vec<usize>,
+    measure_sums: Vec<f64>,
+    weighted_sums: Vec<f64>,
 }
 
 /// K/L bins each pair at its first eligible radius.
-pub(crate) fn estimate_curve<C: EdgeWeighting>(
+fn estimate_curve<C: EdgeWeighting>(
     x: &[f64],
     y: &[f64],
     window: &ObservationWindow2D,

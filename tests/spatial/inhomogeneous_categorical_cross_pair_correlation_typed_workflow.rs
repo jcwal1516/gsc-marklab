@@ -1,26 +1,27 @@
+use std::path::Path;
+
 use approx::assert_abs_diff_eq;
 use marklab::{
-    marks::{
-        BinaryMarkDeclaration, DeclaredScalarPatternInput, HistologicCompartmentMarkDeclaration,
-        MarkTable, MissingnessPolicy, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
-        ScalarMarkUnit,
-    },
+    marks::{DeclaredScalarPatternInput, MarkTable},
     spatial::{
         inhomogeneous_categorical_cross_pair_correlation,
         InhomogeneousCategoricalCrossPairCorrelationAnalysisNode,
-        InhomogeneousCategoricalCrossPairCorrelationConfig, InhomogeneousSpatialConfig,
+        InhomogeneousCategoricalCrossPairCorrelationConfig,
+        InhomogeneousCategoricalCrossPairCorrelationResult, InhomogeneousSpatialConfig,
         InhomogeneousSpatialLimits, IsotropicSpatialLimits, PairCorrelationPointStatus,
         TranslationSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    workflow::{NodeId, WorkflowNode},
+    MeasurementStatus, ObservationWindow2D,
 };
 
 use crate::support::declared_scalar as support;
+use crate::support::{
+    durable_node::{assert_reopens, open_and_execute, DurableRun},
+    mark_columns::{
+        compartment_column, declared_input, framed_window, mark_table, mmr_loss_column,
+    },
+};
 use support::*;
 
 fn input_fixture(codes: [u32; 4]) -> (Fixture, marklab::Pattern, MarkTable, ObservationWindow2D) {
@@ -36,77 +37,22 @@ fn input_fixture(codes: [u32; 4]) -> (Fixture, marklab::Pattern, MarkTable, Obse
         "histologic_compartment".into(),
         Vec::from(codes).into_boxed_slice(),
     );
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"inhomogeneous-cross-g-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let category_provenance = publish_record(
-        &mut fixture,
-        b"inhomogeneous-cross-g-category-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        histologic_compartment_metadata(
+    fixture.pattern.mark = pattern.mark.clone();
+    let columns = vec![
+        mmr_loss_column(&mut fixture, b"inhomogeneous-cross-g-binary-provenance"),
+        compartment_column(
+            &mut fixture,
+            b"inhomogeneous-cross-g-category-provenance",
             MeasurementStatus::ImportedPrediction,
             &["tumor", "stroma"],
+            &pattern.categorical_strata["histologic_compartment"],
         ),
-    );
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary mark ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::histologic_compartment(
-                HistologicCompartmentMarkDeclaration::new(
-                    vec!["tumor".into(), "stroma".into()],
-                    MeasurementStatus::ImportedPrediction,
-                    category_provenance,
-                )
-                .expect("category declaration"),
-                ScalarMarkModality::Histology,
-                ScalarMarkUnit::Categorical,
-                MissingnessPolicy::NotPermitted,
-                pattern.categorical_strata["histologic_compartment"].clone(),
-            )
-            .expect("category column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
+    ];
+    let table = mark_table(&fixture, columns);
+    let window = framed_window(
+        &fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[20,0],[20,20],[0,20],[0,0]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
+    );
     (fixture, pattern, table, window)
 }
 
@@ -231,14 +177,7 @@ fn empty_cross_kernel_is_zero_for_each_edge_correction() {
 #[test]
 fn type_specific_leave_one_out_intensities_flow_into_directed_cross_g() {
     let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &pattern, &table);
 
     let result =
         inhomogeneous_categorical_cross_pair_correlation(&input, &window, &config(20260829))
@@ -296,14 +235,7 @@ fn type_specific_leave_one_out_intensities_flow_into_directed_cross_g() {
 #[test]
 fn translation_and_isotropic_corrections_match_independent_inhomogeneous_oracles() {
     let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &pattern, &table);
     let source = [
         gaussian_intensity_at_event((9.0, 10.0), (10.0, 10.0), 2.0),
         gaussian_intensity_at_event((10.0, 10.0), (9.0, 10.0), 2.0),
@@ -394,14 +326,7 @@ fn translation_and_isotropic_corrections_match_independent_inhomogeneous_oracles
 #[test]
 fn sparse_type_and_one_short_retained_memory_fail_before_output() {
     let (fixture, pattern, table, window) = input_fixture([0, 0, 0, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &pattern, &table);
     assert!(matches!(
         inhomogeneous_categorical_cross_pair_correlation(&input, &window, &config(7)),
         Err(marklab::spatial::InhomogeneousCategoricalCrossPairCorrelationError::SparseLevel {
@@ -411,14 +336,7 @@ fn sparse_type_and_one_short_retained_memory_fail_before_output() {
     ));
 
     let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &pattern, &table);
     let baseline = inhomogeneous_categorical_cross_pair_correlation(&input, &window, &config(7))
         .expect("baseline");
     assert!(matches!(
@@ -434,32 +352,12 @@ fn sparse_type_and_one_short_retained_memory_fail_before_output() {
     ));
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes(
-            "application/vnd.marklab.executable",
-            b"inhomogeneous-categorical-cross-g-test",
-        )
-        .expect("executable"),
-    )
-    .expect("runtime")
-}
-
-fn durable_run(path: &std::path::Path, seed: u64) -> (CacheStatus, usize) {
+fn durable_run(
+    path: &Path,
+    seed: u64,
+) -> DurableRun<InhomogeneousCategoricalCrossPairCorrelationResult> {
     let (mut fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let input = declared_input(&fixture, &pattern, &table);
     let config = config(seed);
     let node = InhomogeneousCategoricalCrossPairCorrelationAnalysisNode::new(
         &mut fixture.project,
@@ -469,37 +367,47 @@ fn durable_run(path: &std::path::Path, seed: u64) -> (CacheStatus, usize) {
         &config,
     )
     .expect("node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
-    let mut durable = DurableProject::open_or_create(path, limits).expect("durable project");
-    let run = execute_algorithm_with_store(
-        &mut durable,
+    open_and_execute(
+        path,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new(
+        (
             "marklab.inhomogeneous_categorical_cross_pair_correlation",
             1,
-        )
-        .expect("schema"),
-        runtime(),
-        &fixture.store,
+        ),
+        Some(&fixture.store),
     )
-    .expect("run");
-    (run.cache_status, durable.execution_count())
 }
 
 #[test]
 fn durable_node_reopens_as_a_verified_hit_and_seed_invalidates() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    assert_eq!(durable_run(&path, 20260829), (CacheStatus::Miss, 1));
-    assert_eq!(durable_run(&path, 20260829), (CacheStatus::Hit, 1));
-    assert_eq!(durable_run(&path, 20260830), (CacheStatus::Miss, 2));
+    assert_reopens(durable_run, 20260829, [20260830]);
+}
+
+#[test]
+fn non_finite_curve_sums_are_refused() {
+    let (mut fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
+    let config = config(20260829);
+    let node = InhomogeneousCategoricalCrossPairCorrelationAnalysisNode::new(
+        &mut fixture.project,
+        NodeId::new("inhomogeneous-categorical-cross-g").expect("node ID"),
+        &input,
+        &window,
+        &config,
+    )
+    .expect("node");
+    let result = node.execute().expect("cross-g");
+    assert_eq!(
+        result.curve[0].status,
+        PairCorrelationPointStatus::Available
+    );
+    node.encode_output(&result).expect("finite result");
+
+    let mut kernel = result.clone();
+    kernel.curve[0].inverse_intensity_kernel_sum = f64::INFINITY;
+    assert!(node.encode_output(&kernel).is_err());
+    let mut centers = result;
+    centers.curve[0].eligible_source_inverse_intensity_sum = f64::INFINITY;
+    assert!(node.encode_output(&centers).is_err());
 }

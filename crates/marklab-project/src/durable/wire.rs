@@ -201,27 +201,30 @@ pub(super) fn decode_canonical_compact<T>(
 where
     T: for<'de> Deserialize<'de> + Serialize,
 {
-    let value: T = serde_json::from_slice(bytes).map_err(|source| DurableProjectError::Json {
-        path: path.to_owned(),
-        reason: source.to_string(),
-    })?;
-    if canonical_compact(&value, "decoded compact state")? != bytes {
-        return Err(DurableProjectError::NonCanonicalState {
-            path: path.to_owned(),
-        });
-    }
-    Ok(value)
+    decode_canonical(path, bytes, |value| {
+        canonical_compact(value, "decoded compact state")
+    })
 }
 
 pub(super) fn decode_canonical_pretty<T>(path: &str, bytes: &[u8]) -> Result<T, DurableProjectError>
 where
     T: for<'de> Deserialize<'de> + Serialize,
 {
+    decode_canonical(path, bytes, |value| {
+        canonical_pretty(value, "decoded pretty state")
+    })
+}
+
+fn decode_canonical<T: for<'de> Deserialize<'de>>(
+    path: &str,
+    bytes: &[u8],
+    encode: impl FnOnce(&T) -> Result<Vec<u8>, DurableProjectError>,
+) -> Result<T, DurableProjectError> {
     let value: T = serde_json::from_slice(bytes).map_err(|source| DurableProjectError::Json {
         path: path.to_owned(),
         reason: source.to_string(),
     })?;
-    if canonical_pretty(&value, "decoded pretty state")? != bytes {
+    if encode(&value)? != bytes {
         return Err(DurableProjectError::NonCanonicalState {
             path: path.to_owned(),
         });
@@ -253,12 +256,4 @@ pub(super) fn parse_digest(value: &str) -> Result<ContentDigest, DurableProjectE
 
 pub(super) fn valid_digest(value: &str) -> bool {
     ContentDigest::from_str(value).is_ok()
-}
-
-pub(super) fn valid_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }

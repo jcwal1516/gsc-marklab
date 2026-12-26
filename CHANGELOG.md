@@ -54,6 +54,8 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - Python client: `upstream_formats.mcmicro_csv_slide` (MCMICRO CSV), calibrated cell-table import
   and QuPath nucleus annotation import.
 - Library: `marklab::cli::{native_runtime_provenance, report_recovery}` and `BackendContract::new`.
+- Library: `marklab_core::{splitmix64, derive_seed_in_namespace, unit_interval}` and
+  `marklab_numerics::{extreme_rank_length_envelope_with_eligibility, signed_frequency}`.
 - This changelog and `CITATION.cff`.
 
 ### Changed
@@ -67,6 +69,16 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - **Breaking:** results are [format 0.5](docs/result-format-0.5.md); 0.2 to 0.4 files are not read.
 - **Breaking (library):** crate `marklab-microbio` is `marklab-spectrum`, `MicrobioError` is
   `SpectrumError`, and `conditional_multitype_mark_sensitivity::Scenario::scenario` is a `String`.
+- **Breaking (library):** the classical, nearest-space, isotropic and translation result documents
+  are `SpatialResultDocument<A>`, their identities `SpatialWorkflowIdentity` and
+  `SpatialCacheStatus`. Cohort `Blocked*Result` types are `BlockedResult<T>` with public fields.
+  `MultiscaleBaseKernel` is `EmbeddingKernelKind`; `marklab_topology::sha256_hex` is
+  `marklab_core::backend::sha256_hex`.
+- **Breaking (library):** `marklab_bayes` computes agreement, prior sensitivity and calibration once
+  for all models. The per-model `*Agreement*` and `*Sensitivity*` types of the patient and gridded
+  models are `cross_check::{AgreementReport, SensitivityReport}` over a `CheckedModel`, those of the
+  replicated LGCP and conditional-mark models are in `protocol::replay_agreement`, and calibration
+  requests take `SbcControls`. Reports keep their fields; a few change the order of JSON keys.
 
 #### Results and numerics
 
@@ -98,6 +110,24 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - `multimodal hierarchical-factor` rejects an unknown `parent_id`; `mofa` and `dropout-robust` cap
   rows at 10,000 and `cohort repeated-freedman-lane` at 1,000,000.
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate.
+- `bayes` beta-binomial group and gender models and replicated LGCP fits apply the sampling rules of
+  the other models: at least two chains and a finite target acceptance in range. The beta-binomial
+  models also apply the identifier rule to group and gender names.
+- `bayes` results with negative diagnostics, inverted intervals, altered observed summaries or
+  sampling that differs from the request are rejected, fresh or read back from a project.
+- `bayes` sensitivity commands fail if an input changes between scenarios or before publication.
+- `bayes` fits need E-BFMI of at least 0.3 and bulk and tail ESS of at least 400 to count as
+  converged. Conditional-mark models used 0.2 and joint location models an ESS of 100. The
+  Thomas-cluster fit keeps its own limits.
+- `bayes` backend agreement compares each difference with the larger of the minimum tolerance and
+  the allowed multiple of its MCSE, as documented; replicated LGCP agreement was looser.
+- **Breaking:** point-process and conditional-mark agreement reports say `diagnostic_only_...` when
+  the backends disagree or a fit did not converge, as the other models did. Two converged fits that
+  disagree are `complete` with `diagnostic_only_backend_disagreement`; the status
+  `diagnostic_only_disagreement_or_nonconvergence` is gone.
+- `bayes` calibration recomputes rank histograms, coverage and p-values from the replicates for every
+  model; the newer models only had their ranges checked.
+- Python workers check source digests, timeouts and prior settings before fitting.
 
 #### Input limits, outputs and messages
 
@@ -108,6 +138,21 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - `cohort` commands read tables up to 512 MiB (was 16 MiB); the executable-hashing limit for project
   provenance is 4 GiB (was 1 GiB).
 - `project scalar-variogram` honors `--memory-budget-mib` while loading cells.
+- `--memory-budget-mib` counts the envelope workspace of classical, nearest-space, and isotropic and
+  translation K/L runs, so runs that exceeded the budget unnoticed are refused. The recorded
+  `estimated_storage_bytes` of the last three rises. Older results still read.
+- A project opens whatever the size of the results it holds. Commands with a small result limit or
+  `--memory-budget-mib` refused a project that held one larger result.
+- `project` commands with a Python backend store results of any size the worker may return. Most
+  failed after the backend had run when the stored result passed 1 MiB, such as patient hierarchies
+  with thousands of patients and dense `witness-persistence-bottleneck-stability` inputs.
+- `bayes` hierarchical-normal and Student-t fits refuse, before sampling, inputs whose result could
+  exceed the 16 MiB a worker may return (about 44,000 patients with short IDs).
+- Patch input normalization accepts canonical decimals longer than 64 bytes, as cells already did.
+- `bayes` workers read the largest request the command accepts, so big point-process, Strauss,
+  hierarchical, conditional-mark and joint-location inputs no longer fail in the worker.
+- `bayes` workers enforce the output limit in the request. It rises from 1 MiB to 12 MiB for
+  meta-analysis and 15 MiB for patient hierarchies.
 - Patch-overlap table writers charge slightly less memory, so a near-miss write now succeeds.
 - Parquet embedding tables charge the memory they need, for wide tables about a fifth of the earlier
   charge to write and half to read, so more tables fit a budget. Writing wide tables also takes about
@@ -135,6 +180,36 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   probability rows are rejected.
 - `multimodal matrix-factor`, `multiresolution-factor`, `spatial-latent-factor` and
   `spatial-matrix-factor` reject a short `values` or `observed` row instead of panicking.
+- Valid compartment partitions with thousands of interface segments are no longer rejected for
+  rounding, and a fully enclosed compartment no longer fails its contact-fraction check.
+- Compartment interface and outer-boundary lengths are correctly rounded; a last digit can change.
+- Phylogenetic-spatial association counts relabelings that tie up to rounding, so p-values can rise,
+  most for symmetric layouts.
+- `cohort` nested-specimen stability ranks -0.0 and +0.0 as tied.
+- `project categorical-*` and `project scalar-variogram` accept cell tables with unused
+  `nucleus_area_um2` or `mark_probability` columns.
+- Compartment fragmentation accepts valid results whose shares or entropies round past their limits,
+  such as five equal islands.
+- `pathology maps`, `pathology composition` and arbitrary-window IPP no longer refuse valid windows
+  because of coordinate rounding.
+- Every spatial `project` command reports store recovery, and mask errors print their
+  `geometry error` prefix once.
+- `simulate phase-field` output no longer ends with a newline.
+- Functional permutation accepts axes that differ only in the sign of zero.
+- Energy, max-T, functional and vector-semivariogram errors name the right analysis and limit.
+- Level-set, reaction-diffusion and vascular simulations take one step, not none, when the duration
+  underflows against the time step.
+- Sparse-radius scattering no longer depends on node order in its zero-order mean and energy.
+- Cached isotropic and translation cross-g results are checked against the request as strictly as
+  border-corrected ones; cached probability-pair results with tiny probabilities are not refused.
+- Inhomogeneous g records its cross-fit folds in the policy and configuration.
+- CellViT bundle and NPY imports retry interrupted reads.
+- Projected variogram results whose eigenvalue overflows the covariance check are refused.
+- Ordinal site models simulate their prior for the prior predictive check, and PyMC replicated LGCP
+  fits compute their finiteness and constraint diagnostics from the draws; both were placeholders.
+- Replicated LGCP commands reject event totals and iteration counts that overflow.
+- BYM and BYM2 accept a relative-risk interval whose lower end is exactly 0, and the Strauss worker
+  accepts point IDs of 250 to 255 bytes.
 
 ### Validation against public data and reference implementations
 

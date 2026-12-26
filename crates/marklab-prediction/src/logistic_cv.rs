@@ -9,29 +9,22 @@ use crate::{
     logistic::{ClassWeight, LogisticError, LogisticModel, LogisticProblem},
 };
 
-/// Largest number of outer or inner folds.
 pub const MAXIMUM_LOGISTIC_FOLDS: usize = 20;
-/// Largest number of candidate `C` values.
 pub const MAXIMUM_LOGISTIC_C_VALUES: usize = 32;
 
-/// Fitting and evaluation settings.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LogisticEnsembleSpec {
-    /// Candidate inverse penalty strengths, strictly increasing.
     pub c_values: Vec<f64>,
     pub class_weight: ClassWeight,
-    /// Outer folds that evaluate the fitting procedure.
     pub folds: usize,
     /// Folds within each fit; also the number of ensemble members.
     pub inner_folds: usize,
-    /// Seed of the fold shuffles.
     pub seed: u64,
     /// Conformal significance `ε`: a class is ruled out when its p-value is at most `ε`.
     pub significance: f64,
 }
 
-/// A fitted ensemble. Deserialisation checks that its parts are consistent.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(try_from = "EnsembleParts")]
 pub struct LogisticEnsemble {
@@ -55,19 +48,16 @@ struct EnsembleParts {
     negative_margins: Vec<Vec<f64>>,
 }
 
-/// Which classes a conformal prediction keeps.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConformalCall {
     Positive,
     Negative,
-    /// Both classes remain plausible.
     Both,
     /// Neither class is plausible: the row is unlike the calibration rows of either class.
     Neither,
 }
 
-/// Prediction for one row.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct EnsemblePrediction {
     /// Mean of the members' Platt-calibrated probabilities of the positive class.
@@ -77,7 +67,6 @@ pub struct EnsemblePrediction {
     pub call: ConformalCall,
 }
 
-/// A fitted ensemble with the held-out AUROC that chose its `C`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LogisticEnsembleFit {
     pub ensemble: LogisticEnsemble,
@@ -88,7 +77,6 @@ pub struct LogisticEnsembleFit {
     pub inactive_columns: Vec<usize>,
 }
 
-/// One outer fold of the evaluation.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct EnsembleCvFold {
     pub fold: usize,
@@ -101,7 +89,6 @@ pub struct EnsembleCvFold {
     pub average_precision: f64,
 }
 
-/// Out-of-fold prediction of one row.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct EnsembleCvPrediction {
     pub row: usize,
@@ -110,7 +97,6 @@ pub struct EnsembleCvPrediction {
     pub prediction: EnsemblePrediction,
 }
 
-/// Counts of conformal calls among rows of one true class.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct CallCounts {
     pub positive: usize,
@@ -128,13 +114,11 @@ pub struct ThresholdCounts {
     pub true_negative: usize,
 }
 
-/// Evaluation of the fitting procedure by outer cross-validation.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct LogisticEnsembleEvaluation {
     pub folds: Vec<EnsembleCvFold>,
     pub mean_fold_auroc: f64,
     pub mean_fold_average_precision: f64,
-    /// AUROC of all out-of-fold probabilities together.
     pub pooled_auroc: f64,
     pub pooled_average_precision: f64,
     pub brier_score: f64,
@@ -142,12 +126,10 @@ pub struct LogisticEnsembleEvaluation {
     pub threshold: ThresholdCounts,
     pub conformal_positive_rows: CallCounts,
     pub conformal_negative_rows: CallCounts,
-    /// One prediction per row, in row order.
     pub predictions: Vec<EnsembleCvPrediction>,
 }
 
 impl LogisticEnsemble {
-    /// Probability, conformal p-values and call for one row of raw features.
     pub fn predict(&self, row: &[f64]) -> Result<EnsemblePrediction, LogisticError> {
         let mut probability = 0.0;
         let (mut positive_count, mut negative_count) = (0usize, 0usize);
@@ -183,7 +165,6 @@ impl LogisticEnsemble {
         })
     }
 
-    /// Number of features the members were fitted on.
     pub fn columns(&self) -> usize {
         self.members[0].columns()
     }

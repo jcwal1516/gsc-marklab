@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::HashSet};
 
 use super::is_sha256;
+use marklab_numerics::relative_eq;
 use marklab_prediction::{
     build_region_retrieval_index, retrieve_analogous_regions, QueryRegion, RegionRetrievalError,
     RegionRetrievalResult, RetrievalLeakagePolicy, TrainingRegion,
@@ -13,10 +14,12 @@ use super::cli_schema::RegionRetrievalProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::within_one_ulp,
+    CliError,
 };
 use marklab_bayes::ClaimStatus;
 
+const DERIVED_TOLERANCE: f64 = 64.0 * f64::EPSILON;
 const TRAINING_KIND: &str =
     "application/vnd.marklab.source.region-retrieval-training+csv;version=1";
 const QUERY_KIND: &str = "application/vnd.marklab.source.region-retrieval-query+csv;version=1";
@@ -59,17 +62,12 @@ pub(super) fn run(args: RegionRetrievalProjectArgs) -> Result<(), CliError> {
                 .map_err(|error| NodeError::decode(std::io::Error::other(error)))
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "region-retrieval",
         &project_path,
         &node,
         ("marklab.region_retrieval", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "region-retrieval",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -233,7 +231,7 @@ fn compare_derived(
                 index + 1
             ));
         }
-        if !derived_equal(observed.distance, expected.distance) {
+        if !relative_eq(observed.distance, expected.distance, DERIVED_TOLERANCE) {
             return Err(format!(
                 "decoded region retrieval match distance differs at rank {}: observed={:.17e} expected={:.17e} ulps={}",
                 index + 1,
@@ -250,7 +248,7 @@ fn compare_derived(
             return Err(error);
         }
     }
-    if !derived_equal(document.ood_score, expected.ood_score) {
+    if !relative_eq(document.ood_score, expected.ood_score, DERIVED_TOLERANCE) {
         return Err("decoded region retrieval OOD score differs".into());
     }
     Ok(())
@@ -354,26 +352,12 @@ fn derived_value_difference(name: &str, observed: &[f64], expected: &[f64]) -> O
         .iter()
         .zip(expected)
         .enumerate()
-        .find(|(_, (left, right))| !derived_equal(**left, **right))
+        .find(|(_, (left, right))| !relative_eq(**left, **right, DERIVED_TOLERANCE))
         .map(|(index, (left, right))| {
             format!(
                 "decoded region retrieval {name}[{index}] differs: observed={left:.17e} expected={right:.17e}"
             )
         })
-}
-
-fn within_one_ulp(left: f64, right: f64) -> bool {
-    left == right
-        || (left.is_finite()
-            && right.is_finite()
-            && left.is_sign_negative() == right.is_sign_negative()
-            && left.to_bits().abs_diff(right.to_bits()) <= 1)
-}
-
-fn derived_equal(left: f64, right: f64) -> bool {
-    left.is_finite()
-        && right.is_finite()
-        && (left - right).abs() <= 64.0 * f64::EPSILON * left.abs().max(right.abs()).max(1.0)
 }
 
 fn policy_name(policy: RetrievalLeakagePolicy) -> &'static str {
@@ -479,14 +463,16 @@ struct RegionRetrievalMatchDocument {
 
 #[cfg(test)]
 mod tests {
-    use super::{derived_equal, within_one_ulp};
+    use super::{relative_eq, DERIVED_TOLERANCE};
 
     #[test]
-    fn decoded_transform_accepts_one_ulp_but_not_two() {
+    fn decoded_derived_values_accept_a_few_ulps_but_not_1e_10() {
         let value = 0.118_797_598_885_150_87_f64;
-        assert!(within_one_ulp(value, f64::from_bits(value.to_bits() - 1)));
-        assert!(!within_one_ulp(value, f64::from_bits(value.to_bits() - 2)));
-        assert!(derived_equal(value, f64::from_bits(value.to_bits() - 4)));
-        assert!(!derived_equal(value, value + 1e-10));
+        assert!(relative_eq(
+            value,
+            f64::from_bits(value.to_bits() - 4),
+            DERIVED_TOLERANCE
+        ));
+        assert!(!relative_eq(value, value + 1e-10, DERIVED_TOLERANCE));
     }
 }

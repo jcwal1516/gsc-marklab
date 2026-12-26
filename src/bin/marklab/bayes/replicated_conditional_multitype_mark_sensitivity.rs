@@ -1,24 +1,29 @@
-pub(crate) use marklab_bayes::protocol::replicated_conditional_multitype_mark_sensitivity::{
-    maximum_shift, validate_scenario, BaselineView, Output, Resources, ScenarioOutput, ScenarioView,
-};
-
+use std::iter::once;
 use std::path::PathBuf;
-use std::thread;
 
-use marklab_bayes::FitState;
-
-use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
-use super::publish_json;
-use super::replicated_conditional_multitype_mark;
-use super::replicated_conditional_multitype_mark::Args as FitArgs;
-use super::replicated_conditional_multitype_mark::MarkHierarchyPriorArgs;
-use super::replicated_conditional_multitype_mark::Output as FitOutput;
-use super::replicated_conditional_multitype_mark_numpyro;
-use super::CliError;
-use super::PosteriorSamplingArgs;
+use marklab_bayes::cross_check::POSITIVE;
+use marklab_bayes::protocol::replicated_conditional_multitype_mark_agreement::{
+    validate_numpyro, NumpyroResult,
+};
+use marklab_bayes::protocol::replicated_conditional_multitype_mark_sensitivity::{
+    standardized_shifts, Output, Resources, ScenarioOutput,
+};
+use marklab_bayes::protocol::scenario_shift::grid_fit_state;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
+use serde::Deserialize;
 
+use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMarkModelArgs};
+use super::cross_backend::{fit_scenarios, scale_scenarios, total_work};
+use super::numpyro_replay;
+use super::publish_json;
+use super::replicated_conditional_multitype_mark::{
+    prepare, Args as FitArgs, MarkHierarchyPriorArgs, Output as FitOutput,
+};
+use super::CliError;
+use super::PosteriorSamplingArgs;
+
+const LABEL: &str = "replicated conditional-mark";
 const MAXIMUM_RESULT_BYTES: u64 = 8 * 1_048_576;
 
 #[derive(Debug, clap::Args)]
@@ -73,187 +78,115 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
+    let maximum_tree_depth = args.numpyro_maximum_tree_depth;
     if !(10..=14).contains(&args.pymc_maximum_tree_depth)
-        || !(10..=14).contains(&args.numpyro_maximum_tree_depth)
+        || !(10..=14).contains(&maximum_tree_depth)
         || !(1..=4).contains(&args.maximum_processes)
         || args.maximum_total_draw_parameter_work == 0
-        || !args.materiality_standard_deviations.is_finite()
-        || args.materiality_standard_deviations <= 0.0
+        || !POSITIVE.contains(&args.materiality_standard_deviations)
     {
         return Err(CliError::Input(
             "replicated conditional-mark sensitivity controls are invalid".into(),
         ));
     }
-    let input_bytes = read_bounded(&args.input, 64 * 1_048_576)?;
-    let input_sha256 = marklab_bayes::sha256_hex(&input_bytes);
-    let backend = replicated_conditional_multitype_mark::backend_contract()?;
-    let baseline_prepared = prepare(
-        &args,
-        args.hierarchy.patient_sd_prior_scale,
-        args.hierarchy.pattern_sd_prior_scale,
+    let model = FitArgs {
+        input: args.input,
+        reference_group: args.reference_group,
+        model: args.model,
+        hierarchy: args.hierarchy,
+        nuts: args.nuts,
+        maximum_patients: args.maximum_patients,
+        maximum_patterns: args.maximum_patterns,
+        limits: args.limits,
+        maximum_working_bytes: args.maximum_working_bytes,
+        maximum_tree_depth: args.pymc_maximum_tree_depth,
+        timeout_seconds: args.timeout_seconds,
+        out: PathBuf::new(),
+    };
+    let baseline_request = prepare(model.clone())?;
+    let baseline: FitOutput = serde_json::from_slice(&crate::input_file::read_regular_file(
+        &args.pymc_result,
+        MAXIMUM_RESULT_BYTES,
+        "PyMC conditional-mark result is absent or oversized",
+    )?)?;
+    baseline_request.validate_result(&baseline)?;
+    let mut scenarios = scale_scenarios(
+        &model,
+        &["patient_scale", "pattern_scale"],
+        [("half", 0.5), ("double", 2.0)],
+        |model| {
+            vec![
+                &mut model.hierarchy.patient_sd_prior_scale,
+                &mut model.hierarchy.pattern_sd_prior_scale,
+            ]
+        },
+    );
+    // The saved PyMC result is the baseline.
+    scenarios.remove(0);
+    let work_per_scenario = baseline_request.draw_parameter_work();
+    let total_work = total_work(
+        LABEL,
+        work_per_scenario,
+        scenarios.len(),
+        args.maximum_total_draw_parameter_work,
     )?;
-    let pymc_bytes = read_bounded(&args.pymc_result, MAXIMUM_RESULT_BYTES)?;
-    let pymc: FitOutput = serde_json::from_slice(&pymc_bytes)?;
-    pymc.validate_for(
-        &input_sha256,
-        &args.reference_group,
-        &args.model.reference_type,
-        args.model.radius_um,
-        &backend,
-    )
-    .map_err(super::protocol_error)?;
-    let baseline: BaselineView = serde_json::from_value(serde_json::to_value(&pymc)?)?;
-    if baseline.request_sha256 != baseline_prepared.request_sha256() {
-        return Err(CliError::Input(
-            "PyMC baseline does not match the exact sensitivity request".into(),
-        ));
-    }
-    let free = baseline.type_count - 1 + baseline.type_count * (baseline.type_count + 1) / 2 - 1;
-    let parameters = 2_usize
-        .checked_mul(free)
-        .and_then(|value| {
-            value.checked_add((baseline.patient_count + baseline.pattern_count) * free)
-        })
-        .and_then(|value| value.checked_add(4))
-        .ok_or_else(|| CliError::Input("sensitivity parameter work overflows".into()))?;
-    let per_scenario_work = u64::from(args.nuts.chains)
-        .checked_mul(u64::from(args.nuts.draws))
-        .and_then(|value| value.checked_mul(parameters as u64))
-        .ok_or_else(|| CliError::Input("sensitivity draw work overflows".into()))?;
-    let total_work = per_scenario_work
-        .checked_mul(4)
-        .ok_or_else(|| CliError::Input("total sensitivity work overflows".into()))?;
-    if total_work > args.maximum_total_draw_parameter_work {
-        return Err(CliError::Input(format!(
-            "total sensitivity draw work exceeds maximum: {total_work} > {}",
-            args.maximum_total_draw_parameter_work
-        )));
-    }
-
-    let scenario_values = [
-        (
-            "patient_scale_half",
-            args.hierarchy.patient_sd_prior_scale * 0.5,
-            args.hierarchy.pattern_sd_prior_scale,
-        ),
-        (
-            "patient_scale_double",
-            args.hierarchy.patient_sd_prior_scale * 2.0,
-            args.hierarchy.pattern_sd_prior_scale,
-        ),
-        (
-            "pattern_scale_half",
-            args.hierarchy.patient_sd_prior_scale,
-            args.hierarchy.pattern_sd_prior_scale * 0.5,
-        ),
-        (
-            "pattern_scale_double",
-            args.hierarchy.patient_sd_prior_scale,
-            args.hierarchy.pattern_sd_prior_scale * 2.0,
-        ),
-    ];
-    let scenarios = scenario_values
+    let fits = fit_scenarios(
+        LABEL,
+        &scenarios,
+        args.maximum_processes,
+        |model| prepare(model.clone()),
+        |prepared| prepared.input_sha256().to_owned(),
+        |prepared| {
+            let (fit, replay) = numpyro_replay::execute_replicated_conditional_mark(
+                &prepared,
+                maximum_tree_depth,
+                args.timeout_seconds,
+            )?;
+            let view = NumpyroResult::deserialize(&fit)?;
+            validate_numpyro(&view, &baseline, &replay).map_err(super::protocol_error)?;
+            Ok((fit, view))
+        },
+    )?;
+    let fit_state =
+        grid_fit_state(once(baseline.fit_state).chain(fits.iter().map(|(_, view)| view.fit_state)));
+    let scenarios = scenarios
         .into_iter()
-        .map(|(name, patient_scale, pattern_scale)| {
-            Ok(ScenarioSpec {
-                name,
-                patient_scale,
-                pattern_scale,
-                prepared: prepare(&args, patient_scale, pattern_scale)?,
-            })
-        })
-        .collect::<Result<Vec<_>, CliError>>()?;
-    let mut outputs = Vec::with_capacity(scenarios.len());
-    for wave in scenarios.chunks(args.maximum_processes) {
-        let executions = thread::scope(|scope| {
-            let handles = wave
-                .iter()
-                .map(|scenario| {
-                    scope.spawn(|| {
-                        replicated_conditional_multitype_mark_numpyro::execute(
-                            &scenario.prepared,
-                            args.numpyro_maximum_tree_depth,
-                            args.timeout_seconds,
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .map(|handle| {
-                    handle.join().map_err(|_| {
-                        CliError::Backend(
-                            "replicated conditional-mark sensitivity worker panicked".into(),
-                        )
-                    })?
-                })
-                .collect::<Result<Vec<_>, CliError>>()
-        })?;
-        for (scenario, execution) in wave.iter().zip(executions) {
-            let view: ScenarioView = serde_json::from_value(execution.result.clone())?;
-            validate_scenario(
-                &view,
-                &baseline,
-                scenario.prepared.request_sha256(),
-                &execution.request_sha256,
-                &execution.backend,
-                args.numpyro_maximum_tree_depth,
-            )
-            .map_err(super::protocol_error)?;
-            let group_shift = maximum_shift(
-                baseline
-                    .group_affinity_shifts
+        .zip(fits)
+        .map(|((scenario, model), (fit, view))| {
+            let shifts = standardized_shifts(&baseline, &view);
+            let [group, patients, hierarchy] = shifts;
+            ScenarioOutput {
+                scenario,
+                patient_sd_prior_scale: model.hierarchy.patient_sd_prior_scale,
+                pattern_sd_prior_scale: model.hierarchy.pattern_sd_prior_scale,
+                maximum_group_affinity_shift_sd: group,
+                maximum_patient_affinity_shift_sd: patients,
+                maximum_hierarchy_scale_shift_sd: hierarchy,
+                material_prior_sensitivity: shifts
                     .iter()
-                    .map(|row| &row.contrast),
-                view.group_affinity_shifts.iter().map(|row| &row.contrast),
-            );
-            let patient_shift = maximum_shift(
-                baseline.patient_affinities.iter().map(|row| &row.contrast),
-                view.patient_affinities.iter().map(|row| &row.contrast),
-            );
-            let hierarchy_shift = maximum_shift(
-                baseline.hierarchy_scales.iter().map(|row| &row.scale),
-                view.hierarchy_scales.iter().map(|row| &row.scale),
-            );
-            outputs.push(ScenarioOutput {
-                scenario: scenario.name,
-                patient_sd_prior_scale: scenario.patient_scale,
-                pattern_sd_prior_scale: scenario.pattern_scale,
-                maximum_group_affinity_shift_sd: group_shift,
-                maximum_patient_affinity_shift_sd: patient_shift,
-                maximum_hierarchy_scale_shift_sd: hierarchy_shift,
-                material_prior_sensitivity: [group_shift, patient_shift, hierarchy_shift]
-                    .into_iter()
-                    .any(|value| value >= args.materiality_standard_deviations),
-                fit: execution.result,
-            });
-        }
-    }
-    let material = outputs.iter().any(|row| row.material_prior_sensitivity);
-    let complete = baseline.fit_state == FitState::Complete
-        && outputs.iter().all(|row| row.fit["fit_state"] == "complete");
+                    .any(|shift| *shift >= args.materiality_standard_deviations),
+                fit,
+            }
+        })
+        .collect::<Vec<_>>();
     publish_json(
         &args.out,
         &Output {
             format: "marklab.replicated_conditional_multitype_mark_prior_sensitivity",
             version: 1,
             baseline_request_sha256: baseline.request_sha256,
-            scenarios: outputs,
             materiality_standard_deviations: args.materiality_standard_deviations,
-            material_prior_sensitivity: material,
-            fit_state: if complete {
-                FitState::Complete
-            } else {
-                FitState::Nonconverged
-            },
+            material_prior_sensitivity: scenarios.iter().any(|row| row.material_prior_sensitivity),
+            fit_state,
             resources: Resources {
-                scenario_count: 4,
+                scenario_count: scenarios.len(),
                 maximum_processes: args.maximum_processes,
-                per_scenario_draw_parameter_work: per_scenario_work,
+                per_scenario_draw_parameter_work: work_per_scenario,
                 total_draw_parameter_work: total_work,
                 maximum_total_draw_parameter_work: args.maximum_total_draw_parameter_work,
                 timeout_seconds_per_process: args.timeout_seconds,
             },
+            scenarios,
             statistical_unit: StatisticalUnit::Patient,
             assumptions: [
                 "same_fixed_graphs_data_seed_likelihood_and_diagnostic_thresholds",
@@ -266,45 +199,4 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             claim_status: ClaimStatus::ExperimentalFixedHierarchyPriorSensitivity,
         },
     )
-}
-
-fn prepare(
-    args: &Args,
-    patient_scale: f64,
-    pattern_scale: f64,
-) -> Result<replicated_conditional_multitype_mark::Prepared, CliError> {
-    replicated_conditional_multitype_mark::prepare(FitArgs {
-        input: args.input.clone(),
-        reference_group: args.reference_group.clone(),
-        model: ConditionalMarkModelArgs {
-            reference_type: args.model.reference_type.clone(),
-            radius_um: args.model.radius_um,
-            intercept_prior_sd: args.model.intercept_prior_sd,
-            interaction_prior_sd: args.model.interaction_prior_sd,
-        },
-        hierarchy: MarkHierarchyPriorArgs {
-            group_effect_prior_sd: args.hierarchy.group_effect_prior_sd,
-            patient_sd_prior_scale: patient_scale,
-            pattern_sd_prior_scale: pattern_scale,
-        },
-        nuts: args.nuts.clone(),
-        maximum_patients: args.maximum_patients,
-        maximum_patterns: args.maximum_patterns,
-        limits: args.limits.clone(),
-        maximum_working_bytes: args.maximum_working_bytes,
-        maximum_tree_depth: args.pymc_maximum_tree_depth,
-        timeout_seconds: args.timeout_seconds,
-        out: PathBuf::new(),
-    })
-}
-
-fn read_bounded(path: &std::path::Path, maximum: u64) -> Result<Vec<u8>, CliError> {
-    crate::input_file::read_regular_file(path, maximum, "sensitivity input is absent or oversized")
-}
-
-struct ScenarioSpec {
-    name: &'static str,
-    patient_scale: f64,
-    pattern_scale: f64,
-    prepared: replicated_conditional_multitype_mark::Prepared,
 }

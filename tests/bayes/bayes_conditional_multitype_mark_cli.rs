@@ -1,72 +1,29 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs};
+use crate::support::{
+    bayes_inputs::conditional_marks::{segregated_types, ONE_PATTERN},
+    command::{reject, run},
+};
 
-use assert_cmd::Command;
+fn fit(chains: u32) -> String {
+    format!(
+        "bayes fit-conditional-multitype-mark {ONE_PATTERN} --chains {chains} --maximum-types 4 \
+         --maximum-tree-depth 12"
+    )
+}
+
+#[test]
+fn conditional_multitype_mark_fit_rejects_a_single_chain() {
+    reject(
+        &fit(1),
+        segregated_types(),
+        "NUTS requires between 2 and 8 chains",
+    );
+}
 
 #[test]
 fn conditional_multitype_mark_fit_recovers_known_segregation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("points.csv");
-    let output = directory.path().join("fit.json");
-    let mut csv = String::from("point_id,x_um,y_um,type_id\n");
-    for (type_index, type_id) in ["A", "B", "C"].into_iter().enumerate() {
-        for point_index in 0..30 {
-            let x = type_index as f64 * 100.0 + (point_index % 6) as f64;
-            let y = (point_index / 6) as f64;
-            writeln!(csv, "{type_id}-{point_index:02},{x},{y},{type_id}").unwrap();
-        }
-    }
-    fs::write(&input, csv).unwrap();
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "fit-conditional-multitype-mark",
-            "--input",
-            input.to_str().unwrap(),
-            "--reference-type",
-            "A",
-            "--radius-um",
-            "1.5",
-            "--intercept-prior-sd",
-            "2",
-            "--interaction-prior-sd",
-            "1",
-            "--chains",
-            "2",
-            "--tune",
-            "750",
-            "--draws",
-            "1000",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "20260829",
-            "--maximum-points",
-            "100",
-            "--maximum-types",
-            "4",
-            "--maximum-neighbor-visits",
-            "10000",
-            "--maximum-edges",
-            "1000",
-            "--maximum-draw-parameter-work",
-            "40000",
-            "--maximum-working-bytes",
-            "1048576",
-            "--maximum-tree-depth",
-            "12",
-            "--timeout-seconds",
-            "300",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = run(&fit(2), segregated_types());
     assert_eq!(result["format"], "marklab.conditional_multitype_mark_fit");
     assert_eq!(result["fit_state"], "complete", "{result}");
     assert_eq!(result["point_count"], 90);

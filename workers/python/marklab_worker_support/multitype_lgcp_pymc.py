@@ -1,8 +1,5 @@
-"""PyMC model and fit shared by the fixed- and inferred-kernel multitype LGCP workers."""
-
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from typing import Any
 
@@ -15,14 +12,14 @@ import pymc as pm
 import pytensor.tensor as pt
 
 from . import multitype_lgcp as lgcp
-from .diagnostics import mcse_extremes, pymc_sampler_diagnostics, rank_convergence
+from .arbitrary_window import matern32
+from .nuts_contract import fit_summary, pymc_nuts_diagnostics
 from .protocol import ContractError
 
 KERNEL_PARAMETERS = ["field_amplitude", "field_length_scale_um"]
 
 
 def fixed_kernel_latent(config: dict[str, Any], field_raw: Any) -> Any:
-    """Latent fields ``field_raw @ L.T`` for the request's block Cholesky factor ``L``."""
     patterns = len(config["pattern_ids"])
     latent_uncentered = field_raw @ config["cholesky"].T
     latent_pattern_mean = pt.stack(
@@ -41,11 +38,9 @@ def fixed_kernel_latent(config: dict[str, Any], field_raw: Any) -> Any:
 def inferred_kernel_latent(
     config: dict[str, Any], amplitude: Any, length: Any, field_raw: Any
 ) -> Any:
-    """Latent fields with a per-pattern Matern-3/2 covariance of inferred amplitude and length."""
     blocks = []
     for selected, distance in lgcp.pattern_distances(config):
-        scaled = math.sqrt(3.0) * distance / length
-        covariance = amplitude**2 * (1.0 + scaled) * pt.exp(-scaled)
+        covariance = matern32(distance, amplitude, length, pt.exp)
         covariance += config["kernel_jitter"] * np.eye(len(selected))
         block = field_raw[:, selected] @ pt.linalg.cholesky(covariance).T
         blocks.append(block - pt.mean(block, axis=1, keepdims=True))
@@ -53,18 +48,6 @@ def inferred_kernel_latent(
 
 
 def build_model(config: dict[str, Any], *, inferred_kernel: bool) -> pm.Model:
-    """Build the replicated multitype LGCP (see ``multitype_lgcp``) in PyMC.
-
-    Per type: ``intercept ~ Normal(intercept_mean, intercept_sd)``, ``group_effect ~
-    Normal(0, group_effect_sd)``, ``covariate_effect ~ Normal(0, covariate_effect_sd)``,
-    ``patient_sd ~ HalfNormal(patient_sd_scale)``, ``pattern_sd ~ HalfNormal(pattern_sd_scale)``.
-    Patient, pattern, and field effects are non-centred: standard-normal raw values scaled by
-    their SDs, with pattern raw values centred within each patient and latent fields centred
-    within each pattern. The latent field is ``field_raw @ L.T`` for the request's fixed block
-    Cholesky factor ``L``, or, with ``inferred_kernel``, uses a Matern-3/2 kernel per pattern
-    with ``field_amplitude ~ HalfNormal(amplitude_scale)`` and ``field_length_scale_um ~
-    HalfNormal(length_scale)``. Counts are Poisson with the quadrature-weighted intensity.
-    """
     priors = config["priors"]
     types = len(config["types"])
     patients = len(config["patient_ids"])
@@ -128,11 +111,10 @@ def build_model(config: dict[str, Any], *, inferred_kernel: bool) -> pm.Model:
 def prior_is_finite(
     config: dict[str, Any], model: pm.Model, seed_for: Callable[[int, str], int]
 ) -> bool:
-    """Whether prior-predictive rates are finite and positive and allow Poisson count draws."""
     try:
         with model:
             prior = pm.sample_prior_predictive(
-                draws=int(config["policy"]["prior_predictive_draws"]),
+                draws=config["policy"]["prior_draws"],
                 var_names=["expected_count"],
                 random_seed=seed_for(config["seed"], "prior"),
                 return_inferencedata=True,
@@ -158,10 +140,6 @@ def fit(
     maximum_tree_depth: int,
     seed_for: Callable[[int, str], int],
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Check the prior predictive, sample by NUTS, and summarize the posterior.
-
-    Returns the draw-major posterior arrays and the result fields common to both kernels.
-    """
     kernel = KERNEL_PARAMETERS if inferred_kernel else []
     model = build_model(config, inferred_kernel=inferred_kernel)
     prior_finite = prior_is_finite(config, model, seed_for)
@@ -193,9 +171,7 @@ def fit(
         "pattern_raw",
         "field_raw",
     ]
-    r_hat, bulk, tail = rank_convergence(trace, monitored)
-    mcse_mean, mcse_sd = mcse_extremes(trace, monitored)
-    ebfmi, divergences, depth_hits = pymc_sampler_diagnostics(trace.sample_stats)
+    diagnostics = pymc_nuts_diagnostics(trace, monitored)
     posterior = trace.posterior
     summarized = [
         "intercept",
@@ -221,52 +197,25 @@ def fit(
         lgcp.centering_constraints_hold(config, flat["pattern_effect"], flat["latent_effect"])
     )
     posterior_finite = bool(all(np.isfinite(value).all() for value in flat.values()))
-    policy = config["policy"]
-    complete = bool(
-        prior_finite
-        and posterior_finite
-        and constraints
-        and r_hat <= policy["maximum_r_hat"]
-        and bulk >= policy["minimum_bulk_ess"]
-        and tail >= policy["minimum_tail_ess"]
-        and ebfmi >= policy["minimum_ebfmi"]
-        and divergences <= policy["maximum_divergences"]
-        and depth_hits <= policy["maximum_tree_depth_hits"]
-    )
     fields = {
         "input_sha256": config["input_sha"],
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
-        "type_posteriors": lgcp.type_rows(config, flat),
-        "group_effect_differences": lgcp.group_effect_differences(config, flat["group_effect"]),
-        "patient_type_effects": lgcp.owner_type_effects(
-            config["patient_ids"], config["types"], flat["patient_effect"], config["chains"]
+        **fit_summary(
+            diagnostics,
+            config,
+            prior_finite,
+            posterior_finite,
+            constraints,
+            policy=config["policy"],
+            identifiable=constraints,
         ),
-        "pattern_type_effects": lgcp.owner_type_effects(
-            config["pattern_ids"], config["types"], flat["pattern_effect"], config["chains"]
-        ),
-        "node_type_posteriors": lgcp.node_type_rows(
-            config, flat["latent_effect"], flat["expected_count"]
+        **lgcp.posterior_sections(
+            config,
+            flat,
+            flat["patient_effect"],
+            flat["pattern_effect"],
+            flat["latent_effect"],
+            flat["expected_count"],
         ),
         "pattern_type_posterior_predictive": lgcp.pattern_type_predictive(config, replicated),
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            "r_hat": r_hat,
-            "ess_bulk": bulk,
-            "ess_tail": tail,
-            "mcse_mean": mcse_mean,
-            "mcse_sd": mcse_sd,
-            "minimum_ebfmi": ebfmi,
-            "divergences": divergences,
-            "max_tree_depth_hits": depth_hits,
-            "constraints_valid": constraints,
-            "identifiability_checks_passed": constraints,
-        },
     }
     return flat, fields

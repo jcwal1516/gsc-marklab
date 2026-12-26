@@ -1,13 +1,12 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::{
     cellular_complex_workflow, graph_chebyshev_heat_workflow, graph_diffusion_wavelet_workflow,
     graph_scattering_workflow, graph_spectral_workflow, graph_wavelet_workflow,
-    hypergraph_signal_workflow, simplicial_hodge_workflow, typed_triangle_motif_workflow,
-    GraphError,
+    hypergraph_signal_workflow, json_digest, simplicial_hodge_workflow,
+    typed_triangle_motif_workflow, GraphError,
 };
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::{ValidationStatus, ValidationSuiteStatus};
@@ -304,12 +303,10 @@ pub fn validate_graph_mathematics_suite() -> Result<GraphMathematicsValidationRe
         },
     ]);
 
-    let digest_bytes =
-        serde_json::to_vec(&entries).map_err(|error| GraphError::Numerical(error.to_string()))?;
     Ok(GraphMathematicsValidationResult {
         format: "marklab.graph_mathematics_validation",
         version: 1,
-        suite_digest: format!("{:x}", Sha256::digest(digest_bytes)),
+        suite_digest: json_digest(&entries)?,
         exact_fixture_status: ValidationStatus::Passed,
         scientific_stress_status: ValidationSuiteStatus::PartialWithDeclaredUnsupportedDimensions,
         entries,

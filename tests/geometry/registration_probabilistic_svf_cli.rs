@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 fn gaussian(shift_x: f64, shift_y: f64) -> Vec<Vec<f64>> {
     (0..24)
@@ -20,8 +18,6 @@ fn gaussian(shift_x: f64, shift_y: f64) -> Vec<Vec<f64>> {
 
 #[test]
 fn variational_translation_svf_calibrates_known_deformation_draws() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("probabilistic_svf.json");
     let fixture = serde_json::json!({
         "fixed":{"frame":"fixed_slide_um","spacing_um":[1.0,1.0],"pixels":gaussian(0.0,0.0)},
         "moving":{"frame":"moving_slide_um","spacing_um":[1.0,1.0],"pixels":gaussian(2.0,-1.0)},
@@ -34,24 +30,8 @@ fn variational_translation_svf_calibrates_known_deformation_draws() {
         "seed":61,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "registration",
-            "probabilistic-svf",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("registration probabilistic-svf", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.probabilistic_diffeomorphic_registration"

@@ -4,7 +4,7 @@ use super::durable;
 use super::{
     bayes, cache_status_name, CliError, Codec, FusedGromovWassersteinProjectArgs,
     FusedGromovWassersteinWorkerResult, HierarchicalNormalProjectArgs, NodeError,
-    NormalMeanProjectArgs, Source, SourceNode, StaticBackendWorkflow, MAXIMUM_RESULT_BYTES,
+    NormalMeanProjectArgs, Source, SourceNode, StaticBackendWorkflow,
 };
 
 macro_rules! run_pymc_fit {
@@ -45,12 +45,7 @@ macro_rules! run_pymc_fit {
                     .map_err(NodeError::decode)
             },
         )?;
-        let run = durable::execute_python_node(
-            &$args.project,
-            &node,
-            backend.result_schema(),
-            MAXIMUM_RESULT_BYTES,
-        )?;
+        let run = durable::execute_python_node(&$args.project, &node, backend.result_schema())?;
         let fit = run
             .output
             .$finish(prepared.request, prepared.input_identity);
@@ -274,12 +269,7 @@ pub(super) fn run_fused_gromov_wasserstein(
                 .map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
-        &project_path,
-        &node,
-        backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
+    let run = durable::execute_python_node(&project_path, &node, backend.result_schema())?;
     bayes::fused_gromov::publish_result(&output_path, node.payload(), run.output)?;
     eprintln!(
         "project fused-gromov-wasserstein cache_status={}",

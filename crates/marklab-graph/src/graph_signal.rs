@@ -1,13 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use rand::{seq::SliceRandom, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::permute_within_strata;
 use marklab_core::backend::sha256_hex;
 use marklab_core::backend::ClaimStatus;
 use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaierSum};
+
+const MAXIMUM_COMPONENT_EDGE_VISITS: u64 = 250_000_000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct GraphSignalNode {
@@ -155,7 +158,6 @@ pub struct LocalEmbeddingRoughnessRow {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether a node's local roughness is defined.
     pub enum LocalRoughnessStatus {
         Available => "available",
         IsolatedNode => "isolated_node",
@@ -219,14 +221,7 @@ pub fn graph_dirichlet_energy(
         .checked_mul(graph.feature_names.len())
         .and_then(|value| u64::try_from(value).ok())
         .ok_or_else(|| GraphSignalError::Invalid("component-edge work overflowed".into()))?;
-    if maximum_component_edge_visits == 0
-        || work > maximum_component_edge_visits
-        || maximum_component_edge_visits > 250_000_000
-    {
-        return Err(GraphSignalError::Invalid(format!(
-            "{work} component-edge visits exceed the declared or fixed resource bound"
-        )));
-    }
+    admit_component_edge_visits(work, maximum_component_edge_visits)?;
     let numerator = dirichlet_numerator(&graph, laplacian, None)?;
     let denominator = match normalization {
         GraphEnergyNormalization::None => 1.0,
@@ -307,13 +302,7 @@ pub fn graph_smoothness_permutation_test(
         .checked_mul(graph.edges.len() as u64)
         .and_then(|value| value.checked_mul(graph.feature_names.len() as u64))
         .ok_or_else(|| GraphSignalError::Invalid("smoothness work overflowed".into()))?;
-    if component_edge_visits > spec.maximum_component_edge_visits
-        || spec.maximum_component_edge_visits > 250_000_000
-    {
-        return Err(GraphSignalError::Invalid(format!(
-            "{component_edge_visits} component-edge visits exceed the declared or fixed resource bound"
-        )));
-    }
+    admit_component_edge_visits(component_edge_visits, spec.maximum_component_edge_visits)?;
     let denominator = signal_variation(&graph.nodes)?;
     if denominator <= 1e-14 {
         return Err(GraphSignalError::Invalid(
@@ -324,16 +313,10 @@ pub fn graph_smoothness_permutation_test(
     let observed_energy = observed_numerator / denominator;
     let identity = (0..graph.nodes.len()).collect::<Vec<_>>();
     let mut rng = ChaCha20Rng::seed_from_u64(spec.seed);
+    let mut donor = identity.clone();
     let mut null = Vec::with_capacity(spec.permutations as usize);
     for _ in 0..spec.permutations {
-        let mut donor = identity.clone();
-        for indices in groups.values() {
-            let mut shuffled = indices.clone();
-            shuffled.shuffle(&mut rng);
-            for (&receiver, &source) in indices.iter().zip(&shuffled) {
-                donor[receiver] = source;
-            }
-        }
+        permute_within_strata(&identity, groups.values(), &mut donor, &mut rng);
         null.push(dirichlet_numerator(&graph, spec.laplacian, Some(&donor))? / denominator);
     }
     let mut null_sum = StableSum::default();
@@ -394,11 +377,7 @@ pub fn local_embedding_roughness(
     let work = (graph.edges.len() as u64)
         .checked_mul(graph.feature_names.len() as u64)
         .ok_or_else(|| GraphSignalError::Invalid("local roughness work overflowed".into()))?;
-    if work > maximum_component_edge_visits || maximum_component_edge_visits > 250_000_000 {
-        return Err(GraphSignalError::Invalid(format!(
-            "{work} component-edge visits exceed the declared or fixed resource bound"
-        )));
-    }
+    admit_component_edge_visits(work, maximum_component_edge_visits)?;
     let mut numerators = vec![StableSum::default(); graph.nodes.len()];
     let mut neighbor_counts = vec![0_u32; graph.nodes.len()];
     for &edge in &graph.edges {
@@ -455,11 +434,9 @@ pub fn local_embedding_roughness(
 /// A graph-signal input after the validation every graph-signal analysis applies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphSignalInputSummary {
-    /// Node IDs in the sorted order the analyses use.
     pub sorted_node_ids: Vec<String>,
     /// Number of edges at each node, in `sorted_node_ids` order.
     pub neighbor_counts: Vec<u32>,
-    /// Number of unique unordered edges.
     pub edge_count: usize,
     /// Digest of the sorted nodes, signal names and edges, as the analyses report it.
     pub graph_digest: String,
@@ -483,6 +460,15 @@ pub fn summarize_graph_signal_input(
         edge_count: graph.edges.len(),
         graph_digest: graph.graph_digest,
     })
+}
+
+fn admit_component_edge_visits(visits: u64, maximum: u64) -> Result<(), GraphSignalError> {
+    if maximum == 0 || visits > maximum || maximum > MAXIMUM_COMPONENT_EDGE_VISITS {
+        return Err(GraphSignalError::Invalid(format!(
+            "{visits} component-edge visits exceed the declared or fixed resource bound"
+        )));
+    }
+    Ok(())
 }
 
 fn resolve_graph(

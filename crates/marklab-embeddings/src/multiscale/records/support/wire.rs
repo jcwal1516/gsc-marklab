@@ -2,7 +2,7 @@ use std::fmt;
 
 use marklab_data::SlideId;
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, Visitor},
     Deserializer, Serialize,
 };
 
@@ -12,7 +12,7 @@ use crate::multiscale::{
     json::deserialize_canonical_json,
     records::{
         binding::{BindingWireRef, MultiscaleArtifactBinding},
-        codec::{expect_header, expect_key},
+        codec::{expect_end, expect_header, expect_key},
     },
 };
 
@@ -89,9 +89,7 @@ impl<'de> Visitor<'de> for ParsedVisitor {
             }
             _ => return Err(A::Error::custom("unsupported support variant")),
         };
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Parsed {
             format: FORMAT,
             version: VERSION,

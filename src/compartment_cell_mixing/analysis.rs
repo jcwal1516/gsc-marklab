@@ -1,6 +1,7 @@
 use marklab_project::ContentDigest;
 
 use crate::{
+    common::finite::canonical_zero,
     compartments::{
         analyze_compartment_interface_profile, BinaryCompartmentPartition2D,
         CompartmentInterfaceLimits,
@@ -181,11 +182,7 @@ pub(crate) fn binary_entropy(probability: f64) -> f64 {
         let complement = 1.0 - probability;
         value -= complement * complement.ln();
     }
-    if value == 0.0 {
-        0.0
-    } else {
-        value
-    }
+    canonical_zero(value)
 }
 
 fn add_count(target: &mut usize, amount: usize) -> Result<(), CompartmentCellMixingError> {

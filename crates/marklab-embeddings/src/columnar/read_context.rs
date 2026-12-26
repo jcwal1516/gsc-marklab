@@ -15,21 +15,13 @@ use super::{ColumnarError, EmbeddingColumnarBudgets, MultiscaleEmbeddingTableRea
 
 /// Logical dependencies and statuses omitted from the physical cell row-link columns.
 pub struct CellEmbeddingRowLinkReadContext<'a> {
-    /// Exact canonical cell set.
     pub expected: &'a ExpectedCellSet,
-    /// Hierarchy against which cell membership is validated.
     pub hierarchy: &'a CohortHierarchy,
-    /// One explicit extraction status per canonical cell.
     pub statuses: &'a [EmbeddingStatus],
-    /// Source-cell artifact.
     pub source_cells_artifact_id: ArtifactId,
-    /// Source-vector artifact.
     pub source_vectors_artifact_id: ArtifactId,
-    /// Expected-cell artifact.
     pub expected_cells_artifact_id: ArtifactId,
-    /// Identity-map artifact.
     pub identity_map_artifact_id: ArtifactId,
-    /// Converter artifact.
     pub converter_artifact_id: ArtifactId,
 }
 
@@ -62,17 +54,11 @@ impl CellEmbeddingRowLinkReadContext<'_> {
     }
 }
 
-/// Exact support needed to reconstruct patch origins.
 pub struct PatchFootprintReadContext<'a> {
-    /// Hierarchy against which patch membership is validated.
     pub hierarchy: &'a CohortHierarchy,
-    /// Exact canonical patch set.
     pub expected: &'a ExpectedPatchSet,
-    /// Expected-patch artifact.
     pub expected_patches_artifact_id: ArtifactId,
-    /// Image frame and patch geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Patch-context artifact.
     pub patch_context_artifact_id: ArtifactId,
 }
 
@@ -95,15 +81,10 @@ impl PatchFootprintReadContext<'_> {
     }
 }
 
-/// Exact geometry and work bound for reconstructing an overlap graph.
 pub struct PatchOverlapReadContext<'a> {
-    /// Exact canonical patch set.
     pub expected: &'a ExpectedPatchSet,
-    /// Image frame and patch geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Exact patch origins.
     pub footprints: &'a PatchFootprintSet,
-    /// Footprint artifact.
     pub patch_footprints_artifact_id: ArtifactId,
     /// Maximum bytes during indexed graph derivation.
     pub maximum_working_bytes: usize,
@@ -127,21 +108,13 @@ impl PatchOverlapReadContext<'_> {
     }
 }
 
-/// Common logical support for either half of a physical cell-to-patch link.
 pub struct CellPatchReadContext<'a> {
-    /// Hierarchy against which cell and patch membership is validated.
     pub hierarchy: &'a CohortHierarchy,
-    /// Exact canonical cell set.
     pub expected_cells: &'a ExpectedCellSet,
-    /// Exact canonical patch set.
     pub expected_patches: &'a ExpectedPatchSet,
-    /// Image frame and patch geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Exact patch origins.
     pub footprints: &'a PatchFootprintSet,
-    /// Exact producer, support, and coordinate-frame bindings.
     pub bindings: &'a CellPatchLinkBindings,
-    /// Assignment mode declared by the caller.
     pub mode: CellPatchAssignmentMode,
     /// Maximum geometry candidate checks per pass of contained assignment derivation.
     pub maximum_candidate_checks: usize,
@@ -149,37 +122,26 @@ pub struct CellPatchReadContext<'a> {
     pub maximum_working_bytes: usize,
 }
 
-/// Assignment-table read context with the independently supplied edge half.
 pub struct CellPatchAssignmentReadContext<'a> {
-    /// Common logical support.
     pub common: CellPatchReadContext<'a>,
     /// Exact counterpart edges in canonical order.
     pub edges: &'a [CellPatchEdge],
 }
 
-/// Edge-table read context with the independently supplied assignment half.
 pub struct CellPatchEdgeReadContext<'a> {
-    /// Common logical support.
     pub common: CellPatchReadContext<'a>,
     /// Exact counterpart assignments in canonical order.
     pub assignments: &'a [CellPatchAssignment],
 }
 
-/// Exact logical support and assessment binding for a sparse patch-region table.
 pub struct PatchRegionReadContext<'a> {
-    /// Exact canonical patch set.
     pub expected_patches: &'a ExpectedPatchSet,
-    /// Exact canonical region set.
     pub expected_regions: &'a ExpectedRegionSet,
-    /// Image frame and patch geometry.
     pub context: &'a PatchEmbeddingContext,
-    /// Exact patch origins.
     pub footprints: &'a PatchFootprintSet,
-    /// Converter and support bindings for the exhaustive assessment.
     pub bindings: &'a PatchRegionAssessmentBindings,
     /// Assessment artifact identity; this read does not verify that separate artifact.
     pub assessment_artifact_id: ArtifactId,
-    /// Assessment content identity supplied by the caller.
     pub assessment_content_digest: ContentDigest,
     /// Maximum bytes during domain reconstruction.
     pub maximum_working_bytes: usize,
@@ -219,9 +181,7 @@ macro_rules! matrix_context {
     ($name:ident, $expected:ty, $doc:literal) => {
         #[doc = $doc]
         pub struct $name<'a> {
-            /// Exact canonical entity set.
             pub expected: &'a $expected,
-            /// Exact expected-set, support, and provenance logical bindings.
             pub bindings: MultiscaleEmbeddingTableReadBindings,
         }
     };

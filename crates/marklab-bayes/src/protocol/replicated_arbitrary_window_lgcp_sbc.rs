@@ -1,16 +1,52 @@
-//! Rank and coverage checks for replicated LGCP effects, scales and a selected latent node.
+//! Calibration of the replicated LGCP with a fixed kernel, and the request, reply and report
+//! that the inferred-kernel calibration shares with it.
 
 use super::replicated_arbitrary_window_lgcp_fit::WorkerRequest as FitRequest;
 use crate::backend_versions::JAX_VERSION;
-use crate::BackendContract;
-use crate::BayesError;
-use crate::FitState;
-use crate::NutsSamplingSpec;
-use crate::WorkerBackend;
+use crate::sbc::{
+    numpyro_sbc_reply, sbc_calibration, scalar_sbc_diagnostics, scalar_sbc_replicate, NumpyroSbc,
+    SbcDiagnosticSet, SbcReplicateRow,
+};
+use crate::{
+    BackendContract, BayesError, FitState, NutsSamplingSpec, SbcControls, SbcFailure, WorkerBackend,
+};
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
-use serde::Deserialize;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// What distinguishes the calibrations of the two kernels, besides the calibrated quantities.
+pub struct Kernel {
+    pub(super) names: NumpyroSbc,
+    pub(super) report_format: &'static str,
+    pub(super) assumptions: &'static [&'static str],
+}
+
+pub const FIXED_KERNEL: Kernel = Kernel {
+    names: NumpyroSbc {
+        label: "replicated LGCP",
+        request_format: "marklab.numpyro_replicated_arbitrary_window_lgcp_sbc_request",
+        result_format: "marklab.numpyro_replicated_arbitrary_window_lgcp_sbc_result",
+    },
+    report_format: "marklab.replicated_arbitrary_window_lgcp_sbc",
+    assumptions: &[
+        "prior_generative_counts_use_the_exact_replicated_hierarchy",
+        "every_failed_replicate_is_retained_with_its_reason",
+        "patients_not_patterns_nodes_or_cells_are_population_replicates",
+    ],
+};
+
+scalar_sbc_replicate! {
+    Replicate by quantity, after simulated_total_events {
+        true_group_effect, group_effect_rank, group_effect_covered;
+        true_patient_sd, patient_sd_rank, patient_sd_covered;
+        true_pattern_sd, pattern_sd_rank, pattern_sd_covered;
+        true_latent_node, latent_node_rank, latent_node_covered;
+    }
+}
+
+scalar_sbc_diagnostics! {
+    Diagnostics { group_effect, patient_sd, pattern_sd, latent_node, }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Calibration {
@@ -23,6 +59,10 @@ pub struct Calibration {
     pub maximum_coverage: f64,
 }
 
+sbc_calibration!(Calibration {
+    latent_node_index: 0
+});
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Resources {
     pub maximum_replicates: u32,
@@ -32,71 +72,59 @@ pub struct Resources {
     pub timeout_seconds: u64,
 }
 
+/// Embeds the fit request of either kernel as `Source`.
 #[derive(Serialize)]
-pub struct WorkerRequest<'a> {
+pub struct WorkerRequest<'a, Source> {
     pub format: &'static str,
     pub version: u32,
     pub backend: BackendContract,
     pub jax_version: &'static str,
     pub source_request_sha256: &'a str,
-    pub source_request: &'a FitRequest,
+    pub source_request: Source,
     pub calibration: Calibration,
     pub resources: Resources,
+    #[serde(skip)]
+    kernel: &'static Kernel,
+    #[serde(skip)]
+    fit: &'a FitRequest,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Replicate {
-    pub replicate: u32,
-    pub simulated_total_events: u64,
-    pub true_group_effect: f64,
-    pub group_effect_rank: u64,
-    pub group_effect_covered: bool,
-    pub true_patient_sd: f64,
-    pub patient_sd_rank: u64,
-    pub patient_sd_covered: bool,
-    pub true_pattern_sd: f64,
-    pub pattern_sd_rank: u64,
-    pub pattern_sd_covered: bool,
-    pub true_latent_node: f64,
-    pub latent_node_rank: u64,
-    pub latent_node_covered: bool,
-    pub r_hat: f64,
-    pub ess_bulk: f64,
-    pub ess_tail: f64,
-    pub minimum_ebfmi: f64,
-    pub divergences: u64,
-    pub max_tree_depth_hits: u64,
+impl<'a, Source> WorkerRequest<'a, Source> {
+    /// `fit` is the fixed-kernel request that holds the patterns and sampling settings.
+    pub fn new(
+        kernel: &'static Kernel,
+        fit: &'a FitRequest,
+        source_request: Source,
+        source_request_sha256: &'a str,
+        controls: SbcControls,
+        backend: BackendContract,
+    ) -> Self {
+        let replicates = u64::from(controls.replicates);
+        Self {
+            format: kernel.names.request_format,
+            version: 1,
+            backend,
+            jax_version: JAX_VERSION,
+            source_request_sha256,
+            source_request,
+            calibration: controls.into(),
+            resources: Resources {
+                maximum_replicates: controls.replicates,
+                maximum_simulated_nodes: replicates * fit.resources.maximum_total_nodes as u64,
+                maximum_total_iterations: replicates * fit.sampling.total_iterations(),
+                maximum_output_bytes: 2 * 1_048_576,
+                timeout_seconds: fit.resources.timeout_seconds,
+            },
+            kernel,
+            fit,
+        }
+    }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Failure {
-    pub replicate: u32,
-    pub reason: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ParameterDiagnostics {
-    pub rank_histogram: Vec<u64>,
-    pub rank_uniformity_p_value: f64,
-    pub coverage_90: f64,
-    pub mean_normalized_rank: f64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Diagnostics {
-    pub group_effect: ParameterDiagnostics,
-    pub patient_sd: ParameterDiagnostics,
-    pub pattern_sd: ParameterDiagnostics,
-    pub latent_node: ParameterDiagnostics,
-}
-
+/// `Row` and `Summaries` are the `Replicate` and `Diagnostics` of the kernel.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkerResult {
+pub struct WorkerResult<Row, Summaries> {
     pub format: String,
     pub version: u32,
     pub backend: WorkerBackend,
@@ -105,16 +133,16 @@ pub struct WorkerResult {
     pub request_sha256: String,
     pub source_request_sha256: String,
     pub fit_state: FitState,
-    pub replicates: Vec<Replicate>,
-    pub failures: Vec<Failure>,
-    pub diagnostics: Diagnostics,
+    pub replicates: Vec<Row>,
+    pub failures: Vec<SbcFailure>,
+    pub diagnostics: Summaries,
     pub physical_latent_pattern_id: String,
     pub physical_latent_node_id: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SbcResult {
-    pub format: String,
+pub struct Output<Row, Summaries> {
+    pub format: &'static str,
     pub version: u32,
     pub backend: WorkerBackend,
     pub jax_version: String,
@@ -125,106 +153,73 @@ pub struct SbcResult {
     pub sampling: NutsSamplingSpec,
     pub calibration: Calibration,
     pub resources: Resources,
-    pub replicates: Vec<Replicate>,
-    pub failures: Vec<Failure>,
-    pub diagnostics: Diagnostics,
+    pub replicates: Vec<Row>,
+    pub failures: Vec<SbcFailure>,
+    pub diagnostics: Summaries,
     pub physical_latent_pattern_id: String,
     pub physical_latent_node_id: String,
     pub statistical_unit: StatisticalUnit,
-    pub assumptions: Vec<String>,
-    pub finite_result_policy: String,
+    pub assumptions: &'static [&'static str],
+    pub finite_result_policy: &'static str,
     pub claim_status: ClaimStatus,
 }
 
-pub fn validate_result(
-    result: &WorkerResult,
-    backend: &BackendContract,
-    request_sha256: &str,
-    source: &FitRequest,
-    source_sha256: &str,
-    calibration: &Calibration,
-) -> Result<(), BayesError> {
-    let completed_draws = source.completed_draws();
-    let (pattern_id, node_id) = source.first_node_identity();
-    let completed = result.replicates.len();
-    let dispositions_complete =
-        completed + result.failures.len() == calibration.replicates as usize;
-    let disposition_indices = result
-        .replicates
-        .iter()
-        .map(|row| row.replicate)
-        .chain(result.failures.iter().map(|row| row.replicate))
-        .collect::<std::collections::BTreeSet<_>>();
-    let dispositions_exact = disposition_indices
-        == (0..calibration.replicates).collect::<std::collections::BTreeSet<_>>()
-        && result
-            .failures
-            .iter()
-            .all(|failure| !failure.reason.is_empty());
-    let replicate_rows_valid = result.replicates.iter().all(|row| {
-        let finite = [
-            row.true_group_effect,
-            row.true_patient_sd,
-            row.true_pattern_sd,
-            row.true_latent_node,
-            row.r_hat,
-            row.ess_bulk,
-            row.ess_tail,
-            row.minimum_ebfmi,
-        ]
-        .into_iter()
-        .all(f64::is_finite);
-        finite
-            && row.replicate < calibration.replicates
-            && row.group_effect_rank <= completed_draws
-            && row.patient_sd_rank <= completed_draws
-            && row.pattern_sd_rank <= completed_draws
-            && row.latent_node_rank <= completed_draws
-    });
-    let parameters = [
-        &result.diagnostics.group_effect,
-        &result.diagnostics.patient_sd,
-        &result.diagnostics.pattern_sd,
-        &result.diagnostics.latent_node,
-    ];
-    let diagnostic_rows_valid = parameters.iter().all(|diagnostic| {
-        diagnostic.rank_histogram.len() == calibration.rank_bins as usize
-            && diagnostic.rank_histogram.iter().sum::<u64>() == completed as u64
-            && [
-                diagnostic.rank_uniformity_p_value,
-                diagnostic.coverage_90,
-                diagnostic.mean_normalized_rank,
-            ]
-            .into_iter()
-            .all(f64::is_finite)
-            && (0.0..=1.0).contains(&diagnostic.rank_uniformity_p_value)
-            && (0.0..=1.0).contains(&diagnostic.coverage_90)
-            && (0.0..=1.0).contains(&diagnostic.mean_normalized_rank)
-    });
-    let passes = result.failures.is_empty()
-        && parameters.iter().all(|diagnostic| {
-            diagnostic.rank_uniformity_p_value >= calibration.minimum_rank_uniformity_p_value
-                && (calibration.minimum_coverage..=calibration.maximum_coverage)
-                    .contains(&diagnostic.coverage_90)
-        });
-    if result.format != "marklab.numpyro_replicated_arbitrary_window_lgcp_sbc_result"
-        || result.version != 1
-        || !result.backend.matches(backend)
-        || result.jax_version != JAX_VERSION
-        || result.input_sha256 != source.input_sha256()
-        || result.request_sha256 != request_sha256
-        || result.source_request_sha256 != source_sha256
-        || result.physical_latent_pattern_id != pattern_id
-        || result.physical_latent_node_id != node_id
-        || !dispositions_complete
-        || !dispositions_exact
-        || !replicate_rows_valid
-        || !diagnostic_rows_valid
-        || (result.fit_state == FitState::Complete) != passes
-    {
-        return Err(BayesError::WorkerContract(
-            "replicated LGCP SBC result differs".into(),
-        ));
+impl<Row: SbcReplicateRow, Summaries: SbcDiagnosticSet> WorkerResult<Row, Summaries> {
+    pub fn validate<Source>(
+        &self,
+        request: &WorkerRequest<'_, Source>,
+        request_sha256: &str,
+    ) -> Result<(), BayesError> {
+        let (names, fit) = (&request.kernel.names, request.fit);
+        let reply = numpyro_sbc_reply!(self);
+        names.check_identity(
+            &reply,
+            &request.backend,
+            request_sha256,
+            request.calibration.replicates,
+        )?;
+        let node = (
+            self.physical_latent_pattern_id.as_str(),
+            self.physical_latent_node_id.as_str(),
+        );
+        if self.input_sha256 != fit.input_sha256
+            || self.source_request_sha256 != request.source_request_sha256
+            || node != fit.first_node_identity()
+        {
+            return Err(names.source_differs());
+        }
+        names.check_rows(
+            &reply,
+            &self.diagnostics.summaries(),
+            &request.calibration,
+            &fit.sampling,
+            &fit.diagnostic_policy,
+        )
     }
-    Ok(())
+
+    pub fn into_result<Source>(self, request: WorkerRequest<'_, Source>) -> Output<Row, Summaries> {
+        Output {
+            format: request.kernel.report_format,
+            version: 1,
+            backend: self.backend,
+            jax_version: self.jax_version,
+            input_sha256: self.input_sha256,
+            request_sha256: self.request_sha256,
+            source_request_sha256: self.source_request_sha256,
+            fit_state: self.fit_state,
+            sampling: request.fit.sampling.clone(),
+            calibration: request.calibration,
+            resources: request.resources,
+            replicates: self.replicates,
+            failures: self.failures,
+            diagnostics: self.diagnostics,
+            physical_latent_pattern_id: self.physical_latent_pattern_id,
+            physical_latent_node_id: self.physical_latent_node_id,
+            statistical_unit: StatisticalUnit::Patient,
+            assumptions: request.kernel.assumptions,
+            finite_result_policy:
+                "accept_only_complete_finite_replicates_and_declared_calibration_bounds",
+            claim_status: ClaimStatus::ExperimentalSimulationCalibration,
+        }
+    }
 }

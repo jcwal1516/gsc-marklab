@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 
-use super::{time_grid::TimeGrid, SimulationError};
+use super::{
+    maximum, minimum,
+    time_grid::{admit_work, planned_steps, TimeGrid},
+    SimulationError,
+};
 
 mod mapping;
 mod types;
@@ -156,18 +160,12 @@ fn validate(spec: &VascularTransportSpec) -> Result<(usize, u32, f64, f64), Simu
         ));
     }
     validate_entities(&spec.vessel_sources, &spec.uptake_cells)?;
-    let steps = (spec.final_time / spec.time_step).ceil();
-    if !steps.is_finite() || steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "vascular step count is invalid".into(),
-        ));
-    }
-    let work = steps as u64 * cells as u64;
-    if work > spec.maximum_cell_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{work} cell-steps exceed the declared resource bound"
-        )));
-    }
+    let steps = planned_steps(spec.final_time, spec.time_step, "vascular")?;
+    admit_work(
+        u64::from(steps) * cells as u64,
+        spec.maximum_cell_steps,
+        "cell-steps",
+    )?;
     let (diffusive, advective) = transport_cfl(spec);
     if !diffusive.is_finite() || !advective.is_finite() || diffusive + advective > 1.0 + 1e-14 {
         return Err(SimulationError::Invalid(format!(
@@ -175,7 +173,7 @@ fn validate(spec: &VascularTransportSpec) -> Result<(usize, u32, f64, f64), Simu
             diffusive + advective
         )));
     }
-    Ok((cells, steps as u32, diffusive, advective))
+    Ok((cells, steps, diffusive, advective))
 }
 
 fn transport_cfl(spec: &VascularTransportSpec) -> (f64, f64) {
@@ -404,11 +402,8 @@ fn snapshot(
     VascularTransportSnapshot {
         time,
         total_concentration_mass: mass(concentration, spec),
-        minimum_concentration: concentration.iter().copied().fold(f64::INFINITY, f64::min),
-        maximum_concentration: concentration
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max),
+        minimum_concentration: minimum(concentration),
+        maximum_concentration: maximum(concentration),
         hypoxic_cells: concentration
             .iter()
             .filter(|value| **value < spec.hypoxia_threshold)

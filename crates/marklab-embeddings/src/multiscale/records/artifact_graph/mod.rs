@@ -51,12 +51,6 @@ impl MultiscaleEmbeddingProvenance {
     /// replica in the supplied store.
     ///
     /// This does not decode physical footprint, overlap, source-vector, or embedding-table bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a role-only error when decoded values disagree, a record/profile/dependency or
-    /// canonical payload differs, the checkpoint digest drifts, or the supplied store cannot
-    /// verify one required managed replica.
     #[allow(clippy::too_many_arguments)]
     pub fn validate_direct_patch_artifact_graph(
         &self,
@@ -106,7 +100,8 @@ impl MultiscaleEmbeddingProvenance {
                 role: MultiscaleEmbeddingArtifactRole::PatchOverlapGraph,
             }
         })?;
-        for (role, id) in role_ids(provenance_artifact_id, &roles, &support_bindings) {
+        let role_ids = role_ids(provenance_artifact_id, &roles, &support_bindings);
+        for (role, id) in role_ids {
             let rows = match role {
                 MultiscaleEmbeddingArtifactRole::PatchFootprints => Some(footprint_rows),
                 MultiscaleEmbeddingArtifactRole::PatchOverlapGraph => Some(overlap_rows),
@@ -129,6 +124,7 @@ impl MultiscaleEmbeddingProvenance {
             return Err(MultiscaleEmbeddingArtifactGraphError::CheckpointDigestMismatch);
         }
         validate_record_dependencies(
+            &role_ids,
             &roles,
             &support_bindings,
             identity_map,

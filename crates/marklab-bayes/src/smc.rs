@@ -4,20 +4,19 @@
 //! chain tempers from the prior (beta 0) to the posterior (beta 1) with PyMC's independent
 //! Metropolis-Hastings kernel; the next beta keeps the particle ESS near `ess_target *
 //! particles`. The worker records each stage's beta, ESS, acceptance rate and resampling
-//! ancestors, plus one log marginal likelihood per chain. `fit_state` is complete when prior,
-//! posterior and predictive particles are finite, every chain reaches beta 1 along a strictly
-//! increasing path, ancestry indexes are valid and every chain evidence is finite; ESS and
-//! acceptance are reported but not gated. `approximate_only` results are rejected.
+//! ancestors, plus one log marginal likelihood per chain.
 
 use crate::is_worker_timeout;
 use crate::validation::all_finite as finite;
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{validate_scalar_summary, SummarySupport};
+use crate::validation::{
+    differs_from_observed, experimental_claim, validate_scalar_summary, SummarySupport,
+};
 use crate::ClaimStatus;
 use crate::{
-    model::{BackendContract, PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
+    model::{pymc_contract, BackendContract, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     BayesError, FitState, NormalMeanModelIr, NormalMeanPosteriorPredictive, NormalMeanSpec,
     ScalarSummary, WorkerBackend,
 };
@@ -89,12 +88,7 @@ impl NormalMeanSmcWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model,
             observations: spec.observations,
             sampling,
@@ -249,8 +243,7 @@ impl NormalMeanSmcWorkerResult {
             self.posterior_predictive.replicated_mean_sd,
             self.posterior_predictive
                 .probability_replicated_mean_at_least_observed,
-        ]) || (self.posterior_predictive.observed_mean - observed_mean).abs()
-            > 1e-12 * observed_mean.abs().max(1.0)
+        ]) || differs_from_observed(self.posterior_predictive.observed_mean, observed_mean)
             || self.posterior_predictive.replicated_mean_sd < 0.0
             || !(0.0..=1.0).contains(
                 &self
@@ -289,11 +282,7 @@ impl NormalMeanSmcWorkerResult {
             input,
             sampling: request.sampling,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             posterior: self.posterior,
             evidence: self.evidence,
             chains: self.chains,

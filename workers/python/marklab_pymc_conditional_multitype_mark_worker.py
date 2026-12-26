@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pinned PyMC conditional pseudolikelihood for hard multitype marks."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -19,15 +17,14 @@ import pytensor.tensor as pt
 
 from marklab_worker_support import pymc_nuts
 from marklab_worker_support.conditional_mark import (
+    SINGLE_INPUT_LIMIT,
     free_matrices,
     free_pairs,
-    policy_met,
     single_pattern_posterior,
     validate_single_request,
 )
-from marklab_worker_support.nuts_contract import pymc_nuts_diagnostics
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
     require_versions,
     run_worker,
@@ -71,39 +68,33 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         types,
     )
     summarized = single_pattern_posterior(config, intercept, potential)
-    monitored = ["intercept_free", "potential_free"]
-    prior_finite = bool(
-        all(np.isfinite(np.asarray(value.values)).all() for value in prior["prior"].values())
-    )
-    diagnostics = {
-        "prior_predictive_finite": prior_finite,
-        "posterior_finite": summarized.finite,
-        **pymc_nuts_diagnostics(posterior, monitored),
-        "constraints_valid": summarized.finite,
-        "identifiability_checks_passed": summarized.identifiable,
-    }
-    complete = bool(prior_finite and summarized.finite and policy_met(config, diagnostics))
     return {
         "format": RESULT_FORMAT,
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "input_sha256": config["input_sha"],
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": summarized.completed_draws,
-        },
+        **fit_summary(
+            pymc_nuts_diagnostics(posterior, ["intercept_free", "potential_free"]),
+            config,
+            pymc_nuts.prior_is_finite(prior),
+            summarized.finite,
+            summarized.finite,
+            identifiable=summarized.identifiable,
+        ),
         **summarized.sections,
-        "diagnostics": diagnostics,
     }
 
 
 def main() -> int:
     require_versions(pymc=pm.__version__)
-    serve(__file__, 16 * MIB, validate_single_request, fit, output_limit="maximum_output_bytes")
+    serve(
+        __file__,
+        SINGLE_INPUT_LIMIT,
+        validate_single_request,
+        fit,
+        output_limit="maximum_output_bytes",
+    )
     return 0
 
 

@@ -3,8 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    common::{bounded_label, finite::coordinate_key},
-    geom::window::single_frame_registry,
+    common::{
+        bounded_label,
+        finite::{canonical_zero, coordinate_key},
+    },
+    geom::window::{polygon_rings, single_frame_registry},
     CoordinateFrameId, MarklabError, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
@@ -127,7 +130,7 @@ pub fn finite(value: f64) -> Result<f64> {
     if !value.is_finite() {
         Err(invalid("nonfinite numerical result"))
     } else {
-        Ok(if value == 0.0 { 0.0 } else { value })
+        Ok(canonical_zero(value))
     }
 }
 
@@ -259,8 +262,7 @@ pub fn polygon_json(geometry: &geo::MultiPolygon<f64>) -> serde_json::Value {
         .0
         .iter()
         .map(|p| {
-            std::iter::once(p.exterior())
-                .chain(p.interiors())
+            polygon_rings(p)
                 .map(|r| r.0.iter().map(|c| [c.x, c.y]).collect::<Vec<_>>())
                 .collect::<Vec<_>>()
         })

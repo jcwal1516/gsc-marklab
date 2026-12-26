@@ -7,25 +7,20 @@ use thiserror::Error;
 use crate::classical::{ClassicalInferenceSummary, ClassicalNullDesign, ClassicalWindowSummary};
 use crate::geom::window::ObservationWindowError;
 
-/// Resource ceilings for isotropic K/L or pair correlation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicSpatialLimits {
-    /// Maximum retained point rows.
     pub maximum_points: usize,
-    /// Maximum requested radii.
     pub maximum_radii: usize,
     /// Maximum unordered pairs inspected across observed and null patterns.
     pub maximum_pair_visits: usize,
     /// Maximum directed visible-circle evaluations.
     pub maximum_visible_arc_evaluations: usize,
-    /// Maximum boundary segment-circle tests.
     pub maximum_arc_segment_tests: usize,
     /// Maximum open-arc midpoint membership queries.
     pub maximum_arc_membership_queries: usize,
     /// Maximum conditional-CSR bounding-box proposals.
     pub maximum_csr_draws: usize,
-    /// Maximum conservatively estimated retained and peak working bytes.
     pub maximum_retained_bytes: usize,
 }
 
@@ -42,7 +37,6 @@ crate::spatial_config::impl_spatial_limits!(
     maximum_retained_bytes,
 );
 
-/// Frozen radii, whole-pattern conditional-CSR design, and resource policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IsotropicSpatialConfig {
     pub(super) radii_um: Box<[f64]>,
@@ -53,7 +47,6 @@ pub struct IsotropicSpatialConfig {
 }
 
 impl IsotropicSpatialConfig {
-    /// Validate one exact isotropic homogeneous K/L configuration.
     pub fn new(
         radii_um: Vec<f64>,
         simulations: usize,
@@ -78,237 +71,128 @@ impl IsotropicSpatialConfig {
         })
     }
 
-    /// Strictly increasing physical radii.
     pub fn radii_um(&self) -> &[f64] {
         &self.radii_um
     }
 
-    /// Conditional-CSR simulation count.
     pub fn simulations(&self) -> usize {
         self.simulations
     }
 
-    /// Deterministic seed root.
     pub fn seed(&self) -> u64 {
         self.seed
     }
 
-    /// Family-wise ERL alpha.
     pub fn alpha(&self) -> f64 {
         self.alpha
     }
 
-    /// Exact caller ceilings.
     pub fn limits(&self) -> IsotropicSpatialLimits {
         self.limits
     }
 }
 
-/// Whole-workflow availability.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IsotropicSpatialStatus {
-    /// Observed and null K/L families are available.
     Available,
-    /// Fewer than two points make K/L undefined.
     InsufficientPoints,
 }
 
-/// One radius of exact isotropic K/L output.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicKlPoint {
-    /// Physical radius.
     pub radius_um: f64,
     /// Directed distinct pairs within the cumulative radius.
     pub directed_pairs: usize,
-    /// Directed visible-circle evaluations.
     pub visible_arc_evaluations: usize,
-    /// Sum of directed visible-circumference fractions.
     pub visible_arc_fraction_sum: f64,
     /// Sum of reciprocal directed visible-circumference fractions.
     pub inverse_visible_arc_fraction_sum: f64,
-    /// Isotropic homogeneous K.
     pub k: Option<f64>,
-    /// Isotropic homogeneous L.
     pub l: Option<f64>,
-    /// Homogeneous Poisson theoretical K.
     pub theoretical_k: f64,
-    /// Homogeneous Poisson theoretical L.
     pub theoretical_l: f64,
-    /// Lower ERL envelope for L.
     pub lower_l: Option<f64>,
-    /// Upper ERL envelope for L.
     pub upper_l: Option<f64>,
 }
 
-/// Exact point, pair, and visible-arc telemetry.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicGeometrySummary {
-    /// Retained point count.
     pub point_count: usize,
-    /// Largest queried radius.
     pub maximum_radius_um: f64,
     /// Unordered pairs inspected for the observed pattern.
     pub observed_pair_visits: usize,
     /// Unordered pairs inspected across observed and null patterns.
     pub total_pair_visits: usize,
-    /// Directed arc evaluations for the observed pattern.
     pub observed_visible_arc_evaluations: usize,
-    /// Directed arc evaluations across observed and null patterns.
     pub total_visible_arc_evaluations: usize,
-    /// Boundary segment-circle tests across all arc evaluations.
     pub total_arc_segment_tests: usize,
-    /// Open-arc membership queries across all arc evaluations.
     pub total_arc_membership_queries: usize,
-    /// Largest retained boundary-intersection angle count.
     pub maximum_boundary_intersection_angles: usize,
-    /// Conservative retained and peak working bytes.
     pub estimated_storage_bytes: usize,
-    /// Exact point/window plan identity.
     pub logical_digest: String,
-    /// Exact execution mode.
     pub execution_mode: SpatialExecutionMode,
-    /// Duplicate-coordinate policy.
     pub duplicate_policy: DuplicatePointPolicy,
-    /// Owner of visible-circle fractions.
     pub visible_arc_owner: ArcMeasureOwner,
-    /// Pair traversal mode.
     pub pair_traversal: PairTraversal,
 }
 
-/// Configuration identity persisted with every result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicConfigurationSummary {
-    /// Radius count.
     pub radius_count: usize,
-    /// Digest over radii, null controls, seed, alpha, and all ceilings.
     pub logical_digest: String,
-    /// Exact resource ceilings.
     pub limits: IsotropicSpatialLimits,
 }
 
-/// Typed isotropic K/L result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsotropicSpatialResult {
-    /// Source case identity.
     pub case_id: String,
-    /// Source timepoint.
     pub timepoint: String,
-    /// Fixed correction name.
     pub correction: EdgeCorrection,
-    /// Workflow availability.
     pub status: IsotropicSpatialStatus,
-    /// Exact observation window.
     pub window: ClassicalWindowSummary,
-    /// Exact geometry and work summary.
     pub geometry: IsotropicGeometrySummary,
-    /// Configuration identity and limits.
     pub configuration: IsotropicConfigurationSummary,
-    /// Whole-pattern conditional-CSR design.
     pub null_design: ClassicalNullDesign,
-    /// Radius-aligned observed curve and envelope.
     pub curve: Vec<IsotropicKlPoint>,
-    /// Simultaneous ERL inference, absent for insufficient points.
     pub inference: Option<ClassicalInferenceSummary>,
-    /// Candidate draws consumed by all null patterns.
     pub csr_candidate_draws: usize,
 }
 
-/// Failure before a valid isotropic result can be produced.
 #[derive(Debug, Error)]
 pub enum IsotropicSpatialError {
-    /// One or more caller ceilings are zero.
     #[error("isotropic spatial resource limits must be positive")]
     InvalidResourceLimit,
-    /// Configuration is invalid.
     #[error("invalid isotropic spatial configuration: {reason}")]
-    InvalidConfig {
-        /// Deterministic reason.
-        reason: String,
-    },
-    /// Pattern arrays or point geometry are invalid.
+    InvalidConfig { reason: String },
     #[error("isotropic spatial pattern is invalid: {reason}")]
-    InvalidPattern {
-        /// Deterministic reason.
-        reason: String,
-    },
-    /// Point count exceeds its ceiling.
+    InvalidPattern { reason: String },
     #[error("isotropic pattern has {observed} points; maximum is {maximum}")]
-    PointLimitExceeded {
-        /// Observed rows.
-        observed: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Pair visits exceed their ceiling.
+    PointLimitExceeded { observed: usize, maximum: usize },
     #[error("isotropic pair traversal used {observed} visits; maximum is {maximum}")]
-    PairVisitLimitExceeded {
-        /// Attempted visits.
-        observed: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Directed arc evaluations exceed their ceiling.
+    PairVisitLimitExceeded { observed: usize, maximum: usize },
     #[error("isotropic correction used {observed} arc evaluations; maximum is {maximum}")]
-    VisibleArcEvaluationLimitExceeded {
-        /// Attempted evaluations.
-        observed: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Boundary segment-circle tests exceed their ceiling.
+    VisibleArcEvaluationLimitExceeded { observed: usize, maximum: usize },
     #[error("isotropic correction requires {required} segment tests; maximum is {maximum}")]
-    ArcSegmentTestLimitExceeded {
-        /// Attempted cumulative work.
-        required: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Open-arc membership queries exceed their ceiling.
+    ArcSegmentTestLimitExceeded { required: usize, maximum: usize },
     #[error("isotropic correction requires more than {maximum} arc membership queries")]
-    ArcMembershipQueryLimitExceeded {
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// A directed pair has zero visible circumference measure.
+    ArcMembershipQueryLimitExceeded { maximum: usize },
     #[error("isotropic visible arc is nonpositive for directed pair rows {center} -> {neighbor}")]
-    NonPositiveVisibleArc {
-        /// Center row.
-        center: usize,
-        /// Neighbor row.
-        neighbor: usize,
-    },
-    /// Conditional CSR cannot complete under its ceiling.
+    NonPositiveVisibleArc { center: usize, neighbor: usize },
     #[error("isotropic conditional CSR failed: {reason}")]
-    Csr {
-        /// Redacted deterministic reason.
-        reason: String,
-    },
-    /// Conservative memory estimate exceeds its ceiling.
+    Csr { reason: String },
     #[error("isotropic analysis requires {required} retained bytes; maximum is {maximum}")]
-    RetainedByteLimitExceeded {
-        /// Conservative requirement.
-        required: usize,
-        /// Caller ceiling.
-        maximum: usize,
-    },
-    /// Exact observation-window geometry failed.
+    RetainedByteLimitExceeded { required: usize, maximum: usize },
     #[error(transparent)]
     Window(#[from] ObservationWindowError),
-    /// ERL inference rejected the finite family.
     #[error("isotropic global inference failed: {reason}")]
-    Inference {
-        /// Redacted deterministic reason.
-        reason: String,
-    },
-    /// Allocation failed.
+    Inference { reason: String },
     #[error("isotropic analysis allocation failed")]
     AllocationFailed,
-    /// Checked arithmetic overflowed.
     #[error("isotropic analysis size arithmetic overflow")]
     SizeOverflow,
 }

@@ -6,13 +6,14 @@ use marklab_project::{ArtifactRef, ContentDigest};
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::ProjectedEmbeddingVariogramsProjectArgs;
+use super::cli_schema::InProject;
 use super::{
     bayes::embedding_spatial::{
         execute_projected_variograms, prepare_projected_variograms, PreparedProjectedVariograms,
     },
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::invalid,
+    CliError,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.projected-embedding-points-csv;version=1";
@@ -21,8 +22,10 @@ const LOCK_KIND: &str = "application/vnd.marklab.python-lock;version=1";
 const WORKER_KIND: &str = "application/vnd.marklab.python-worker;version=1";
 const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
-pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), CliError> {
-    let ProjectedEmbeddingVariogramsProjectArgs { project, command } = args;
+pub(super) fn run(
+    args: InProject<crate::bayes::ProjectedEmbeddingVariogramsArgs>,
+) -> Result<(), CliError> {
+    let InProject { project, command } = args;
     const LABEL: &str = "projected variogram sources";
     let repository = marklab::backend::python_backend_assets_root()?;
     let sources = Source::identify_all(
@@ -81,17 +84,12 @@ pub(super) fn run(args: ProjectedEmbeddingVariogramsProjectArgs) -> Result<(), C
         },
         |prepared, document| validate(prepared, document).map_err(NodeError::decode),
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "projected-embedding-variograms",
         &project,
         &node,
         ("marklab.projected_embedding_variograms", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "projected-embedding-variograms",
         &command.out,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -185,8 +183,4 @@ struct ProjectedInputIdentityDocument {
     input_sha256: String,
     bins_path: String,
     bins_sha256: String,
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

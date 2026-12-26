@@ -8,11 +8,10 @@
 //! `field_scale_t ~ HalfNormal(marginal_field_scale)`, `C ~
 //! LKJCholesky(types, lkj_concentration)` with concentration at least 1, and
 //! `field_length_scale_um ~ HalfNormal(field_length_scale_scale_um)`. Posterior correlation
-//! matrices must have unit diagonal and be positive definite. A complete fit claims
-//! `experimental_correlated_multitype_latent_field`; the zero-correlation null is reported as a
-//! descriptor and is not tested.
+//! matrices must have unit diagonal and be positive definite. The zero-correlation null is
+//! reported as a descriptor and is not tested.
 
-use super::posterior_validation::{diagnostics_pass, summary_valid};
+use super::posterior_validation::{fit_state_valid, summary_valid};
 use super::replicated_arbitrary_window_multitype_lgcp::pair_differences_valid;
 use super::replicated_arbitrary_window_multitype_lgcp::type_posteriors_valid;
 use super::replicated_arbitrary_window_multitype_lgcp::PairDifference;
@@ -160,16 +159,63 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    ($fit:expr, $expected:expr, $types:expr) => {{
+        let (fit, expected, types) = ($fit, $expected, $types);
+        let fixed = &expected.source_value["source_request"];
+        let sampling = inferred_kernel::sampling(fixed)?;
+        let oracle = &fit.coregionalization_oracle;
+        fit.backend.matches(expected.backend)
+            && fit.jax_version == JAX_VERSION
+            && fit.input_sha256 == expected.input_sha256
+            && fit.request_sha256 == expected.request_sha256
+            && fit.source_request_sha256 == sha256_hex(expected.source_request_bytes)
+            && fit.sampling.matches(&sampling)
+            && summary_valid(&fit.field_length_scale_um)
+            && fit.field_length_scale_um.mean > 0.0
+            && field_scales_valid(&fit.type_field_scales, types)
+            && correlations_valid(&fit.cross_type_correlations, types)
+            && validate_correlation_matrix(&fit.posterior_mean_correlation_matrix, types.len())
+                .is_ok()
+            && type_posteriors_valid(&fit.type_posteriors, types)
+            && pair_differences_valid(&fit.group_effect_differences, types)
+            && inferred_kernel::predictive_valid(
+                &fit.pattern_type_posterior_predictive,
+                fixed,
+                sampling.completed_draws(),
+            )
+            && oracle.target_correlation_matrix.len() == 9
+            && oracle.reconstructed_correlation_matrix.len() == 9
+            && oracle.maximum_absolute_error.is_finite()
+            && oracle.maximum_absolute_error <= 1e-12
+            && fit_state_valid(
+                fit.fit_state,
+                &fit.diagnostics,
+                &DiagnosticPolicy::default(),
+            )
+    }};
+}
+
 impl Output {
     pub fn validate_for(&self, expected: &ValidationContext<'_>) -> Result<(), BayesError> {
+        let types = type_ids(expected)?;
+        let fixed = &expected.source_value["source_request"];
+        let rows = |name: &str| fixed[name].as_array().map(Vec::len);
+        let event_count = fixed["node_type_counts"]
+            .as_array()
+            .map(|rows| rows.iter().filter_map(|row| row["count"].as_u64()).sum());
         if self.format != "marklab.correlated_replicated_arbitrary_window_multitype_lgcp"
             || self.version != 1
-            || self.request_sha256 != expected.request_sha256
-            || self.source_request_sha256 != sha256_hex(expected.source_request_bytes)
-            || self.input_sha256 != expected.input_sha256
+            || !fit_matches!(self, expected, &types)
             || self.correlation_prior != *expected.correlation_prior
             || self.resources != *expected.resources
+            || rows("patients") != Some(self.patient_count)
+            || rows("patterns") != Some(self.pattern_count)
+            || self.type_count != types.len()
+            || rows("nodes") != Some(self.total_node_count)
+            || event_count != Some(self.total_event_count)
             || self.statistical_unit != StatisticalUnit::Patient
+            || self.pattern_unit != "slide_pattern_nested_in_patient"
             || self.correlation_parameterization
                 != "lower_triangular_lkj_cholesky_with_positive_marginal_field_scales"
         {
@@ -177,7 +223,7 @@ impl Output {
                 "durable correlated multitype LGCP result differs".into(),
             ));
         }
-        validate_correlation_matrix(&self.posterior_mean_correlation_matrix, self.type_count)
+        Ok(())
     }
 }
 
@@ -185,20 +231,44 @@ pub fn validate_worker(
     result: &WorkerResult,
     expected: &ValidationContext<'_>,
 ) -> Result<(), BayesError> {
-    let fixed = &expected.source_value["source_request"];
-    let types = fixed["type_ids"]
+    let types = type_ids(expected)?;
+    if result.format
+        != "marklab.numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_result"
+        || result.version != 1
+        || !fit_matches!(result, expected, &types)
+        || result.coregionalization_work != expected.resources.coregionalization_work
+    {
+        return Err(BayesError::WorkerContract(
+            "correlated multitype LGCP backend result differs".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn type_ids(expected: &ValidationContext<'_>) -> Result<Vec<String>, BayesError> {
+    Ok(expected.source_value["source_request"]["type_ids"]
         .as_array()
         .ok_or_else(|| BayesError::WorkerContract("correlated type identities differ".into()))?
         .iter()
         .filter_map(|value| value.as_str().map(str::to_owned))
-        .collect::<Vec<_>>();
-    let complete_draws = fixed["sampling"]["chains"].as_u64().unwrap_or(0)
-        * fixed["sampling"]["draws_per_chain"].as_u64().unwrap_or(0);
-    let policy = DiagnosticPolicy::default();
-    let diagnostics_pass = diagnostics_pass(&result.diagnostics, &policy);
-    let expected_pairs = types.len() * (types.len() - 1) / 2;
-    let correlation_pairs = result.cross_type_correlations.len() == expected_pairs
-        && result.cross_type_correlations.iter().all(|row| {
+        .collect())
+}
+
+fn field_scales_valid(rows: &[TypeFieldScale], types: &[String]) -> bool {
+    let identities = rows
+        .iter()
+        .map(|row| row.type_id.as_str())
+        .collect::<BTreeSet<_>>();
+    rows.len() == types.len()
+        && identities.len() == types.len()
+        && rows.iter().all(|row| {
+            types.contains(&row.type_id) && summary_valid(&row.scale) && row.scale.mean > 0.0
+        })
+}
+
+fn correlations_valid(rows: &[CrossTypeCorrelation], types: &[String]) -> bool {
+    rows.len() == types.len() * (types.len() - 1) / 2
+        && rows.iter().all(|row| {
             types.contains(&row.type_a)
                 && types.contains(&row.type_b)
                 && row.type_a < row.type_b
@@ -206,61 +276,7 @@ pub fn validate_worker(
                 && (-1.0..=1.0).contains(&row.correlation.mean)
                 && (-1.0..=1.0).contains(&row.correlation.interval_lower)
                 && (-1.0..=1.0).contains(&row.correlation.interval_upper)
-        });
-    let scale_types = result
-        .type_field_scales
-        .iter()
-        .map(|row| row.type_id.as_str())
-        .collect::<BTreeSet<_>>();
-    if result.format
-        != "marklab.numpyro_correlated_replicated_arbitrary_window_multitype_lgcp_result"
-        || result.version != 1
-        || !result.backend.matches(expected.backend)
-        || result.jax_version != JAX_VERSION
-        || result.input_sha256 != expected.input_sha256
-        || result.request_sha256 != expected.request_sha256
-        || result.source_request_sha256 != sha256_hex(expected.source_request_bytes)
-        || result.sampling.completed_draws != complete_draws
-        || result.coregionalization_work != expected.resources.coregionalization_work
-        || !summary_valid(&result.field_length_scale_um)
-        || result.field_length_scale_um.mean <= 0.0
-        || result.type_field_scales.len() != types.len()
-        || scale_types.len() != types.len()
-        || !result.type_field_scales.iter().all(|row| {
-            types.contains(&row.type_id) && summary_valid(&row.scale) && row.scale.mean > 0.0
         })
-        || !correlation_pairs
-        || validate_correlation_matrix(&result.posterior_mean_correlation_matrix, types.len())
-            .is_err()
-        || !type_posteriors_valid(&result.type_posteriors, &types)
-        || !pair_differences_valid(&result.group_effect_differences, &types)
-        || !inferred_kernel::predictive_valid(
-            &result.pattern_type_posterior_predictive,
-            fixed,
-            complete_draws,
-        )
-        || result
-            .coregionalization_oracle
-            .target_correlation_matrix
-            .len()
-            != 9
-        || result
-            .coregionalization_oracle
-            .reconstructed_correlation_matrix
-            .len()
-            != 9
-        || !result
-            .coregionalization_oracle
-            .maximum_absolute_error
-            .is_finite()
-        || result.coregionalization_oracle.maximum_absolute_error > 1e-12
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
-    {
-        return Err(BayesError::WorkerContract(
-            "correlated multitype LGCP backend result differs".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn validate_correlation_matrix(matrix: &[f64], dimension: usize) -> Result<(), BayesError> {

@@ -1,4 +1,5 @@
 use super::*;
+use marklab_bayes::SbcControls;
 
 mod command_dispatch;
 mod embeddings;
@@ -83,28 +84,47 @@ pub(crate) struct Sbc<M: Args> {
     /// Number of simulated datasets used for posterior calibration.
     #[arg(long)]
     pub(super) replicates: u32,
-    /// Smallest admitted p-value for simulation-based rank uniformity.
-    #[arg(long)]
-    pub(super) minimum_rank_uniformity_p_value: f64,
-    /// Smallest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    pub(super) minimum_coverage_90: f64,
-    /// Largest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    pub(super) maximum_coverage_90: f64,
+    #[command(flatten)]
+    pub(super) acceptance: SbcAcceptance,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
-impl<M: Args> Sbc<M> {
-    pub(super) fn controls(&self) -> marklab_bayes::SbcControls {
-        marklab_bayes::SbcControls {
-            replicates: self.replicates,
+#[derive(Debug, Args)]
+pub(crate) struct SbcAcceptance {
+    /// Smallest admitted p-value for simulation-based rank uniformity.
+    #[arg(long)]
+    minimum_rank_uniformity_p_value: f64,
+    /// Smallest admitted empirical coverage of nominal 90% intervals.
+    #[arg(long)]
+    minimum_coverage_90: f64,
+    /// Largest admitted empirical coverage of nominal 90% intervals.
+    #[arg(long)]
+    maximum_coverage_90: f64,
+}
+
+impl SbcAcceptance {
+    pub(super) fn controls(&self, replicates: u32) -> SbcControls {
+        SbcControls {
+            replicates,
             minimum_rank_uniformity_p_value: self.minimum_rank_uniformity_p_value,
             minimum_coverage: self.minimum_coverage_90,
             maximum_coverage: self.maximum_coverage_90,
         }
+    }
+
+    /// `controls`, checked before the inputs of the model called `label` are read.
+    pub(super) fn valid_controls(
+        &self,
+        replicates: u32,
+        label: &str,
+    ) -> Result<SbcControls, CliError> {
+        let controls = self.controls(replicates);
+        if !controls.are_valid() {
+            return Err(CliError::Input(format!("{label} SBC controls are invalid")));
+        }
+        Ok(controls)
     }
 }
 
@@ -196,7 +216,7 @@ pub(crate) enum ArbitraryWindowCommands {
     ),
     /// Check prior predictive behavior for replicated multitype fields with inferred kernels.
     ReplicatedArbitraryWindowMultitypeLgcpInferredKernelPriorCalibration(
-        Box<replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration::Args>,
+        Box<replicated_arbitrary_window_multitype_lgcp_prior_calibration::InferredKernelArgs>,
     ),
     /// Check posterior calibration with simulated data for replicated multitype fields with inferred kernels.
     ReplicatedArbitraryWindowMultitypeLgcpInferredKernelSbc(

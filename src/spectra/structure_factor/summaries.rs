@@ -2,7 +2,7 @@
 use crate::spectra::kgrid::KMode;
 use crate::{
     common::matrix::F64Matrix,
-    common::stats::leave_one_out_medians,
+    common::stats::{leave_one_out_medians, CenteredSums},
     errors::{MarklabError, Result},
     inference::scalar_pvalues::{permutation_p_value, Tail},
     permutation::envelopes::GlobalEnvelope,
@@ -319,15 +319,6 @@ fn low_k_log_slope(k_values: &[f64], powers: &[f64]) -> Option<f64> {
     if pairs.len() < 2 {
         return None;
     }
-    let mean_x = pairs.iter().map(|(x, _)| x).sum::<f64>() / pairs.len() as f64;
-    let mean_y = pairs.iter().map(|(_, y)| y).sum::<f64>() / pairs.len() as f64;
-    let numerator = pairs
-        .iter()
-        .map(|(x, y)| (x - mean_x) * (y - mean_y))
-        .sum::<f64>();
-    let denominator = pairs
-        .iter()
-        .map(|(x, _)| (x - mean_x) * (x - mean_x))
-        .sum::<f64>();
-    (denominator > 0.0).then_some(numerator / denominator)
+    let sums = CenteredSums::new(&pairs);
+    (sums.xx > 0.0).then_some(sums.xy / sums.xx)
 }

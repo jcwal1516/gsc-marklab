@@ -1,5 +1,3 @@
-//! Quadrature sensitivity results for the arbitrary-window log-Gaussian Cox process.
-
 use super::arbitrary_window_lgcp_fit::InputIdentity;
 use super::arbitrary_window_lgcp_fit::SpatialPpc;
 use crate::FitState;

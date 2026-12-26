@@ -1,23 +1,11 @@
 use super::cli_schema::{Fit, GroupContrast, NonproportionalOrdinalArgs};
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError};
+use super::{ordinal_group_site_hierarchy::read_patients, publish_json, CliError};
 use marklab_bayes::{
     json_sha256, NonproportionalOrdinalGroupSiteInputIdentity, NonproportionalOrdinalGroupSiteSpec,
     NonproportionalOrdinalGroupSiteWorkerRequest, NonproportionalOrdinalGroupSiteWorkerResult,
-    OrdinalGroupSitePatientData,
 };
-use serde::Deserialize;
-use std::collections::BTreeMap;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Row {
-    patient_id: String,
-    site_id: String,
-    group: String,
-    outcome: String,
-}
 
 pub(super) fn run(a: Fit<NonproportionalOrdinalArgs>) -> Result<(), CliError> {
     let prepared = prepare(a.model)?;
@@ -53,29 +41,9 @@ pub(crate) fn prepare(
     let sampling = nuts.spec();
 
     let bytes = super::read_input(&input_path, "nonproportional ordinal input exceeds 16 MiB")?;
-    let codes = ordered_levels
-        .iter()
-        .enumerate()
-        .map(|(i, x)| (x.as_str(), i as u32))
-        .collect::<BTreeMap<_, _>>();
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(bytes.as_slice());
-    let patients = reader
-        .deserialize::<Row>()
-        .map(|row| -> Result<_, CliError> {
-            let row = row?;
-            let outcome_code = codes.get(row.outcome.as_str()).copied().ok_or_else(|| {
-                CliError::Input(format!("outcome {:?} is not ordered", row.outcome))
-            })?;
-            Ok(OrdinalGroupSitePatientData {
-                patient_id: row.patient_id,
-                site_id: row.site_id,
-                group: row.group,
-                outcome_code,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let patients = read_patients(&bytes, &ordered_levels, |outcome| {
+        format!("outcome {outcome:?} is not ordered")
+    })?;
     let root = &marklab::backend::python_backend_assets_root()?;
     let backend_identity = worker_identity(root, WORKER)?;
     let request = NonproportionalOrdinalGroupSiteWorkerRequest::new(

@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::validation::{
-    diagnostics_satisfy_policy, position_key, validate_scalar_summary, SummarySupport,
+    diagnostics_in_range, differs_from_observed, experimental_claim, position_key,
+    validate_fit_state, validate_scalar_summary, SummarySupport,
 };
 use crate::ClaimStatus;
 use crate::ScalarSummary;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION,
         WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     BayesError, FitState, GpPredictionCoordinate, GpResourceLimits, NutsSamplingSpec,
@@ -173,11 +174,10 @@ impl MultiOutputGpWorkerRequest {
             ));
         }
         let maximum_total_iterations = 800_000;
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let n = (2 * spec.observations.len()) as u128;
         let m = (2 * spec.predictions.len()) as u128;
-        let posterior_draws = u128::from(sampling.chains) * u128::from(sampling.draws_per_chain);
+        let posterior_draws = u128::from(sampling.completed_draws());
         let work = u128::from(total_iterations) * n.pow(3) + posterior_draws * n.pow(2) * m;
         let maximum_conditioning_work = 2_000_000_000_u64;
         if total_iterations > maximum_total_iterations
@@ -190,12 +190,7 @@ impl MultiOutputGpWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: MultiOutputGpModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -355,24 +350,13 @@ impl MultiOutputGpWorkerResult {
             }
         }
         if !finite(&[
-            self.diagnostics.r_hat,
-            self.diagnostics.ess_bulk,
-            self.diagnostics.ess_tail,
-            self.diagnostics.mcse_mean,
-            self.diagnostics.mcse_sd,
-            self.diagnostics.minimum_ebfmi,
             self.posterior_predictive.observed_correlation,
             self.posterior_predictive.replicated_correlation_mean,
             self.posterior_predictive.observed_a_mean,
             self.posterior_predictive.replicated_a_mean,
             self.posterior_predictive.observed_b_mean,
             self.posterior_predictive.replicated_b_mean,
-        ]) || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+        ]) || !diagnostics_in_range(&self.diagnostics)
             || !(-1.0..=1.0).contains(&self.posterior_predictive.observed_correlation)
             || !(-1.0..=1.0).contains(&self.posterior_predictive.replicated_correlation_mean)
         {
@@ -401,23 +385,20 @@ impl MultiOutputGpWorkerResult {
             * observed_b.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>())
         .sqrt();
         let correlation = numerator / denominator;
-        if (self.posterior_predictive.observed_a_mean - mean_a).abs()
-            > 1e-12 * mean_a.abs().max(1.0)
-            || (self.posterior_predictive.observed_b_mean - mean_b).abs()
-                > 1e-12 * mean_b.abs().max(1.0)
+        if differs_from_observed(self.posterior_predictive.observed_a_mean, mean_a)
+            || differs_from_observed(self.posterior_predictive.observed_b_mean, mean_b)
             || (self.posterior_predictive.observed_correlation - correlation).abs() > 1e-12
         {
             return Err(BayesError::WorkerContract(
                 "multi-output posterior predictive changed observed summaries".into(),
             ));
         }
-        let complete = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != complete {
-            return Err(BayesError::WorkerContract(
-                "multi-output fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "multi-output fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -432,11 +413,7 @@ impl MultiOutputGpWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             predictions: self.predictions,

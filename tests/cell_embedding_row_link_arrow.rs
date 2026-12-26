@@ -1,20 +1,23 @@
 #![cfg(feature = "parquet")]
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, Cursor, Write},
-    process::Command,
-    str::FromStr,
-};
+#[path = "support/arrow_ipc.rs"]
+mod arrow_ipc;
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/slide_domain.rs"]
+mod slide_domain;
+#[path = "support/cell_row_link.rs"]
+mod support;
+
+use std::{collections::BTreeMap, fs, io::Cursor};
 
 use marklab::{
     embeddings::{
         preflight_cell_embedding_row_link_arrow_bytes, publish_cell_embedding_row_link_arrow,
         validate_cell_embedding_row_link_arrow_bytes,
         validate_cell_embedding_row_link_arrow_from_store, write_cell_embedding_row_link_arrow,
-        ArrowIpcFailure, CellEmbeddingRowLink, CellEmbeddingRowLinkEntry, ColumnarError,
-        EmbeddingColumnarBudgets, ExpectedCellSet,
+        ArrowIpcFailure, CellEmbeddingRowLink, ColumnarError, EmbeddingColumnarBudgets,
+        EmbeddingStatus, ExpectedCellSet,
     },
     workflow::{
         ArtifactDraft, ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef,
@@ -22,151 +25,32 @@ use marklab::{
         TableColumn, TableColumnType, TableFormat, TableManifest, TableScalarType,
         VerifiedReaderError,
     },
-    CellId, CohortHierarchy, HierarchyId, HierarchyNode, PatientId, ReplicationRole, SlideId,
 };
 use tempfile::TempDir;
 
-fn artifact_id(label: &[u8]) -> ArtifactId {
-    ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
-}
-
-fn cell(value: &str) -> CellId {
-    CellId::new(value).expect("cell ID")
-}
-
-fn fixture() -> (ExpectedCellSet, CellEmbeddingRowLink) {
-    let expected = ExpectedCellSet::new(
-        "all.v1",
-        vec![
-            cell("cell-a"),
-            cell("cell-b"),
-            cell("cell-c"),
-            cell("cell-d"),
-        ],
-    )
-    .expect("expected cells");
-    let patient = HierarchyId::from(PatientId::new("patient").expect("patient ID"));
-    let slide = HierarchyId::from(SlideId::new("slide").expect("slide ID"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
-    let row_link = CellEmbeddingRowLink::new(
-        artifact_id(b"source-cells"),
-        artifact_id(b"source-vectors"),
-        artifact_id(b"expected"),
-        artifact_id(b"identity-map"),
-        artifact_id(b"converter"),
-        &expected,
-        &hierarchy,
-        vec![
-            CellEmbeddingRowLinkEntry::present(cell("cell-a"), 2, 1),
-            CellEmbeddingRowLinkEntry::missing_vector(cell("cell-b"), 0),
-            CellEmbeddingRowLinkEntry::extraction_failed(cell("cell-c"), 3),
-            CellEmbeddingRowLinkEntry::qc_rejected(cell("cell-d"), 1, 0),
-        ],
-        1024 * 1024,
-    )
-    .expect("row link");
-    (expected, row_link)
-}
+use arrow_ipc::{
+    alias_footer_dictionaries_to_record_batches, body_buffer_range, clear_footer_record_batches,
+    footer_block_location, footer_bounds, initial_schema_message_range, record_batch,
+    replace_all_same_length, unique_message_buffer_location, unique_message_node_location,
+};
+use columnar_writers::{fresh_process_output, FragmentingWriter};
+use support::{fixture, fixture_with_statuses};
 
 fn fixture_with_rows(row_count: usize) -> (ExpectedCellSet, CellEmbeddingRowLink) {
-    fixture_with_row_pattern(row_count, false)
+    fixture_with_statuses("all.v1", vec![EmbeddingStatus::Present; row_count])
 }
 
 fn fixture_with_mixed_rows(row_count: usize) -> (ExpectedCellSet, CellEmbeddingRowLink) {
-    fixture_with_row_pattern(row_count, true)
-}
-
-fn fixture_with_row_pattern(
-    row_count: usize,
-    mixed: bool,
-) -> (ExpectedCellSet, CellEmbeddingRowLink) {
-    let cells = (0..row_count)
-        .map(|index| cell(&format!("cell-{index:08}")))
-        .collect::<Vec<_>>();
-    let expected = ExpectedCellSet::new("all.v1", cells.clone()).expect("expected cells");
-    let patient = HierarchyId::from(PatientId::new("patient-many").expect("patient ID"));
-    let slide = HierarchyId::from(SlideId::new("slide-many").expect("slide ID"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
+    let statuses = [
+        EmbeddingStatus::Present,
+        EmbeddingStatus::MissingVector,
+        EmbeddingStatus::ExtractionFailed,
+        EmbeddingStatus::QcRejected,
     ];
-    nodes.extend(cells.iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
-    let mut next_embedding_row = 0_u64;
-    let entries = cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, cell)| {
-            let source_cell_row = index as u64;
-            if !mixed {
-                return CellEmbeddingRowLinkEntry::present(cell, source_cell_row, source_cell_row);
-            }
-            match index % 4 {
-                0 => {
-                    let entry = CellEmbeddingRowLinkEntry::present(
-                        cell,
-                        source_cell_row,
-                        next_embedding_row,
-                    );
-                    next_embedding_row += 1;
-                    entry
-                }
-                1 => CellEmbeddingRowLinkEntry::missing_vector(cell, source_cell_row),
-                2 => CellEmbeddingRowLinkEntry::extraction_failed(cell, source_cell_row),
-                _ => {
-                    let entry = CellEmbeddingRowLinkEntry::qc_rejected(
-                        cell,
-                        source_cell_row,
-                        next_embedding_row,
-                    );
-                    next_embedding_row += 1;
-                    entry
-                }
-            }
-        })
-        .collect();
-    let row_link = CellEmbeddingRowLink::new(
-        artifact_id(b"source-cells-many"),
-        artifact_id(b"source-vectors-many"),
-        artifact_id(b"expected-many"),
-        artifact_id(b"identity-map-many"),
-        artifact_id(b"converter-many"),
-        &expected,
-        &hierarchy,
-        entries,
-        16 * 1024 * 1024,
+    fixture_with_statuses(
+        "all.v1",
+        (0..row_count).map(|index| statuses[index % 4]).collect(),
     )
-    .expect("row link");
-    (expected, row_link)
 }
 
 fn budgets() -> EmbeddingColumnarBudgets {
@@ -238,80 +122,6 @@ fn external_record(
     .expect("external record")
 }
 
-fn footer_bounds(bytes: &[u8]) -> (usize, usize) {
-    let length_offset = bytes.len() - 10;
-    let length = i32::from_le_bytes(
-        bytes[length_offset..length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    );
-    assert!(length > 0);
-    let length = length as usize;
-    (bytes.len() - 10 - length, length)
-}
-
-fn record_block(bytes: &[u8], index: usize) -> (usize, usize, usize) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer = arrow::ipc::root_as_footer(&bytes[footer_start..footer_start + footer_length])
-        .expect("canonical footer");
-    let block = footer.recordBatches().expect("record batches").get(index);
-    (
-        block.offset() as usize,
-        block.metaDataLength() as usize,
-        block.bodyLength() as usize,
-    )
-}
-
-fn find_unique(haystack: &[u8], needle: &[u8]) -> usize {
-    let matches = haystack
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == needle).then_some(index))
-        .collect::<Vec<_>>();
-    assert_eq!(matches.len(), 1, "expected one physical declaration");
-    matches[0]
-}
-
-fn footer_block_location(bytes: &[u8], index: usize) -> (usize, [u8; 24]) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer_bytes = &bytes[footer_start..footer_start + footer_length];
-    let footer = arrow::ipc::root_as_footer(footer_bytes).expect("canonical footer");
-    let raw = footer.recordBatches().expect("record batches").get(index).0;
-    (footer_start + find_unique(footer_bytes, &raw), raw)
-}
-
-fn alias_footer_dictionaries_to_record_batches(bytes: &mut [u8]) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer = &mut bytes[footer_start..footer_start + footer_length];
-    let root_offset = u32::from_le_bytes(footer[..4].try_into().expect("root offset")) as usize;
-    let vtable_distance = i32::from_le_bytes(
-        footer[root_offset..root_offset + 4]
-            .try_into()
-            .expect("vtable distance"),
-    );
-    assert!(vtable_distance > 0);
-    let vtable = root_offset - vtable_distance as usize;
-    let dictionaries_slot = vtable + 4 + 2 * size_of::<u16>();
-    let record_batches_slot = vtable + 4 + 3 * size_of::<u16>();
-    let record_batches_field = footer[record_batches_slot..record_batches_slot + 2].to_vec();
-    footer[dictionaries_slot..dictionaries_slot + 2].copy_from_slice(&record_batches_field);
-}
-
-fn clear_footer_record_batches(bytes: &mut [u8]) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer = &mut bytes[footer_start..footer_start + footer_length];
-    let root_offset = u32::from_le_bytes(footer[..4].try_into().expect("root offset")) as usize;
-    let vtable_distance = i32::from_le_bytes(
-        footer[root_offset..root_offset + 4]
-            .try_into()
-            .expect("vtable distance"),
-    );
-    assert!(vtable_distance > 0);
-    let vtable = root_offset - vtable_distance as usize;
-    let record_batches_slot = vtable + 4 + 3 * size_of::<u16>();
-    footer[record_batches_slot..record_batches_slot + 2].copy_from_slice(&0_u16.to_le_bytes());
-}
-
 fn rewrite_with_footer_metadata(bytes: &[u8], key: &str, value: &str) -> Vec<u8> {
     let mut reader = arrow::ipc::reader::FileReader::try_new(Cursor::new(bytes), None)
         .expect("canonical reader");
@@ -337,94 +147,6 @@ fn rewrite_with_footer_metadata(bytes: &[u8], key: &str, value: &str) -> Vec<u8>
     writer.finish().expect("metadata finish");
     drop(writer);
     rewritten
-}
-
-fn record_message(bytes: &[u8], batch_index: usize) -> (usize, arrow::ipc::Message<'_>) {
-    let (offset, metadata_length, _) = record_block(bytes, batch_index);
-    let message_start = offset + 8;
-    let message = arrow::ipc::root_as_message(&bytes[message_start..offset + metadata_length])
-        .expect("canonical message");
-    (message_start, message)
-}
-
-fn message_node_location(bytes: &[u8], batch_index: usize, node_index: usize) -> (usize, [u8; 16]) {
-    let (message_start, message) = record_message(bytes, batch_index);
-    let batch = message.header_as_record_batch().expect("record batch");
-    let raw = batch.nodes().expect("nodes").get(node_index).0;
-    let (offset, metadata_length, _) = record_block(bytes, batch_index);
-    let message_bytes = &bytes[message_start..offset + metadata_length];
-    (message_start + find_unique(message_bytes, &raw), raw)
-}
-
-fn message_buffer_location(
-    bytes: &[u8],
-    batch_index: usize,
-    buffer_index: usize,
-) -> (usize, [u8; 16]) {
-    let (message_start, message) = record_message(bytes, batch_index);
-    let batch = message.header_as_record_batch().expect("record batch");
-    let raw = batch.buffers().expect("buffers").get(buffer_index).0;
-    let (offset, metadata_length, _) = record_block(bytes, batch_index);
-    let message_bytes = &bytes[message_start..offset + metadata_length];
-    (message_start + find_unique(message_bytes, &raw), raw)
-}
-
-fn body_buffer_range(
-    bytes: &[u8],
-    batch_index: usize,
-    buffer_index: usize,
-) -> std::ops::Range<usize> {
-    let (_, message) = record_message(bytes, batch_index);
-    let batch = message.header_as_record_batch().expect("record batch");
-    let buffer = batch.buffers().expect("buffers").get(buffer_index);
-    let (block_offset, metadata_length, _) = record_block(bytes, batch_index);
-    let start = block_offset + metadata_length + buffer.offset() as usize;
-    start..start + buffer.length() as usize
-}
-
-fn initial_schema_message_range(bytes: &[u8]) -> std::ops::Range<usize> {
-    let start = 64;
-    let declared = i32::from_le_bytes(
-        bytes[start + 4..start + 8]
-            .try_into()
-            .expect("schema message length"),
-    );
-    assert!(declared > 0);
-    start..start + 8 + declared as usize
-}
-
-fn replace_all_same_length(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
-    assert_eq!(from.len(), to.len());
-    let offsets = bytes
-        .windows(from.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == from).then_some(index))
-        .collect::<Vec<_>>();
-    for offset in &offsets {
-        bytes[*offset..*offset + to.len()].copy_from_slice(to);
-    }
-    offsets.len()
-}
-
-#[derive(Default)]
-struct FragmentingWriter {
-    bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = buffer.len().min(maximum);
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[test]
@@ -705,7 +427,7 @@ fn row_link_arrow_preflight_rejects_block_node_buffer_schema_and_metadata_drift(
     ));
     assert!(!error.to_string().contains("privacy-sentinel"));
 
-    let (node_offset, node_raw) = message_node_location(&canonical, 0, 2);
+    let (node_offset, node_raw) = unique_message_node_location(&canonical, 0, 2);
     let mut wrong_null_count = canonical.clone();
     wrong_null_count[node_offset + 8..node_offset + 16].copy_from_slice(&0_i64.to_le_bytes());
     assert!(matches!(
@@ -721,7 +443,7 @@ fn row_link_arrow_preflight_rejects_block_node_buffer_schema_and_metadata_drift(
     ));
     assert_eq!(i64::from_le_bytes(node_raw[8..].try_into().unwrap()), 2);
 
-    let (buffer_offset, buffer_raw) = message_buffer_location(&canonical, 0, 5);
+    let (buffer_offset, buffer_raw) = unique_message_buffer_location(&canonical, 0, 5);
     let original_buffer_offset =
         i64::from_le_bytes(buffer_raw[..8].try_into().expect("buffer offset"));
     let mut misaligned_buffer = canonical.clone();
@@ -809,11 +531,8 @@ fn row_link_arrow_preflight_enforces_exact_nullable_bitmap_and_private_fillers()
             .expect("write all-present link");
         let bitmap = body_buffer_range(&bytes, 0, 5);
         assert!(bitmap.is_empty(), "{rows} rows");
-        let (_, message) = record_message(&bytes, 0);
         assert_eq!(
-            message
-                .header_as_record_batch()
-                .expect("record batch")
+            record_batch(&bytes, 0)
                 .nodes()
                 .expect("nodes")
                 .get(2)
@@ -1502,22 +1221,10 @@ fn canonical_row_link_writer_honors_fragmenting_write_sinks() {
 
 #[test]
 fn canonical_row_link_writer_is_deterministic_across_fresh_processes() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let executable = std::env::current_exe().expect("current test executable");
-    let first_path = temporary.path().join("first.arrow");
-    let second_path = temporary.path().join("second.arrow");
-    for path in [&first_path, &second_path] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("canonical_row_link_writer_child")
-            .env("MARKLAB_ROW_LINK_ARROW_CHILD_OUTPUT", path)
-            .status()
-            .expect("run fresh writer process");
-        assert!(status.success());
-    }
-    let first = fs::read(first_path).expect("first child output");
-    let second = fs::read(second_path).expect("second child output");
-    assert_eq!(first, second);
+    let first = fresh_process_output(
+        "canonical_row_link_writer_child",
+        "MARKLAB_ROW_LINK_ARROW_CHILD_OUTPUT",
+    );
     assert_eq!(
         ContentDigest::from_bytes(&first).to_string(),
         "e04797dfe41af262c146afc041145ac2d5bdfb067172cc6e699dbc5bb26bf6a6"

@@ -2,8 +2,8 @@ use marklab_data::{CohortHierarchy, CoordinateFrameId, CoordinateRegistry, Slide
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    context::image_coordinate_convention_name as convention_name, PatchBoundaryPolicy,
-    PositiveRational,
+    context::{image_coordinate_convention_name as convention_name, parse_bits, WireRational},
+    PatchBoundaryPolicy, PositiveRational,
 };
 
 use super::{EffectiveReceptiveField, PatchEmbeddingContext, CONTEXT_FORMAT, CONTEXT_VERSION};
@@ -93,7 +93,7 @@ impl WireContext {
         let parsed_bits = self
             .transform_matrix_bits
             .iter()
-            .map(|value| parse_bits(value))
+            .map(|value| parse_bits(value).ok_or(MultiscaleEmbeddingError::InvalidCanonicalJson))
             .collect::<Result<Vec<_>, _>>()?;
         let image_frame_id = CoordinateFrameId::new(self.image_frame_id)
             .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
@@ -113,8 +113,8 @@ impl WireContext {
             physical_frame_id,
             TransformId::new(self.transform_id)
                 .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?,
-            self.mpp_x.into_rational()?,
-            self.mpp_y.into_rational()?,
+            rational(self.mpp_x)?,
+            rational(self.mpp_y)?,
             self.source_image_px,
             self.patch_px,
             self.stride_px,
@@ -132,27 +132,9 @@ impl WireContext {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireRational {
-    numerator: u64,
-    denominator: u64,
-}
-
-impl From<PositiveRational> for WireRational {
-    fn from(value: PositiveRational) -> Self {
-        Self {
-            numerator: value.numerator(),
-            denominator: value.denominator(),
-        }
-    }
-}
-
-impl WireRational {
-    fn into_rational(self) -> Result<PositiveRational, MultiscaleEmbeddingError> {
-        PositiveRational::new(self.numerator, self.denominator)
-            .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)
-    }
+fn rational(wire: WireRational) -> Result<PositiveRational, MultiscaleEmbeddingError> {
+    wire.into_rational()
+        .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,8 +170,8 @@ impl WireReceptiveField {
                 width_px,
                 height_px,
             } => Ok(EffectiveReceptiveField::CenteredRectangle {
-                width_px: width_px.into_rational()?,
-                height_px: height_px.into_rational()?,
+                width_px: rational(width_px)?,
+                height_px: rational(height_px)?,
             }),
         }
     }
@@ -221,15 +203,4 @@ impl WireBoundaryPolicy {
             Self::ConstantRgb { rgb } => PatchBoundaryPolicy::ConstantRgb(rgb),
         }
     }
-}
-
-fn parse_bits(value: &str) -> Result<u64, MultiscaleEmbeddingError> {
-    if value.len() != 16
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    {
-        return Err(MultiscaleEmbeddingError::InvalidCanonicalJson);
-    }
-    u64::from_str_radix(value, 16).map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)
 }

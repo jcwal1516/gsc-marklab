@@ -21,7 +21,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Write the exact deterministic Arrow IPC profile for a patch-footprint set.
 pub fn write_patch_footprint_set_arrow(
     output: &mut dyn Write,
     expected: &ExpectedPatchSet,
@@ -38,7 +37,6 @@ pub fn write_patch_footprint_set_arrow(
     write_rows(output, &schema, rows, budgets)
 }
 
-/// Write the exact deterministic Arrow IPC profile for a patch-overlap graph.
 pub fn write_patch_overlap_graph_arrow(
     output: &mut dyn Write,
     expected: &ExpectedPatchSet,

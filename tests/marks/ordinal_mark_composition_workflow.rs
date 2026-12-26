@@ -2,21 +2,21 @@ use crate::support::declared_scalar as support;
 
 use std::collections::BTreeMap;
 
+use crate::support::{
+    durable_node::{assert_reopens, open_and_execute, DurableRun},
+    mark_columns::{declared_input, mark_table, mmr_loss_column},
+};
 use marklab::{
     marks::{
-        ordinal_class_composition, BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable,
-        MissingnessPolicy, OrdinalClassCompositionAnalysisNode, OrdinalClassCompositionConfig,
-        OrdinalClassCompositionError, OrdinalClassCompositionLimits, OrdinalMarkDeclaration,
-        ScalarMarkColumn, ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        ordinal_class_composition, MarkTable, MissingnessPolicy,
+        OrdinalClassCompositionAnalysisNode, OrdinalClassCompositionConfig,
+        OrdinalClassCompositionError, OrdinalClassCompositionLimits, OrdinalClassCompositionResult,
+        OrdinalMarkDeclaration, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
+    workflow::NodeId,
     MeasurementStatus,
 };
-use support::{binary_metadata, fixture, publish_record, MARK_SCHEMA};
+use support::{fixture, publish_record, MARK_SCHEMA};
 
 const PYTHON_ORACLE: &str = include_str!("../fixtures/ordinal_composition/python_oracle.json");
 
@@ -36,20 +36,6 @@ fn ordinal_metadata(mark_id: &str, levels: &[&str]) -> BTreeMap<String, String> 
 }
 
 fn make_table(fixture: &mut support::Fixture, values: Vec<u32>) -> (MarkTable, ScalarMarkId) {
-    let binary_provenance = publish_record(
-        fixture,
-        b"ordinal-binary",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
     let levels = ["negative", "weak", "moderate", "strong"];
     let mark_id = ScalarMarkId::new("ihc_intensity_grade").expect("ordinal mark ID");
     let ordinal_provenance = publish_record(
@@ -61,43 +47,25 @@ fn make_table(fixture: &mut support::Fixture, values: Vec<u32>) -> (MarkTable, S
         Vec::new(),
         ordinal_metadata(mark_id.as_str(), &levels),
     );
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary mark ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
+    let columns = vec![
+        mmr_loss_column(fixture, b"ordinal-binary"),
+        ScalarMarkColumn::ordinal(
+            OrdinalMarkDeclaration::new(
+                mark_id.clone(),
+                "Ordinal IHC intensity",
+                levels.iter().map(|level| (*level).into()).collect(),
+                MeasurementStatus::Measured,
+                ordinal_provenance,
             )
-            .expect("binary column"),
-            ScalarMarkColumn::ordinal(
-                OrdinalMarkDeclaration::new(
-                    mark_id.clone(),
-                    "Ordinal IHC intensity",
-                    levels.iter().map(|level| (*level).into()).collect(),
-                    MeasurementStatus::Measured,
-                    ordinal_provenance,
-                )
-                .expect("ordinal declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Ordinal,
-                MissingnessPolicy::NotPermitted,
-                values,
-            )
-            .expect("ordinal column"),
-        ],
-        4,
-        fixture.cell_ids.iter().map(|id| id.as_str().len()).sum(),
-    )
-    .expect("ordinal MarkTable");
+            .expect("ordinal declaration"),
+            ScalarMarkModality::Immunohistochemistry,
+            ScalarMarkUnit::Ordinal,
+            MissingnessPolicy::NotPermitted,
+            values,
+        )
+        .expect("ordinal column"),
+    ];
+    let table = mark_table(fixture, columns);
     (table, mark_id)
 }
 
@@ -105,30 +73,13 @@ fn limits(bytes: usize) -> OrdinalClassCompositionLimits {
     OrdinalClassCompositionLimits::new(4, 4, bytes).expect("ordinal limits")
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes("application/vnd.marklab.executable", b"ordinal-test")
-            .expect("executable"),
-    )
-    .expect("runtime")
-}
-
-fn run_once(path: &std::path::Path, maximum_bytes: usize) -> (CacheStatus, usize) {
+fn run_once(
+    path: &std::path::Path,
+    maximum_bytes: usize,
+) -> DurableRun<OrdinalClassCompositionResult> {
     let mut fixture = fixture();
     let (table, mark_id) = make_table(&mut fixture, vec![0, 1, 1, 3]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared ordinal input");
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let config = OrdinalClassCompositionConfig::new(limits(maximum_bytes));
     let node = OrdinalClassCompositionAnalysisNode::new(
         &mut fixture.project,
@@ -138,43 +89,20 @@ fn run_once(path: &std::path::Path, maximum_bytes: usize) -> (CacheStatus, usize
         &config,
     )
     .expect("ordinal node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let mut durable = DurableProject::open_or_create(
+    open_and_execute(
         path,
-        DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-            .expect("durable limits"),
-    )
-    .expect("durable project");
-    let run = execute_algorithm_with_store(
-        &mut durable,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.ordinal_class_composition", 1).expect("schema"),
-        runtime(),
-        &fixture.store,
+        ("marklab.ordinal_class_composition", 1),
+        Some(&fixture.store),
     )
-    .expect("ordinal run");
-    (run.cache_status, durable.execution_count())
 }
 
 #[test]
 fn ordered_rows_produce_counts_cdf_entropy_and_median_interval_without_interval_arithmetic() {
     let mut fixture = fixture();
     let (table, mark_id) = make_table(&mut fixture, vec![0, 1, 1, 3]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared ordinal input");
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let result = ordinal_class_composition(
         &input,
         &mark_id,
@@ -280,9 +208,5 @@ fn ordered_rows_produce_counts_cdf_entropy_and_median_interval_without_interval_
 
 #[test]
 fn ordinal_composition_reopens_as_a_hit_and_limit_changes_identity() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    assert_eq!(run_once(&path, 1 << 20), (CacheStatus::Miss, 1));
-    assert_eq!(run_once(&path, 1 << 20), (CacheStatus::Hit, 1));
-    assert_eq!(run_once(&path, (1 << 20) - 1), (CacheStatus::Miss, 2));
+    assert_reopens(run_once, 1 << 20, [(1 << 20) - 1]);
 }

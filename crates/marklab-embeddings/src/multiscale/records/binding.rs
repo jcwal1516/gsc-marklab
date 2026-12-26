@@ -3,11 +3,8 @@ use std::fmt;
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::{Deserialize, Serialize};
 
-use super::codec::{
-    parse_artifact, parse_digest, require_hex, serialize_artifact, serialize_digest,
-};
+use super::codec::{parse_artifact, parse_digest, serialize_artifact, serialize_digest};
 
-/// Exact artifact identity plus the format-independent logical identity it is expected to carry.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct MultiscaleArtifactBinding {
     artifact_id: ArtifactId,
@@ -23,7 +20,6 @@ impl fmt::Debug for MultiscaleArtifactBinding {
 }
 
 impl MultiscaleArtifactBinding {
-    /// Bind one artifact identity to its exact logical digest.
     pub fn new(artifact_id: ArtifactId, logical_digest: ContentDigest) -> Self {
         Self {
             artifact_id,
@@ -31,12 +27,10 @@ impl MultiscaleArtifactBinding {
         }
     }
 
-    /// Artifact identity.
     pub fn artifact_id(self) -> ArtifactId {
         self.artifact_id
     }
 
-    /// Expected format-independent logical identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
@@ -49,8 +43,6 @@ impl MultiscaleArtifactBinding {
     }
 
     pub(super) fn parse<E: serde::de::Error>(wire: BindingWireBorrowed<'_>) -> Result<Self, E> {
-        require_hex::<E>(wire.artifact_id)?;
-        require_hex::<E>(wire.logical_digest)?;
         Ok(Self::new(
             parse_artifact::<E>(wire.artifact_id)?,
             parse_digest::<E>(wire.logical_digest)?,

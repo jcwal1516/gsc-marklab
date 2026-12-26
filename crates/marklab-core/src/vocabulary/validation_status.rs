@@ -1,5 +1,4 @@
 crate::vocabulary_enum! {
-    /// Outcome of one entry in a validation ledger.
     pub enum ValidationStatus {
         Failed => "failed",
         NotApplicable => "not_applicable",

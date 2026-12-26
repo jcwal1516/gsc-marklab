@@ -1,38 +1,17 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
-use marklab::{
-    spatial::{
-        analyze_inhomogeneous_spatial_pattern, InhomogeneousSpatialConfig,
-        InhomogeneousSpatialLimits,
-    },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+use super::fixtures::{unmarked_pattern, window, SQUARE};
+use marklab::spatial::{
+    analyze_inhomogeneous_spatial_pattern, InhomogeneousSpatialConfig, InhomogeneousSpatialLimits,
 };
 
 #[test]
 fn stable_cell_id_folds_match_an_independent_gaussian_intensity_oracle() {
-    let mut pattern = Pattern::from_arrays(
-        vec![2.0, 3.0, 7.0, 9.0],
-        vec![2.0, 2.0, 7.0, 7.0],
-        vec![0; 4],
-        pattern_meta(
-            "cross-fit".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("slide".into()),
-        ),
-    )
-    .expect("pattern");
+    let mut pattern = unmarked_pattern("cross-fit", &[2.0, 3.0, 7.0, 9.0], &[2.0, 2.0, 7.0, 7.0]);
     pattern.cell_ids = Some(
         ["slide:a", "slide:b", "slide:c", "slide:d"]
             .map(str::to_owned)
             .into(),
     );
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window");
+    let window = window(SQUARE);
     let config = InhomogeneousSpatialConfig::new_cross_fitted(
         vec![1.1],
         2.0,

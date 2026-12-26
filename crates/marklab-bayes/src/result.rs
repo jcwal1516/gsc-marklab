@@ -1,4 +1,6 @@
-use crate::validation::{all_finite, diagnostics_satisfy_policy};
+use crate::validation::{
+    all_finite, diagnostics_in_range, differs_from_observed, experimental_claim, validate_fit_state,
+};
 pub use marklab_core::backend::{FitState, WorkerBackend};
 
 use serde::{Deserialize, Serialize};
@@ -23,12 +25,17 @@ impl SamplingSummary {
         self.chains == request.chains
             && self.tune_per_chain == request.tune_per_chain
             && self.draws_per_chain == request.draws_per_chain
-            && self.completed_draws
-                == u64::from(request.chains) * u64::from(request.draws_per_chain)
+            && self.completed_draws == request.completed_draws()
+    }
+
+    pub(crate) fn same_counts(&self, other: &Self) -> bool {
+        self.chains == other.chains
+            && self.tune_per_chain == other.tune_per_chain
+            && self.draws_per_chain == other.draws_per_chain
+            && self.completed_draws == other.completed_draws
     }
 }
 
-/// Posterior mean, standard deviation and central credible interval of one quantity.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScalarSummary {
@@ -54,7 +61,6 @@ pub struct McseScalarSummary {
 }
 
 impl McseScalarSummary {
-    /// The summary without its Monte Carlo standard error.
     pub fn scalar(&self) -> ScalarSummary {
         ScalarSummary {
             mean: self.mean,
@@ -153,12 +159,6 @@ impl WorkerResult {
                 self.posterior.sd,
                 self.posterior.interval_lower,
                 self.posterior.interval_upper,
-                self.diagnostics.r_hat,
-                self.diagnostics.ess_bulk,
-                self.diagnostics.ess_tail,
-                self.diagnostics.mcse_mean,
-                self.diagnostics.mcse_sd,
-                self.diagnostics.minimum_ebfmi,
                 self.posterior_predictive.observed_mean,
                 self.posterior_predictive.replicated_mean_mean,
                 self.posterior_predictive.replicated_mean_sd,
@@ -168,12 +168,7 @@ impl WorkerResult {
             || self.posterior.sd <= 0.0
             || self.posterior.interval_lower > self.posterior.interval_upper
             || self.posterior_predictive.replicated_mean_sd < 0.0
-            || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+            || !diagnostics_in_range(&self.diagnostics)
             || !(0.0..=1.0).contains(
                 &self
                     .posterior_predictive
@@ -186,20 +181,17 @@ impl WorkerResult {
         }
         let observed_mean =
             request.observations.iter().sum::<f64>() / request.observations.len() as f64;
-        let tolerance = 1e-12 * observed_mean.abs().max(1.0);
-        if (self.posterior_predictive.observed_mean - observed_mean).abs() > tolerance {
+        if differs_from_observed(self.posterior_predictive.observed_mean, observed_mean) {
             return Err(BayesError::WorkerContract(
                 "posterior predictive result changed the observed data".into(),
             ));
         }
-        let diagnostics_pass =
-            diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != diagnostics_pass {
-            return Err(BayesError::WorkerContract(
-                "fit state disagrees with the declared diagnostic policy".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "fit state disagrees with the declared diagnostic policy",
+        )
     }
 
     pub fn into_fit(
@@ -214,11 +206,7 @@ impl WorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             diagnostics: self.diagnostics,

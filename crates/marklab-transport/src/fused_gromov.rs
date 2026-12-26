@@ -5,8 +5,8 @@ use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
-    approximately_equal, audit_plan, require_support_ids, same_plan, structural_objective,
-    valid_structure, valid_support,
+    approximately_equal, audit_plan, require_support_ids, same_plan, same_values,
+    structural_objective, valid_structure, valid_support, INITIALIZATIONS,
 };
 
 use marklab_core::backend::versions::POT_VERSION;
@@ -205,12 +205,7 @@ impl FusedGromovWassersteinWorkerResult {
                 "FGW worker identity or sensitivity dimensions differ".into(),
             ));
         }
-        let expected_initializations = ["independent_mass", "feature_emd", "structure_profile_emd"];
-        for (fit, expected) in self
-            .initialization_sensitivity
-            .iter()
-            .zip(expected_initializations)
-        {
+        for (fit, expected) in self.initialization_sensitivity.iter().zip(INITIALIZATIONS) {
             if fit.initialization != expected {
                 return Err(WorkerError::WorkerContract(
                     "FGW initialization order differs".into(),
@@ -306,14 +301,8 @@ fn validate_fit(
                 .map(|(actual, expected)| (actual - expected.mass).abs()),
         )
         .fold(0.0, f64::max);
-    if source_marginals
-        .iter()
-        .zip(&fit.source_marginals)
-        .any(|(left, right)| !approximately_equal(*left, *right))
-        || target_marginals
-            .iter()
-            .zip(&fit.target_marginals)
-            .any(|(left, right)| !approximately_equal(*left, *right))
+    if !same_values(&source_marginals, &fit.source_marginals)
+        || !same_values(&target_marginals, &fit.target_marginals)
         || !approximately_equal(residual, fit.maximum_marginal_residual)
         || !approximately_equal(feature_objective, fit.feature_objective)
         || !approximately_equal(structural_objective, fit.structural_objective)

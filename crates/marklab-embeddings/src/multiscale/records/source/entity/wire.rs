@@ -1,7 +1,7 @@
 use std::{fmt, mem::size_of};
 
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
     ser::SerializeSeq,
     Deserialize, Deserializer, Serialize, Serializer,
 };
@@ -10,7 +10,9 @@ use super::{retained_bytes, PatchSourceEntityEntry, FORMAT, VERSION};
 use crate::multiscale::{
     error::MultiscaleEmbeddingError,
     json::deserialize_canonical_json,
-    records::codec::{checked_slots, expect_header, expect_key, try_vec_capacity, MAX_SOURCE_ROWS},
+    records::codec::{
+        checked_slots, expect_end, expect_header, expect_key, try_vec_capacity, MAX_SOURCE_ROWS,
+    },
 };
 
 pub(super) struct Preflight {
@@ -64,9 +66,7 @@ impl<'de> Visitor<'de> for PreflightVisitor {
         let profile: &str = map.next_value()?;
         expect_key(&mut map, "entries")?;
         let (entry_count, source_bytes) = map.next_value_seed(EntryPreflightSeed)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Preflight {
             profile_bytes: profile.len(),
             entry_count,
@@ -175,9 +175,7 @@ impl<'de> Visitor<'de> for CollectVisitor {
             expected_count: entry_count,
             entries,
         })?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Parsed {
             source_profile,
             entries,

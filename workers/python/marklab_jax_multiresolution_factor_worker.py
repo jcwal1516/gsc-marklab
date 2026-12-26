@@ -1,34 +1,30 @@
 #!/usr/bin/env python3
-"""Multiresolution spatial factor model: per-scale basis factors with Laplace uncertainty."""
 
-import json
 import math
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-import scipy
 
 from marklab_worker_support.factor_models import (
     align_factor_signs,
     delta_method_variance,
     entry_gradient,
+    fit_diagnostics,
     inverse_hessian_covariance,
     jax_objective,
     minimize_lbfgs,
     observed_feature_standardization,
+    unpack,
 )
+from marklab_worker_support.jax_request import start_model
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
     MIB,
     ContractError,
-    exact,
-    read_request,
-    require_versions,
     run_worker,
     sha256_hex,
     write_result,
@@ -37,12 +33,7 @@ from marklab_worker_support.standardization import inactive_names, scatter_rows
 
 
 def main() -> None:
-    require_versions(jax=jax.__version__, numpy=np.__version__, scipy=scipy.__version__)
-    jax.config.update("jax_enable_x64", True)
-    request_bytes = read_request(16 * MIB)
-    request = json.loads(request_bytes)
-    exact(request["format"], "marklab.jax_multiresolution_factor_request", "request.format")
-    exact(request["version"], 1, "request.version")
+    request, request_bytes = start_model(16 * MIB, "marklab.jax_multiresolution_factor_request")
     rows = request["rows"]
     values = np.asarray([row["values"] for row in rows], dtype=float)
     observed = np.asarray([row["observed"] for row in rows], dtype=bool)
@@ -61,8 +52,6 @@ def main() -> None:
     standardized = (fit_values - fit_means) / fit_scales
     training = np.where(fit_observed, standardized, 0.0)
     bases = [np.asarray(scale["basis_columns"], dtype=float).T for scale in request["scales"]]
-    coefficient_shapes = []
-    loading_shapes = []
     initial_parts = []
     residual = training.copy()
     for scale, basis in zip(request["scales"], bases, strict=True):
@@ -72,34 +61,24 @@ def main() -> None:
         root = np.sqrt(np.maximum(singular[:factors], 1e-8))
         coefficients = left[:, :factors] * root
         loadings = right_t[:factors].T * root
-        coefficient_shapes.append(coefficients.shape)
-        loading_shapes.append(loadings.shape)
-        initial_parts.extend([coefficients.ravel(), loadings.ravel()])
+        initial_parts.extend([coefficients, loadings])
         residual -= basis @ coefficients @ loadings.T
-    initial = np.concatenate(initial_parts)
+    shapes = [part.shape for part in initial_parts]
+    initial = np.concatenate([part.ravel() for part in initial_parts])
     bases_jax = [jnp.asarray(basis) for basis in bases]
     observed_jax = jnp.asarray(fit_observed)
     standardized_jax = jnp.asarray(standardized)
 
-    def unpack(parameters):
-        offset = 0
-        parts = []
-        for coefficient_shape, loading_shape in zip(
-            coefficient_shapes, loading_shapes, strict=True
-        ):
-            coefficient_size = int(np.prod(coefficient_shape))
-            loading_size = int(np.prod(loading_shape))
-            coefficients = parameters[offset : offset + coefficient_size].reshape(coefficient_shape)
-            offset += coefficient_size
-            loadings = parameters[offset : offset + loading_size].reshape(loading_shape)
-            offset += loading_size
-            parts.append((coefficients, loadings))
-        return parts
+    def scale_parts(parameters):
+        parts = unpack(parameters, shapes)
+        return list(zip(parts[::2], parts[1::2], strict=True))
 
     def scale_maps(parameters):
         return [
             basis @ coefficients @ loadings.T
-            for basis, (coefficients, loadings) in zip(bases_jax, unpack(parameters), strict=True)
+            for basis, (coefficients, loadings) in zip(
+                bases_jax, scale_parts(parameters), strict=True
+            )
         ]
 
     def reconstruction(parameters):
@@ -118,7 +97,7 @@ def main() -> None:
         residuals = jnp.where(observed_jax, prediction - standardized_jax, 0.0)
         penalty = 0.0
         for scale, (coefficients, loadings) in zip(
-            request["scales"], unpack(parameters), strict=True
+            request["scales"], scale_parts(parameters), strict=True
         ):
             penalty += scale["coefficient_precision"] * jnp.sum(coefficients * coefficients)
             penalty += request["loading_precision"] * jnp.sum(loadings * loadings)
@@ -138,7 +117,7 @@ def main() -> None:
     )
     rotations = []
     offset = 0
-    for coefficients, loadings in unpack(np.asarray(fit.x)):
+    for coefficients, loadings in scale_parts(np.asarray(fit.x)):
         rank = coefficients.shape[1]
         for left in range(rank):
             for right in range(left + 1, rank):
@@ -162,7 +141,7 @@ def main() -> None:
     variance_total = float(variances.sum())
     if variance_total <= 0.0:
         raise ContractError("multiresolution fit has no scale contribution")
-    fitted_parts = unpack(np.asarray(fit.x))
+    fitted_parts = scale_parts(np.asarray(fit.x))
     scale_contributions = []
     for scale_index, (scale, (coefficients, loadings), variance) in enumerate(
         zip(request["scales"], fitted_parts, variances, strict=True)
@@ -238,10 +217,7 @@ def main() -> None:
         "masked_predictions": masked_predictions,
         "masked_rmse": math.sqrt(sum(errors) / len(errors)),
         "diagnostics": {
-            "objective_initial": initial_objective,
-            "objective_final": float(fit.fun),
-            "iterations": int(fit.nit),
-            "gradient_max_absolute": float(np.max(np.abs(fit.jac))),
+            **fit_diagnostics(initial_objective, fit),
             "covariance": "posterior_curvature_identified_subspace",
         },
         "fit_state": "approximate_only",

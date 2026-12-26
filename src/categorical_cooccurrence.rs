@@ -36,7 +36,6 @@ struct RequestLimits {
     maximum_retained_bytes: usize,
 }
 
-/// One categorical cell row with coordinates in the declared physical frame.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalCooccurrenceCell {
@@ -46,7 +45,6 @@ pub struct CategoricalCooccurrenceCell {
     pub class_id: String,
 }
 
-/// One ordered categorical channel declaration.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalCooccurrenceChannel {
@@ -59,7 +57,6 @@ pub struct CategoricalCooccurrenceChannel {
     pub classes: Vec<String>,
 }
 
-/// Explicit input, output, work, and retained-memory ceilings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CategoricalCooccurrenceLimits {
     pub maximum_points: usize,
@@ -70,7 +67,6 @@ pub struct CategoricalCooccurrenceLimits {
     pub maximum_retained_bytes: usize,
 }
 
-/// Availability of one directed class-pair co-occurrence ratio.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CategoricalCooccurrenceStatus {
@@ -100,7 +96,6 @@ pub struct CategoricalCooccurrenceMatrix {
     pub entries: Vec<CategoricalCooccurrenceEntry>,
 }
 
-/// Complete bounded categorical co-occurrence result.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalCooccurrenceResult {
@@ -115,7 +110,6 @@ pub struct CategoricalCooccurrenceResult {
     pub matrices: Vec<CategoricalCooccurrenceMatrix>,
 }
 
-/// Rejected categorical input, resource request, geometry, or numerical result.
 #[derive(Debug, Error, PartialEq)]
 pub enum CategoricalCooccurrenceError {
     #[error("invalid categorical co-occurrence input: {0}")]
@@ -128,7 +122,6 @@ pub enum CategoricalCooccurrenceError {
     Numerical(String),
 }
 
-/// Compute cumulative directed categorical co-occurrence at fixed physical radii.
 pub fn categorical_cooccurrence(
     coordinate_frame_id: &str,
     coordinate_unit: &str,
@@ -159,7 +152,6 @@ pub fn categorical_cooccurrence(
     )
 }
 
-/// Decode and analyze one strict version-1 categorical co-occurrence request.
 pub fn categorical_cooccurrence_from_json(
     input: &[u8],
 ) -> Result<CategoricalCooccurrenceResult, CategoricalCooccurrenceError> {

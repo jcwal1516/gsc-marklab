@@ -3,6 +3,10 @@ use marklab_cohort::{
     PairedPatientEndpoint, PairedPatientPermutationSpec, PermutationAlternative,
 };
 
+mod support;
+
+use support::{random_signs, signed, studentized, Tails};
+
 const NAMESPACE: u64 = 0x7061_6972_5f73_6967;
 
 fn paired_records(differences: &[f64]) -> Vec<PairedPatientEndpoint> {
@@ -78,55 +82,9 @@ fn paired_sign_flip_matches_a_slow_reference() {
 }
 
 fn slow_reference_p_value(differences: &[f64], spec: &PairedPatientPermutationSpec) -> f64 {
-    let observed = studentized(differences);
-    let mut lower = 0usize;
-    let mut upper = 0usize;
-    for replicate in 0..spec.permutations {
-        let mut state = derive_seed(spec.seed, replicate);
-        let signed = differences
-            .iter()
-            .enumerate()
-            .map(|(index, difference)| {
-                state = splitmix64(state ^ index as u64);
-                if state & 1 == 0 {
-                    *difference
-                } else {
-                    -*difference
-                }
-            })
-            .collect::<Vec<_>>();
-        let statistic = studentized(&signed);
-        lower += usize::from(statistic <= observed);
-        upper += usize::from(statistic >= observed);
-    }
-    let denominator = (spec.permutations + 1) as f64;
-    match spec.alternative {
-        PermutationAlternative::Less => (lower as f64 + 1.0) / denominator,
-        PermutationAlternative::Greater => (upper as f64 + 1.0) / denominator,
-        PermutationAlternative::TwoSided => {
-            (2.0 * ((lower.min(upper) as f64 + 1.0) / denominator)).min(1.0)
-        }
-    }
-}
-
-fn studentized(values: &[f64]) -> f64 {
-    let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let variance = values
-        .iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f64>()
-        / (values.len() - 1) as f64;
-    mean / (variance / values.len() as f64).sqrt()
-}
-
-fn derive_seed(base_seed: u64, replicate: usize) -> u64 {
-    splitmix64(splitmix64(base_seed ^ NAMESPACE) ^ replicate as u64)
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
+    let null = (0..spec.permutations).map(|replicate| {
+        let signs = random_signs(spec.seed, NAMESPACE, replicate, differences.len());
+        studentized(&signed(differences, &signs))
+    });
+    Tails::count(studentized(differences), null).p_value(spec.alternative)
 }

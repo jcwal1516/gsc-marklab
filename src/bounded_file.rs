@@ -1,5 +1,3 @@
-//! Bounded reads of untrusted input files.
-//!
 //! The library and the `marklab` binary share this file, so it depends on no crate error type:
 //! each caller maps [`BoundedFileError`] to its own error variant and message.
 //!
@@ -46,6 +44,21 @@ pub(crate) fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, BoundedFileEr
         Err(_) if reader.exceeded() => Err(BoundedFileError::TooLarge { limit: max_bytes }),
         Err(source) => Err(BoundedFileError::Io(source)),
     }
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn copy(
+    reader: &mut dyn Read,
+    writer: &mut dyn io::Write,
+    maximum: u64,
+    exceeded: &'static str,
+) -> io::Result<u64> {
+    let mut limited = reader.take(maximum.saturating_add(1));
+    let copied = io::copy(&mut limited, writer)?;
+    if copied > maximum {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, exceeded));
+    }
+    Ok(copied)
 }
 
 fn open_checked(path: &Path, max_bytes: u64) -> Result<(File, u64), BoundedFileError> {

@@ -1,22 +1,20 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs, path::Path};
-
-use assert_cmd::Command;
+use crate::support::{
+    bayes_inputs::gridded_lgcp::{three_by_three, THREE_BY_THREE},
+    input_files::InputFiles,
+};
 
 #[test]
 fn seeded_lgcp_posterior_patterns_are_exactly_cell_bounded_and_repeatable() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let events = directory.path().join("events.csv");
-    let grid = directory.path().join("grid.csv");
-    let first = directory.path().join("patterns-first.json");
-    let second = directory.path().join("patterns-second.json");
-    write_fixture(&events, &grid);
-
-    run(&events, &grid, &first);
-    run(&events, &grid, &second);
-    let first_bytes = fs::read(&first).expect("first predictive artifact");
-    assert_eq!(first_bytes, fs::read(&second).expect("second artifact"));
+    let (events, grid) = three_by_three();
+    let inputs = InputFiles::new(&[("--events", &events), ("--grid", &grid)]);
+    let command = format!(
+        "bayes simulate-gridded-lgcp-posterior-predictive {THREE_BY_THREE} --seed 16101 \
+         --replicates 8 --prediction-seed 16102 --maximum-total-points 100000"
+    );
+    let first_bytes = inputs.run_bytes(&command);
+    assert_eq!(first_bytes, inputs.run_bytes(&command));
     let result: serde_json::Value =
         serde_json::from_slice(&first_bytes).expect("LGCP predictive JSON");
     assert_eq!(
@@ -67,92 +65,4 @@ fn seeded_lgcp_posterior_patterns_are_exactly_cell_bounded_and_repeatable() {
         result["approximation"]["continuous_intensity_bound"],
         "not_available"
     );
-}
-
-fn write_fixture(events: &Path, grid: &Path) {
-    let counts = [2, 5, 12];
-    let mut events_csv = String::from("event_id,x_um,y_um,covariate,offset\n");
-    for iy in 0..3 {
-        for (ix, &count) in counts.iter().enumerate() {
-            let covariate = ix as f64 - 1.0;
-            for event in 0..count {
-                let x = ix as f64 + (event as f64 + 1.0) / (count as f64 + 1.0);
-                let y = iy as f64 + ((event * 7 % count) as f64 + 1.0) / (count as f64 + 1.0);
-                writeln!(
-                    events_csv,
-                    "r{iy}c{ix}e{event},{x:.17},{y:.17},{covariate},0"
-                )
-                .expect("event row");
-            }
-        }
-    }
-    fs::write(events, events_csv).expect("events");
-    let mut grid_csv = String::from("ix,iy,covariate,offset\n");
-    for iy in 0..3 {
-        for ix in 0..3 {
-            writeln!(grid_csv, "{ix},{iy},{},0", ix as f64 - 1.0).expect("grid row");
-        }
-    }
-    fs::write(grid, grid_csv).expect("grid");
-}
-
-fn run(events: &Path, grid: &Path, output: &Path) {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "simulate-gridded-lgcp-posterior-predictive",
-            "--events",
-            events.to_str().unwrap(),
-            "--grid",
-            grid.to_str().unwrap(),
-            "--xmin-um",
-            "0",
-            "--ymin-um",
-            "0",
-            "--xmax-um",
-            "3",
-            "--ymax-um",
-            "3",
-            "--grid-x",
-            "3",
-            "--grid-y",
-            "3",
-            "--intercept-prior-mean",
-            "1.5",
-            "--intercept-prior-sd",
-            "1",
-            "--coefficient-prior-mean",
-            "0",
-            "--coefficient-prior-sd",
-            "1",
-            "--field-amplitude",
-            "0.4",
-            "--field-length-scale-um",
-            "1",
-            "--jitter",
-            "0.000001",
-            "--chains",
-            "2",
-            "--tune",
-            "1000",
-            "--draws",
-            "1000",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "16101",
-            "--replicates",
-            "8",
-            "--prediction-seed",
-            "16102",
-            "--maximum-total-points",
-            "100000",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
 }

@@ -1,22 +1,7 @@
 use marklab_sbi::{synthetic_likelihood_growth_front, SyntheticLikelihoodGrowthFrontSpec};
-use marklab_simulation::GrowthFrontInitialPoint;
-use serde::Deserialize;
 
 use super::cli_schema::GrowthFrontLikelihoodArgs;
-use super::{publish_json, CliError};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    initial: Vec<InitialPoint>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitialPoint {
-    position_um: f64,
-    density: f64,
-}
+use super::{growth_front_input::read_initial, publish_json, CliError};
 
 pub(super) fn run(args: GrowthFrontLikelihoodArgs) -> Result<(), CliError> {
     let GrowthFrontLikelihoodArgs {
@@ -43,20 +28,12 @@ pub(super) fn run(args: GrowthFrontLikelihoodArgs) -> Result<(), CliError> {
     } = args;
     let input_path = input;
     let output_path = out;
-    let bytes = super::read_input(
+    let (_, initial) = read_initial(
         &input_path,
         "synthetic-likelihood input must be a regular file within 16 MiB",
     )?;
-    let input: Input = serde_json::from_slice(&bytes)?;
     let result = synthetic_likelihood_growth_front(SyntheticLikelihoodGrowthFrontSpec {
-        initial: input
-            .initial
-            .into_iter()
-            .map(|row| GrowthFrontInitialPoint {
-                position_um: row.position_um,
-                density: row.density,
-            })
-            .collect(),
+        initial,
         diffusion_um2_per_time,
         carrying_capacity,
         final_time,

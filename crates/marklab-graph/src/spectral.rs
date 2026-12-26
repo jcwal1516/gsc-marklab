@@ -1,10 +1,9 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::eigendecomposition::symmetric_eigendecomposition;
+use crate::{eigendecomposition::symmetric_eigendecomposition, filter::matrix_vector, json_digest};
 use marklab_core::backend::ClaimStatus;
 
 const MAXIMUM_NODES: usize = 128;
@@ -170,15 +169,7 @@ pub fn graph_spectral_workflow(
         .iter()
         .map(|node| node.signal)
         .collect::<Vec<_>>();
-    let coefficients = eigenvectors
-        .iter()
-        .map(|mode| {
-            mode.iter()
-                .zip(&signal)
-                .map(|(basis, value)| basis * value)
-                .sum()
-        })
-        .collect::<Vec<f64>>();
+    let coefficients = matrix_vector(&eigenvectors, &signal);
     let reconstruction = (0..signal.len())
         .map(|node| {
             eigenvectors
@@ -218,18 +209,17 @@ pub fn graph_spectral_workflow(
             degree,
         })
         .collect::<Vec<_>>();
-    let digest_bytes = serde_json::to_vec(&serde_json::json!({
+    let graph_digest = json_digest(&serde_json::json!({
         "nodes": &nodes,
         "edges": &edges,
         "radius_um": spec.radius_um,
         "weight": spec.weight,
         "laplacian": spec.laplacian,
-    }))
-    .map_err(|error| GraphError::Numerical(error.to_string()))?;
+    }))?;
     Ok(GraphSpectralResult {
         format: "marklab.graph_spectral",
         version: 1,
-        graph_digest: format!("{:x}", Sha256::digest(digest_bytes)),
+        graph_digest,
         graph_rule: "physical_radius",
         radius_um: spec.radius_um,
         weight: spec.weight,
@@ -410,10 +400,10 @@ fn validate(spec: &GraphSpectralSpec) -> Result<(), GraphError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn repeated_eigenspace_spec(ids: [&str; 6]) -> GraphSpectralSpec {
+    pub(crate) fn repeated_eigenspace_spec(ids: [&str; 6]) -> GraphSpectralSpec {
         let coordinates = [
             [0.0, 0.0],
             [1.0, 0.0],

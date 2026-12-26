@@ -152,10 +152,7 @@ fn write_column(
                 }
                 AssayMarkValues::Categorical { levels, values } => {
                     write_part(writer, b"categorical")?;
-                    write_part(writer, &(levels.len() as u128).to_be_bytes())?;
-                    for level in levels {
-                        write_part(writer, level.as_bytes())?;
-                    }
+                    write_levels(writer, levels)?;
                     for value in values {
                         if let Some(value) = value {
                             let mut bytes = [0; 5];
@@ -188,10 +185,7 @@ fn write_column(
             declaration,
             values,
         } => {
-            write_part(writer, &(declaration.levels().len() as u128).to_be_bytes())?;
-            for level in declaration.levels() {
-                write_part(writer, level.as_bytes())?;
-            }
+            write_levels(writer, declaration.levels())?;
             for value in values {
                 write_part(writer, &value.to_be_bytes())?;
             }
@@ -202,10 +196,7 @@ fn write_column(
             values,
         } => {
             write_part(writer, &(*row_count as u128).to_be_bytes())?;
-            write_part(writer, &(declaration.levels().len() as u128).to_be_bytes())?;
-            for level in declaration.levels() {
-                write_part(writer, level.as_bytes())?;
-            }
+            write_levels(writer, declaration.levels())?;
             for value in values {
                 write_part(writer, &value.to_bits().to_be_bytes())?;
             }
@@ -214,10 +205,7 @@ fn write_column(
             declaration,
             values,
         } => {
-            write_part(writer, &(declaration.levels().len() as u128).to_be_bytes())?;
-            for level in declaration.levels() {
-                write_part(writer, level.as_bytes())?;
-            }
+            write_levels(writer, declaration.levels())?;
             for value in values {
                 write_part(writer, &value.to_be_bytes())?;
             }
@@ -255,6 +243,17 @@ fn write_column(
                 write_part(writer, &(count as u128).to_be_bytes())?;
             }
         }
+    }
+    Ok(())
+}
+
+fn write_levels(
+    writer: &mut ContentDigestWriter,
+    levels: &[String],
+) -> Result<(), DeclaredScalarInputError> {
+    write_part(writer, &(levels.len() as u128).to_be_bytes())?;
+    for level in levels {
+        write_part(writer, level.as_bytes())?;
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 use crate::output::{
     AnalysisSection, DiagnosticsResult, MarkedPatternResult, MultimodalResult,
-    SpectrumConfoundingConclusion, SpectrumNullInferenceSummary, SpectrumNullModel,
-    SpectrumNullSensitivitySummary, XiPeakShell, XiResolution,
+    SpectrumConfoundingConclusion, SpectrumNullInferenceSummary, SpectrumNullSensitivitySummary,
+    XiPeakShell, XiResolution,
 };
 
 fn xi_resolution_note(resolution: Option<&XiResolution>) -> String {
@@ -140,7 +140,7 @@ fn render_spectrum_null_sensitivity(
 
     format!(
         "Spectrum null sensitivity: primary null = {}; family-wise alpha = {:.4}; {}; {}; conclusion = {}\n\n",
-        spectrum_null_model_name(value.primary_null),
+        value.primary_null.as_str(),
         value.family_wise_alpha,
         render_spectrum_null_inference("unstratified", &value.unstratified),
         render_spectrum_null_inference("stratified", &value.stratified),
@@ -165,18 +165,6 @@ fn render_spectrum_null_inference(
         AnalysisSection::NotApplicable => format!("{name} = not applicable"),
         AnalysisSection::InsufficientData { reason } => {
             format!("{name} = insufficient data ({reason})")
-        }
-    }
-}
-
-fn spectrum_null_model_name(model: SpectrumNullModel) -> &'static str {
-    match model {
-        SpectrumNullModel::FixedPositionRandomLabeling => "fixed_position_random_labeling",
-        SpectrumNullModel::StratifiedFixedPositionRandomLabeling => {
-            "stratified_fixed_position_random_labeling"
-        }
-        SpectrumNullModel::ComponentSpecificFixedPositionRandomLabeling => {
-            "component_specific_fixed_position_random_labeling"
         }
     }
 }

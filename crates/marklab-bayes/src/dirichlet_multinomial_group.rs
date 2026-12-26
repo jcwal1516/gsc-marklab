@@ -1,7 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    diagnostics_satisfy_policy, is_sha256, validate_mcse_summary, SummarySupport,
+    claim_if_complete, is_sha256, validate_fit_state, validate_mcse_summary, SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
-    model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
+    model::{pymc_contract, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     BackendContract, BayesError, DiagnosticPolicy, FitState, McseScalarSummary, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, WorkerBackend,
 };
@@ -176,10 +176,7 @@ impl DirichletMultinomialGroupWorkerRequest {
             ));
         }
         let maximum_total_iterations = 400_000;
-        if u64::from(sampling.chains)
-            * (u64::from(sampling.tune_per_chain) + u64::from(sampling.draws_per_chain))
-            > maximum_total_iterations
-        {
+        if sampling.total_iterations() > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "Dirichlet-multinomial exceeds 400000 NUTS iterations".into(),
             ));
@@ -192,12 +189,7 @@ impl DirichletMultinomialGroupWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: DirichletMultinomialGroupModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -367,14 +359,12 @@ impl DirichletMultinomialGroupWorkerResult {
                 "Dirichlet-multinomial composition constraints are invalid".into(),
             ));
         }
-        let diagnostics_pass =
-            diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != diagnostics_pass {
-            return Err(BayesError::WorkerContract(
-                "Dirichlet-multinomial fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "Dirichlet-multinomial fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_result(
@@ -394,11 +384,10 @@ impl DirichletMultinomialGroupWorkerResult {
             diagnostics: self.diagnostics,
             posterior_predictive: self.posterior_predictive,
             seed: request.sampling.seed,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalPatientMulticlassGroupComposition
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalPatientMulticlassGroupComposition,
+            ),
             request_sha256: self.request_sha256,
         }
     }

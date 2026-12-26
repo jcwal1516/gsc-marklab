@@ -1,30 +1,20 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferred_kernel_sbc::{
-    validate_result, Calibration, Output, Resources, WorkerRequest, WorkerResult,
-};
-
 use std::path::PathBuf;
 
-use marklab_bayes::sha256_hex;
-use marklab_bayes::NutsSamplingSpec;
+use marklab_bayes::backend_versions::NUMPYRO_VERSION;
+use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferred_kernel_sbc::{
+    Diagnostics, Replicate, INFERRED_KERNEL,
+};
+use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_sbc::{
+    Output, WorkerRequest, WorkerResult,
+};
 
-use super::publish_json;
+use super::cli_schema::SbcAcceptance;
+use super::cross_backend::{self, sbc_worker};
 use super::replicated_arbitrary_window_lgcp_fit::{
     ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
 };
-use super::replicated_arbitrary_window_lgcp_inferred_kernel;
-use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
-use super::replicated_arbitrary_window_lgcp_inferred_kernel::PreparedReplicatedArbitraryWindowLgcpInferredKernel;
-use super::run_worker;
-use super::worker_identity;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::backend_versions::JAX_VERSION;
-use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
-
-const WORKER: &str =
-    "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_worker.py";
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::{self, InferredKernelPriorArgs};
+use super::{CliError, PosteriorSamplingArgs, ReplicatedArbitraryWindowLgcpInferredKernelArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -50,15 +40,8 @@ pub(crate) struct Args {
     /// Upper bound on tree depth.
     #[arg(long)]
     maximum_tree_depth: u32,
-    /// Smallest admitted p-value for simulation-based rank uniformity.
-    #[arg(long)]
-    minimum_rank_uniformity_p_value: f64,
-    /// Smallest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    minimum_coverage_90: f64,
-    /// Largest admitted empirical coverage of nominal 90% intervals.
-    #[arg(long)]
-    maximum_coverage_90: f64,
+    #[command(flatten)]
+    acceptance: SbcAcceptance,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
@@ -68,132 +51,39 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    if !(20..=100).contains(&args.replicates)
-        || !args.minimum_rank_uniformity_p_value.is_finite()
-        || !(0.0..=1.0).contains(&args.minimum_rank_uniformity_p_value)
-        || !args.minimum_coverage_90.is_finite()
-        || !args.maximum_coverage_90.is_finite()
-        || !(0.0..=args.maximum_coverage_90).contains(&args.minimum_coverage_90)
-        || args.maximum_coverage_90 > 1.0
-    {
-        return Err(CliError::Input(
-            "inferred-kernel replicated LGCP SBC controls are invalid".into(),
-        ));
-    }
-    let sampling = args.nuts.spec();
+    let controls = args
+        .acceptance
+        .valid_controls(args.replicates, "inferred-kernel replicated LGCP")?;
     let prepared = replicated_arbitrary_window_lgcp_inferred_kernel::prepare(
-        crate::bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs {
+        ReplicatedArbitraryWindowLgcpInferredKernelArgs {
             inputs: args.inputs,
             priors: args.priors,
             kernel: args.kernel,
-            nuts: args.nuts.clone(),
-            limits: args.limits.clone(),
+            nuts: args.nuts,
+            limits: args.limits,
             maximum_draw_node_work: args.maximum_draw_node_work,
             maximum_kernel_cube_work: args.maximum_kernel_cube_work,
             maximum_tree_depth: args.maximum_tree_depth,
             timeout_seconds: args.timeout_seconds,
-            out: std::path::PathBuf::new(),
+            out: PathBuf::new(),
         },
     )?;
-    let maximum_simulated_nodes = u64::from(args.replicates)
-        .checked_mul(args.limits.maximum_total_nodes as u64)
-        .ok_or_else(|| CliError::Input("inferred-kernel SBC node work overflows".into()))?;
-    let maximum_total_iterations = u64::from(args.replicates)
-        .checked_mul(u64::from(args.nuts.chains))
-        .and_then(|value| {
-            u64::from(args.nuts.tune)
-                .checked_add(u64::from(args.nuts.draws))
-                .and_then(|iterations| value.checked_mul(iterations))
-        })
-        .ok_or_else(|| CliError::Input("inferred-kernel SBC iterations overflow".into()))?;
-    let calibration = Calibration {
-        replicates: args.replicates,
-        rank_bins: 10,
-        interval_probability: 0.9,
-        latent_node_index: 0,
-        minimum_rank_uniformity_p_value: args.minimum_rank_uniformity_p_value,
-        minimum_coverage: args.minimum_coverage_90,
-        maximum_coverage: args.maximum_coverage_90,
-    };
-    let resources = Resources {
-        maximum_replicates: args.replicates,
-        maximum_simulated_nodes,
-        maximum_total_iterations,
-        maximum_output_bytes: 2 * 1_048_576,
-        timeout_seconds: args.timeout_seconds,
-    };
-    execute(
-        prepared,
-        sampling,
-        calibration,
-        resources,
-        args.timeout_seconds,
-        &args.out,
-    )
+    cross_backend::sbc(args.timeout_seconds, &args.out, |worker| {
+        let source: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
+        Ok(WorkerRequest::new(
+            &INFERRED_KERNEL,
+            prepared.source_request(),
+            source,
+            prepared.request_sha256(),
+            controls,
+            worker.contract("numpyro", NUMPYRO_VERSION),
+        ))
+    })
 }
 
-fn execute(
-    prepared: PreparedReplicatedArbitraryWindowLgcpInferredKernel,
-    sampling: NutsSamplingSpec,
-    calibration: Calibration,
-    resources: Resources,
-    timeout_seconds: u64,
-    out: &std::path::Path,
-) -> Result<(), CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = worker_identity(repository, WORKER)?.contract("numpyro", NUMPYRO_VERSION);
-    let request = WorkerRequest {
-        format: "marklab.numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_request",
-        version: 1,
-        backend: backend.clone(),
-        jax_version: JAX_VERSION,
-        source_request_sha256: prepared.request_sha256(),
-        source_request: serde_json::from_slice(prepared.request_bytes())?,
-        calibration: calibration.clone(),
-        resources: resources.clone(),
-    };
-    let bytes = serde_json::to_vec(&request)?;
-    let request_sha = sha256_hex(&bytes);
-    let worker_bytes = run_worker(repository, WORKER, &bytes, timeout_seconds)?;
-    let result: WorkerResult = serde_json::from_slice(&worker_bytes)?;
-    validate_result(
-        &result,
-        prepared.source_request(),
-        prepared.request_sha256(),
-        &backend,
-        &request_sha,
-        &calibration,
-    )
-    .map_err(super::protocol_error)?;
-    publish_json(
-        out,
-        &Output {
-            format: "marklab.replicated_arbitrary_window_lgcp_inferred_kernel_sbc",
-            version: 1,
-            backend: result.backend,
-            jax_version: result.jax_version,
-            input_sha256: result.input_sha256,
-            request_sha256: result.request_sha256,
-            source_request_sha256: result.source_request_sha256,
-            fit_state: result.fit_state,
-            sampling,
-            calibration,
-            resources,
-            replicates: result.replicates,
-            failures: result.failures,
-            diagnostics: result.diagnostics,
-            physical_latent_pattern_id: result.physical_latent_pattern_id,
-            physical_latent_node_id: result.physical_latent_node_id,
-            statistical_unit: StatisticalUnit::Patient,
-            assumptions: [
-                "prior_generative_counts_use_the_exact_replicated_hierarchy",
-                "kernel_amplitude_and_physical_length_are_drawn_from_declared_priors",
-                "every_failed_replicate_is_retained_with_its_reason",
-                "patients_not_patterns_nodes_or_cells_are_population_replicates",
-            ],
-            finite_result_policy:
-                "accept_only_complete_finite_replicates_and_declared_calibration_bounds",
-            claim_status: ClaimStatus::ExperimentalSimulationCalibration,
-        },
-    )
-}
+sbc_worker!(
+    WorkerRequest<'_, serde_json::Value>,
+    WorkerResult<Replicate, Diagnostics>,
+    Output<Replicate, Diagnostics>,
+    "marklab_numpyro_replicated_arbitrary_window_lgcp_inferred_kernel_sbc_worker.py"
+);

@@ -20,7 +20,6 @@ use super::{
     profile::{arrow_failure, role, schema},
 };
 
-/// Fully decode and validate borrowed canonical patch-region Arrow bytes.
 pub fn validate_patch_region_link_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -46,7 +45,6 @@ pub fn validate_patch_region_link_arrow_bytes(
     Ok(preflight)
 }
 
-/// Fully decode one managed patch-region Arrow artifact inside one integrity envelope.
 pub fn validate_patch_region_link_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -85,7 +83,6 @@ pub(crate) fn validate_patch_region_link_arrow_reader<R: Read + Seek + ?Sized>(
     Ok(preflight)
 }
 
-/// Verify borrowed patch-region Arrow bytes and mint a graph-bound runtime receipt.
 pub fn verify_patch_region_link_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -101,7 +98,6 @@ pub fn verify_patch_region_link_arrow_bytes(
     )
 }
 
-/// Verify a managed patch-region Arrow artifact and mint a graph-bound runtime receipt.
 pub fn verify_patch_region_link_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,

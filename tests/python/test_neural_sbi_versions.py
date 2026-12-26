@@ -1,15 +1,9 @@
-import importlib.util
 import unittest
-from pathlib import Path
 from unittest import mock
 
-WORKER = (
-    Path(__file__).resolve().parents[2]
-    / "workers/python/marklab_sbi_neural_estimators_worker.py"
-)
-SPEC = importlib.util.spec_from_file_location("neural_sbi_worker", WORKER)
-worker = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(worker)
+from worker_loading import load_worker
+
+worker = load_worker("marklab_sbi_neural_estimators_worker")
 
 
 class NeuralSbiVersionTests(unittest.TestCase):

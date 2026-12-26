@@ -134,7 +134,6 @@ impl Pattern {
         self.mark.is_empty()
     }
 
-    /// Materialize validated typed cell identities retained by a source adapter.
     pub fn typed_cell_ids(&self) -> Result<Option<Box<[CellId]>>> {
         self.cell_ids
             .as_deref()

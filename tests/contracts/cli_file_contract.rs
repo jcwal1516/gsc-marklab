@@ -1,102 +1,11 @@
 use std::{fmt::Write as _, fs, path::Path};
 
-use assert_cmd::Command;
 use predicates::str::contains;
 
-const CELLS: &str = "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n";
-const MASK: &str =
-    r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#;
-
-fn marklab() -> Command {
-    Command::cargo_bin("marklab").expect("binary")
-}
+use super::analyze_inputs::{analyze, inputs, marklab, write_config, MASK};
 
 fn path(path: &Path) -> &str {
     path.to_str().expect("UTF-8 path")
-}
-
-fn write_config(path: &Path, memory_budget_mib: usize) {
-    fs::write(
-        path,
-        format!(
-            r#"
-[analysis]
-mark_label = "marked"
-use_probabilistic_marks = false
-analyze_components = "auto"
-
-[validation]
-n_min = 4
-n_marked_min = 1
-n_unmarked_min = 1
-p_min = 0.01
-p_max = 0.99
-area_min_um2 = 1.0
-k_shell_min = 1
-largest_interpretable_scale_fraction = 0.33
-valid_mask_fraction_min = 0.5
-
-[spectrum]
-k_shells = 8
-low_k_shells = 2
-fit_low_k_alpha = true
-anisotropy_low_k_shells = 3
-
-[periodogram]
-enabled = false
-
-[multiscale_residual]
-enabled = false
-territory_detection = false
-min_territory_z = 2.5
-
-[permutation]
-b = 9
-seed = 123
-stratified = false
-strata_fields = []
-
-[inference]
-family_wise_alpha = 0.25
-
-[performance]
-threads = 1
-memory_budget_mib = {memory_budget_mib}
-k_chunk_modes = 16
-strict_repro = false
-save_intermediates = false
-
-[output]
-write_parquet_curves = false
-write_geojson_territories = true
-write_figures = false
-write_run_manifest = true
-"#
-        ),
-    )
-    .expect("write config");
-}
-
-fn analyze(cells: &Path, mask: &Path, config: &Path, out: &Path) -> Command {
-    let mut command = marklab();
-    command.args([
-        "analyze",
-        "--cells",
-        path(cells),
-        "--mask",
-        path(mask),
-        "--config",
-        path(config),
-        "--out",
-        path(out),
-        "--threads",
-        "1",
-    ]);
-    command
 }
 
 #[test]
@@ -109,7 +18,7 @@ fn analyze_rejects_a_directory_as_the_cell_table() {
     fs::write(&mask, MASK).expect("mask");
     write_config(&config, 512);
 
-    analyze(&cells, &mask, &config, &dir.path().join("out"))
+    analyze(&cells, &mask, &config, &dir.path().join("out"), "1")
         .assert()
         .failure()
         .stderr(contains(format!(
@@ -140,7 +49,7 @@ fn analyze_stops_loading_once_the_retained_cells_exceed_the_memory_budget() {
     .expect("mask");
     write_config(&config, 1);
 
-    analyze(&cells, &mask, &config, &dir.path().join("out"))
+    analyze(&cells, &mask, &config, &dir.path().join("out"), "1")
         .assert()
         .failure()
         .stderr(contains("exceeds configured budget 1 MiB"));
@@ -148,22 +57,16 @@ fn analyze_stops_loading_once_the_retained_cells_exceed_the_memory_budget() {
 
 #[test]
 fn analyze_refuses_to_replace_an_existing_timings_file() {
-    let dir = tempfile::tempdir().expect("temporary directory");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let timings = dir.path().join("timings.json");
-    fs::write(&cells, CELLS).expect("cells");
-    fs::write(&mask, MASK).expect("mask");
-    write_config(&config, 512);
 
-    analyze(&cells, &mask, &config, &dir.path().join("first"))
+    analyze(&cells, &mask, &config, &dir.path().join("first"), "1")
         .args(["--timings", path(&timings)])
         .assert()
         .success();
     let first = fs::read(&timings).expect("timings");
 
-    analyze(&cells, &mask, &config, &dir.path().join("second"))
+    analyze(&cells, &mask, &config, &dir.path().join("second"), "1")
         .args(["--timings", path(&timings)])
         .assert()
         .failure()

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use rand::seq::SliceRandom;
+
 mod cellular;
 mod chebyshev_heat;
 mod diffusion_wavelet;
@@ -37,7 +39,7 @@ pub use diffusion_wavelet::{
     graph_diffusion_wavelet_workflow, DiffusionWaveletLevel, DiffusionWaveletTransformResult,
     DiffusionWaveletTree, GraphDiffusionWaveletResult, GraphDiffusionWaveletSpec,
 };
-pub use filter::chebyshev_apply;
+pub(crate) use filter::chebyshev_apply;
 pub use graph_signal::{
     graph_dirichlet_energy, graph_smoothness_permutation_test, local_embedding_roughness,
     summarize_graph_signal_input, GraphDirichletEnergyResult, GraphDirichletEnergySpec,
@@ -117,8 +119,37 @@ pub use wavelet::{
 };
 
 pub(crate) use eigendecomposition::symmetric_eigendecomposition_with_limit;
-pub(crate) use filter::{heat_chebyshev_coefficients, heat_grid_error};
 
 pub(crate) fn identifier_error(subject: &str) -> String {
     format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
+}
+
+pub(crate) fn json_digest(value: &impl serde::Serialize) -> Result<String, GraphError> {
+    let bytes =
+        serde_json::to_vec(value).map_err(|error| GraphError::Numerical(error.to_string()))?;
+    Ok(marklab_core::backend::sha256_hex(&bytes))
+}
+
+pub(crate) fn is_increasing_positive(values: &[f64], maximum_count: usize) -> bool {
+    (1..=maximum_count).contains(&values.len())
+        && values.iter().all(|value| value.is_finite() && *value > 0.0)
+        && values.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+pub(crate) fn permute_within_strata<'a, T: Clone>(
+    observed: &[T],
+    strata: impl Iterator<Item = &'a Vec<usize>>,
+    permuted: &mut [T],
+    rng: &mut rand_chacha::ChaCha20Rng,
+) {
+    for indices in strata {
+        let mut donors = indices
+            .iter()
+            .map(|index| observed[*index].clone())
+            .collect::<Vec<_>>();
+        donors.shuffle(rng);
+        for (receiver, donor) in indices.iter().zip(donors) {
+            permuted[*receiver] = donor;
+        }
+    }
 }

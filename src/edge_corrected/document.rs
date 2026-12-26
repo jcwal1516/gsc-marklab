@@ -12,69 +12,157 @@ use crate::{
     workflow_codec::unit_interval,
 };
 pub(crate) use marklab_core::backend::is_sha256 as valid_digest;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub(crate) fn decode<D: DeserializeOwned>(
-    text: &str,
-    name: &str,
-    validate: fn(&D) -> Result<()>,
-) -> Result<D> {
-    let document = serde_json::from_str(text)
-        .map_err(|error| MarklabError::Schema(format!("invalid {name} JSON: {error}")))?;
-    validate(&document)?;
-    Ok(document)
+/// An estimator result that is stored as a [`SpatialResultDocument`].
+pub trait StoredAnalysis: DeserializeOwned + Serialize {
+    const FORMAT: &'static str;
+    const FORMAT_VERSION: &'static str;
+    const TEXTS: DocumentTexts;
+
+    fn validate_document(&self) -> Result<()>;
 }
 
-pub(crate) fn pretty_json(document: &impl Serialize, name: &str) -> Result<String> {
-    serde_json::to_string_pretty(document)
-        .map_err(|error| MarklabError::Compute(format!("{name} encoding failed: {error}")))
+/// How messages name one format.
+pub struct DocumentTexts {
+    pub(crate) decoded: &'static str,
+    pub(crate) encoded: &'static str,
+    /// Set when the JSON is parsed again until its numbers no longer change.
+    pub(crate) normalized: Option<&'static str>,
+    pub(crate) format_error: &'static str,
+    pub(crate) workflow_error: &'static str,
 }
 
-pub(crate) fn stable_pretty_json<D: Serialize + DeserializeOwned>(
-    document: &D,
-    name: &str,
-    normalization_name: &str,
-) -> Result<String> {
-    let mut encoded = pretty_json(document, name)?;
-    for _ in 0..3 {
-        let decoded: D = serde_json::from_str(&encoded).map_err(|error| {
-            MarklabError::Compute(format!(
-                "{normalization_name} normalization failed: {error}"
-            ))
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialResultDocument<A> {
+    format: String,
+    format_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow: Option<SpatialWorkflowIdentity>,
+    analysis: A,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialCacheStatus {
+    Miss,
+    Hit,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialWorkflowIdentity {
+    pub cache_key: String,
+    pub cache_status: SpatialCacheStatus,
+    pub output_artifact_digest: String,
+    pub output_artifact_bytes: u64,
+}
+
+#[cfg(feature = "cli")]
+impl SpatialWorkflowIdentity {
+    pub(crate) fn new(
+        cache_key: marklab_project::ContentDigest,
+        cache_status: marklab_workflow::CacheStatus,
+        output_artifact: &marklab_project::ArtifactRef,
+    ) -> Self {
+        Self {
+            cache_key: cache_key.to_string(),
+            cache_status: match cache_status {
+                marklab_workflow::CacheStatus::Hit => SpatialCacheStatus::Hit,
+                marklab_workflow::CacheStatus::Miss => SpatialCacheStatus::Miss,
+            },
+            output_artifact_digest: output_artifact.digest().to_string(),
+            output_artifact_bytes: output_artifact.byte_len(),
+        }
+    }
+}
+
+impl<A: StoredAnalysis> SpatialResultDocument<A> {
+    pub fn new(analysis: A) -> Result<Self> {
+        let document = Self {
+            format: A::FORMAT.into(),
+            format_version: A::FORMAT_VERSION.into(),
+            workflow: None,
+            analysis,
+        };
+        document.validate()?;
+        Ok(document)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self> {
+        let document: Self = serde_json::from_str(text).map_err(|error| {
+            MarklabError::Schema(format!("invalid {} JSON: {error}", A::TEXTS.decoded))
         })?;
-        let next = pretty_json(&decoded, name)?;
-        if next == encoded {
-            return Ok(encoded);
-        }
-        encoded = next;
+        document.validate()?;
+        Ok(document)
     }
-    Err(MarklabError::Compute(format!(
-        "{name} JSON did not reach a stable numeric representation"
-    )))
-}
 
-pub(crate) fn validate_header(
-    (format, version): (&str, &str),
-    (expected_format, supported): (&str, &str),
-    workflow: Option<(&str, &str, u64)>,
-    format_error: &str,
-    workflow_error: &str,
-) -> Result<()> {
-    if format != expected_format {
-        return Err(MarklabError::Schema(format_error.into()));
+    pub fn analysis(&self) -> &A {
+        &self.analysis
     }
-    if version != supported {
-        return Err(MarklabError::UnsupportedFormatVersion {
-            found: version.into(),
-            supported: supported.into(),
-        });
+
+    pub fn into_analysis(self) -> A {
+        self.analysis
     }
-    if let Some((cache_key, digest, bytes)) = workflow {
-        if !valid_digest(cache_key) || !valid_digest(digest) || bytes == 0 {
-            return Err(MarklabError::Schema(workflow_error.into()));
+
+    pub fn with_workflow_identity(mut self, workflow: SpatialWorkflowIdentity) -> Result<Self> {
+        self.workflow = Some(workflow);
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn workflow(&self) -> Option<&SpatialWorkflowIdentity> {
+        self.workflow.as_ref()
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String> {
+        self.validate()?;
+        let mut encoded = self.encode()?;
+        let Some(normalized) = A::TEXTS.normalized else {
+            return Ok(encoded);
+        };
+        for _ in 0..3 {
+            let decoded: Self = serde_json::from_str(&encoded).map_err(|error| {
+                MarklabError::Compute(format!("{normalized} normalization failed: {error}"))
+            })?;
+            let next = decoded.encode()?;
+            if next == encoded {
+                return Ok(encoded);
+            }
+            encoded = next;
         }
+        Err(MarklabError::Compute(format!(
+            "{} JSON did not reach a stable numeric representation",
+            A::TEXTS.encoded
+        )))
     }
-    Ok(())
+
+    fn encode(&self) -> Result<String> {
+        serde_json::to_string_pretty(self).map_err(|error| {
+            MarklabError::Compute(format!("{} encoding failed: {error}", A::TEXTS.encoded))
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.format != A::FORMAT {
+            return Err(MarklabError::Schema(A::TEXTS.format_error.into()));
+        }
+        if self.format_version != A::FORMAT_VERSION {
+            return Err(MarklabError::UnsupportedFormatVersion {
+                found: self.format_version.clone(),
+                supported: A::FORMAT_VERSION.into(),
+            });
+        }
+        if self.workflow.as_ref().is_some_and(|workflow| {
+            !valid_digest(&workflow.cache_key)
+                || !valid_digest(&workflow.output_artifact_digest)
+                || workflow.output_artifact_bytes == 0
+        }) {
+            return Err(MarklabError::Schema(A::TEXTS.workflow_error.into()));
+        }
+        self.analysis.validate_document()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +244,24 @@ pub(crate) struct Point {
     pub(crate) eligible: bool,
 }
 
+pub(crate) fn valid_window(window: &ClassicalWindowSummary, strict: bool) -> bool {
+    window.coordinate_unit == WindowCoordinateUnit::Micrometre
+        && window.coordinate_frame == WindowCoordinateFrame::ExistingPatternPhysicalXy
+        && window.membership_policy == WindowMembershipPolicy::ClosedWindow
+        && window.area_um2.is_finite()
+        && window.area_um2 > 0.0
+        && window.perimeter_um.is_finite()
+        && window.perimeter_um > 0.0
+        && window.bounds_um.iter().all(|value| value.is_finite())
+        && window.component_count > 0
+        && valid_digest(&window.logical_digest)
+        && (!strict
+            || (window.bounds_um[0] < window.bounds_um[2]
+                && window.bounds_um[1] < window.bounds_um[3]
+                && window.ring_count == window.component_count.saturating_add(window.hole_count)
+                && window.vertex_count >= window.ring_count.saturating_mul(4)))
+}
+
 pub(crate) fn validate_analysis(
     analysis: Analysis<'_>,
     points: impl Iterator<Item = Point>,
@@ -172,22 +278,7 @@ pub(crate) fn validate_analysis(
     // Preserve the original isotropic g document's less restrictive geometry checks.
     let strict_geometry = !isotropic || !kernel;
     let window = a.window;
-    if window.coordinate_unit != WindowCoordinateUnit::Micrometre
-        || window.coordinate_frame != WindowCoordinateFrame::ExistingPatternPhysicalXy
-        || window.membership_policy != WindowMembershipPolicy::ClosedWindow
-        || !window.area_um2.is_finite()
-        || window.area_um2 <= 0.0
-        || !window.perimeter_um.is_finite()
-        || window.perimeter_um <= 0.0
-        || window.bounds_um.iter().any(|value| !value.is_finite())
-        || window.component_count == 0
-        || !valid_digest(&window.logical_digest)
-        || (strict_geometry
-            && (window.bounds_um[0] >= window.bounds_um[2]
-                || window.bounds_um[1] >= window.bounds_um[3]
-                || window.ring_count != window.component_count.saturating_add(window.hole_count)
-                || window.vertex_count < window.ring_count.saturating_mul(4)))
-    {
+    if !valid_window(window, strict_geometry) {
         return Err(invalid("result window is invalid"));
     }
     let minimum_radius = match a.statistic {

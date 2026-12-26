@@ -3,40 +3,27 @@ use std::collections::HashSet;
 use marklab_core::{HierarchyId, HierarchyKind};
 use thiserror::Error;
 
-/// Declared relationship of one hierarchy object to biological replication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReplicationRole {
     /// A declared eligible biological unit; downstream inference still selects its unit level.
     BiologicalUnit,
     /// A within-unit biological subsample, such as a donor TMA core.
-    BiologicalSubsample {
-        /// Explicit biological unit from which the subsample derives.
-        biological_source: HierarchyId,
-    },
+    BiologicalSubsample { biological_source: HierarchyId },
     /// A repeated technical measurement that is never an independent biological unit.
-    TechnicalReplicate {
-        /// Explicit biological unit measured by this replicate.
-        biological_source: HierarchyId,
-    },
+    TechnicalReplicate { biological_source: HierarchyId },
     /// A structural or contextual object that inherits the nearest declared source.
     Structural,
 }
 
-/// Stable category of a replication role, excluding any referenced source ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplicationRoleKind {
-    /// An eligible biological unit.
     BiologicalUnit,
-    /// A within-unit biological subsample.
     BiologicalSubsample,
-    /// A technical replicate.
     TechnicalReplicate,
-    /// A structural or contextual object.
     Structural,
 }
 
 impl ReplicationRole {
-    /// Return this role's category without exposing or comparing its source ID.
     pub fn kind(&self) -> ReplicationRoleKind {
         match self {
             Self::BiologicalUnit => ReplicationRoleKind::BiologicalUnit,
@@ -55,7 +42,6 @@ impl ReplicationRole {
     }
 }
 
-/// One explicitly identified hierarchy object and its compact parent relation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HierarchyNode {
     id: HierarchyId,
@@ -77,23 +63,19 @@ impl HierarchyNode {
         }
     }
 
-    /// Typed object identity.
     pub fn id(&self) -> &HierarchyId {
         &self.id
     }
 
-    /// Declared containment or lineage parent, if supplied.
     pub fn containment_parent(&self) -> Option<&HierarchyId> {
         self.containment_parent.as_ref()
     }
 
-    /// Explicit biological, subsample, technical, or structural role.
     pub fn replication_role(&self) -> &ReplicationRole {
         &self.role
     }
 }
 
-/// Explicit repeated observations belonging to one declared biological unit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepeatedMeasureSet {
     biological_unit: HierarchyId,
@@ -138,7 +120,6 @@ impl RepeatedMeasureSet {
         })
     }
 
-    /// Biological unit shared by the declared observations.
     pub fn biological_unit(&self) -> &HierarchyId {
         &self.biological_unit
     }
@@ -152,35 +133,20 @@ impl RepeatedMeasureSet {
     }
 }
 
-/// Shape errors detected before a repeated-measure set sees a hierarchy.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum RepeatedMeasureError {
-    /// A repeated set must contain at least two observations.
     #[error("repeated-measure set has {observed} observation(s); at least two are required")]
-    TooFewObservations {
-        /// Observed member count.
-        observed: usize,
-    },
-    /// One observation appears more than once in the set.
+    TooFewObservations { observed: usize },
     #[error("repeated-measure set repeats observation {observation}")]
-    DuplicateObservation {
-        /// Repeated observation ID.
-        observation: HierarchyId,
-    },
-    /// Observation kinds differ within one set.
+    DuplicateObservation { observation: HierarchyId },
     #[error("repeated-measure observations must all be {expected}, observed {observed}")]
     MixedObservationKinds {
         /// Kind established by the first member.
         expected: HierarchyKind,
-        /// Conflicting member kind.
         observed: HierarchyKind,
     },
-    /// This object kind cannot be a repeated observation in the data hierarchy.
     #[error("{kind} cannot be a repeated-measure observation")]
-    UnsupportedObservationKind {
-        /// Unsupported object kind.
-        kind: HierarchyKind,
-    },
+    UnsupportedObservationKind { kind: HierarchyKind },
 }
 
 fn supports_repeated_observation(kind: HierarchyKind) -> bool {

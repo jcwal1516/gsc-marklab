@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::Hash};
 
 use marklab_core::{CoordinateFrameId, SectionId, TransformId, UncertaintyId};
 
 use super::{
     Coordinate2D, Coordinate3D, CoordinateError, CoordinateFrame, CoordinateSpace, FrameTransform,
-    SerialSection, SerialSectionSeries, SpatialAxis, SpatialDimension, UncertaintyReference,
+    SerialSection, SerialSectionSeries, SpatialAxis, SpatialDimension, TransformMatrix,
+    UncertaintyReference,
 };
 
 /// A validated acyclic registry of explicit coordinate frames and transforms.
@@ -27,16 +28,22 @@ struct IndexedSerialSections {
 }
 
 impl CoordinateRegistry {
-    /// Validate declarations in their supplied order.
     pub fn new(
         frames: Vec<CoordinateFrame>,
         uncertainties: Vec<UncertaintyReference>,
         transforms: Vec<FrameTransform>,
         serial_section_series: Vec<SerialSectionSeries>,
     ) -> Result<Self, CoordinateError> {
-        let frame_indices = index_frames(&frames)?;
-        let uncertainty_indices = index_uncertainties(&uncertainties)?;
-        let transform_indices = index_transforms(&transforms)?;
+        let frame_indices = index_by_id(&frames, CoordinateFrame::id, |frame| {
+            CoordinateError::DuplicateFrame { frame }
+        })?;
+        let uncertainty_indices =
+            index_by_id(&uncertainties, UncertaintyReference::id, |uncertainty| {
+                CoordinateError::DuplicateUncertainty { uncertainty }
+            })?;
+        let transform_indices = index_by_id(&transforms, FrameTransform::id, |transform| {
+            CoordinateError::DuplicateTransform { transform }
+        })?;
         validate_uncertainty_frames(&uncertainties, &frame_indices)?;
         let endpoints = validate_transforms(
             &transforms,
@@ -67,46 +74,38 @@ impl CoordinateRegistry {
         })
     }
 
-    /// Registered frames in declaration order.
     pub fn frames(&self) -> &[CoordinateFrame] {
         &self.frames
     }
 
-    /// Registered uncertainty references in declaration order.
     pub fn uncertainties(&self) -> &[UncertaintyReference] {
         &self.uncertainties
     }
 
-    /// Registered transforms in declaration order.
     pub fn transforms(&self) -> &[FrameTransform] {
         &self.transforms
     }
 
-    /// Registered serial-section series in declaration order.
     pub fn serial_section_series(&self) -> &[SerialSectionSeries] {
         &self.serial_section_series
     }
 
-    /// Look up a frame by its exact identity.
     pub fn frame(&self, id: &CoordinateFrameId) -> Option<&CoordinateFrame> {
         self.frame_indices.get(id).map(|index| &self.frames[*index])
     }
 
-    /// Look up an uncertainty reference by its exact identity.
     pub fn uncertainty(&self, id: &UncertaintyId) -> Option<&UncertaintyReference> {
         self.uncertainty_indices
             .get(id)
             .map(|index| &self.uncertainties[*index])
     }
 
-    /// Look up a transform by its exact identity.
     pub fn transform(&self, id: &TransformId) -> Option<&FrameTransform> {
         self.transform_indices
             .get(id)
             .map(|index| &self.transforms[*index])
     }
 
-    /// Look up a serial-section series by its owning volume frame.
     pub fn serial_section_series_for_volume(
         &self,
         volume: &CoordinateFrameId,
@@ -116,7 +115,6 @@ impl CoordinateRegistry {
             .map(|index| &self.serial_section_series[*index])
     }
 
-    /// Look up a serial section by its globally unique hierarchy identity.
     pub fn serial_section(&self, id: &SectionId) -> Option<&SerialSection> {
         self.serial_section_indices
             .get(id)
@@ -125,7 +123,6 @@ impl CoordinateRegistry {
             })
     }
 
-    /// Require a registered physical-space frame.
     pub fn require_physical(
         &self,
         id: &CoordinateFrameId,
@@ -137,7 +134,6 @@ impl CoordinateRegistry {
         Ok(frame)
     }
 
-    /// Require a registered frame with the requested dimension.
     pub fn require_dimension(
         &self,
         id: &CoordinateFrameId,
@@ -154,7 +150,6 @@ impl CoordinateRegistry {
         Ok(frame)
     }
 
-    /// Validate finite values and construct a two-dimensional coordinate.
     pub fn coordinate_2d(
         &self,
         frame: &CoordinateFrameId,
@@ -165,7 +160,6 @@ impl CoordinateRegistry {
         Ok(Coordinate2D::new(frame.clone(), values))
     }
 
-    /// Validate finite values and construct a three-dimensional coordinate.
     pub fn coordinate_3d(
         &self,
         frame: &CoordinateFrameId,
@@ -182,49 +176,50 @@ impl CoordinateRegistry {
         coordinate: &Coordinate2D,
         chain: &[TransformId],
     ) -> Result<Coordinate2D, CoordinateError> {
-        let mut frame = coordinate.frame().clone();
-        let mut values = *coordinate.values();
-        self.require_dimension(&frame, SpatialDimension::Two)?;
-
-        for transform_id in chain {
-            let transform = self.require_transform(transform_id)?;
-            ensure_chain_source(transform, &frame)?;
-            values = transform
-                .matrix()
-                .apply_2d(values)
-                .expect("registry validates matrix dimensionality");
-            frame = transform.target().clone();
-            validate_coordinate(&frame, &values)?;
-        }
-
+        self.require_dimension(coordinate.frame(), SpatialDimension::Two)?;
+        let (frame, values) = self.apply_chain(
+            coordinate.frame(),
+            *coordinate.values(),
+            chain,
+            TransformMatrix::apply_2d,
+        )?;
         Ok(Coordinate2D::new(frame, values))
     }
 
-    /// Apply only the supplied ordered transform identities to a 3-D coordinate.
     pub fn apply_chain_3d(
         &self,
         coordinate: &Coordinate3D,
         chain: &[TransformId],
     ) -> Result<Coordinate3D, CoordinateError> {
-        let mut frame = coordinate.frame().clone();
-        let mut values = *coordinate.values();
-        self.require_dimension(&frame, SpatialDimension::Three)?;
+        self.require_dimension(coordinate.frame(), SpatialDimension::Three)?;
+        let (frame, values) = self.apply_chain(
+            coordinate.frame(),
+            *coordinate.values(),
+            chain,
+            TransformMatrix::apply_3d,
+        )?;
+        Ok(Coordinate3D::new(frame, values))
+    }
 
+    fn apply_chain<const N: usize>(
+        &self,
+        source: &CoordinateFrameId,
+        mut values: [f64; N],
+        chain: &[TransformId],
+        apply: impl Fn(&TransformMatrix, [f64; N]) -> Option<[f64; N]>,
+    ) -> Result<(CoordinateFrameId, [f64; N]), CoordinateError> {
+        let mut frame = source.clone();
         for transform_id in chain {
             let transform = self.require_transform(transform_id)?;
             ensure_chain_source(transform, &frame)?;
-            values = transform
-                .matrix()
-                .apply_3d(values)
+            values = apply(transform.matrix(), values)
                 .expect("registry validates matrix dimensionality");
             frame = transform.target().clone();
             validate_coordinate(&frame, &values)?;
         }
-
-        Ok(Coordinate3D::new(frame, values))
+        Ok((frame, values))
     }
 
-    /// Embed a placed 2-D section coordinate into its declared 3-D volume.
     pub fn embed_serial_section(
         &self,
         section_id: &SectionId,
@@ -279,43 +274,15 @@ impl CoordinateRegistry {
     }
 }
 
-fn index_frames(
-    frames: &[CoordinateFrame],
-) -> Result<HashMap<CoordinateFrameId, usize>, CoordinateError> {
-    let mut indices = HashMap::with_capacity(frames.len());
-    for (index, frame) in frames.iter().enumerate() {
-        if indices.insert(frame.id().clone(), index).is_some() {
-            return Err(CoordinateError::DuplicateFrame {
-                frame: frame.id().clone(),
-            });
-        }
-    }
-    Ok(indices)
-}
-
-fn index_uncertainties(
-    uncertainties: &[UncertaintyReference],
-) -> Result<HashMap<UncertaintyId, usize>, CoordinateError> {
-    let mut indices = HashMap::with_capacity(uncertainties.len());
-    for (index, uncertainty) in uncertainties.iter().enumerate() {
-        if indices.insert(uncertainty.id().clone(), index).is_some() {
-            return Err(CoordinateError::DuplicateUncertainty {
-                uncertainty: uncertainty.id().clone(),
-            });
-        }
-    }
-    Ok(indices)
-}
-
-fn index_transforms(
-    transforms: &[FrameTransform],
-) -> Result<HashMap<TransformId, usize>, CoordinateError> {
-    let mut indices = HashMap::with_capacity(transforms.len());
-    for (index, transform) in transforms.iter().enumerate() {
-        if indices.insert(transform.id().clone(), index).is_some() {
-            return Err(CoordinateError::DuplicateTransform {
-                transform: transform.id().clone(),
-            });
+fn index_by_id<T, K: Clone + Eq + Hash>(
+    items: &[T],
+    id: impl Fn(&T) -> &K,
+    duplicate: impl Fn(K) -> CoordinateError,
+) -> Result<HashMap<K, usize>, CoordinateError> {
+    let mut indices = HashMap::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        if indices.insert(id(item).clone(), index).is_some() {
+            return Err(duplicate(id(item).clone()));
         }
     }
     Ok(indices)

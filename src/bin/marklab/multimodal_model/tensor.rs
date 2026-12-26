@@ -2,10 +2,10 @@ use marklab_bayes::is_worker_timeout;
 use std::{collections::HashSet, path::PathBuf};
 
 use super::super::topology::{publish_json, read_input};
+use super::require_identifiers;
 use super::schema::TensorFactorSpec;
-use super::{require_identifiers, worker_assets};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -17,7 +17,7 @@ pub(super) fn run_tensor_factor(input: PathBuf, out: PathBuf) -> Result<(), CliE
     spec.entries
         .sort_by(|left, right| left.indices.cmp(&right.indices));
     validate_tensor_factor(&spec)?;
-    let assets = worker_assets::load("marklab_jax_scipy_tensor_factor_worker.py")?;
+    let assets = installed_worker("marklab_jax_scipy_tensor_factor_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_scipy_tensor_factor_request",
         "version": 1,

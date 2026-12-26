@@ -5,7 +5,6 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use crate::{multiscale::error::MultiscaleEmbeddingError, rational::greatest_common_divisor};
 
-/// Closed producer-declared nonzero patch-region relation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchRegionRelation {
     /// Producer declares the full patch footprint contained by the region.
@@ -23,7 +22,6 @@ impl PatchRegionRelation {
     }
 }
 
-/// One canonical nonzero producer declaration for a patch-region pair.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchRegionDeclaration {
     pub(super) patch_id: PatchId,
@@ -43,7 +41,6 @@ impl fmt::Debug for PatchRegionDeclaration {
 }
 
 impl PatchRegionDeclaration {
-    /// Declare exact `1/1` full containment supplied by the producer.
     pub fn fully_contained(patch_id: PatchId, region_id: RegionId) -> Self {
         Self {
             patch_id,
@@ -54,7 +51,6 @@ impl PatchRegionDeclaration {
         }
     }
 
-    /// Declare one reduced strict fraction between zero and one.
     pub fn partial_overlap(
         patch_id: PatchId,
         region_id: RegionId,
@@ -77,33 +73,32 @@ impl PatchRegionDeclaration {
         })
     }
 
-    /// Declared patch identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
 
-    /// Declared region identity.
     pub fn region_id(&self) -> &RegionId {
         &self.region_id
     }
 
-    /// Closed relation category.
     pub fn relation(&self) -> PatchRegionRelation {
         self.relation
     }
 
-    /// Exact positive overlap numerator.
     pub fn numerator(&self) -> u64 {
         self.numerator
     }
 
-    /// Exact positive overlap denominator.
     pub fn denominator(&self) -> u64 {
         self.denominator
     }
+
+    /// Both terms are cast before the division.
+    pub(in crate::multiscale) fn weight(&self) -> f64 {
+        (self.numerator as f64) / (self.denominator as f64)
+    }
 }
 
-/// Exact artifact bindings for one exhaustive declared assessment.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchRegionAssessmentBindings {
     pub(super) expected_regions_artifact_id: ArtifactId,
@@ -121,7 +116,6 @@ impl fmt::Debug for PatchRegionAssessmentBindings {
 }
 
 impl PatchRegionAssessmentBindings {
-    /// Bind expected regions, exact footprints, and converter content.
     pub fn new(
         expected_regions_artifact_id: ArtifactId,
         patch_footprints_artifact_id: ArtifactId,
@@ -136,22 +130,18 @@ impl PatchRegionAssessmentBindings {
         }
     }
 
-    /// Expected-region artifact identity.
     pub fn expected_regions_artifact_id(&self) -> ArtifactId {
         self.expected_regions_artifact_id
     }
 
-    /// Exact patch-footprint artifact identity.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 
-    /// Converter artifact identity.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.converter_artifact_id
     }
 
-    /// Converter exact content digest.
     pub fn converter_content_digest(&self) -> ContentDigest {
         self.converter_content_digest
     }

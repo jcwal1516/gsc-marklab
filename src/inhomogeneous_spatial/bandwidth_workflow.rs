@@ -2,7 +2,7 @@ use crate::result_vocabulary::{
     BandwidthSelectionMethod, BandwidthSelectionObjective, BandwidthTieBreak,
 };
 use crate::workflow_codec::invalid;
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -30,7 +30,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.gaussian-bandwidth-selected-spatial-result+json;version=1";
 const POLICY: &[u8] = b"serial;prespecified-increasing-bandwidth-candidates;mean-leave-one-out-log-event-intensity;smallest-exact-tie;selection-independent-of-spatial-curve;selected-gaussian-kl-v1";
 
-/// Durable typed node for prespecified Gaussian bandwidth selection followed by K/L.
 pub struct GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
     node: TypedNode<GaussianBandwidthSelectedSpatialAnalysis<'a>>,
 }
@@ -42,7 +41,6 @@ struct GaussianBandwidthSelectedSpatialAnalysis<'a> {
 }
 
 impl<'a> GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
-    /// Bind the exact pattern, window, candidate score contract, downstream controls, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -71,7 +69,6 @@ impl<'a> GaussianBandwidthSelectedSpatialAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Bound workflow specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -142,20 +139,21 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &GaussianBandwidthSelectionConfig) -> Result<ArtifactRef, NodeError> {
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: &config.radii_um,
-        candidate_bandwidths_um: &config.candidate_bandwidths_um,
-        integration_grid: config.integration_grid,
-        simulations: config.simulations,
-        seed: config.seed,
-        alpha: config.alpha,
-        minimum_intensity_per_um2: config.minimum_intensity_per_um2,
-        analysis_limits: config.analysis_limits,
-        selection_limits: config.selection_limits,
-        logical_digest: bandwidth_selection_configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: &config.radii_um,
+            candidate_bandwidths_um: &config.candidate_bandwidths_um,
+            integration_grid: config.integration_grid,
+            simulations: config.simulations,
+            seed: config.seed,
+            alpha: config.alpha,
+            minimum_intensity_per_um2: config.minimum_intensity_per_um2,
+            analysis_limits: config.analysis_limits,
+            selection_limits: config.selection_limits,
+            logical_digest: bandwidth_selection_configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(

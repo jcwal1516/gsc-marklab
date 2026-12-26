@@ -3,8 +3,12 @@ use std::sync::Arc;
 use ::arrow::datatypes::{DataType, Field, Schema};
 use marklab_parquet::{format::KeyValue, WriterProperties};
 
+pub(super) use super::super::driver::{
+    CELL_TABLE_METADATA_KEYS as METADATA_KEYS, CELL_TABLE_SCHEMA_ID as SCHEMA_ID,
+};
 use super::super::{
-    arrow::physical::validity_bytes, CellEmbeddingTablePhysicalBindings, ColumnarError,
+    arrow::physical::validity_bytes, driver::cell_table_metadata,
+    CellEmbeddingTablePhysicalBindings, ColumnarError,
 };
 
 pub(super) const PARQUET_MAGIC: &[u8; 4] = b"PAR1";
@@ -20,23 +24,11 @@ pub(super) const PUBLIC_BATCH_ROWS: usize = 8_192;
 pub(super) const PAGE_ROWS: usize = 1_024;
 pub(super) const PAGE_BYTES: usize = 1024 * 1024;
 
-pub(super) const SCHEMA_ID: &str = "marklab.cell_embedding_table";
-const SCHEMA_VERSION: &str = "1";
 pub(super) const ENCODING_VERSION: &str = "marklab.parquet.embedding-table.v1";
 pub(super) const CONTENT_KIND: &str = "application/vnd.marklab.cell-embedding-table.v1+parquet";
 pub(super) const ROOT_NAME: &str = "marklab_cell_embedding_table";
 /// Profile v1 pins the identity of the writer that defined it.
 pub(super) const CREATED_BY: &str = "marklab-embeddings/0.1.0 parquet-56.2.1 profile-v1";
-
-pub(super) const METADATA_KEYS: [&str; 7] = [
-    "marklab.encoding_version",
-    "marklab.expected_cells_artifact_id",
-    "marklab.logical_digest",
-    "marklab.provenance_artifact_id",
-    "marklab.row_link_artifact_id",
-    "marklab.schema_id",
-    "marklab.schema_version",
-];
 
 pub(super) fn embedding_schema(dimension: u32) -> Result<Schema, ColumnarError> {
     let length = i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
@@ -54,26 +46,10 @@ pub(super) fn embedding_schema(dimension: u32) -> Result<Schema, ColumnarError> 
     ]))
 }
 
-pub(super) fn metadata_values(bindings: CellEmbeddingTablePhysicalBindings) -> [String; 7] {
-    [
-        ENCODING_VERSION.to_owned(),
-        bindings.expected_cells_artifact_id().to_string(),
-        bindings.table_logical_digest().to_string(),
-        bindings.provenance_artifact_id().to_string(),
-        bindings.row_link_artifact_id().to_string(),
-        SCHEMA_ID.to_owned(),
-        SCHEMA_VERSION.to_owned(),
-    ]
-}
-
 pub(super) fn metadata_entries(
     bindings: CellEmbeddingTablePhysicalBindings,
 ) -> Vec<(String, String)> {
-    METADATA_KEYS
-        .iter()
-        .zip(metadata_values(bindings))
-        .map(|(key, value)| ((*key).to_owned(), value))
-        .collect()
+    cell_table_metadata(ENCODING_VERSION, bindings)
 }
 
 pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {

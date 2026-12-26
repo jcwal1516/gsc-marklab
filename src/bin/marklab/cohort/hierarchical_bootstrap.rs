@@ -8,8 +8,9 @@ use marklab_cohort::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    publication::publish_json, read_input_file, BootstrapEquivalenceArgs, CohortError,
-    HierarchicalBootstrapArgs,
+    input::{csv_rows, read_input_file},
+    publication::publish_json,
+    BootstrapEquivalenceArgs, CohortError, HierarchicalBootstrapArgs,
 };
 
 #[derive(Debug, Deserialize)]
@@ -81,20 +82,9 @@ fn read_records(path: &Path) -> Result<Vec<HierarchicalScalarRecord>, CohortErro
 pub(crate) fn read_records_from_bytes(
     bytes: &[u8],
 ) -> Result<Vec<HierarchicalScalarRecord>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    if !headers.iter().eq(["patient_id", "specimen_id", "endpoint"]) {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,specimen_id,endpoint".into(),
-        ));
-    }
-    reader
-        .deserialize::<CsvRow>()
-        .map(|decoded| {
-            let row = decoded.map_err(|error| CohortError::Input(error.to_string()))?;
+    csv_rows::<CsvRow>(bytes, &["patient_id", "specimen_id", "endpoint"])?
+        .map(|row| {
+            let row = row?;
             Ok(HierarchicalScalarRecord {
                 patient_id: row.patient_id,
                 specimen_id: row.specimen_id,

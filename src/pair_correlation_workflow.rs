@@ -1,6 +1,6 @@
 use crate::result_vocabulary::EdgeCorrection;
 use crate::workflow_codec::invalid;
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -25,7 +25,6 @@ const RESULT_KIND: &str =
 const EXECUTION_POLICY: &[u8] = b"serial;exact-rstar;epanechnikov;explicit-bandwidth;standard-border-radius-plus-bandwidth;whole-pattern-conditional-csr;erl";
 const IMPLEMENTATION: &str = "homogeneous-pair-correlation-analysis-node-v4";
 
-/// Cache-addressed homogeneous pair-correlation workflow.
 pub struct HomogeneousPairCorrelationAnalysisNode<'a> {
     node: TypedNode<HomogeneousPairCorrelationAnalysis<'a>>,
 }
@@ -37,7 +36,6 @@ struct HomogeneousPairCorrelationAnalysis<'a> {
 }
 
 impl<'a> HomogeneousPairCorrelationAnalysisNode<'a> {
-    /// Bind the exact pattern, window, kernel controls, null design, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -117,12 +115,13 @@ struct WindowArtifact<'a> {
 }
 
 fn window_artifact(window: &ObservationWindow2D) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&WindowArtifact {
-        logical_digest: window.descriptor().logical_digest.to_string(),
-        coordinate_frame: "existing_pattern_physical_xy",
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(WINDOW_KIND, &encoded).map_err(NodeError::input)
+    json_artifact(
+        WINDOW_KIND,
+        &WindowArtifact {
+            logical_digest: window.descriptor().logical_digest.to_string(),
+            coordinate_frame: "existing_pattern_physical_xy",
+        },
+    )
 }
 
 #[derive(Serialize)]
@@ -138,18 +137,19 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &HomogeneousPairCorrelationConfig) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        bandwidth_um: config.bandwidth_um(),
-        kernel: PairCorrelationKernel::Epanechnikov,
-        simulations: config.simulations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: config.radii_um(),
+            bandwidth_um: config.bandwidth_um(),
+            kernel: PairCorrelationKernel::Epanechnikov,
+            simulations: config.simulations(),
+            seed: config.seed(),
+            alpha: config.alpha(),
+            limits: config.limits(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate_result(

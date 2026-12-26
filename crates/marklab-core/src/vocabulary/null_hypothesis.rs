@@ -1,5 +1,4 @@
 crate::vocabulary_enum! {
-    /// The null hypothesis a fitted model or test is compared against.
     pub enum NullHypothesis {
         AllTypeSpecificComparisonGroupLogIntensityEffectsEqualZero => "all_type_specific_comparison_group_log_intensity_effects_equal_zero",
         ComparisonGroupLogIntensityEffectEqualsZero => "comparison_group_log_intensity_effect_equals_zero",

@@ -2007,7 +2007,6 @@ dependencies = [
  "marklab-core",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
 ]
 

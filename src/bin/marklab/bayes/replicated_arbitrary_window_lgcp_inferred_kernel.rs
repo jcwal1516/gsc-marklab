@@ -1,5 +1,6 @@
 pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferred_kernel::{
-    validate_result, KernelPriors, KernelResources, ResultDocument, WorkerRequest, WorkerResult,
+    validate_result, KernelPriors, KernelResources, ResultDocument, ValidationContext,
+    WorkerRequest, WorkerResult,
 };
 
 use std::path::PathBuf;
@@ -9,12 +10,12 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
+use super::call_worker;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit;
 use super::replicated_arbitrary_window_lgcp_fit::{
     ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
 };
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -185,23 +186,10 @@ pub(crate) fn prepare(
 pub(crate) fn execute(
     prepared: &PreparedReplicatedArbitraryWindowLgcpInferredKernel,
 ) -> Result<ResultDocument, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let worker_result: WorkerResult = serde_json::from_slice(&bytes)?;
-    validate_result(
-        &worker_result,
-        &prepared.backend,
-        &prepared.request_sha256,
-        &prepared.source.request,
-        &prepared.source.request_sha256,
-        &prepared.resources,
-    )
-    .map_err(super::protocol_error)?;
+    let worker_result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
+    validate_result(&worker_result, &prepared.validation_context())
+        .map_err(super::protocol_error)?;
     Ok(ResultDocument {
         format: worker_result.format,
         version: worker_result.version,
@@ -246,14 +234,20 @@ pub(crate) fn execute(
 }
 
 impl PreparedReplicatedArbitraryWindowLgcpInferredKernel {
-    pub(crate) fn validate_result(&self, result: &ResultDocument) -> Result<(), CliError> {
-        result.validate_for(&marklab_bayes::protocol::replicated_arbitrary_window_lgcp_inferred_kernel::ValidationContext {
+    fn validation_context(&self) -> ValidationContext<'_> {
+        ValidationContext {
             source_request: &self.source.request,
             source_request_sha256: &self.source.request_sha256,
             backend: &self.backend,
             request_sha256: &self.request_sha256,
             kernel_priors: &self.kernel_priors,
             resources: &self.resources,
-        }).map_err(super::protocol_error)
+        }
+    }
+
+    pub(crate) fn validate_result(&self, result: &ResultDocument) -> Result<(), CliError> {
+        result
+            .validate_for(&self.validation_context())
+            .map_err(super::protocol_error)
     }
 }

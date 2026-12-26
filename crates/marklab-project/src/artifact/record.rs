@@ -7,7 +7,6 @@ use super::{
 use crate::{ArtifactRef, ContentDigest};
 
 impl ArtifactDraft {
-    /// Build a validated location-free declaration with stable artifact identity.
     pub fn new(
         content: ArtifactRef,
         schema: ArtifactSchema,
@@ -48,22 +47,18 @@ impl ArtifactDraft {
         &self.content
     }
 
-    /// Versioned semantic schema.
     pub fn schema(&self) -> &ArtifactSchema {
         &self.schema
     }
 
-    /// Optional exact native-table declaration.
     pub fn table(&self) -> Option<&TableManifest> {
         self.table.as_ref()
     }
 
-    /// Sorted direct artifact dependencies.
     pub fn dependencies(&self) -> &[ArtifactId] {
         &self.dependencies
     }
 
-    /// Sorted bounded semantic metadata.
     pub fn semantic_metadata(&self) -> &BTreeMap<String, String> {
         &self.semantic_metadata
     }
@@ -83,7 +78,6 @@ impl ArtifactDraft {
 }
 
 impl ArtifactRecord {
-    /// Build a validated record and compute its location-independent identity.
     pub fn new(
         content: ArtifactRef,
         schema: ArtifactSchema,
@@ -124,37 +118,30 @@ impl ArtifactRecord {
         })
     }
 
-    /// Schema- and content-bound artifact identity.
     pub fn id(&self) -> ArtifactId {
         self.id
     }
 
-    /// Location-independent digest of the semantic declaration.
     pub fn semantic_digest(&self) -> ContentDigest {
         self.semantic_digest
     }
 
-    /// Exact encoded-byte reference.
     pub fn content(&self) -> &ArtifactRef {
         &self.content
     }
 
-    /// Versioned semantic schema.
     pub fn schema(&self) -> &ArtifactSchema {
         &self.schema
     }
 
-    /// Optional exact native-table declaration.
     pub fn table(&self) -> Option<&TableManifest> {
         self.table.as_ref()
     }
 
-    /// Sorted direct artifact dependencies.
     pub fn dependencies(&self) -> &[ArtifactId] {
         &self.dependencies
     }
 
-    /// Sorted bounded semantic metadata.
     pub fn semantic_metadata(&self) -> &BTreeMap<String, String> {
         &self.semantic_metadata
     }

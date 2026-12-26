@@ -11,7 +11,6 @@ pub struct MassSpectrum {
 }
 
 impl MassSpectrum {
-    /// Validate and build a spectrum.
     pub fn new(mz: Vec<f64>, intensity: Vec<f64>) -> Result<Self, SpectrumError> {
         let invalid = |message: String| Err(SpectrumError::Spectrum(message));
         if mz.len() != intensity.len() {
@@ -51,12 +50,10 @@ impl MassSpectrum {
         Ok(Self { mz, intensity })
     }
 
-    /// m/z values in increasing order.
     pub fn mz(&self) -> &[f64] {
         &self.mz
     }
 
-    /// Intensities in m/z order.
     pub fn intensity(&self) -> &[f64] {
         &self.intensity
     }

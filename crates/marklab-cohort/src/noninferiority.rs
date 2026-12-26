@@ -6,7 +6,6 @@ use super::{
     CohortInferenceError,
 };
 
-/// Favorable direction and corresponding noninferiority boundary convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoninferiorityDirection {
     /// Larger effects are better; the null boundary is `-margin`.
@@ -15,51 +14,33 @@ pub enum NoninferiorityDirection {
     LowerIsBetter,
 }
 
-/// Frozen one-sided patient-level noninferiority design.
 #[derive(Clone, Debug)]
 pub struct NoninferioritySpec {
-    /// Explicit favorable direction.
     pub direction: NoninferiorityDirection,
-    /// Finite positive noninferiority margin magnitude.
     pub margin: f64,
     /// One-sided alpha, finite and below one half.
     pub alpha: f64,
-    /// Non-empty prespecified margin rationale reference.
     pub margin_rationale: String,
 }
 
-/// Patient-level Student-t noninferiority result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoninferiorityResult {
-    /// Independent patient count.
     pub patient_count: usize,
-    /// Stable mean patient effect.
     pub estimate: f64,
-    /// Sample standard error of the mean.
     pub standard_error: f64,
-    /// Student-t degrees of freedom.
     pub degrees_of_freedom: f64,
-    /// Favorable direction.
     pub direction: NoninferiorityDirection,
-    /// Positive margin magnitude.
     pub margin: f64,
-    /// Signed null boundary.
     pub null_boundary: f64,
-    /// One-sided alpha.
     pub alpha: f64,
-    /// Margin rationale reference.
     pub margin_rationale: String,
-    /// Favorable-direction test statistic.
     pub statistic: f64,
-    /// Upper-tail p-value for the favorable-direction statistic.
     pub p_value: f64,
     /// Lower bound when higher is better; upper bound when lower is better.
     pub confidence_bound: f64,
-    /// True only when p-value and matching one-sided bound reject the null.
     pub noninferior: bool,
 }
 
-/// Test one mean patient effect against a prespecified directional noninferiority margin.
 pub fn noninferiority_test(
     effects: &[PatientEffect],
     spec: &NoninferioritySpec,

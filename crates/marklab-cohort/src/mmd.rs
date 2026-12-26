@@ -1,103 +1,50 @@
 use super::{
-    pairwise::PairwiseStatistic, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
+    pairwise::PairwiseStatistic, BlockedResult, CohortInferenceError, PatientExchangeabilityBlock,
 };
 
-/// One complete finite fingerprint for one independent patient.
 #[derive(Clone, Debug)]
 pub struct Fingerprint {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Exact ordered feature names shared by all patients.
     pub features: Vec<String>,
-    /// Finite values aligned to `features`.
     pub values: Vec<f64>,
 }
 
-/// Prespecified positive-semidefinite kernel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MmdKernel {
-    /// Ordinary finite dot product.
     Linear,
-    /// Gaussian radial-basis kernel with fixed positive bandwidth.
     Rbf { bandwidth: f64 },
 }
 
-/// MMD-squared estimator convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MmdEstimator {
-    /// U-statistic excluding within-group diagonal terms.
     Unbiased,
-    /// V-statistic including within-group diagonal terms.
     Biased,
 }
 
-/// Frozen patient-level MMD design.
 #[derive(Clone, Debug)]
 pub struct MmdPermutationSpec {
-    /// First group label.
     pub group_a: String,
-    /// Second group label.
     pub group_b: String,
-    /// Frozen kernel.
     pub kernel: MmdKernel,
-    /// Frozen estimator convention.
     pub estimator: MmdEstimator,
-    /// Positive bounded permutation count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
 }
 
-/// Patient-level MMD permutation result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MmdPermutationResult {
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Feature dimension.
     pub feature_count: usize,
-    /// Frozen kernel.
     pub kernel: MmdKernel,
-    /// Frozen estimator convention.
     pub estimator: MmdEstimator,
-    /// Observed MMD-squared statistic.
     pub mmd_squared: f64,
-    /// Inclusive-plus-one one-sided-high p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
 }
 
-/// Patient-level MMD result together with its exact exchangeability design.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BlockedMmdPermutationResult {
-    result: MmdPermutationResult,
-    design: InferenceDesign,
-}
-
-impl BlockedMmdPermutationResult {
-    /// Permutation-test result computed under the blocked design.
-    pub fn result(&self) -> &MmdPermutationResult {
-        &self.result
-    }
-
-    /// Exact patient-level exchangeability design used for every replicate.
-    pub fn design(&self) -> &InferenceDesign {
-        &self.design
-    }
-
-    /// Consume the wrapper into its result and design.
-    pub fn into_parts(self) -> (MmdPermutationResult, InferenceDesign) {
-        (self.result, self.design)
-    }
-}
-
-/// Compare two patient fingerprint distributions using a frozen reusable kernel matrix.
 pub fn patient_level_mmd(
     fingerprints: &[Fingerprint],
     spec: &MmdPermutationSpec,
@@ -105,12 +52,11 @@ pub fn patient_level_mmd(
     run(fingerprints, None, spec).map(|test| test.result)
 }
 
-/// Compare two patient fingerprint distributions within exact exchangeability blocks.
 pub fn patient_level_blocked_mmd(
     fingerprints: &[Fingerprint],
     assignments: &[PatientExchangeabilityBlock],
     spec: &MmdPermutationSpec,
-) -> Result<BlockedMmdPermutationResult, CohortInferenceError> {
+) -> Result<BlockedResult<MmdPermutationResult>, CohortInferenceError> {
     run(fingerprints, Some(assignments), spec)
 }
 
@@ -118,7 +64,7 @@ fn run(
     fingerprints: &[Fingerprint],
     assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &MmdPermutationSpec,
-) -> Result<BlockedMmdPermutationResult, CohortInferenceError> {
+) -> Result<BlockedResult<MmdPermutationResult>, CohortInferenceError> {
     let comparison = PairwiseStatistic::Mmd(spec.kernel, spec.estimator).test(
         fingerprints,
         assignments,
@@ -138,7 +84,7 @@ fn run(
         permutations_requested: spec.permutations,
         seed: spec.seed,
     };
-    Ok(BlockedMmdPermutationResult {
+    Ok(BlockedResult {
         result,
         design: comparison.design,
     })

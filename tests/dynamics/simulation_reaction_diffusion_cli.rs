@@ -1,55 +1,23 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
-
-fn run(input: &std::path::Path, output: &std::path::Path) {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "simulate",
-            "reaction-diffusion",
-            "--input",
-            input.to_str().unwrap(),
-            "--final-time",
-            "1",
-            "--time-step",
-            "0.1",
-            "--record-every-steps",
-            "2",
-            "--maximum-cell-steps",
-            "1000",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-}
+use crate::support::command::run;
 
 #[test]
 fn linear_reaction_only_matches_exact_exponential_growth() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("input.json");
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "grid_x": 2,
-            "grid_y": 2,
-            "spacing_x_um": 1.0,
-            "spacing_y_um": 1.0,
-            "initial_row_major": [0.25, 0.5, 0.75, 1.0],
-            "diffusion_um2_per_time": 0.0,
-            "reaction": {"model": "linear", "rate_per_time": std::f64::consts::LN_2}
-        }))
-        .unwrap(),
-    )
-    .expect("input");
-    let output = directory.path().join("result.json");
-    run(&input, &output);
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("output")).expect("JSON");
+    let input = serde_json::json!({
+        "grid_x": 2,
+        "grid_y": 2,
+        "spacing_x_um": 1.0,
+        "spacing_y_um": 1.0,
+        "initial_row_major": [0.25, 0.5, 0.75, 1.0],
+        "diffusion_um2_per_time": 0.0,
+        "reaction": {"model": "linear", "rate_per_time": std::f64::consts::LN_2}
+    });
+    let result = run(
+        "simulate reaction-diffusion --final-time 1 --time-step 0.1 --record-every-steps 2 \
+         --maximum-cell-steps 1000",
+        input.to_string(),
+    );
     assert_eq!(result["format"], "marklab.reaction_diffusion");
     let expected = [0.5, 1.0, 1.5, 2.0];
     for (row, expected) in result["final_state"]
@@ -77,30 +45,23 @@ fn linear_reaction_only_matches_exact_exponential_growth() {
 
 #[test]
 fn fourier_diagnostic_recovers_a_known_two_micrometre_mode() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("input.json");
     let initial = (0..4)
         .flat_map(|_| [1.1, 0.9, 1.1, 0.9])
         .collect::<Vec<_>>();
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "grid_x": 4,
-            "grid_y": 4,
-            "spacing_x_um": 1.0,
-            "spacing_y_um": 1.0,
-            "initial_row_major": initial,
-            "diffusion_um2_per_time": 0.0,
-            "reaction": {"model": "linear", "rate_per_time": 0.0}
-        }))
-        .unwrap(),
-    )
-    .expect("input");
-    let output = directory.path().join("result.json");
-    run(&input, &output);
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("output")).expect("JSON");
+    let input = serde_json::json!({
+        "grid_x": 4,
+        "grid_y": 4,
+        "spacing_x_um": 1.0,
+        "spacing_y_um": 1.0,
+        "initial_row_major": initial,
+        "diffusion_um2_per_time": 0.0,
+        "reaction": {"model": "linear", "rate_per_time": 0.0}
+    });
+    let result = run(
+        "simulate reaction-diffusion --final-time 1 --time-step 0.1 --record-every-steps 2 \
+         --maximum-cell-steps 1000",
+        input.to_string(),
+    );
     assert!(
         (result["pattern"]["dominant_wavelength_um"]
             .as_f64()
@@ -129,47 +90,23 @@ fn fourier_diagnostic_recovers_a_known_two_micrometre_mode() {
 
 #[test]
 fn periodic_diffusion_matches_the_checkerboard_eigenmode_step() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("input.json");
     let initial = (0..4)
         .flat_map(|_| [1.1, 0.9, 1.1, 0.9])
         .collect::<Vec<_>>();
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "grid_x": 4,
-            "grid_y": 4,
-            "spacing_x_um": 1.0,
-            "spacing_y_um": 1.0,
-            "initial_row_major": initial,
-            "diffusion_um2_per_time": 0.1,
-            "reaction": {"model": "linear", "rate_per_time": 0.0}
-        }))
-        .unwrap(),
-    )
-    .expect("input");
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "simulate",
-            "reaction-diffusion",
-            "--input",
-            input.to_str().unwrap(),
-            "--final-time",
-            "0.1",
-            "--time-step",
-            "0.1",
-            "--record-every-steps",
-            "1",
-            "--maximum-cell-steps",
-            "100",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let input = serde_json::json!({
+        "grid_x": 4,
+        "grid_y": 4,
+        "spacing_x_um": 1.0,
+        "spacing_y_um": 1.0,
+        "initial_row_major": initial,
+        "diffusion_um2_per_time": 0.1,
+        "reaction": {"model": "linear", "rate_per_time": 0.0}
+    });
+    let result = run(
+        "simulate reaction-diffusion --final-time 0.1 --time-step 0.1 --record-every-steps 1 \
+         --maximum-cell-steps 100",
+        input.to_string(),
+    );
     for (index, row) in result["final_state"].as_array().unwrap().iter().enumerate() {
         let expected = if (index % 4).is_multiple_of(2) {
             1.096
@@ -179,4 +116,24 @@ fn periodic_diffusion_matches_the_checkerboard_eigenmode_step() {
         assert!((row["value"].as_f64().unwrap() - expected).abs() < 1e-12);
     }
     assert!((result["solver"]["maximum_cfl_number"].as_f64().unwrap() - 0.02).abs() < 1e-12);
+}
+
+#[test]
+fn a_duration_that_underflows_against_the_time_step_takes_one_step() {
+    let input = serde_json::json!({
+        "grid_x": 2,
+        "grid_y": 2,
+        "spacing_x_um": 1.0,
+        "spacing_y_um": 1.0,
+        "initial_row_major": [0.25, 0.5, 0.75, 1.0],
+        "diffusion_um2_per_time": 0.0,
+        "reaction": {"model": "linear", "rate_per_time": 1.0}
+    });
+    let result = run(
+        "simulate reaction-diffusion --final-time 1e-320 --time-step 1e10 --record-every-steps 1 \
+         --maximum-cell-steps 1000",
+        input.to_string(),
+    );
+    assert_eq!(result["solver"]["completed_steps"], 1);
+    assert_eq!(result["trajectory"][1]["time"], 1e-320);
 }

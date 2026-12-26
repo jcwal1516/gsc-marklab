@@ -2,15 +2,15 @@ use std::str::FromStr;
 
 use marklab::{
     embeddings::{
-        EffectiveReceptiveField, ExpectedPatchSet, ExpectedRegionSet, PatchBoundaryPolicy,
-        PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchRegionAssessment,
-        PatchRegionAssessmentBindings, PatchRegionDeclaration, PatchRegionLink, PositiveRational,
+        ExpectedPatchSet, ExpectedRegionSet, PatchBoundaryPolicy, PatchFootprint,
+        PatchFootprintSet, PatchRegionAssessment, PatchRegionAssessmentBindings,
+        PatchRegionDeclaration, PatchRegionLink,
     },
     workflow::{ArtifactId, ContentDigest},
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, RegionId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    HierarchyId, PatchId, RegionId, SlideId,
 };
+
+use crate::slide_domain::{half_micron_registry, patch_context, slide_hierarchy};
 
 const DOMAIN_BUDGET: usize = 512 * 1024 * 1024;
 
@@ -19,39 +19,17 @@ fn artifact(label: &[u8]) -> ArtifactId {
 }
 
 pub(crate) fn patch_region_scale_link(row_count: usize) -> PatchRegionLink {
-    let patient = HierarchyId::from(PatientId::new("scale-patient").expect("patient ID"));
     let slide_id = SlideId::new("scale-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let patches = (0..row_count)
         .map(|index| PatchId::new(format!("patch-{index:08}")).expect("patch ID"))
         .collect::<Vec<_>>();
     let region = RegionId::new("region-00000000").expect("region ID");
-    let mut nodes = Vec::with_capacity(row_count.checked_add(3).expect("node count"));
-    nodes.push(HierarchyNode::new(
-        patient.clone(),
-        None,
-        ReplicationRole::BiologicalUnit,
-    ));
-    nodes.push(HierarchyNode::new(
-        slide.clone(),
-        None,
-        ReplicationRole::TechnicalReplicate {
-            biological_source: patient,
-        },
-    ));
-    nodes.extend(patches.iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.push(HierarchyNode::new(
-        HierarchyId::from(region.clone()),
-        Some(slide.clone()),
-        ReplicationRole::Structural,
-    ));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    let leaves = patches.iter().cloned().map(HierarchyId::from);
+    let hierarchy = slide_hierarchy(
+        "scale-patient",
+        &slide_id,
+        leaves.chain([HierarchyId::from(region.clone())]),
+    );
     let expected_patches = ExpectedPatchSet::new(
         &hierarchy,
         slide_id.clone(),
@@ -72,7 +50,18 @@ pub(crate) fn patch_region_scale_link(row_count: usize) -> PatchRegionLink {
         .checked_mul(224)
         .and_then(|value| u64::try_from(value).ok())
         .expect("source width");
-    let context = context(&hierarchy, slide_id, source_width.max(224));
+    let context = patch_context(
+        &hierarchy,
+        slide_id,
+        half_micron_registry(
+            "scale-image-pixels",
+            "scale-slide-micrometers",
+            "scale-pixel-to-micrometer",
+        ),
+        [source_width.max(224), 224],
+        PatchBoundaryPolicy::FullyContainedOnly,
+        DOMAIN_BUDGET,
+    );
     let footprints = PatchFootprintSet::new(
         &hierarchy,
         &expected_patches,
@@ -125,60 +114,4 @@ pub(crate) fn patch_region_scale_link(row_count: usize) -> PatchRegionLink {
         DOMAIN_BUDGET,
     )
     .expect("patch-region link")
-}
-
-fn context(
-    hierarchy: &CohortHierarchy,
-    slide_id: SlideId,
-    source_width: u64,
-) -> PatchEmbeddingContext {
-    let image_id = CoordinateFrameId::new("scale-image-pixels").expect("image frame ID");
-    let physical_id = CoordinateFrameId::new("scale-slide-micrometers").expect("physical frame ID");
-    let transform_id = TransformId::new("scale-pixel-to-micrometer").expect("transform ID");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("registry");
-    PatchEmbeddingContext::new(
-        hierarchy,
-        &registry,
-        slide_id,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
-        [source_width, 224],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
-        PatchBoundaryPolicy::FullyContainedOnly,
-        DOMAIN_BUDGET,
-    )
-    .expect("context")
 }

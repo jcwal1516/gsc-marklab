@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_graph::{GraphLaplacian, GraphSignalInputSummary};
 use marklab_workflow::NodeError;
@@ -9,8 +9,9 @@ use crate::codecs::graph_signal::{GraphInput, SignalNode};
 use super::{
     cli_schema::GraphSignalLimits,
     durable::{self, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
+use crate::cli_error::memory_budget;
 
 #[derive(Clone, Copy)]
 pub(super) enum Analysis {
@@ -45,10 +46,7 @@ impl Analysis {
     }
 
     pub(super) fn memory_bytes(self, limits: GraphSignalLimits) -> Result<usize, CliError> {
-        let bytes = limits
-            .memory_budget_mib
-            .checked_mul(1024 * 1024)
-            .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+        let bytes = memory_budget(limits.memory_budget_mib)?;
         if matches!(self, Self::LocalRoughness { epsilon } if !epsilon.is_finite() || epsilon <= 0.0)
             || limits.maximum_nodes < 2
             || limits.maximum_edges == 0
@@ -228,12 +226,7 @@ impl GraphProject {
             .analysis
             .check_work(&input, self.limits.maximum_component_edge_visits)?;
         let retained = self.analysis.retained_bytes(&input, source_bytes)?;
-        if retained > memory_bytes {
-            return Err(CliError::Input(format!(
-                "{} retained-memory estimate {retained} exceeds budget {memory_bytes}",
-                self.analysis.name()
-            )));
-        }
+        super::require_within_budget(self.analysis.name(), retained, memory_bytes)?;
         let label = self.analysis.source_label();
         Source::ensure_all_unchanged(&sources, label)?;
         drop(node_bytes);
@@ -247,13 +240,13 @@ impl GraphProject {
         });
         let name = contract.id;
         let node = SourceNode::new(contract, label, sources, payload, execute, validate)?;
-        let run = durable::execute_node(
+        durable::run_node(
+            name,
             &self.project,
             &node,
             (self.analysis.schema(), 1),
-            MAXIMUM_RESULT_BYTES,
-        )?;
-        durable::publish(name, &self.out, &run.output, run.cache_status)
+            &self.out,
+        )
     }
 }
 
@@ -308,8 +301,4 @@ pub(super) fn laplacian_name(value: GraphLaplacian) -> &'static str {
         GraphLaplacian::Combinatorial => "combinatorial",
         GraphLaplacian::SymmetricNormalized => "symmetric_normalized",
     }
-}
-
-pub(super) fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

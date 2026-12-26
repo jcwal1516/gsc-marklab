@@ -4,46 +4,46 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
     match command {
         BayesCommand::Hierarchy(command) => match command {
             HierarchyCommands::BetaBinomialGroupGenderSlideHierarchyAgreement(arguments) => {
-                beta_binomial_group_gender_slide_agreement::run(*arguments)
+                cross_backend::run_agreement(*arguments)
             }
             HierarchyCommands::BetaBinomialGroupGenderSlideHierarchySensitivity(arguments) => {
-                beta_binomial_group_gender_slide_sensitivity::run(*arguments)
+                cross_backend::run_sensitivity(*arguments)
             }
             HierarchyCommands::BetaBinomialGroupGenderSlideHierarchySbc(arguments) => {
-                beta_binomial_group_gender_slide_sbc::run(*arguments)
+                cross_backend::run_sbc(*arguments, marklab_bayes::NumpyroBetaBinomialGroupGenderSlideSbcWorkerRequest::new)
             }
             HierarchyCommands::DirichletMultinomialGroup(arguments) => {
                 dirichlet_multinomial_group::run(*arguments)
             }
             HierarchyCommands::DirichletMultinomialGroupAgreement(arguments) => {
-                dirichlet_multinomial_group_agreement::run(*arguments)
+                cross_backend::run_agreement(*arguments)
             }
             HierarchyCommands::DirichletMultinomialGroupSensitivity(arguments) => {
-                dirichlet_multinomial_group_sensitivity::run(*arguments)
+                cross_backend::run_sensitivity(*arguments)
             }
             HierarchyCommands::DirichletMultinomialGroupSbc(arguments) => {
-                dirichlet_multinomial_group_sbc::run(*arguments)
+                cross_backend::run_sbc(*arguments, marklab_bayes::NumpyroDirichletMultinomialGroupSbcWorkerRequest::new)
             }
             HierarchyCommands::NegativeBinomialHierarchy(args) => {
                 negative_binomial_hierarchy::run(args)
             }
             HierarchyCommands::StudentTHierarchy(args) => student_t_hierarchy::run(args),
             HierarchyCommands::StudentTHierarchyAgreement(args) => {
-                student_t_hierarchy_agreement::run(args)
+                cross_backend::run_agreement(args)
             }
             HierarchyCommands::StudentTHierarchySensitivity(args) => {
-                student_t_hierarchy_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
-            HierarchyCommands::StudentTHierarchySbc(args) => student_t_hierarchy_sbc::run(args),
+            HierarchyCommands::StudentTHierarchySbc(args) => cross_backend::run_sbc(args, marklab_bayes::NumpyroStudentTSbcWorkerRequest::new),
             HierarchyCommands::BetaBinomialHierarchy(args) => beta_binomial_hierarchy::run(args),
             HierarchyCommands::BetaBinomialHierarchyAgreement(args) => {
-                beta_binomial_hierarchy_agreement::run(args)
+                cross_backend::run_agreement(args)
             }
             HierarchyCommands::BetaBinomialHierarchySensitivity(args) => {
-                beta_binomial_hierarchy_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
             HierarchyCommands::BetaBinomialHierarchySbc(args) => {
-                beta_binomial_hierarchy_sbc::run(args)
+                cross_backend::run_sbc(args, marklab_bayes::NumpyroBetaBinomialSbcWorkerRequest::new)
             }
             HierarchyCommands::BetaBinomialGroupRegression(args) => {
                 beta_binomial_group_regression::run(args)
@@ -52,33 +52,33 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
                 beta_binomial_group_gender_regression::run(args)
             }
             HierarchyCommands::BetaBinomialGroupGenderRegressionAgreement(args) => {
-                beta_binomial_group_gender_agreement::run(args)
+                cross_backend::run_agreement(args)
             }
             HierarchyCommands::BetaBinomialGroupGenderRegressionSensitivity(args) => {
-                beta_binomial_group_gender_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
             HierarchyCommands::BetaBinomialGroupGenderRegressionSbc(args) => {
-                beta_binomial_group_gender_sbc::run(args)
+                cross_backend::run_sbc(args, marklab_bayes::NumpyroBetaBinomialGroupGenderSbcWorkerRequest::new)
             }
             HierarchyCommands::BetaBinomialGroupGenderSlideHierarchy(args) => {
                 beta_binomial_group_gender_slide_hierarchy::run(args)
             }
             HierarchyCommands::BetaBinomialGroupRegressionAgreement(args) => {
-                beta_binomial_group_regression_agreement::run(args)
+                cross_backend::run_agreement(args)
             }
             HierarchyCommands::BetaBinomialGroupRegressionSensitivity(args) => {
-                beta_binomial_group_regression_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
             HierarchyCommands::BetaBinomialGroupRegressionSbc(args) => {
-                beta_binomial_group_regression_sbc::run(args)
+                cross_backend::run_sbc(args, marklab_bayes::NumpyroBetaBinomialGroupSbcWorkerRequest::new)
             }
             HierarchyCommands::NormalMean(args) => normal_mean::run(args),
             HierarchyCommands::HierarchicalNormal(args) => hierarchical::run(args),
             HierarchyCommands::HierarchicalNormalAgreement(args) => {
-                hierarchical_agreement::run(args)
+                cross_backend::run_agreement(args)
             }
             HierarchyCommands::HierarchicalNormalPriorSensitivity(args) => {
-                hierarchical_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
             HierarchyCommands::HierarchicalNormalSbc(args) => hierarchical_sbc::run(args),
             HierarchyCommands::MetaAnalysis(args) => meta_analysis::run(args),
@@ -140,10 +140,10 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
             PointProcessesCommands::BermanTurnerRefinement(args) => berman_turner::run(args),
             PointProcessesCommands::BuildGriddedLgcp(args) => gridded_lgcp::run(args),
             PointProcessesCommands::FitGriddedLgcp(args) => gridded_lgcp_fit::run(args),
-            PointProcessesCommands::GriddedLgcpAgreement(args) => gridded_lgcp_agreement::run(args),
-            PointProcessesCommands::GriddedLgcpSbc(args) => gridded_lgcp_sbc::run(args),
+            PointProcessesCommands::GriddedLgcpAgreement(args) => cross_backend::run_agreement(args),
+            PointProcessesCommands::GriddedLgcpSbc(args) => cross_backend::run_sbc(args, marklab_bayes::NumpyroGriddedLgcpSbcWorkerRequest::new),
             PointProcessesCommands::GriddedLgcpSensitivity(args) => {
-                gridded_lgcp_sensitivity::run(args)
+                cross_backend::run_sensitivity(args)
             }
             PointProcessesCommands::GriddedLgcpSpatialPpc(args) => {
                 gridded_lgcp_spatial_ppc::run(args)
@@ -245,7 +245,7 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
             ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpAgreement(args) => replicated_arbitrary_window_multitype_lgcp_agreement::run(*args),
             ArbitraryWindowCommands::FitReplicatedArbitraryWindowMultitypeLgcpInferredKernel(args) => replicated_arbitrary_window_multitype_lgcp_inferred_kernel::run(args),
             ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpInferredKernelAgreement(args) => replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::run(*args),
-            ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpInferredKernelPriorCalibration(args) => replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration::run(*args),
+            ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpInferredKernelPriorCalibration(args) => replicated_arbitrary_window_multitype_lgcp_prior_calibration::run_inferred_kernel(*args),
             ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpInferredKernelSbc(args) => replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::run(args),
             ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpPriorCalibration(args) => replicated_arbitrary_window_multitype_lgcp_prior_calibration::run(*args),
             ArbitraryWindowCommands::ReplicatedArbitraryWindowMultitypeLgcpSensitivity(args) => replicated_arbitrary_window_multitype_lgcp_sensitivity::run(*args),

@@ -1,6 +1,6 @@
 use marklab_core::backend::is_worker_timeout;
 use marklab_core::is_valid_identifier;
-use marklab_numerics::relative_eq;
+use marklab_numerics::{relative_eq, sigmoid};
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -360,10 +360,5 @@ fn probability(model: &GroupedConformalModel, features: &[f64]) -> f64 {
             .zip(&model.training_population_sd)
             .map(|((coefficient, (value, mean)), sd)| coefficient * (value - mean) / sd)
             .sum::<f64>();
-    if linear >= 0.0 {
-        1.0 / (1.0 + (-linear).exp())
-    } else {
-        let exponential = linear.exp();
-        exponential / (1.0 + exponential)
-    }
+    sigmoid(linear)
 }

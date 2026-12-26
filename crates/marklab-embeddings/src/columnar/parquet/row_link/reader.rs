@@ -17,12 +17,12 @@ use super::{
 };
 use crate::columnar::{
     admission::validate_identity, driver::validate_row_link_record, enforce_file_budget,
-    logical::validate_stock_columns, ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
+    logical::validate_stock_columns, stock::typed_column, ColumnarError, EmbeddingColumnarBudgets,
+    ParquetFailure,
 };
 
 const PARQUET: SpatialPhysicalEncoding = SpatialPhysicalEncoding::Parquet;
 
-/// Fully decode and validate borrowed canonical row-link Parquet bytes.
 pub fn validate_cell_embedding_row_link_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -46,7 +46,6 @@ pub fn validate_cell_embedding_row_link_parquet_bytes(
     decode_row_link_parquet(&mut source, row_link, prepared, budgets)
 }
 
-/// Fully decode a managed row link through one pre/post-verified store descriptor.
 pub fn validate_cell_embedding_row_link_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -72,7 +71,6 @@ pub fn validate_cell_embedding_row_link_parquet_from_store(
     })
 }
 
-/// Fully verify borrowed Parquet row-link bytes and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_row_link_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -89,7 +87,6 @@ pub fn verify_cell_embedding_row_link_parquet_bytes(
     )
 }
 
-/// Fully verify a managed Parquet row link and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_row_link_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -166,21 +163,12 @@ pub(in crate::columnar::parquet) fn visit_batch(
     mut visit: impl FnMut(usize, &str, u64, Option<u64>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     validate_stock_columns(batch, 3, parquet_failure(ParquetFailure::StockDecode))?;
-    let cells = batch
-        .column(0)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))?;
-    let source_cells = batch
-        .column(1)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))?;
-    let source_embeddings = batch
-        .column(2)
-        .as_any()
-        .downcast_ref::<UInt64Array>()
-        .ok_or_else(|| parquet_failure(ParquetFailure::StockDecode))?;
+    let cells =
+        typed_column::<StringArray>(batch, 0, parquet_failure(ParquetFailure::StockDecode))?;
+    let source_cells =
+        typed_column::<UInt64Array>(batch, 1, parquet_failure(ParquetFailure::StockDecode))?;
+    let source_embeddings =
+        typed_column::<UInt64Array>(batch, 2, parquet_failure(ParquetFailure::StockDecode))?;
     if cells.null_count() != 0 || source_cells.null_count() != 0 {
         return Err(parquet_failure(ParquetFailure::StockDecode));
     }

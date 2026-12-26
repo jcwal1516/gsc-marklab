@@ -1,36 +1,15 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, L_SHAPE, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
         analyze_isotropic_spatial_pattern, IsotropicSpatialConfig, IsotropicSpatialError,
         IsotropicSpatialLimits, IsotropicSpatialStatus,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    ObservationWindow2D, Pattern,
 };
 
-fn window(geojson: &str) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        geojson,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
-}
-
 fn pattern(x: [f64; 2], y: [f64; 2]) -> Pattern {
-    Pattern::from_arrays(
-        x.to_vec(),
-        y.to_vec(),
-        vec![0, 0],
-        pattern_meta(
-            "isotropic-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("isotropic-slide".into()),
-        ),
-    )
-    .expect("pattern")
+    unmarked_pattern("isotropic-case", &x, &y)
 }
 
 fn config(radius_um: f64) -> IsotropicSpatialConfig {
@@ -68,8 +47,7 @@ fn limits(
 
 #[test]
 fn rectangle_and_hole_visible_arc_fractions_match_analytic_oracles() {
-    let rectangle =
-        window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#);
+    let rectangle = window(SQUARE);
     let rectangle_result = analyze_isotropic_spatial_pattern(
         &pattern([1.0, 3.0], [5.0, 5.0]),
         &rectangle,
@@ -133,8 +111,7 @@ fn rectangle_and_hole_visible_arc_fractions_match_analytic_oracles() {
 
 #[test]
 fn boundary_centered_quarter_and_half_circles_have_exact_directed_weights() {
-    let rectangle =
-        window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#);
+    let rectangle = window(SQUARE);
     let result = analyze_isotropic_spatial_pattern(
         &pattern([0.0, 1.0], [0.0, 0.0]),
         &rectangle,
@@ -175,9 +152,7 @@ fn dense_visible_fraction(window: &ObservationWindow2D, center: [f64; 2], radius
 
 #[test]
 fn concave_window_matches_an_independent_dense_angular_oracle() {
-    let concave = window(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[4,0],[4,1],[1,1],[1,4],[0,4],[0,0]]]]}"#,
-    );
+    let concave = window(L_SHAPE);
     let result =
         analyze_isotropic_spatial_pattern(&pattern([0.5, 1.5], [0.5, 0.5]), &concave, &config(1.0))
             .expect("concave isotropic K/L");
@@ -198,8 +173,7 @@ fn concave_window_matches_an_independent_dense_angular_oracle() {
 
 #[test]
 fn exact_arc_work_memory_and_zero_visible_measure_boundaries_fail_explicitly() {
-    let window =
-        window(r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#);
+    let window = window(SQUARE);
     let points = pattern([2.0, 3.0], [2.0, 2.0]);
     let exact = analyze_isotropic_spatial_pattern(
         &points,

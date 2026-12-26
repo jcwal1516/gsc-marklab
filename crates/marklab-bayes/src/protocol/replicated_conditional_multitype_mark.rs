@@ -10,8 +10,10 @@
 //! `HalfNormal(pattern_sd_scale)`. The reference-type gauge holds at every level. The estimand is
 //! the population group shift in affinity contrasts (`group_affinity_shifts`, comparison minus
 //! reference). The log-score comparison is in-sample against per-pattern independent labels;
-//! `fit_state` uses the single-pattern NUTS policy and the claim does not depend on it.
+//! `fit_state` uses the shared NUTS policy and the claim does not depend on it.
 
+pub use super::conditional_multitype_mark::DiagnosticPolicy;
+use super::posterior_validation::{fit_state_valid, summary_valid};
 use crate::validation::require_identifier;
 use crate::BackendContract;
 use crate::BayesError;
@@ -81,17 +83,7 @@ pub struct Priors {
     pub pattern_sd_scale: f64,
 }
 
-#[derive(Debug, Serialize)]
-pub struct DiagnosticPolicy {
-    pub maximum_r_hat: f64,
-    pub minimum_bulk_ess: f64,
-    pub minimum_tail_ess: f64,
-    pub minimum_ebfmi: f64,
-    pub maximum_divergences: u64,
-    pub maximum_tree_depth_hits: u64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resources {
     pub maximum_patients: usize,
@@ -230,6 +222,54 @@ pub struct Output {
     pub claim_status: ClaimStatus,
 }
 
+macro_rules! fit_matches {
+    (
+        $fit:expr, $input_sha256:expr, $types:expr, $patients:expr, $patterns:expr,
+        $backend:expr, $sampling:expr
+    ) => {{
+        let (fit, types) = ($fit, $types);
+        let pairs = types * types.saturating_sub(1) / 2;
+        let summaries = fit
+            .baseline_affinities
+            .iter()
+            .chain(&fit.group_affinity_shifts)
+            .map(|row| &row.contrast)
+            .chain(fit.patient_affinities.iter().map(|row| &row.contrast))
+            .chain(fit.hierarchy_scales.iter().map(|row| &row.scale))
+            .chain(fit.pattern_checks.iter().flat_map(|row| {
+                std::iter::once(&row.expected_same_type_edges).chain(&row.expected_type_counts)
+            }))
+            .chain([&fit.comparison.spatial_hierarchical_composite_log_score]);
+        fit.version == 1
+            && fit.backend.matches($backend)
+            && fit.input_sha256 == $input_sha256
+            && fit.sampling.matches($sampling)
+            && fit.baseline_affinities.len() == pairs
+            && fit.group_affinity_shifts.len() == pairs
+            && fit.patient_affinities.len() == $patients * pairs
+            && fit.hierarchy_scales.len() == 4
+            && fit.pattern_checks.len() == $patterns
+            && fit
+                .pattern_checks
+                .iter()
+                .all(|row| row.expected_type_counts.len() == types)
+            && summaries.into_iter().all(summary_valid)
+            && fit
+                .comparison
+                .independent_pattern_label_composite_log_score
+                .is_finite()
+            && fit
+                .comparison
+                .mean_composite_log_score_improvement
+                .is_finite()
+            && fit_state_valid(
+                fit.fit_state,
+                &fit.diagnostics,
+                &crate::DiagnosticPolicy::default(),
+            )
+    }};
+}
+
 impl Output {
     pub fn validate_for(
         &self,
@@ -237,23 +277,19 @@ impl Output {
         reference_group: &str,
         reference_type: &str,
         radius_um: f64,
+        sampling: &NutsSamplingSpec,
         backend: &BackendContract,
     ) -> Result<(), BayesError> {
-        let expected_pairs = self.type_count * (self.type_count - 1) / 2;
-        let complete = self.diagnostics.prior_predictive_finite
-            && self.diagnostics.posterior_finite
-            && self.diagnostics.constraints_valid
-            && self.diagnostics.identifiability_checks_passed
-            && self.diagnostics.r_hat <= 1.01
-            && self.diagnostics.ess_bulk >= 400.0
-            && self.diagnostics.ess_tail >= 400.0
-            && self.diagnostics.minimum_ebfmi >= 0.2
-            && self.diagnostics.divergences == 0
-            && self.diagnostics.max_tree_depth_hits == 0;
         if self.format != "marklab.replicated_conditional_multitype_mark_fit"
-            || self.version != 1
-            || !self.backend.matches(backend)
-            || self.input_sha256 != input_sha256
+            || !fit_matches!(
+                self,
+                input_sha256,
+                self.type_ids.len(),
+                self.patient_count,
+                self.pattern_count,
+                backend,
+                sampling
+            )
             || self.reference_group != reference_group
             || self.group_ids.first().map(String::as_str) != Some(reference_group)
             || self.reference_type != reference_type
@@ -264,12 +300,7 @@ impl Output {
             || self.pattern_count < self.patient_count * 2
             || self.point_count < 24
             || self.type_count != self.type_ids.len()
-            || self.baseline_affinities.len() != expected_pairs
-            || self.group_affinity_shifts.len() != expected_pairs
-            || self.patient_affinities.len() != self.patient_count * expected_pairs
-            || self.pattern_checks.len() != self.pattern_count
             || self.edge_count == 0
-            || (self.fit_state == FitState::Complete) != complete
         {
             return Err(BayesError::WorkerContract(
                 "durable replicated conditional-mark result differs".into(),
@@ -305,71 +336,23 @@ pub fn validate_result(
     backend: &BackendContract,
     request_sha256: &str,
 ) -> Result<(), BayesError> {
-    let expected_pairs = request.type_ids.len() * (request.type_ids.len() - 1) / 2;
-    let summaries = result
-        .baseline_affinities
-        .iter()
-        .map(|row| &row.contrast)
-        .chain(result.group_affinity_shifts.iter().map(|row| &row.contrast))
-        .chain(result.patient_affinities.iter().map(|row| &row.contrast))
-        .chain(result.hierarchy_scales.iter().map(|row| &row.scale))
-        .chain(result.pattern_checks.iter().flat_map(|row| {
-            std::iter::once(&row.expected_same_type_edges).chain(row.expected_type_counts.iter())
-        }))
-        .chain(std::iter::once(
-            &result.comparison.spatial_hierarchical_composite_log_score,
-        ));
-    let finite = summaries.into_iter().all(summary_finite)
-        && result
-            .pattern_checks
-            .iter()
-            .all(|row| row.expected_type_counts.len() == request.type_ids.len())
-        && result
-            .comparison
-            .independent_pattern_label_composite_log_score
-            .is_finite()
-        && result
-            .comparison
-            .mean_composite_log_score_improvement
-            .is_finite();
-    let complete = result.diagnostics.prior_predictive_finite
-        && result.diagnostics.posterior_finite
-        && result.diagnostics.constraints_valid
-        && result.diagnostics.identifiability_checks_passed
-        && result.diagnostics.r_hat <= 1.01
-        && result.diagnostics.ess_bulk >= 400.0
-        && result.diagnostics.ess_tail >= 400.0
-        && result.diagnostics.minimum_ebfmi >= 0.2
-        && result.diagnostics.divergences == 0
-        && result.diagnostics.max_tree_depth_hits == 0;
     if result.format != "marklab.pymc_replicated_conditional_multitype_mark_result"
-        || result.version != 1
-        || !result.backend.matches(backend)
-        || result.input_sha256 != request.input_sha256
         || result.request_sha256 != request_sha256
-        || !result.sampling.matches(&request.sampling)
-        || result.baseline_affinities.len() != expected_pairs
-        || result.group_affinity_shifts.len() != expected_pairs
-        || result.patient_affinities.len() != request.patients.len() * expected_pairs
-        || result.hierarchy_scales.len() != 4
-        || result.pattern_checks.len() != request.patterns.len()
-        || !finite
-        || (result.fit_state == FitState::Complete) != complete
+        || !fit_matches!(
+            result,
+            request.input_sha256,
+            request.type_ids.len(),
+            request.patients.len(),
+            request.patterns.len(),
+            backend,
+            &request.sampling
+        )
     {
         return Err(BayesError::WorkerContract(
             "replicated conditional-mark backend result differs".into(),
         ));
     }
     Ok(())
-}
-
-fn summary_finite(summary: &McseScalarSummary) -> bool {
-    summary.mean.is_finite()
-        && summary.sd.is_finite()
-        && summary.interval_lower.is_finite()
-        && summary.interval_upper.is_finite()
-        && summary.sd >= 0.0
-        && summary.interval_lower <= summary.interval_upper
 }
 
 #[cfg(test)]

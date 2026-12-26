@@ -124,10 +124,8 @@ pub struct SpatialSlide {
     pub support: Value,
     pub unavailable: Option<String>,
     pub charged_work: usize,
-    /// Expected pair count per radius under the declared support rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_pairs: Option<Vec<f64>>,
-    /// Simulated patterns redrawn under the declared support rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub support_redraws: Option<usize>,
 }
@@ -147,7 +145,6 @@ pub struct SpatialInference {
     pub unavailable: Option<String>,
 }
 
-/// Slide curves and area-weighted patient functional inference with explicit null fitting.
 #[derive(Clone, Debug, Serialize)]
 pub struct PathologySpatialStudyResult {
     pub format: &'static str,
@@ -212,7 +209,6 @@ impl From<InhomogeneousCategoricalCrossPairCorrelationError> for Failure {
         }
     }
 }
-/// Analyze a prespecified curve per slide and compare complete area-weighted patient curves.
 pub fn analyze_pathology_spatial_study(bytes: &[u8]) -> Result<PathologySpatialStudyResult> {
     let (recipe, windows, mut budget) =
         parse::<SpatialDesign>(bytes, "marklab.pathology_spatial_study_recipe")?;
@@ -310,19 +306,7 @@ pub fn analyze_pathology_spatial_study(bytes: &[u8]) -> Result<PathologySpatialS
                 output.values = curve
                     .iter()
                     .zip(&d.radii_um)
-                    .map(|(p, r)| {
-                        p.value
-                            .map(|v| {
-                                finite(
-                                    v - if d.statistic == Statistic::LMinusR {
-                                        *r
-                                    } else {
-                                        1.0
-                                    },
-                                )
-                            })
-                            .transpose()
-                    })
+                    .map(|(p, r)| p.value.map(|v| above_null(v, *r, d)).transpose())
                     .collect::<Result<Vec<_>>>()?;
                 output.eligible = curve.iter().map(|point| point.eligible).collect();
                 output.null_model = Some(result.inference.null_model.as_str().to_owned());
@@ -521,24 +505,25 @@ fn expected_pairs(
         .collect()
 }
 
+/// The curve value less its expectation without interaction.
+fn above_null(value: f64, radius_um: f64, d: &SpatialDesign) -> Result<f64> {
+    finite(
+        value
+            - if d.statistic == Statistic::LMinusR {
+                radius_um
+            } else {
+                1.0
+            },
+    )
+}
+
 fn reported_scale(curve: &[f64], eligible: &[bool], d: &SpatialDesign) -> Result<Vec<Option<f64>>> {
     curve
         .iter()
         .zip(eligible)
         .zip(&d.radii_um)
         .map(|((value, eligible), radius)| {
-            eligible
-                .then(|| {
-                    finite(
-                        value
-                            - if d.statistic == Statistic::LMinusR {
-                                *radius
-                            } else {
-                                1.0
-                            },
-                    )
-                })
-                .transpose()
+            eligible.then(|| above_null(*value, *radius, d)).transpose()
         })
         .collect()
 }

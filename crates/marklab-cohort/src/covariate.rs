@@ -3,91 +3,65 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     freedman_lane,
     inference_design::{
-        align_patient_blocks, validate_permutation_count, validate_two_group_labels,
+        align_patient_blocks, design_error, is_group_a, validate_permutation_count,
+        validate_permutation_work, validate_two_group_labels,
     },
     numeric::stable_mean,
-    CohortInferenceError, InferenceAlternative, InferenceDesign, PatientExchangeabilityBlock,
-    PermutationAlternative, MAXIMUM_PATIENTS, MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS,
+    require_identifier, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
+    PermutationAlternative, MAXIMUM_PATIENTS,
 };
+
+pub(super) const MAXIMUM_NUISANCE_COVARIATES: usize = 32;
 
 const COVARIATE_MATRIX_NAMESPACE: u64 = 0x636f_765f_6d61_7478;
 const COVARIATE_FREEDMAN_LANE_NAMESPACE: u64 = 0x636f_765f_666c_706d;
 
-/// One independent patient's scalar outcome, group, and prespecified nuisance covariate.
 #[derive(Clone, Debug)]
 pub struct CovariatePatientRecord {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Finite scalar outcome.
     pub outcome: f64,
-    /// Finite prespecified nuisance covariate.
     pub covariate: f64,
 }
 
-/// Freedman–Lane design for patient and cluster covariate tests.
 #[derive(Clone, Debug)]
 pub struct CovariatePermutationSpec {
-    /// First group label; the target coefficient is group A minus group B.
     pub group_a: String,
-    /// Second group label.
     pub group_b: String,
-    /// Positive bounded residual-permutation count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
-    /// Prespecified alternative for the adjusted group coefficient.
     pub alternative: PermutationAlternative,
 }
 
-/// Covariate-adjusted whole-patient residual-permutation result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CovariatePermutationResult {
-    /// Exact covariate-conditional inference design.
     pub inference_design: InferenceDesign,
-    /// Whether residual movement was restricted within exact patient blocks.
     pub blocked: bool,
     /// Number of exact blocks, or zero for the unblocked path.
     pub block_count: usize,
-    /// Total independent patient count.
     pub patient_count: usize,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Exact first group label.
     pub group_a: String,
-    /// Exact second group label.
     pub group_b: String,
     /// Reduced-model column count: intercept plus one covariate, plus one indicator per block after the
     /// first when blocked.
     pub reduced_model_columns: usize,
-    /// Full-model column count: reduced columns plus the group indicator.
     pub full_model_columns: usize,
-    /// Full-model residual degrees of freedom.
     pub residual_degrees_of_freedom: usize,
-    /// Deterministic centering value applied to the nuisance covariate.
     pub covariate_center: f64,
     /// Positive deterministic max-absolute-deviation scale applied to the nuisance covariate.
     pub covariate_scale: f64,
     /// Adjusted group-A-minus-group-B coefficient; within blocks when blocked.
     pub effect_group_a_minus_group_b: f64,
-    /// Standard error of the adjusted group coefficient.
     pub target_standard_error: f64,
-    /// Studentized adjusted group coefficient.
     pub studentized_statistic: f64,
-    /// Inclusive-plus-one residual-permutation p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
-    /// Prespecified alternative.
     pub alternative: PermutationAlternative,
 }
 
-/// Test an adjusted patient group coefficient by permuting reduced-model residuals.
 pub fn patient_covariate_freedman_lane(
     records: &[CovariatePatientRecord],
     spec: &CovariatePermutationSpec,
@@ -119,7 +93,7 @@ fn execute_covariate_freedman_lane(
     let (rows, group_a_count) = canonical_rows(
         spec,
         records.iter().map(|record| {
-            crate::require_identifier("patient_id", &record.patient_id)?;
+            require_identifier("patient_id", &record.patient_id)?;
             if !record.outcome.is_finite() || !record.covariate.is_finite() {
                 return Err(CohortInferenceError::InvalidInput(
                     "covariate rows require exact non-empty patient IDs and finite values".into(),
@@ -133,16 +107,11 @@ fn execute_covariate_freedman_lane(
             })
         }),
     )?;
-    let work = rows.len().checked_mul(spec.permutations).ok_or_else(|| {
-        CohortInferenceError::InvalidInput(
-            "patient residual-permutation work exceeds the supported limit".into(),
-        )
-    })?;
-    if work > MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "patient residual-permutation work exceeds the {MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS}-evaluation limit"
-        )));
-    }
+    validate_permutation_work(
+        rows.len(),
+        spec.permutations,
+        "patient residual-permutation work",
+    )?;
 
     let adjusted = fit_covariates(&rows, None, assignments, spec)?;
     let observed = adjusted.fit.observed;
@@ -191,14 +160,8 @@ pub(super) fn canonical_rows<'a>(
     for record in records {
         let row = record?;
         let patient_id = row.patient_id;
-        if row.group == spec.group_a {
-            group_a_count += 1;
-        } else if row.group != spec.group_b {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {patient_id} has undeclared group {:?}",
-                row.group
-            )));
-        }
+        let in_group_a = is_group_a(patient_id, row.group, &spec.group_a, &spec.group_b)?;
+        group_a_count += usize::from(in_group_a);
         if rows.insert(patient_id, row).is_some() {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "duplicate patient row: {patient_id}"
@@ -211,6 +174,62 @@ pub(super) fn canonical_rows<'a>(
         ));
     }
     Ok((rows.into_values().collect(), group_a_count))
+}
+
+pub(super) fn validate_nuisance_names(
+    subject: &str,
+    names: &[String],
+) -> Result<(), CohortInferenceError> {
+    if names.is_empty() || names.len() > MAXIMUM_NUISANCE_COVARIATES {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{subject} matrix requires 1 to {MAXIMUM_NUISANCE_COVARIATES} nuisance columns"
+        )));
+    }
+    for name in names {
+        require_identifier(&format!("{subject} name"), name)?;
+    }
+    if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{subject} names must be unique"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) struct StandardizedColumns {
+    pub(super) centers: Vec<f64>,
+    pub(super) scales: Vec<f64>,
+    pub(super) columns: Vec<Vec<f64>>,
+}
+
+pub(super) fn standardize_columns<'a>(
+    rows: impl Iterator<Item = &'a [f64]> + Clone,
+    count: usize,
+    must_vary: impl Fn(usize) -> String,
+) -> Result<StandardizedColumns, CohortInferenceError> {
+    let mut standardized = StandardizedColumns {
+        centers: Vec::with_capacity(count),
+        scales: Vec::with_capacity(count),
+        columns: Vec::with_capacity(count + 2),
+    };
+    for index in 0..count {
+        let mut values = rows.clone().map(|row| row[index]).collect::<Vec<_>>();
+        let center = stable_mean(&values)?;
+        let scale = values
+            .iter()
+            .map(|value| (value - center).abs())
+            .fold(0.0_f64, f64::max);
+        if !scale.is_finite() || scale == 0.0 {
+            return Err(CohortInferenceError::InvalidInput(must_vary(index)));
+        }
+        for value in &mut values {
+            *value = (*value - center) / scale;
+        }
+        standardized.centers.push(center);
+        standardized.scales.push(scale);
+        standardized.columns.push(values);
+    }
+    Ok(standardized)
 }
 
 pub(super) struct AdjustedFit {
@@ -232,32 +251,18 @@ pub(super) fn fit_covariates(
         Some(names) => (names.len(), COVARIATE_MATRIX_NAMESPACE, "covariate matrix"),
         None => (1, COVARIATE_FREEDMAN_LANE_NAMESPACE, "covariate residual"),
     };
-    let mut centers = Vec::with_capacity(nuisance_count);
-    let mut scales = Vec::with_capacity(nuisance_count);
-    let mut columns = Vec::with_capacity(nuisance_count + 1);
-    for index in 0..nuisance_count {
-        let mut values = rows
-            .iter()
-            .map(|row| row.covariates[index])
-            .collect::<Vec<_>>();
-        let center = stable_mean(&values)?;
-        let scale = values
-            .iter()
-            .map(|value| (value - center).abs())
-            .fold(0.0_f64, f64::max);
-        if !scale.is_finite() || scale == 0.0 {
+    let StandardizedColumns {
+        centers,
+        scales,
+        mut columns,
+    } = standardize_columns(
+        rows.iter().map(|row| row.covariates),
+        nuisance_count,
+        |index| {
             let label = names.map_or_else(String::new, |names| format!(" {:?}", names[index]));
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "nuisance covariate{label} must vary on a finite numerical scale"
-            )));
-        }
-        for value in &mut values {
-            *value = (*value - center) / scale;
-        }
-        centers.push(center);
-        scales.push(scale);
-        columns.push(values);
-    }
+            format!("nuisance covariate{label} must vary on a finite numerical scale")
+        },
+    )?;
     let mut outcomes = rows.iter().map(|row| row.outcome).collect::<Vec<_>>();
     let mut groups = rows
         .iter()
@@ -287,57 +292,31 @@ pub(super) fn fit_covariates(
         columns.insert(0, vec![1.0; rows.len()]);
         0
     };
-    let reduced = (0..rows.len())
-        .map(|index| {
-            columns
-                .iter()
-                .map(|column| column[index])
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let full = reduced
-        .iter()
-        .zip(&groups)
-        .map(|(reduced, group)| {
-            let mut design = Vec::with_capacity(reduced.len() + 1);
-            design.extend_from_slice(reduced);
-            design.push(*group);
-            design
-        })
-        .collect::<Vec<_>>();
-    let target_index = full[0].len() - 1;
     let design = match &blocks {
         Some(blocks) => InferenceDesign::blocked_covariate_conditional_residual_permutation(
             blocks,
             spec.permutations,
             spec.seed,
             namespace,
-            inference_alternative(spec.alternative),
+            spec.alternative,
         ),
         None => InferenceDesign::covariate_conditional_residual_permutation(
             rows.len(),
             spec.permutations,
             spec.seed,
             namespace,
-            inference_alternative(spec.alternative),
+            spec.alternative,
         ),
     }
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    let fit = freedman_lane::fit(
-        &outcomes,
-        &reduced,
-        &full,
-        target_index,
-        absorbed,
-        &design,
-        spec.alternative,
-    )?;
+    .map_err(design_error)?;
+    let reduced_columns = columns.len() + absorbed;
+    let fit = freedman_lane::fit(&outcomes, columns, groups, absorbed, &design)?;
     Ok(AdjustedFit {
         design,
         fit,
         centers,
         scales,
-        reduced_columns: target_index + absorbed,
+        reduced_columns,
     })
 }
 
@@ -405,13 +384,5 @@ impl BlockMeans {
             )));
         }
         Ok(within)
-    }
-}
-
-pub(crate) fn inference_alternative(alternative: PermutationAlternative) -> InferenceAlternative {
-    match alternative {
-        PermutationAlternative::Less => InferenceAlternative::Less,
-        PermutationAlternative::Greater => InferenceAlternative::Greater,
-        PermutationAlternative::TwoSided => InferenceAlternative::TwoSided,
     }
 }

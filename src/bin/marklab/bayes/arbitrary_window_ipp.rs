@@ -164,6 +164,49 @@ pub(crate) fn prepare(
     })
 }
 
+/// The zero-coefficient likelihood is run only to check the geometry and obtain the input digests.
+pub(super) fn prepare_sorted(
+    events_path: PathBuf,
+    quadrature_path: PathBuf,
+    window_path: PathBuf,
+    maximum_events: usize,
+    maximum_quadrature_nodes: usize,
+    overflow_message: &str,
+) -> Result<
+    (
+        PreparedArbitraryWindowIpp,
+        ArbitraryWindowIppLikelihoodResult,
+    ),
+    CliError,
+> {
+    let maximum_work = maximum_events
+        .checked_add(maximum_quadrature_nodes)
+        .ok_or_else(|| CliError::Input(overflow_message.into()))?;
+    let mut prepared = prepare(
+        events_path,
+        quadrature_path,
+        window_path,
+        0.0,
+        0.0,
+        ArbitraryWindowIppLimits {
+            maximum_events,
+            maximum_quadrature_nodes,
+            maximum_work,
+            maximum_retained_bytes: 16 * 1024 * 1024,
+        },
+    )?;
+    prepared
+        .spec
+        .events
+        .sort_by(|left, right| left.event_id.cmp(&right.event_id));
+    prepared
+        .spec
+        .quadrature
+        .sort_by(|left, right| left.node_id.cmp(&right.node_id));
+    let identity = execute(&prepared)?;
+    Ok((prepared, identity))
+}
+
 pub(crate) fn execute(
     prepared: &PreparedArbitraryWindowIpp,
 ) -> Result<ArbitraryWindowIppLikelihoodResult, CliError> {

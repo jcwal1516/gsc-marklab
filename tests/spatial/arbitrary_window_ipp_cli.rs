@@ -4,6 +4,8 @@ use std::fs;
 
 use assert_cmd::Command;
 
+use crate::support::command::{command, MARKLAB};
+
 #[test]
 fn weighted_arbitrary_window_likelihood_matches_constant_intensity_oracle_and_bounds_work() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -100,4 +102,48 @@ fn weighted_arbitrary_window_likelihood_matches_constant_intensity_oracle_and_bo
         .assert()
         .failure()
         .stderr(predicates::str::contains("work exceeds"));
+}
+
+#[test]
+fn exact_weights_are_accepted_for_a_small_window_far_from_the_origin() {
+    // At these coordinates the window area itself carries a relative rounding error of 2e-9.
+    let directory = tempfile::tempdir().expect("tempdir");
+    let [events, quadrature, window] =
+        ["events.csv", "quadrature.csv", "window.geojson"].map(|name| directory.path().join(name));
+    let output = directory.path().join("result.json");
+    fs::write(
+        &window,
+        r#"{"type":"MultiPolygon","coordinates":[[[[75884.7,63398.6],[75910.2,63397.3],[75910.9,63423.4],[75884.3,63423.1],[75884.7,63398.6]]]]}"#,
+    )
+    .expect("window");
+    fs::write(
+        &events,
+        "event_id,x_um,y_um,covariate,offset\ne-1,75900,63410,0,0\n",
+    )
+    .expect("events");
+    let run = |weight: &str| {
+        fs::write(
+            &quadrature,
+            format!(
+                "node_id,x_um,y_um,weight_um2,covariate,offset\nq-1,75900,63410,{weight},0,0\n"
+            ),
+        )
+        .expect("quadrature");
+        command(
+            MARKLAB,
+            "bayes arbitrary-window-ipp-likelihood --intercept 0 --coefficient 0 \
+             --maximum-events 1 --maximum-quadrature-nodes 1 --maximum-work 2",
+            &[
+                ("--events", &events),
+                ("--quadrature", &quadrature),
+                ("--window", &window),
+                ("--out", &output),
+            ],
+        )
+    };
+    run("659.1401")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("do not sum to exact window area"));
+    run("659.14").assert().success();
 }

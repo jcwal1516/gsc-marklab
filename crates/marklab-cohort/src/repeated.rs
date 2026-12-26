@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    ols::OlsContext, CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
-    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
+    inference_design::{design_error, validate_permutation_count, validate_permutation_work},
+    ols::OlsContext,
+    CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
 };
 
 const REPEATED_FREEDMAN_LANE_NAMESPACE: u64 = 0x7265_7065_6174_666c;
@@ -41,27 +42,18 @@ pub fn repeated_measures_freedman_lane(
     records: &[RepeatedMeasureRecord],
     spec: &RepeatedFreedmanLaneSpec,
 ) -> Result<RepeatedFreedmanLaneResult, CohortInferenceError> {
-    if spec.permutations == 0 || spec.permutations > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "permutations must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
+    validate_permutation_count(spec.permutations)?;
     let rows = canonicalize(records)?;
     let subject_count = rows
         .iter()
         .map(|row| row.subject_index)
         .max()
         .map_or(0, |value| value + 1);
-    let work = rows.len().checked_mul(spec.permutations).ok_or_else(|| {
-        CohortInferenceError::InvalidInput(
-            "repeated-row permutation work exceeds the supported limit".into(),
-        )
-    })?;
-    if work > MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "repeated-row permutation work exceeds the {MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS}-evaluation limit"
-        )));
-    }
+    validate_permutation_work(
+        rows.len(),
+        spec.permutations,
+        "repeated-row permutation work",
+    )?;
     let reduced = design_matrix(&rows, subject_count, false);
     let full = design_matrix(&rows, subject_count, true);
     let outcomes = rows.iter().map(|row| row.outcome).collect::<Vec<_>>();
@@ -78,14 +70,14 @@ pub fn repeated_measures_freedman_lane(
         spec.seed,
         REPEATED_FREEDMAN_LANE_NAMESPACE,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+    .map_err(design_error)?;
 
     let mut upper_tail = 0_usize;
     let mut permuted_outcomes = vec![0.0; rows.len()];
     for replicate in 0..spec.permutations {
         let signs = inference_design
             .subject_residual_signs(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+            .map_err(design_error)?;
         for (index, row) in rows.iter().enumerate() {
             permuted_outcomes[index] =
                 reduced_fit.fitted[index] + f64::from(signs[row.subject_index]) * residuals[index];

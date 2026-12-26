@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-//! Causal-design research workflows for Marklab.
 
 #[doc(hidden)]
 pub mod protocol;
@@ -30,8 +29,8 @@ pub use exposure_mapping::{
 
 pub use interference::{
     randomized_binary_interference, BaselineCovariate, CausalError, CausalUnit, ClusterAssignment,
-    ExposureContrast, ExposureContrastStatus, ExposureMeanEstimate, ExposureMeanStatus,
-    InterferenceEdge, InterferenceRandomizationResult, JointBinaryExposure,
+    ExposureContrast, ExposureContrastName, ExposureContrastStatus, ExposureMeanEstimate,
+    ExposureMeanStatus, InterferenceEdge, InterferenceRandomizationResult, JointBinaryExposure,
     JointExposureProbabilities, ObservedUnitExposure, RandomizedInterferenceResult,
     RandomizedInterferenceSpec, UnitExposureProbabilities,
 };

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Independent NumPyro replicated multitype LGCP with inferred shared kernel."""
 
 from __future__ import annotations
 
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,26 +19,24 @@ import numpyro
 import numpyro.distributions as dist
 
 from marklab_worker_support import multitype_lgcp as lgcp
-from marklab_worker_support import versions
+from marklab_worker_support.arbitrary_window import matern32
 from marklab_worker_support.multitype_lgcp_numpyro import (
-    diagnostic_report,
-    fit_disposition,
     hierarchical_model,
     prior_is_finite,
-    result_header,
     sample_posterior,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header
+from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    envelope,
-    exact,
     integer,
+    numpyro_envelope,
     read_request,
     require_versions,
     run_worker,
     seeder,
+    sha256_digest,
     sha256_hex,
     worker_digests,
     write_result,
@@ -75,22 +71,14 @@ def validate(
     pymc_inferred_sha: str,
     pymc_fixed_sha: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "maximum_tree_depth",
-        },
+        {"source_request_sha256", "source_request", "maximum_tree_depth"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
-    source_sha = lgcp.source_request_digest(request["source_request_sha256"])
+    source_sha = sha256_digest(request["source_request_sha256"], "source request digest")
     _, config = lgcp.validate_inferred_kernel_request(
         request["source_request"], lock_sha, pymc_inferred_sha, pymc_fixed_sha
     )
@@ -105,12 +93,6 @@ seed_for = seeder("marklab-numpyro-replicated-multitype-inferred-kernel-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:
-    """Inferred-kernel NumPyro model; see ``multitype_lgcp_numpyro.hierarchical_model``.
-
-    ``field_amplitude ~ HalfNormal(amplitude_scale)`` and ``field_length_scale_um ~
-    HalfNormal(length_scale)`` parameterize a Matern-3/2 covariance shared by all types; each
-    pattern's latent block is ``field_raw @ chol(K + jitter I).T``, centred within the pattern.
-    """
     blocks = [
         (selected, jnp.asarray(distance)) for selected, distance in lgcp.pattern_distances(config)
     ]
@@ -124,8 +106,7 @@ def make_model(config: dict[str, Any]) -> Any:
         amplitude, length = kernel
         latent_blocks = []
         for selected, distance in blocks:
-            scaled = math.sqrt(3.0) * distance / length
-            covariance = amplitude**2 * (1.0 + scaled) * jnp.exp(-scaled)
+            covariance = matern32(distance, amplitude, length, jnp.exp)
             covariance += config["kernel_jitter"] * jnp.eye(len(selected))
             block = field_raw[:, selected] @ jnp.linalg.cholesky(covariance).T
             latent_blocks.append(block - block.mean(axis=1, keepdims=True))
@@ -137,7 +118,7 @@ def make_model(config: dict[str, Any]) -> Any:
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     model = make_model(config)
     prior_finite = prior_is_finite(
-        model, int(config["policy"]["prior_predictive_draws"]), seed_for(config["seed"], "prior")
+        model, config["policy"]["prior_draws"], seed_for(config["seed"], "prior")
     )
     if not prior_finite:
         raise ContractError("prior predictive counts are non-finite or outside the Poisson range")
@@ -150,27 +131,29 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         (-1, len(config["types"]), len(config["weights"]))
     )
     expected = np.asarray(samples["expected_count"]).reshape((-1, len(config["observed"])))
-    diagnostics = nuts_diagnostics(
-        samples,
-        MONITORED,
-        extra,
-        maximum_tree_depth,
-        mcse=True,
-    )
+    diagnostics = nuts_diagnostics(samples, MONITORED, extra, maximum_tree_depth, mcse=True)
     constraints = bool(lgcp.centering_constraints_hold(config, pattern_effect, latent))
-    finite, complete = fit_disposition(
-        config, diagnostics, constraints, (patient_effect, pattern_effect, latent, expected)
+    finite = all(
+        np.isfinite(value).all() for value in (patient_effect, pattern_effect, latent, expected)
     )
     return {
         **result_header(
             RESULT_FORMAT,
-            config,
-            request_sha,
-            config["source_request_sha256"],
             lock_sha,
             worker_sha,
-            complete,
-            report_maximum_tree_depth=True,
+            request_sha,
+            config["source_request_sha256"],
+            input_sha256=config["input_sha"],
+            maximum_tree_depth=maximum_tree_depth,
+        ),
+        **fit_summary(
+            diagnostics,
+            config,
+            prior_finite,
+            finite,
+            constraints,
+            policy=config["policy"],
+            identifiable=constraints,
         ),
         "kernel_posterior": {
             "field_amplitude": lgcp.summarize(flat["field_amplitude"], config["chains"]),
@@ -178,16 +161,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
                 flat["field_length_scale_um"], config["chains"]
             ),
         },
-        "type_posteriors": lgcp.type_rows(config, flat),
-        "group_effect_differences": lgcp.group_effect_differences(config, flat["group_effect"]),
-        "patient_type_effects": lgcp.owner_type_effects(
-            config["patient_ids"], config["types"], patient_effect, config["chains"]
-        ),
-        "pattern_type_effects": lgcp.owner_type_effects(
-            config["pattern_ids"], config["types"], pattern_effect, config["chains"]
-        ),
-        "node_type_posteriors": lgcp.node_type_rows(config, latent, expected),
-        "diagnostics": diagnostic_report(prior_finite, finite, diagnostics, constraints),
+        **lgcp.posterior_sections(config, flat, patient_effect, pattern_effect, latent, expected),
     }
 
 

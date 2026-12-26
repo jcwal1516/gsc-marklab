@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request};
+use crate::common::stats::CenteredSums;
+use crate::errors::Result;
 
-/// Result format of [`lacunarity_fractal_dimension_from_json`].
 pub const LACUNARITY_FRACTAL_DIMENSION_FORMAT: &str = "marklab.lacunarity_fractal_dimension";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +26,6 @@ struct Limits {
     maximum_box_sizes: usize,
 }
 
-/// One box size.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoxScale {
@@ -40,7 +39,6 @@ pub struct BoxScale {
     pub lacunarity: Option<f64>,
 }
 
-/// Box-counting dimension and lacunarity of one mask.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LacunarityFractalDimensionResult {
@@ -61,18 +59,10 @@ pub struct LacunarityFractalDimensionResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.lacunarity_fractal_dimension_request` version 1 and measure it.
 pub fn lacunarity_fractal_dimension_from_json(
     input: &[u8],
 ) -> Result<LacunarityFractalDimensionResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("lacunarity input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "lacunarity")?;
     let height = request.rows.len();
     let width = request.rows.first().map_or(0, String::len);
     let pixels = width.saturating_mul(height);
@@ -177,19 +167,15 @@ pub fn lacunarity_fractal_dimension_from_json(
 
 /// Ordinary least squares of `y` on `x`: (`−slope`, intercept, `R²`).
 fn regression(points: &[(f64, f64)]) -> (Option<f64>, Option<f64>, Option<f64>) {
-    let count = points.len() as f64;
     if points.len() < 2 {
         return (None, None, None);
     }
-    let mean_x = points.iter().map(|p| p.0).sum::<f64>() / count;
-    let mean_y = points.iter().map(|p| p.1).sum::<f64>() / count;
-    let sxx = points.iter().map(|p| (p.0 - mean_x).powi(2)).sum::<f64>();
-    let sxy = points
-        .iter()
-        .map(|p| (p.0 - mean_x) * (p.1 - mean_y))
-        .sum::<f64>();
-    let syy = points.iter().map(|p| (p.1 - mean_y).powi(2)).sum::<f64>();
-    let slope = sxy / sxx;
-    let r_squared = (syy > 0.0).then(|| sxy * sxy / (sxx * syy));
-    (Some(-slope), Some(mean_y - slope * mean_x), r_squared)
+    let sums = CenteredSums::new(points);
+    let slope = sums.xy / sums.xx;
+    let r_squared = (sums.yy > 0.0).then(|| sums.xy * sums.xy / (sums.xx * sums.yy));
+    (
+        Some(-slope),
+        Some(sums.mean_y - slope * sums.mean_x),
+        r_squared,
+    )
 }

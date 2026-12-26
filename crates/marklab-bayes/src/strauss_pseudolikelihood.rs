@@ -1,5 +1,5 @@
 use crate::is_worker_timeout;
-use crate::validation::require_identifier;
+use crate::validation::{claim_if_complete, require_identifier};
 use marklab_numerics::relative_eq;
 use serde::{Deserialize, Serialize};
 
@@ -464,11 +464,10 @@ impl StraussPseudolikelihoodWorkerResult {
             interaction_radius_um: request.interaction_radius_um,
             bounds: request.bounds,
             fit_state: self.fit_state,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalPseudolikelihood
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalPseudolikelihood,
+            ),
             coarse_fit: self.coarse_fit,
             fine_fit: self.fine_fit,
             refinement: self.refinement,

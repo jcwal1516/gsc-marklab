@@ -66,8 +66,7 @@ pub struct SpectrumPermutationOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::stats::median_average_even;
-    use crate::data::PatternMeta;
+    use crate::common::{stats::median_average_even, test_pattern_meta};
     use crate::inference::scalar_pvalues::{permutation_p_value, Tail};
     use crate::spectra::structure_factor::shells::shell_mean_powers;
     use approx::assert_abs_diff_eq;
@@ -78,38 +77,58 @@ mod tests {
             vec![0.0, 1.0, 2.0, 3.0],
             vec![0.0, 1.0, 0.0, 1.0],
             marks,
-            PatternMeta {
-                case_id: "case_001".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            test_pattern_meta("case_001"),
         )
         .expect("pattern")
     }
 
-    #[test]
-    fn binary_kernel_matches_dense_reference() {
-        let pattern = pattern(vec![1, 0, 1, 0]);
+    /// `|sum_j (m_j - mean) exp(-i k.x_j)|^2 / n` over every point.
+    fn direct_centered_power(pattern: &Pattern, marks: &[f64], kx: f64, ky: f64) -> f64 {
+        let n = marks.len() as f64;
+        let mean = marks.iter().sum::<f64>() / n;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (row, mark) in marks.iter().enumerate() {
+            let phase = -(kx * pattern.x_um[row] + ky * pattern.y_um[row]);
+            re += (mark - mean) * phase.cos();
+            im += (mark - mean) * phase.sin();
+        }
+        (re * re + im * im) / n
+    }
+
+    fn assert_binary_kernels_match_direct_sum(
+        marks: Vec<u8>,
+        selected: &[usize],
+        selected_are_unmarked: bool,
+    ) {
+        let pattern = pattern(marks);
+        let values = pattern.mark.iter().map(|mark| f64::from(*mark));
+        let direct = direct_centered_power(&pattern, &values.collect::<Vec<_>>(), 0.7, 1.3);
         let total = total_phase_sum(&pattern, 0.7, 1.3).expect("total phase sum");
         let by_labels = centered_structure_factor_for_marks(&pattern, &pattern.mark, 0.7, 1.3)
             .expect("label structure factor");
         let by_indices = centered_structure_factor_for_index_subset(
             &pattern,
-            &[0, 2],
-            2,
-            false,
+            selected,
+            pattern.n_marked(),
+            selected_are_unmarked,
             total,
             0.7,
             1.3,
         )
         .expect("subset structure factor");
 
-        assert_abs_diff_eq!(by_indices, by_labels, epsilon = 1e-12);
+        assert_abs_diff_eq!(by_labels, direct, epsilon = 1e-12);
+        assert_abs_diff_eq!(by_indices, direct, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn binary_kernel_matches_dense_reference() {
+        assert_binary_kernels_match_direct_sum(vec![1, 0, 1, 0], &[0, 2], false);
+    }
+
+    #[test]
+    fn unmarked_subset_core_matches_dense_binary_labels() {
+        assert_binary_kernels_match_direct_sum(vec![1, 1, 1, 0], &[3], true);
     }
 
     #[test]
@@ -128,36 +147,9 @@ mod tests {
             }],
         )
         .expect("continuous power")[0];
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
-        let (re, im) = pattern
-            .x_um
-            .iter()
-            .copied()
-            .zip(pattern.y_um.iter().copied())
-            .zip(values)
-            .fold((0.0, 0.0), |(re, im), ((x, y), value)| {
-                let phase = -(kx * x + ky * y);
-                (
-                    re + (value - mean) * phase.cos(),
-                    im + (value - mean) * phase.sin(),
-                )
-            });
-        let expected = (re * re + im * im) / values.len() as f64;
+        let expected = direct_centered_power(&pattern, &values, kx, ky);
 
         assert_abs_diff_eq!(actual, expected, epsilon = 1e-12);
-    }
-
-    #[test]
-    fn unmarked_subset_core_matches_dense_binary_labels() {
-        let pattern = pattern(vec![1, 1, 1, 0]);
-        let total = total_phase_sum(&pattern, 0.7, 1.3).expect("total phase sum");
-        let by_labels = centered_structure_factor_for_marks(&pattern, &pattern.mark, 0.7, 1.3)
-            .expect("label structure factor");
-        let by_indices =
-            centered_structure_factor_for_index_subset(&pattern, &[3], 3, true, total, 0.7, 1.3)
-                .expect("subset structure factor");
-
-        assert_abs_diff_eq!(by_indices, by_labels, epsilon = 1e-12);
     }
 
     #[test]

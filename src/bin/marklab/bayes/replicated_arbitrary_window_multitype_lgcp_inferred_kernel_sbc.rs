@@ -1,28 +1,25 @@
-use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::SCENARIOS;
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::{Calibration, Resources, WorkerRequest, WorkerResult, Output, validate_worker, assumptions};
+pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::Output;
 
 use std::path::PathBuf;
 
-use marklab_bayes::sha256_hex;
-use marklab_bayes::BackendContract;
+use marklab_bayes::backend_versions::{JAX_VERSION, NUMPYRO_VERSION};
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::{
+    assumptions, validate_worker, Calibration, Resources, ValidationContext, WorkerRequest,
+    WorkerResult, SCENARIOS,
+};
+use marklab_bayes::{sha256_hex, BackendContract};
+use marklab_core::backend::ClaimStatus;
+use marklab_core::vocabulary::{NullHypothesis, StatisticalUnit};
 
-use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
     MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
 };
-use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
-use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as FitArgs;
-use super::run_worker;
-use super::worker_identity;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::backend_versions::JAX_VERSION;
-use marklab_bayes::backend_versions::NUMPYRO_VERSION;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::NullHypothesis;
-use marklab_core::vocabulary::StatisticalUnit;
+use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
+    self, Args as FitArgs, Prepared as PreparedFit,
+};
+use super::{call_worker, publish_json, worker_identity, CliError, PosteriorSamplingArgs};
 
 const WORKER: &str =
     "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_worker.py";
@@ -72,13 +69,13 @@ pub(crate) struct Args {
 }
 
 pub(crate) struct Prepared {
-    fit: replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Prepared,
+    fit: PreparedFit,
     backend: BackendContract,
     request_bytes: Vec<u8>,
     request_sha256: String,
-    input_sha256: String,
     calibration: Calibration,
     resources: Resources,
+    posterior_draws: u32,
     timeout_seconds: u64,
 }
 
@@ -109,46 +106,26 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         levels: args.levels,
         priors: args.priors,
         kernel: args.kernel,
-        nuts: args.nuts.clone(),
+        nuts: args.nuts,
         limits: args.limits,
         maximum_kernel_cube_work: args.maximum_kernel_cube_work,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),
     })?;
-    let source: serde_json::Value = serde_json::from_slice(fit.request_bytes())?;
-    let fixed = &source["source_request"];
-    let rows = fixed["node_type_counts"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared SBC rows differ".into()))?
-        .len() as u64;
-    let nodes = fixed["nodes"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared SBC nodes differ".into()))?
-        .len() as u64;
-    let input_sha256 = fixed["input_sha256"]
-        .as_str()
-        .ok_or_else(|| CliError::Input("prepared SBC input digest differs".into()))?
-        .to_owned();
+    let source = fit.source_request();
+    let (rows, nodes) = (
+        source.node_type_counts.len() as u64,
+        source.nodes.len() as u64,
+    );
     let scenario_replicates = u64::from(args.replicates_per_scenario) * SCENARIOS.len() as u64;
-    let simulated_node_type_work = scenario_replicates
-        .checked_mul(rows)
-        .ok_or_else(|| CliError::Input("SBC simulation work overflows".into()))?;
-    let total_iterations = scenario_replicates
-        .checked_mul(u64::from(args.nuts.chains))
-        .and_then(|value| value.checked_mul(u64::from(args.nuts.tune) + u64::from(args.nuts.draws)))
-        .ok_or_else(|| CliError::Input("SBC iteration work overflows".into()))?;
-    let completed_draws = u64::from(args.nuts.chains) * u64::from(args.nuts.draws);
-    let ppc_pair_work = scenario_replicates
-        .checked_mul(nodes)
-        .and_then(|value| value.checked_mul(nodes))
-        .and_then(|value| value.checked_mul(completed_draws))
-        .ok_or_else(|| CliError::Input("SBC PPC work overflows".into()))?;
-    let estimated_working_bytes = scenario_replicates
-        .checked_mul(rows)
-        .and_then(|value| value.checked_mul(256))
-        .and_then(|value| value.checked_add(384 * 1024 * 1024))
-        .ok_or_else(|| CliError::Input("SBC memory estimate overflows".into()))?;
+    let simulated_node_type_work = scenario_replicates * rows;
+    let nuts = &source.sampling;
+    let iterations_per_chain = u64::from(nuts.tune_per_chain) + u64::from(nuts.draws_per_chain);
+    let total_iterations = scenario_replicates * u64::from(nuts.chains) * iterations_per_chain;
+    let posterior_draws = nuts.chains * nuts.draws_per_chain;
+    let ppc_pair_work = scenario_replicates * nodes * nodes * u64::from(posterior_draws);
+    let estimated_working_bytes = scenario_replicates * rows * 256 + 384 * 1024 * 1024;
     if simulated_node_type_work > args.maximum_simulated_node_type_work
         || total_iterations > args.maximum_total_iterations
         || ppc_pair_work > args.maximum_ppc_pair_work
@@ -188,7 +165,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         backend: backend.clone(),
         jax_version: JAX_VERSION,
         source_request_sha256: &source_request_sha256,
-        source_request: source,
+        source_request: serde_json::from_slice(fit.request_bytes())?,
         calibration: calibration.clone(),
         resources: resources.clone(),
     };
@@ -199,21 +176,16 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         backend,
         request_bytes,
         request_sha256,
-        input_sha256,
         calibration,
         resources,
+        posterior_draws,
         timeout_seconds: args.timeout_seconds,
     })
 }
 
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
-    let bytes = run_worker(
-        &marklab::backend::python_backend_assets_root()?,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: WorkerResult = serde_json::from_slice(&bytes)?;
+    let result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_worker(&result, &prepared.validation_context()).map_err(super::protocol_error)?;
     Ok(Output {
         format: "marklab.replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc".into(),
@@ -244,14 +216,15 @@ pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
 }
 
 impl Prepared {
-    fn validation_context(&self) -> marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::ValidationContext<'_>{
-        marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc::ValidationContext {
+    fn validation_context(&self) -> ValidationContext<'_> {
+        ValidationContext {
             backend: &self.backend,
             source_request_bytes: self.fit.request_bytes(),
             request_sha256: &self.request_sha256,
-            input_sha256: &self.input_sha256,
+            input_sha256: &self.fit.source_request().input_sha256,
             calibration: &self.calibration,
             resources: &self.resources,
+            posterior_draws: self.posterior_draws,
         }
     }
 

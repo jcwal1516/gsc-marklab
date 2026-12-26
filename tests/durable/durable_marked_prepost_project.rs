@@ -1,104 +1,43 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use assert_cmd::Command;
 
-fn write_config(path: &Path) {
-    fs::write(
-        path,
-        r#"
-[analysis]
-mark_label = "marked"
-use_probabilistic_marks = false
-analyze_components = "auto"
-
-[validation]
-n_min = 4
-n_marked_min = 1
-n_unmarked_min = 1
-p_min = 0.01
-p_max = 0.99
-area_min_um2 = 1.0
-k_shell_min = 1
-largest_interpretable_scale_fraction = 0.33
-valid_mask_fraction_min = 0.5
-
-[spectrum]
-k_shells = 8
-low_k_shells = 2
-fit_low_k_alpha = true
-anisotropy_low_k_shells = 3
-
-[periodogram]
-enabled = false
-
-[multiscale_residual]
-enabled = false
-territory_detection = false
-min_territory_z = 2.5
-
-[permutation]
-b = 9
-seed = 123
-stratified = false
-strata_fields = []
-
-[inference]
-family_wise_alpha = 0.25
-
-[performance]
-threads = 1
-memory_budget_mib = 64
-k_chunk_modes = 16
-strict_repro = false
-save_intermediates = false
-
-[output]
-write_parquet_curves = false
-write_geojson_territories = false
-write_figures = false
-write_run_manifest = false
-"#,
-    )
-    .expect("config");
-}
-
-fn analyze(cells: &Path, mask: &Path, config: &Path, out: &Path) {
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().expect("cells path"),
-            "--mask",
-            mask.to_str().expect("mask path"),
-            "--config",
-            config.to_str().expect("config path"),
-            "--out",
-            out.to_str().expect("output path"),
-            "--threads",
-            "1",
-        ])
-        .assert()
-        .success();
-}
+use crate::{
+    analyze_inputs::{analyze, edit_config, write_config, MASK},
+    support::command::{command, MARKLAB},
+};
 
 fn project_prepost(project: &Path, pre: &Path, post: &Path, out: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "marked-prepost",
-        "--project",
-        project.to_str().expect("project path"),
-        "--pre",
-        pre.to_str().expect("pre path"),
-        "--post",
-        post.to_str().expect("post path"),
-        "--out",
-        out.to_str().expect("output path"),
-    ]);
-    command
+    command(
+        MARKLAB,
+        "project marked-prepost",
+        &[
+            ("--project", project),
+            ("--pre", pre),
+            ("--post", post),
+            ("--out", out),
+        ],
+    )
+}
+
+fn mask_and_config(directory: &Path) -> (PathBuf, PathBuf) {
+    let mask = directory.join("mask.geojson");
+    let config = directory.join("config.toml");
+    fs::write(&mask, MASK).expect("mask fixture");
+    write_config(&config, 64);
+    for output in ["write_geojson_territories", "write_run_manifest"] {
+        edit_config(
+            &config,
+            &format!("{output} = true"),
+            &format!("{output} = false"),
+        );
+    }
+    (mask, config)
 }
 
 #[test]
@@ -106,8 +45,7 @@ fn marked_prepost_replays_three_typed_nodes_without_second_execution() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let pre_cells = directory.path().join("pre.csv");
     let post_cells = directory.path().join("post.csv");
-    let mask = directory.path().join("mask.geojson");
-    let config = directory.path().join("config.toml");
+    let (mask, config) = mask_and_config(directory.path());
     let pre = directory.path().join("pre-result");
     let post = directory.path().join("post-result");
     let project = directory.path().join("project");
@@ -131,14 +69,11 @@ fn marked_prepost_replays_three_typed_nodes_without_second_execution() {
 3,0,0,case_01,post,MSH6,true,true\n",
     )
     .expect("post fixture");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask fixture");
-    write_config(&config);
-    analyze(&pre_cells, &mask, &config, &pre);
-    analyze(&post_cells, &mask, &config, &post);
+    for (cells, result) in [(&pre_cells, &pre), (&post_cells, &post)] {
+        analyze(cells, &mask, &config, result, "1")
+            .assert()
+            .success();
+    }
 
     project_prepost(&project, &pre, &post, &first)
         .assert()
@@ -179,15 +114,8 @@ fn marked_prepost_replays_three_typed_nodes_without_second_execution() {
 #[test]
 fn marked_prepost_caches_a_declared_patient_apart_from_the_undeclared_pair() {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let mask = directory.path().join("mask.geojson");
-    let config = directory.path().join("config.toml");
+    let (mask, config) = mask_and_config(directory.path());
     let project = directory.path().join("project");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask fixture");
-    write_config(&config);
     let mut results = Vec::new();
     for (case_id, timepoint, marks) in [
         ("biopsy_01", "pre", [1, 0, 0, 0]),
@@ -205,7 +133,9 @@ fn marked_prepost_caches_a_declared_patient_apart_from_the_undeclared_pair() {
         )
         .expect("cells fixture");
         let result = directory.path().join(format!("{timepoint}-result"));
-        analyze(&cells, &mask, &config, &result);
+        analyze(&cells, &mask, &config, &result, "1")
+            .assert()
+            .success();
         results.push(result);
     }
     let (pre, post) = (&results[0], &results[1]);

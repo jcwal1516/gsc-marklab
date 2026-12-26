@@ -21,7 +21,6 @@ use crate::columnar::{
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
 
-/// Validated structural declaration for one canonical Parquet patch-region link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PatchRegionParquetPreflight {
     row_count: u64,
@@ -42,22 +41,18 @@ impl PatchRegionParquetPreflight {
         }
     }
 
-    /// Exact canonical nonzero-relation row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Number of canonical row groups.
     pub fn row_group_count(self) -> u32 {
         self.row_group_count
     }
 
-    /// Exact encoded Parquet file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -72,7 +67,6 @@ pub(super) struct PreparedPatchRegionParquet {
     pub(super) metadata: ParquetMetaData,
 }
 
-/// Raw-preflight borrowed canonical Parquet patch-region-link bytes.
 pub fn preflight_patch_region_link_parquet_bytes(
     bytes: &[u8],
     link: &PatchRegionLink,

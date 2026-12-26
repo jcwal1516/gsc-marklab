@@ -1,8 +1,8 @@
 use marklab_project::{ArtifactCatalog, ArtifactId, ArtifactRecord};
 
-#[cfg(feature = "parquet")]
-use crate::multiscale::physical::MatrixPhysicalProfile;
 use crate::multiscale::physical::{self, SpatialArtifactRole, SpatialPhysicalEncoding};
+#[cfg(feature = "parquet")]
+use crate::{digest::sort_distinct, multiscale::physical::MatrixPhysicalProfile};
 
 #[cfg(feature = "parquet")]
 use super::MultiscaleEmbeddingArtifactGraphError;
@@ -81,6 +81,27 @@ pub(super) fn require_dependencies<R: GraphRole>(
     Ok(())
 }
 
+pub(super) fn require_dependencies_for<R: GraphRole, const N: usize>(
+    catalog: &ArtifactCatalog,
+    role: R,
+    id: ArtifactId,
+    mut expected: [ArtifactId; N],
+) -> Result<(), R::Error> {
+    expected.sort_unstable();
+    require_dependencies(required_record(catalog, role, id)?, role, &expected)
+}
+
+pub(super) fn require_roots<R: GraphRole>(
+    catalog: &ArtifactCatalog,
+    role_ids: &[(R, ArtifactId)],
+    roots: &[R],
+) -> Result<(), R::Error> {
+    role_ids
+        .iter()
+        .filter(|(role, _)| roots.contains(role))
+        .try_for_each(|&(role, id)| require_dependencies_for(catalog, role, id, []))
+}
+
 pub(super) fn profile(role: MultiscaleEmbeddingArtifactRole) -> Profile {
     use MultiscaleEmbeddingArtifactRole::*;
     match role {
@@ -148,25 +169,11 @@ pub(super) fn profile(role: MultiscaleEmbeddingArtifactRole) -> Profile {
 }
 
 #[cfg(feature = "parquet")]
-pub(super) fn require_footprint_dependencies<R: GraphRole>(
-    catalog: &ArtifactCatalog,
-    role: R,
-    id: ArtifactId,
-    expected_patches: ArtifactId,
-    context: ArtifactId,
-) -> Result<(), R::Error> {
-    let mut expected = [expected_patches, context];
-    expected.sort_unstable();
-    require_dependencies(required_record(catalog, role, id)?, role, &expected)
-}
-
-#[cfg(feature = "parquet")]
 pub(super) fn require_distinct_roles<R: GraphRole, const N: usize>(
     roles: &[(R, ArtifactId); N],
 ) -> Result<(), R::Error> {
     let mut ids = roles.map(|(_, id)| id);
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(&mut ids) {
         return Err(R::ALIAS);
     }
     Ok(())
@@ -180,36 +187,56 @@ pub(super) fn require_source_matrix_profile(
     row_count: u64,
     dimension: u32,
 ) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
-    let expected_schema = match role {
-        MultiscaleEmbeddingArtifactRole::SourcePatchTable => "marklab.patch_embedding_table",
-        MultiscaleEmbeddingArtifactRole::SourceRegionTable => "marklab.region_embedding_table",
-        _ => {
-            return Err(MultiscaleEmbeddingArtifactGraphError::DomainBindingMismatch { role });
-        }
-    };
-    if record.schema().id() != expected_schema || record.schema().version() != 1 {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SchemaMismatch { role });
-    }
-    if ![
+    require_table_profile(
+        record,
+        role,
+        profile.schema_id(),
+        |encoding| profile.content_kind(encoding),
+        |encoding| profile.record_matches_encoding(record, encoding, row_count, dimension),
+    )
+}
+
+#[cfg(feature = "parquet")]
+pub(super) fn require_patch_region_profile(
+    record: &ArtifactRecord,
+    row_count: u64,
+) -> Result<(), MultiscaleEmbeddingArtifactGraphError> {
+    let table = SpatialArtifactRole::PatchRegion;
+    require_table_profile(
+        record,
+        MultiscaleEmbeddingArtifactRole::PatchRegionLink,
+        physical::schema_id(table),
+        |encoding| physical::content_kind(table, encoding),
+        |_| physical::record_matches(record, table, row_count),
+    )
+}
+
+#[cfg(feature = "parquet")]
+fn require_table_profile<R: GraphRole>(
+    record: &ArtifactRecord,
+    role: R,
+    schema: &str,
+    content_kind: impl Fn(SpatialPhysicalEncoding) -> &'static str,
+    manifest_matches: impl Fn(SpatialPhysicalEncoding) -> bool,
+) -> Result<(), R::Error> {
+    let encodings = [
         SpatialPhysicalEncoding::Arrow,
         SpatialPhysicalEncoding::Parquet,
-    ]
-    .into_iter()
-    .any(|encoding| record.content().kind() == profile.content_kind(encoding))
+    ];
+    if record.schema().id() != schema || record.schema().version() != 1 {
+        return Err(role.error(Failure::SchemaMismatch));
+    }
+    if !encodings
+        .into_iter()
+        .any(|encoding| record.content().kind() == content_kind(encoding))
     {
-        return Err(MultiscaleEmbeddingArtifactGraphError::ContentKindMismatch { role });
+        return Err(role.error(Failure::ContentKindMismatch));
     }
     if !record.semantic_metadata().is_empty() {
-        return Err(MultiscaleEmbeddingArtifactGraphError::SemanticMetadataMismatch { role });
+        return Err(role.error(Failure::SemanticMetadataMismatch));
     }
-    if ![
-        SpatialPhysicalEncoding::Arrow,
-        SpatialPhysicalEncoding::Parquet,
-    ]
-    .into_iter()
-    .any(|encoding| profile.record_matches_encoding(record, encoding, row_count, dimension))
-    {
-        return Err(MultiscaleEmbeddingArtifactGraphError::TableManifestMismatch { role });
+    if !encodings.into_iter().any(manifest_matches) {
+        return Err(role.error(Failure::TableManifestMismatch));
     }
     Ok(())
 }

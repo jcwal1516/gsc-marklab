@@ -622,123 +622,75 @@ fn row_link_arrow_seed() -> &'static RowLinkArrowSeed {
 
 fn fuzz_parquet(input: &[u8]) {
     let seed = arrow_seed();
-    let mut mutated;
-    let candidate = if input.first().is_some_and(|selector| selector & 1 == 0) {
-        &input[1..]
-    } else {
-        mutated = seed.parquet_bytes.clone();
-        for mutation in input.get(1..).unwrap_or_default().chunks_exact(3) {
-            let raw_offset = usize::from(u16::from_le_bytes([mutation[0], mutation[1]]));
-            let length = mutated.len();
-            if let Some(byte) = mutated.get_mut(raw_offset % length) {
-                *byte ^= mutation[2];
-            }
-        }
-        mutated.as_slice()
-    };
     let budgets = EmbeddingColumnarBudgets::new(
         2 * 1024 * 1024,
         16 * 1024 * 1024,
         16 * 1024 * 1024,
         2 * 1024 * 1024,
     );
-    let _ = preflight_cell_embedding_table_parquet_bytes(
-        candidate,
-        &seed.expected,
-        3,
-        seed.bindings,
-        budgets,
-    );
+    with_seeded_bytes(input, &seed.parquet_bytes, |candidate| {
+        let _ = preflight_cell_embedding_table_parquet_bytes(
+            candidate,
+            &seed.expected,
+            3,
+            seed.bindings,
+            budgets,
+        );
+    });
 }
 
 fn fuzz_arrow(input: &[u8]) {
     let seed = arrow_seed();
-    let mut mutated;
-    let candidate = if input.first().is_some_and(|selector| selector & 1 == 0) {
-        &input[1..]
-    } else {
-        mutated = seed.bytes.clone();
-        for mutation in input.get(1..).unwrap_or_default().chunks_exact(3) {
-            let raw_offset = usize::from(u16::from_le_bytes([mutation[0], mutation[1]]));
-            let length = mutated.len();
-            if let Some(byte) = mutated.get_mut(raw_offset % length) {
-                *byte ^= mutation[2];
-            }
-        }
-        mutated.as_slice()
-    };
     let budgets = EmbeddingColumnarBudgets::new(
         2 * 1024 * 1024,
         2 * 1024 * 1024,
         2 * 1024 * 1024,
         2 * 1024 * 1024,
     );
-    let _ = preflight_cell_embedding_table_arrow_bytes(
-        candidate,
-        &seed.expected,
-        seed.bindings,
-        budgets,
-    );
+    with_seeded_bytes(input, &seed.bytes, |candidate| {
+        let _ = preflight_cell_embedding_table_arrow_bytes(
+            candidate,
+            &seed.expected,
+            seed.bindings,
+            budgets,
+        );
+    });
 }
 
 fn fuzz_row_link_arrow(input: &[u8]) {
     let seed = row_link_arrow_seed();
-    let mut mutated;
-    let candidate = if input.first().is_some_and(|selector| selector & 1 == 0) {
-        &input[1..]
-    } else {
-        mutated = seed.bytes.clone();
-        for mutation in input.get(1..).unwrap_or_default().chunks_exact(3) {
-            let raw_offset = usize::from(u16::from_le_bytes([mutation[0], mutation[1]]));
-            let length = mutated.len();
-            if let Some(byte) = mutated.get_mut(raw_offset % length) {
-                *byte ^= mutation[2];
-            }
-        }
-        mutated.as_slice()
-    };
     let budgets = EmbeddingColumnarBudgets::new(
         2 * 1024 * 1024,
         2 * 1024 * 1024,
         2 * 1024 * 1024,
         2 * 1024 * 1024,
     );
-    let _ = preflight_cell_embedding_row_link_arrow_bytes(
-        candidate,
-        &seed.expected,
-        &seed.row_link,
-        budgets,
-    );
+    with_seeded_bytes(input, &seed.bytes, |candidate| {
+        let _ = preflight_cell_embedding_row_link_arrow_bytes(
+            candidate,
+            &seed.expected,
+            &seed.row_link,
+            budgets,
+        );
+    });
 }
 
 fn fuzz_row_link_parquet(input: &[u8]) {
     let seed = row_link_arrow_seed();
-    let mut mutated;
-    let candidate = if input.first().is_some_and(|selector| selector & 1 == 0) {
-        &input[1..]
-    } else {
-        mutated = seed.parquet_bytes.clone();
-        for mutation in input.get(1..).unwrap_or_default().chunks_exact(3) {
-            let raw_offset = usize::from(u16::from_le_bytes([mutation[0], mutation[1]]));
-            let length = mutated.len();
-            if let Some(byte) = mutated.get_mut(raw_offset % length) {
-                *byte ^= mutation[2];
-            }
-        }
-        mutated.as_slice()
-    };
     let budgets = EmbeddingColumnarBudgets::new(
         2 * 1024 * 1024,
         16 * 1024 * 1024,
         16 * 1024 * 1024,
         2 * 1024 * 1024,
     );
-    let _ = preflight_cell_embedding_row_link_parquet_bytes(
-        candidate,
-        &seed.expected,
-        &seed.row_link,
-        budgets,
-    );
+    with_seeded_bytes(input, &seed.parquet_bytes, |candidate| {
+        let _ = preflight_cell_embedding_row_link_parquet_bytes(
+            candidate,
+            &seed.expected,
+            &seed.row_link,
+            budgets,
+        );
+    });
 }
 
 fn with_seeded_bytes(input: &[u8], seed: &[u8], use_candidate: impl FnOnce(&[u8])) {

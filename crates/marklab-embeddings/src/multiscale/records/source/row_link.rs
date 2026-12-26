@@ -6,17 +6,19 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 mod wire;
 use crate::{
+    digest::sort_distinct,
     multiscale::{
         digest::LogicalDigest,
         error::MultiscaleEmbeddingError,
         expected::ExpectedPatchSet,
         json::{
-            canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+            bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
             matches_canonical_json, CanonicalJsonReaderError,
         },
         records::codec::{
-            checked_slots, preflight_json_strings, require_decoded, require_retained,
-            validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES, MAX_SOURCE_RECORD_BYTES,
+            checked_slots, preflight_json_strings, require_decoded, require_encoded,
+            require_retained, validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES,
+            MAX_SOURCE_RECORD_BYTES,
         },
     },
     EmbeddingStatus,
@@ -27,7 +29,6 @@ const FORMAT: &str = "marklab.patch_embedding_source_row_link";
 const VERSION: u32 = 1;
 const DOMAIN: &[u8] = b"marklab-patch-source-row-link-logical-v1";
 
-/// One expected patch's exact source-entity and optional source-vector rows.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchEmbeddingSourceRowLinkEntry {
     patch_id: PatchId,
@@ -46,18 +47,13 @@ impl fmt::Debug for PatchEmbeddingSourceRowLinkEntry {
 }
 
 impl PatchEmbeddingSourceRowLinkEntry {
-    /// Validate status-specific source-vector-row presence.
     pub fn new(
         patch_id: PatchId,
         status: EmbeddingStatus,
         source_entity_row: u64,
         source_vector_row: Option<u64>,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        if matches!(
-            status,
-            EmbeddingStatus::Present | EmbeddingStatus::QcRejected
-        ) != source_vector_row.is_some()
-        {
+        if status.has_source_vector() != source_vector_row.is_some() {
             return Err(MultiscaleEmbeddingError::PatchSourceRowStatusMismatch);
         }
         Ok(Self {
@@ -68,7 +64,6 @@ impl PatchEmbeddingSourceRowLinkEntry {
         })
     }
 
-    /// Bind an accepted source vector.
     pub fn present(patch_id: PatchId, source_entity_row: u64, source_vector_row: u64) -> Self {
         Self {
             patch_id,
@@ -78,7 +73,6 @@ impl PatchEmbeddingSourceRowLinkEntry {
         }
     }
 
-    /// Retain an explicit missing-vector state.
     pub fn missing_vector(patch_id: PatchId, source_entity_row: u64) -> Self {
         Self {
             patch_id,
@@ -88,7 +82,6 @@ impl PatchEmbeddingSourceRowLinkEntry {
         }
     }
 
-    /// Retain an explicit extraction-failed state.
     pub fn extraction_failed(patch_id: PatchId, source_entity_row: u64) -> Self {
         Self {
             patch_id,
@@ -98,7 +91,6 @@ impl PatchEmbeddingSourceRowLinkEntry {
         }
     }
 
-    /// Bind a source vector that declared QC rejected.
     pub fn qc_rejected(patch_id: PatchId, source_entity_row: u64, source_vector_row: u64) -> Self {
         Self {
             patch_id,
@@ -108,17 +100,14 @@ impl PatchEmbeddingSourceRowLinkEntry {
         }
     }
 
-    /// Canonical expected patch identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
 
-    /// Closed embedding status.
     pub fn status(&self) -> EmbeddingStatus {
         self.status
     }
 
-    /// Exact source-entity row associated through the identity map.
     pub fn source_entity_row(&self) -> u64 {
         self.source_entity_row
     }
@@ -129,7 +118,6 @@ impl PatchEmbeddingSourceRowLinkEntry {
     }
 }
 
-/// Exact expected-patch-order source row link for direct patch extraction.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchEmbeddingSourceRowLink {
     source_entities_artifact_id: ArtifactId,
@@ -156,7 +144,6 @@ impl fmt::Debug for PatchEmbeddingSourceRowLink {
 }
 
 impl PatchEmbeddingSourceRowLink {
-    /// Validate exact domains, status/nullability, row permutations, bindings, and retained bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source_entities: &PatchSourceEntitySet,
@@ -171,19 +158,14 @@ impl PatchEmbeddingSourceRowLink {
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
         validate_source_row_count(entries.len())?;
-        let dependencies = [
+        let mut dependencies = [
             source_entities_artifact_id,
             source_vectors_artifact_id,
             expected_patches_artifact_id,
             identity_map_artifact_id,
             converter_artifact_id,
         ];
-        let mut sorted_dependencies = dependencies;
-        sorted_dependencies.sort_unstable();
-        if sorted_dependencies
-            .windows(2)
-            .any(|pair| pair[0] == pair[1])
-        {
+        if !sort_distinct(&mut dependencies) {
             return Err(MultiscaleEmbeddingError::DuplicatePatchSourceArtifactDependency);
         }
         if identity_map.source_entities_artifact_id() != source_entities_artifact_id
@@ -202,10 +184,7 @@ impl PatchEmbeddingSourceRowLink {
         {
             if &entry.patch_id != expected
                 || entry.source_entity_row != *source_row
-                || (matches!(
-                    entry.status,
-                    EmbeddingStatus::Present | EmbeddingStatus::QcRejected
-                ) != entry.source_vector_row.is_some())
+                || (entry.status.has_source_vector() != entry.source_vector_row.is_some())
             {
                 return Err(MultiscaleEmbeddingError::PatchSourceRowLinkMismatch);
             }
@@ -242,27 +221,7 @@ impl PatchEmbeddingSourceRowLink {
             converter_artifact_id,
             &entries,
         )?;
-        let wire = WireRef {
-            format: FORMAT,
-            version: VERSION,
-            source_entities_artifact_id,
-            source_entities_logical_digest,
-            source_vectors_artifact_id,
-            expected_patches_artifact_id,
-            expected_patches_logical_digest,
-            identity_map_artifact_id,
-            identity_map_logical_digest,
-            converter_artifact_id,
-            entries: EntrySlice(&entries),
-        };
-        let encoded_len = canonical_json_len(&wire)?;
-        if encoded_len > MAX_SOURCE_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SOURCE_RECORD_BYTES,
-            });
-        }
-        Ok(Self {
+        let mut link = Self {
             source_entities_artifact_id,
             source_entities_logical_digest,
             source_vectors_artifact_id,
@@ -273,11 +232,12 @@ impl PatchEmbeddingSourceRowLink {
             converter_artifact_id,
             entries: entries.into_boxed_slice(),
             logical_digest,
-            encoded_len,
-        })
+            encoded_len: 0,
+        };
+        link.encoded_len = bounded_canonical_json_len(&link.wire(), MAX_SOURCE_RECORD_BYTES)?;
+        Ok(link)
     }
 
-    /// Decode with count/string preflight and exact source-chain rebinding.
     pub fn from_canonical_json(
         bytes: &[u8],
         source_entities: &PatchSourceEntitySet,
@@ -287,13 +247,10 @@ impl PatchEmbeddingSourceRowLink {
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SOURCE_JSON_STRING_BYTES)?;
         let preflight = parse_preflight(bytes)?;
         validate_source_row_count(preflight.entry_count)?;
@@ -324,7 +281,6 @@ impl PatchEmbeddingSourceRowLink {
         Ok(link)
     }
 
-    /// Encode the exact version-one canonical JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SOURCE_RECORD_BYTES)
     }
@@ -341,12 +297,10 @@ impl PatchEmbeddingSourceRowLink {
         )
     }
 
-    /// Source-entity artifact identity.
     pub fn source_entities_artifact_id(&self) -> ArtifactId {
         self.source_entities_artifact_id
     }
 
-    /// Source-entity logical identity.
     pub fn source_entities_logical_digest(&self) -> ContentDigest {
         self.source_entities_logical_digest
     }
@@ -356,42 +310,34 @@ impl PatchEmbeddingSourceRowLink {
         self.source_vectors_artifact_id
     }
 
-    /// Expected-patch artifact identity.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Expected-patch logical identity.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.expected_patches_logical_digest
     }
 
-    /// Identity-map artifact identity.
     pub fn identity_map_artifact_id(&self) -> ArtifactId {
         self.identity_map_artifact_id
     }
 
-    /// Identity-map logical identity.
     pub fn identity_map_logical_digest(&self) -> ContentDigest {
         self.identity_map_logical_digest
     }
 
-    /// Converter artifact identity.
     pub fn converter_artifact_id(&self) -> ArtifactId {
         self.converter_artifact_id
     }
 
-    /// Canonical expected-patch-order entries.
     pub fn entries(&self) -> &[PatchEmbeddingSourceRowLinkEntry] {
         &self.entries
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Sorted distinct record dependency set.
     pub fn direct_dependencies(&self) -> [ArtifactId; 5] {
         let mut dependencies = [
             self.source_entities_artifact_id,

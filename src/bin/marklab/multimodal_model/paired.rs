@@ -5,9 +5,9 @@ use super::super::topology::{publish_json, read_input};
 use super::schema::{
     BayesianPccaSpec, PairedMultimodalDesign, PairedMultimodalRow, ProbabilisticCcaSpec,
 };
-use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
+use super::{require_identifiers, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::NUMPY_SCIPY_BACKEND;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -40,7 +40,7 @@ pub(super) fn run_bayesian_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliE
                 .into(),
         ));
     }
-    let assets = worker_assets::load("marklab_ccazoo_bayesian_pcca_worker.py")?;
+    let assets = installed_worker("marklab_ccazoo_bayesian_pcca_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.ccazoo_bayesian_pcca_request",
         "version": 1,
@@ -90,7 +90,7 @@ pub(super) fn run_pcca(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     spec.rows
         .sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     validate_pcca(&spec)?;
-    let assets = worker_assets::load("marklab_scipy_pcca_em_worker.py")?;
+    let assets = installed_worker("marklab_scipy_pcca_em_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.scipy_pcca_em_request",
         "version": 1,

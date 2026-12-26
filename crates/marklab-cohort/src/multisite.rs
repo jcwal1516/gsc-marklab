@@ -2,7 +2,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use statrs::distribution::{ChiSquared, ContinuousCDF, Normal};
 
-use super::{numeric::welch_contrast, CohortInferenceError, MAXIMUM_PATIENTS};
+use super::{
+    inference_design::{is_group_a, validate_label_pair},
+    numeric::welch_contrast,
+    CohortInferenceError, MAXIMUM_PATIENTS,
+};
 
 #[derive(Clone, Debug)]
 pub struct MultisitePatientEndpoint {
@@ -166,19 +170,29 @@ pub fn multisite_spatial_inference(
     })
 }
 
+pub(crate) fn at_site(site_id: &str, error: CohortInferenceError) -> CohortInferenceError {
+    match error {
+        CohortInferenceError::InvalidInput(message) => {
+            CohortInferenceError::InvalidInput(format!("site {site_id}: {message}"))
+        }
+        CohortInferenceError::NumericalFailure(message) => {
+            CohortInferenceError::NumericalFailure(format!("site {site_id}: {message}"))
+        }
+    }
+}
+
 pub fn multisite_patient_contrast(
     records: &[MultisitePatientEndpoint],
     group_a: &str,
     group_b: &str,
     spec: &MultisiteInferenceSpec,
 ) -> Result<MultisitePatientContrastResult, CohortInferenceError> {
-    crate::require_identifier("multisite patient group", group_a)?;
-    crate::require_identifier("multisite patient group", group_b)?;
-    if group_a == group_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "multisite patient groups must be distinct exact non-empty labels".into(),
-        ));
-    }
+    validate_label_pair(
+        "multisite patient group",
+        group_a,
+        group_b,
+        "must be distinct exact non-empty labels",
+    )?;
     if records.is_empty() || records.len() > MAXIMUM_PATIENTS {
         return Err(CohortInferenceError::InvalidInput(format!(
             "multisite patient contrast requires 1 to {MAXIMUM_PATIENTS} rows"
@@ -200,34 +214,18 @@ pub fn multisite_patient_contrast(
                 record.patient_id
             )));
         }
-        let is_group_a = if record.group == group_a {
-            true
-        } else if record.group == group_b {
-            false
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                record.patient_id, record.group
-            )));
-        };
+        let in_group_a = is_group_a(&record.patient_id, &record.group, group_a, group_b)?;
         grouped
             .entry(record.site_id.as_str())
             .or_default()
-            .push((record.endpoint, is_group_a));
+            .push((record.endpoint, in_group_a));
     }
     let mut sites = Vec::with_capacity(grouped.len());
     let mut effects = Vec::with_capacity(grouped.len());
     for (site_id, rows) in grouped {
         let values = rows.iter().map(|row| row.0).collect::<Vec<_>>();
         let labels = rows.iter().map(|row| row.1).collect::<Vec<_>>();
-        let contrast = welch_contrast(&values, &labels).map_err(|error| match error {
-            CohortInferenceError::InvalidInput(message) => {
-                CohortInferenceError::InvalidInput(format!("site {site_id}: {message}"))
-            }
-            CohortInferenceError::NumericalFailure(message) => {
-                CohortInferenceError::NumericalFailure(format!("site {site_id}: {message}"))
-            }
-        })?;
+        let contrast = welch_contrast(&values, &labels).map_err(|error| at_site(site_id, error))?;
         sites.push(SitePatientContrast {
             site_id: site_id.to_owned(),
             group_a_count: contrast.group_a_count,

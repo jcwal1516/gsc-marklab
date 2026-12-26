@@ -2,10 +2,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::sar_fit::design_full_rank;
 use crate::validation::require_identifier;
-use crate::validation::{all_finite, diagnostics_satisfy_policy, is_sha256};
+use crate::validation::{
+    all_finite, diagnostics_in_range, is_sha256, validate_fit_state, validate_scalar_summary,
+    SummarySupport,
+};
 use crate::{
-    BayesError, DiagnosticPolicy, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary,
-    ScalarSummary,
+    BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec, PosteriorDiagnostics,
+    SamplingSummary, ScalarSummary,
 };
 
 pub(crate) struct ArealSpec<'a> {
@@ -124,11 +127,7 @@ pub(crate) fn validate_sampling(
     expected_regions: usize,
     model: &str,
 ) -> Result<(), BayesError> {
-    let expected_draws = u64::from(expected.chains) * u64::from(expected.draws_per_chain);
-    if actual.chains != expected.chains
-        || actual.tune_per_chain != expected.tune_per_chain
-        || actual.draws_per_chain != expected.draws_per_chain
-        || actual.completed_draws != expected_draws
+    if !actual.matches(expected)
         || coefficient_count != expected_coefficients
         || region_count != expected_regions
     {
@@ -144,29 +143,22 @@ pub(crate) fn validate_scalar(
     positive: bool,
     model: &str,
 ) -> Result<(), BayesError> {
-    if !all_finite(&[
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]) || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || (positive && (summary.mean <= 0.0 || summary.interval_lower <= 0.0))
-    {
-        return Err(BayesError::WorkerContract(format!(
-            "invalid {model} scalar summary"
-        )));
-    }
-    Ok(())
+    let support = if positive {
+        SummarySupport::Positive
+    } else {
+        SummarySupport::Real
+    };
+    validate_scalar_summary(summary, support, &format!("invalid {model} scalar summary"))
 }
 
 pub(crate) fn validate_predictive_and_diagnostics(
     predictive: &BymPosteriorPredictive,
     diagnostics: &PosteriorDiagnostics,
+    fit_state: FitState,
     counts: &[u64],
     policy: &DiagnosticPolicy,
     model: &str,
-) -> Result<bool, BayesError> {
+) -> Result<(), BayesError> {
     let observed_total = counts.iter().sum::<u64>();
     let observed_zeros = counts.iter().filter(|&&count| count == 0).count() as u64;
     if predictive.observed_total_count != observed_total
@@ -175,27 +167,21 @@ pub(crate) fn validate_predictive_and_diagnostics(
             predictive.replicated_total_mean,
             predictive.replicated_total_sd,
             predictive.replicated_zero_regions_mean,
-            diagnostics.r_hat,
-            diagnostics.ess_bulk,
-            diagnostics.ess_tail,
-            diagnostics.mcse_mean,
-            diagnostics.mcse_sd,
-            diagnostics.minimum_ebfmi,
         ])
         || predictive.replicated_total_sd < 0.0
         || predictive.replicated_zero_regions_mean < 0.0
-        || diagnostics.r_hat <= 0.0
-        || diagnostics.ess_bulk <= 0.0
-        || diagnostics.ess_tail <= 0.0
-        || diagnostics.mcse_mean < 0.0
-        || diagnostics.mcse_sd < 0.0
-        || diagnostics.minimum_ebfmi < 0.0
+        || !diagnostics_in_range(diagnostics)
     {
         return Err(BayesError::WorkerContract(format!(
             "{model} posterior predictive or diagnostics are invalid"
         )));
     }
-    Ok(diagnostics_satisfy_policy(diagnostics, policy))
+    validate_fit_state(
+        fit_state,
+        diagnostics,
+        policy,
+        &format!("{model} fit state disagrees with diagnostics"),
+    )
 }
 
 pub(crate) fn component_constraints(
@@ -215,4 +201,31 @@ pub(crate) fn component_constraints(
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positive_summaries_may_have_a_zero_lower_bound() {
+        for (mean, interval_lower, valid) in [
+            (1.0, 0.5, true),
+            (1.0, 0.0, true),
+            (1.0, -0.1, false),
+            (0.0, 0.0, false),
+        ] {
+            let summary = ScalarSummary {
+                mean,
+                sd: 0.5,
+                interval_lower,
+                interval_upper: 2.0,
+            };
+            assert_eq!(
+                validate_scalar(&summary, true, "BYM").is_ok(),
+                valid,
+                "mean {mean}, lower {interval_lower}"
+            );
+        }
+    }
 }

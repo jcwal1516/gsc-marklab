@@ -1,14 +1,17 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
-use crate::validation::{all_finite as finite, diagnostics_satisfy_policy};
+use crate::validation::{
+    all_finite as finite, diagnostics_in_range, differs_from_observed, experimental_claim,
+    mean_and_sample_sd, validate_fit_state, validate_scalar_summary, SummarySupport,
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
     model::{
-        BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT, MODEL_VERSION,
-        PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, BackendContract, DiagnosticPolicy, WorkerResourceLimits, MODEL_FORMAT,
+        MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
     sar_fit::design_full_rank,
     BayesError, FitState, NutsSamplingSpec, PosteriorDiagnostics, SamplingSummary, ScalarSummary,
@@ -99,8 +102,7 @@ impl SpatialVaryingCoefficientWorkerRequest {
             ));
         }
         let dimension = spec.observations.len();
-        let total_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
+        let total_iterations = sampling.total_iterations();
         let maximum_total_iterations = 400_000;
         let work = total_iterations
             .checked_mul(dimension as u64)
@@ -115,12 +117,7 @@ impl SpatialVaryingCoefficientWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: SpatialVaryingCoefficientModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -314,7 +311,7 @@ impl SpatialVaryingCoefficientWorkerResult {
             &self.posterior.amplitude,
             &self.posterior.length_scale_um,
         ] {
-            validate_scalar(summary, false)?;
+            validate_scalar(summary)?;
         }
         if self.posterior.amplitude.mean <= 0.0
             || self.posterior.amplitude.interval_lower < 0.0
@@ -333,27 +330,20 @@ impl SpatialVaryingCoefficientWorkerResult {
                     "spatial coefficient field changed coordinate identity".into(),
                 ));
             }
-            validate_scalar(&actual.deviation, false)?;
-            validate_scalar(&actual.varying_coefficient, false)?;
+            validate_scalar(&actual.deviation)?;
+            validate_scalar(&actual.varying_coefficient)?;
         }
         let deviation_sum = self
             .coefficient_field
             .iter()
             .map(|field| field.deviation.mean)
             .sum::<f64>();
-        let observed_mean = request
-            .observations
-            .iter()
-            .map(|observation| observation.outcome)
-            .sum::<f64>()
-            / request.observations.len() as f64;
-        let observed_sd = (request
-            .observations
-            .iter()
-            .map(|observation| (observation.outcome - observed_mean).powi(2))
-            .sum::<f64>()
-            / (request.observations.len() - 1) as f64)
-            .sqrt();
+        let (observed_mean, observed_sd) = mean_and_sample_sd(
+            request
+                .observations
+                .iter()
+                .map(|observation| observation.outcome),
+        );
         if deviation_sum.abs() > 1e-10
             || !finite(&[
                 self.posterior_predictive.observed_mean,
@@ -361,37 +351,23 @@ impl SpatialVaryingCoefficientWorkerResult {
                 self.posterior_predictive.replicated_mean_mean,
                 self.posterior_predictive.replicated_mean_sd,
                 self.posterior_predictive.replicated_sd_mean,
-                self.diagnostics.r_hat,
-                self.diagnostics.ess_bulk,
-                self.diagnostics.ess_tail,
-                self.diagnostics.mcse_mean,
-                self.diagnostics.mcse_sd,
-                self.diagnostics.minimum_ebfmi,
             ])
-            || (self.posterior_predictive.observed_mean - observed_mean).abs()
-                > 1e-12 * observed_mean.abs().max(1.0)
-            || (self.posterior_predictive.observed_sd - observed_sd).abs()
-                > 1e-12 * observed_sd.abs().max(1.0)
+            || differs_from_observed(self.posterior_predictive.observed_mean, observed_mean)
+            || differs_from_observed(self.posterior_predictive.observed_sd, observed_sd)
             || self.posterior_predictive.replicated_mean_sd < 0.0
             || self.posterior_predictive.replicated_sd_mean < 0.0
-            || self.diagnostics.r_hat <= 0.0
-            || self.diagnostics.ess_bulk <= 0.0
-            || self.diagnostics.ess_tail <= 0.0
-            || self.diagnostics.mcse_mean < 0.0
-            || self.diagnostics.mcse_sd < 0.0
-            || self.diagnostics.minimum_ebfmi < 0.0
+            || !diagnostics_in_range(&self.diagnostics)
         {
             return Err(BayesError::WorkerContract(
                 "spatial coefficient centering, predictive, or diagnostics are invalid".into(),
             ));
         }
-        let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "spatial coefficient fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "spatial coefficient fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -406,11 +382,7 @@ impl SpatialVaryingCoefficientWorkerResult {
             model: request.model,
             input,
             fit_state: self.fit_state,
-            claim_status: match self.fit_state {
-                FitState::Complete => ClaimStatus::Experimental,
-                FitState::Nonconverged => ClaimStatus::DiagnosticOnlyNonconverged,
-                FitState::ApproximateOnly => ClaimStatus::ExperimentalApproximateOnly,
-            },
+            claim_status: experimental_claim(self.fit_state),
             sampling: self.sampling,
             posterior: self.posterior,
             constraints: vec!["sum_to_zero:delta"],
@@ -423,21 +395,12 @@ impl SpatialVaryingCoefficientWorkerResult {
     }
 }
 
-fn validate_scalar(summary: &ScalarSummary, positive: bool) -> Result<(), BayesError> {
-    if !finite(&[
-        summary.mean,
-        summary.sd,
-        summary.interval_lower,
-        summary.interval_upper,
-    ]) || summary.sd <= 0.0
-        || summary.interval_lower > summary.interval_upper
-        || (positive && (summary.mean <= 0.0 || summary.interval_lower <= 0.0))
-    {
-        return Err(BayesError::WorkerContract(
-            "invalid spatial coefficient scalar summary".into(),
-        ));
-    }
-    Ok(())
+fn validate_scalar(summary: &ScalarSummary) -> Result<(), BayesError> {
+    validate_scalar_summary(
+        summary,
+        SummarySupport::Real,
+        "invalid spatial coefficient scalar summary",
+    )
 }
 
 #[derive(Clone, Debug, Serialize)]

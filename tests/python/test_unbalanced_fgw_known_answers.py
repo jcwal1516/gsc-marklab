@@ -3,22 +3,15 @@
 Tolerances were fixed before any solver comparison was run.
 """
 
-import importlib.util
 import math
-import sys
 import unittest
-from pathlib import Path
 
 import numpy as np
 from scipy import optimize
 
-WORKERS = Path(__file__).resolve().parents[2] / "workers/python"
-sys.path.append(str(WORKERS))
-SPEC = importlib.util.spec_from_file_location(
-    "unbalanced_fgw_worker", WORKERS / "marklab_pot_unbalanced_fgw_worker.py"
-)
-worker = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(worker)
+from worker_loading import load_worker
+
+worker = load_worker("marklab_pot_unbalanced_fgw_worker")
 
 IDENTITY_PLAN_TOLERANCE = 1e-6
 SCALAR_RELATIVE_TOLERANCE = 1e-6

@@ -1,23 +1,26 @@
-use crate::is_worker_timeout;
-use crate::validation::all_finite as finite;
-use crate::validation::is_sha256;
-
 use serde::{Deserialize, Serialize};
 
 use crate::backend_versions::JAX_VERSION;
+use crate::hierarchical::{
+    GaussianHierarchyModelIr, GaussianHierarchySpec, HierarchicalPatientData,
+};
 use crate::model::numpyro_contract;
 use crate::sbc::{
-    sbc_claim_status, validate_sbc_replicates, SbcCalibration, SbcReplicateRow, SbcSamplerRow,
+    numpyro_sbc_reply, sbc_calibration, sbc_claim_status, scalar_sbc_diagnostics, NumpyroSbc,
+    SbcDiagnosticSet, SbcReplicateRow, SbcSamplerRow, MAXIMUM_SBC_ITERATIONS,
 };
-use crate::ClaimStatus;
+use crate::validation::all_finite as finite;
 use crate::{
-    hierarchical::{GaussianHierarchyModelIr, GaussianHierarchySpec, HierarchicalPatientData},
-    BackendContract, BayesError, DiagnosticPolicy, FitState, GaussianHierarchyWorkerRequest,
-    NutsSamplingSpec, SbcParameterDiagnostics, WorkerBackend,
+    BackendContract, BayesError, ClaimStatus, DiagnosticPolicy, FitState,
+    GaussianHierarchyWorkerRequest, NutsSamplingSpec, SbcControls, SbcFailure, WorkerBackend,
 };
 
-const REQUEST_FORMAT: &str = "marklab.numpyro_hierarchical_sbc_worker_request";
-const RESULT_FORMAT: &str = "marklab.numpyro_hierarchical_sbc_worker_result";
+const SBC: NumpyroSbc = NumpyroSbc {
+    label: "hierarchical",
+    request_format: "marklab.numpyro_hierarchical_sbc_worker_request",
+    result_format: "marklab.numpyro_hierarchical_sbc_worker_result",
+};
+const MAXIMUM_SIMULATED_OBSERVATIONS: u64 = 100_000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HierarchicalSbcCalibrationPolicy {
@@ -31,18 +34,7 @@ pub struct HierarchicalSbcCalibrationPolicy {
     pub maximum_coverage: f64,
 }
 
-impl SbcCalibration for HierarchicalSbcCalibrationPolicy {
-    fn replicates(&self) -> u32 {
-        self.replicates
-    }
-    fn rank_bins(&self) -> u32 {
-        self.rank_bins
-    }
-    fn passes(&self, diagnostic: &SbcParameterDiagnostics) -> bool {
-        diagnostic.rank_uniformity_p_value >= self.minimum_rank_uniformity_p_value
-            && (self.minimum_coverage..=self.maximum_coverage).contains(&diagnostic.coverage_90)
-    }
-}
+sbc_calibration!(HierarchicalSbcCalibrationPolicy);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HierarchicalSbcResourceLimits {
@@ -75,31 +67,15 @@ impl NumpyroHierarchySbcWorkerRequest {
         known_sigma: f64,
         patient_count: u32,
         observations_per_patient: u32,
-        replicates: u32,
+        controls: SbcControls,
         sampling: NutsSamplingSpec,
-        minimum_rank_uniformity_p_value: f64,
-        minimum_coverage: f64,
-        maximum_coverage: f64,
         environment_lock_sha256: String,
         worker_sha256: String,
         timeout_seconds: u64,
     ) -> Result<Self, BayesError> {
-        if !(3..=32).contains(&patient_count)
-            || !(2..=32).contains(&observations_per_patient)
-            || !(20..=100).contains(&replicates)
-            || !minimum_rank_uniformity_p_value.is_finite()
-            || !(0.0..0.1).contains(&minimum_rank_uniformity_p_value)
-            || !minimum_coverage.is_finite()
-            || !maximum_coverage.is_finite()
-            || !(0.0..=1.0).contains(&minimum_coverage)
-            || !(0.0..=1.0).contains(&maximum_coverage)
-            || minimum_coverage > maximum_coverage
-            || !is_sha256(&environment_lock_sha256)
-            || !is_sha256(&worker_sha256)
-            || !is_worker_timeout(timeout_seconds)
-        {
+        if !(3..=32).contains(&patient_count) || !(2..=32).contains(&observations_per_patient) {
             return Err(BayesError::InvalidSpec(
-                "hierarchical SBC inputs or calibration controls are invalid".into(),
+                "hierarchical SBC patient or observation count is invalid".into(),
             ));
         }
         let patients = (0..patient_count)
@@ -121,51 +97,37 @@ impl NumpyroHierarchySbcWorkerRequest {
             worker_sha256.clone(),
             timeout_seconds,
         )?;
-        let simulated_observations = u64::from(patient_count)
-            .checked_mul(u64::from(observations_per_patient))
-            .and_then(|value| value.checked_mul(u64::from(replicates)))
-            .ok_or_else(|| BayesError::InvalidSpec("hierarchical SBC work overflow".into()))?;
-        let maximum_simulated_observations = 100_000;
-        if simulated_observations > maximum_simulated_observations {
-            return Err(BayesError::InvalidSpec(
-                "hierarchical SBC exceeds 100000 simulated observations".into(),
-            ));
-        }
-        let per_fit_iterations = u64::from(sampling.chains)
-            * u64::from(sampling.tune_per_chain + sampling.draws_per_chain);
-        let total_iterations = per_fit_iterations
-            .checked_mul(u64::from(replicates))
-            .ok_or_else(|| {
-                BayesError::InvalidSpec("hierarchical SBC iterations overflow".into())
-            })?;
-        let maximum_total_iterations = 1_000_000;
-        if total_iterations > maximum_total_iterations {
-            return Err(BayesError::InvalidSpec(
-                "hierarchical SBC exceeds 1000000 total iterations".into(),
-            ));
-        }
+        SBC.check_request(
+            controls,
+            &sampling,
+            &environment_lock_sha256,
+            &worker_sha256,
+            timeout_seconds,
+            u64::from(patient_count) * u64::from(observations_per_patient),
+            MAXIMUM_SIMULATED_OBSERVATIONS,
+        )?;
         Ok(Self {
-            format: REQUEST_FORMAT,
+            format: SBC.request_format,
             version: 1,
             backend: numpyro_contract(environment_lock_sha256, worker_sha256),
             jax_version: JAX_VERSION,
             model: template.model,
             sampling,
             calibration: HierarchicalSbcCalibrationPolicy {
-                replicates,
+                replicates: controls.replicates,
                 patient_count,
                 observations_per_patient,
                 rank_bins: 10,
                 interval_probability: 0.9,
-                minimum_rank_uniformity_p_value,
-                minimum_coverage,
-                maximum_coverage,
+                minimum_rank_uniformity_p_value: controls.minimum_rank_uniformity_p_value,
+                minimum_coverage: controls.minimum_coverage,
+                maximum_coverage: controls.maximum_coverage,
             },
             diagnostic_policy: template.diagnostic_policy,
             resources: HierarchicalSbcResourceLimits {
                 maximum_replicates: 100,
-                maximum_simulated_observations,
-                maximum_total_iterations,
+                maximum_simulated_observations: MAXIMUM_SIMULATED_OBSERVATIONS,
+                maximum_total_iterations: MAXIMUM_SBC_ITERATIONS,
                 maximum_output_bytes: 2 * 1_048_576,
                 timeout_seconds,
             },
@@ -219,18 +181,8 @@ impl SbcReplicateRow for HierarchicalSbcReplicate {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HierarchicalSbcFailure {
-    pub replicate: u32,
-    pub reason: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HierarchicalSbcDiagnostics {
-    pub global_mean: SbcParameterDiagnostics,
-    pub between_patient_sd: SbcParameterDiagnostics,
+scalar_sbc_diagnostics! {
+    HierarchicalSbcDiagnostics { global_mean, between_patient_sd, }
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,7 +195,7 @@ pub struct NumpyroHierarchySbcWorkerResult {
     pub request_sha256: String,
     pub fit_state: FitState,
     pub replicates: Vec<HierarchicalSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
+    pub failures: Vec<SbcFailure>,
     pub diagnostics: HierarchicalSbcDiagnostics,
 }
 
@@ -253,32 +205,20 @@ impl NumpyroHierarchySbcWorkerResult {
         request: &NumpyroHierarchySbcWorkerRequest,
         request_sha256: &str,
     ) -> Result<(), BayesError> {
-        if self.format != RESULT_FORMAT
-            || self.version != 1
-            || !self.backend.matches(&request.backend)
-            || self.jax_version != JAX_VERSION
-            || self.request_sha256 != request_sha256
-            || self.replicates.len() + self.failures.len()
-                != request.calibration.replicates as usize
-        {
-            return Err(BayesError::WorkerContract(
-                "hierarchical SBC result identity or dimensions mismatch".into(),
-            ));
-        }
-        let posterior_draws = request.sampling.chains * request.sampling.draws_per_chain;
-        validate_sbc_replicates(
-            &self.replicates,
-            &self.failures,
-            &[
-                &self.diagnostics.global_mean,
-                &self.diagnostics.between_patient_sd,
-            ],
+        let reply = numpyro_sbc_reply!(self);
+        SBC.check_identity(
+            &reply,
+            &request.backend,
+            request_sha256,
+            request.calibration.replicates,
+        )?;
+        SBC.check_rows(
+            &reply,
+            &self.diagnostics.summaries(),
             &request.calibration,
-            posterior_draws,
+            &request.sampling,
             &request.diagnostic_policy,
-            self.fit_state,
         )
-        .map_err(|violation| violation.error("hierarchical"))
     }
 
     pub fn into_result(self, request: NumpyroHierarchySbcWorkerRequest) -> HierarchicalSbcResult {
@@ -313,7 +253,7 @@ pub struct HierarchicalSbcResult {
     pub resources: HierarchicalSbcResourceLimits,
     pub fit_state: FitState,
     pub replicates: Vec<HierarchicalSbcReplicate>,
-    pub failures: Vec<HierarchicalSbcFailure>,
+    pub failures: Vec<SbcFailure>,
     pub diagnostics: HierarchicalSbcDiagnostics,
     pub claim_status: ClaimStatus,
     pub request_sha256: String,

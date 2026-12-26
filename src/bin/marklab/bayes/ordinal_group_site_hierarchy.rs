@@ -56,35 +56,9 @@ pub(crate) fn prepare(
 
     let input_bytes =
         super::read_input(&input_path, "ordinal site hierarchy input exceeds 16 MiB")?;
-    let level_codes = ordered_levels
-        .iter()
-        .enumerate()
-        .map(|(index, level)| (level.as_str(), index as u32))
-        .collect::<BTreeMap<_, _>>();
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let patients = reader
-        .deserialize::<PatientRow>()
-        .map(|row| -> Result<OrdinalGroupSitePatientData, CliError> {
-            let row = row?;
-            let outcome_code = level_codes
-                .get(row.outcome.as_str())
-                .copied()
-                .ok_or_else(|| {
-                    CliError::Input(format!(
-                        "ordinal site hierarchy outcome {:?} is not in --ordered-levels",
-                        row.outcome
-                    ))
-                })?;
-            Ok(OrdinalGroupSitePatientData {
-                patient_id: row.patient_id,
-                site_id: row.site_id,
-                group: row.group,
-                outcome_code,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let patients = read_patients(&input_bytes, &ordered_levels, |outcome| {
+        format!("ordinal site hierarchy outcome {outcome:?} is not in --ordered-levels")
+    })?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = OrdinalGroupSiteHierarchyWorkerRequest::new(
@@ -121,6 +95,37 @@ pub(crate) fn prepare(
             .count(),
     };
     Prepared::new(request, input_identity, timeout_seconds)
+}
+
+pub(super) fn level_codes(ordered_levels: &[String]) -> BTreeMap<&str, u32> {
+    ordered_levels
+        .iter()
+        .enumerate()
+        .map(|(index, level)| (level.as_str(), index as u32))
+        .collect()
+}
+
+pub(super) fn read_patients(
+    bytes: &[u8],
+    ordered_levels: &[String],
+    unknown_outcome_message: impl Fn(&str) -> String,
+) -> Result<Vec<OrdinalGroupSitePatientData>, CliError> {
+    let level_codes = level_codes(ordered_levels);
+    csv::Reader::from_reader(bytes)
+        .deserialize::<PatientRow>()
+        .map(|row| {
+            let row = row?;
+            let outcome_code = *level_codes
+                .get(row.outcome.as_str())
+                .ok_or_else(|| CliError::Input(unknown_outcome_message(&row.outcome)))?;
+            Ok(OrdinalGroupSitePatientData {
+                patient_id: row.patient_id,
+                site_id: row.site_id,
+                group: row.group,
+                outcome_code,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn execute(

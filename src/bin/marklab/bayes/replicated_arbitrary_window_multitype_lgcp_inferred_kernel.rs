@@ -7,6 +7,7 @@ use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
+use super::call_worker;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
@@ -15,7 +16,6 @@ use super::replicated_arbitrary_window_multitype_lgcp::Args as SourceArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
     MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
 };
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -68,6 +68,17 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// The fixed-kernel request that holds the patterns and sampling settings.
+    pub(crate) fn source_request(
+        &self,
+    ) -> &replicated_arbitrary_window_multitype_lgcp::WorkerRequest {
+        self.source.request()
+    }
+
+    pub(crate) fn kernel_cube_work(&self) -> u64 {
+        self.resources.kernel_cube_work
+    }
+
     pub(crate) fn backend(&self) -> &BackendContract {
         &self.backend
     }
@@ -168,13 +179,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
 }
 
 pub(crate) fn execute(prepared: &Prepared) -> Result<Output, CliError> {
-    let bytes = run_worker(
-        &marklab::backend::python_backend_assets_root()?,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: WorkerResult = serde_json::from_slice(&bytes)?;
+    let result: WorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     validate_result(&result, &prepared.validation_context()).map_err(super::protocol_error)?;
     let source = &prepared.source_value;
     let patients = array(source, "patients").map_err(super::protocol_error)?;
@@ -252,6 +258,7 @@ impl Prepared {
             source_backend: self.source.backend(),
             request_sha256: &self.request_sha256,
             source_request_sha256: self.source.request_sha256(),
+            kernel_priors: &self.kernel_priors,
             resources: &self.resources,
         }
     }

@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::Array;
+use arrow::array::{Array, StringArray, UInt64Array};
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
@@ -10,25 +10,24 @@ use crate::{
 };
 
 use super::{
-    super::{string_column, u64_column},
     preflight::{
         parquet_failure, prepare_reader, CellPatchAssignmentParquetPreflight,
         CellPatchEdgeParquetPreflight, CommonParquetPreflight,
     },
-    profile::{expected_schema, CellPatchParquetProfile},
+    profile::expected_schema,
 };
 use crate::{
     columnar::{
         admission::validate_identity,
         logical::{validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
-        multiscale::{cell_patch_dependencies, enforce_file_budget},
+        multiscale::{enforce_file_budget, CellPatchTable},
         parquet::columns::{decode_groups, decode_row_groups},
+        stock::typed_column,
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
-    multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
+    multiscale::physical::SpatialPhysicalEncoding,
 };
 
-/// Fully decode and validate borrowed canonical cell-patch assignment Parquet bytes.
 pub fn validate_cell_patch_assignment_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -38,14 +37,13 @@ pub fn validate_cell_patch_assignment_table_parquet_bytes(
     validate_borrowed(
         bytes,
         record,
-        CellPatchParquetProfile::Assignment,
+        CellPatchTable::Assignment,
         link,
         budgets,
         CellPatchAssignmentParquetPreflight::from_common,
     )
 }
 
-/// Fully decode and validate borrowed canonical cell-patch edge Parquet bytes.
 pub fn validate_cell_patch_edge_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -55,14 +53,13 @@ pub fn validate_cell_patch_edge_table_parquet_bytes(
     validate_borrowed(
         bytes,
         record,
-        CellPatchParquetProfile::Edge,
+        CellPatchTable::Edge,
         link,
         budgets,
         CellPatchEdgeParquetPreflight::from_common,
     )
 }
 
-/// Fully decode one managed cell-patch assignment Parquet artifact in one integrity envelope.
 pub fn validate_cell_patch_assignment_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -73,7 +70,7 @@ pub fn validate_cell_patch_assignment_table_parquet_from_store(
         validate_managed(
             reader,
             record,
-            CellPatchParquetProfile::Assignment,
+            CellPatchTable::Assignment,
             link,
             budgets,
             CellPatchAssignmentParquetPreflight::from_common,
@@ -81,7 +78,6 @@ pub fn validate_cell_patch_assignment_table_parquet_from_store(
     })
 }
 
-/// Fully decode one managed cell-patch edge Parquet artifact in one integrity envelope.
 pub fn validate_cell_patch_edge_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -92,7 +88,7 @@ pub fn validate_cell_patch_edge_table_parquet_from_store(
         validate_managed(
             reader,
             record,
-            CellPatchParquetProfile::Edge,
+            CellPatchTable::Edge,
             link,
             budgets,
             CellPatchEdgeParquetPreflight::from_common,
@@ -100,7 +96,6 @@ pub fn validate_cell_patch_edge_table_parquet_from_store(
     })
 }
 
-/// Verify borrowed assignment Parquet bytes and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_assignment_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -117,7 +112,6 @@ pub fn verify_cell_patch_assignment_table_parquet_bytes(
     )
 }
 
-/// Verify a managed assignment Parquet artifact and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_assignment_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -131,7 +125,6 @@ pub fn verify_cell_patch_assignment_table_parquet_from_store(
     })
 }
 
-/// Verify borrowed edge Parquet bytes and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_edge_table_parquet_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -148,7 +141,6 @@ pub fn verify_cell_patch_edge_table_parquet_bytes(
     )
 }
 
-/// Verify a managed edge Parquet artifact and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_edge_table_parquet_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -165,14 +157,14 @@ pub fn verify_cell_patch_edge_table_parquet_from_store(
 fn validate_borrowed<T>(
     bytes: &[u8],
     record: &ArtifactRecord,
-    profile: CellPatchParquetProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
     summarize: fn(&CommonParquetPreflight) -> T,
 ) -> Result<T, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, profile, link)?;
+    profile.validate_record(record, encoded_len, SpatialPhysicalEncoding::Parquet, link)?;
     let mut source = Cursor::new(bytes);
     let prepared = prepare_reader(
         &mut source,
@@ -191,7 +183,7 @@ fn validate_borrowed<T>(
 fn validate_managed<R: Read + Seek + ?Sized, T>(
     reader: &mut R,
     record: &ArtifactRecord,
-    profile: CellPatchParquetProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
     summarize: fn(&CommonParquetPreflight) -> T,
@@ -200,7 +192,7 @@ fn validate_managed<R: Read + Seek + ?Sized, T>(
         .seek(SeekFrom::End(0))
         .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, profile, link)?;
+    profile.validate_record(record, encoded_len, SpatialPhysicalEncoding::Parquet, link)?;
     let prepared = prepare_reader(
         reader,
         encoded_len,
@@ -217,14 +209,14 @@ fn validate_managed<R: Read + Seek + ?Sized, T>(
 
 fn decode_parquet<R: Read + Seek + ?Sized>(
     source: &mut R,
-    profile: CellPatchParquetProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     prepared: CommonParquetPreflight,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
     let schema = expected_schema(profile);
     match profile {
-        CellPatchParquetProfile::Assignment => {
+        CellPatchTable::Assignment => {
             let canonical = link.assignments();
             decode_groups(
                 source,
@@ -245,7 +237,7 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
                 },
             )
         }
-        CellPatchParquetProfile::Edge => decode_row_groups(
+        CellPatchTable::Edge => decode_row_groups(
             source,
             schema,
             prepared.metadata,
@@ -344,10 +336,14 @@ pub(in crate::columnar::parquet) fn visit_edge_batch(
         CellPatchEdge::COLUMNS.len(),
         parquet_failure(ParquetFailure::StockDecode),
     )?;
-    let assignment_rows = u64_column(batch, 0)?;
-    let patches = string_column(batch, 1)?;
-    let numerators = u64_column(batch, 2)?;
-    let denominators = u64_column(batch, 3)?;
+    let assignment_rows =
+        typed_column::<UInt64Array>(batch, 0, parquet_failure(ParquetFailure::StockDecode))?;
+    let patches =
+        typed_column::<StringArray>(batch, 1, parquet_failure(ParquetFailure::StockDecode))?;
+    let numerators =
+        typed_column::<UInt64Array>(batch, 2, parquet_failure(ParquetFailure::StockDecode))?;
+    let denominators =
+        typed_column::<UInt64Array>(batch, 3, parquet_failure(ParquetFailure::StockDecode))?;
     if assignment_rows.null_count() != 0 || patches.null_count() != 0 {
         return Err(parquet_failure(ParquetFailure::StockDecode));
     }
@@ -380,27 +376,6 @@ pub(in crate::columnar::parquet) fn visit_edge_batch(
     Ok(())
 }
 
-pub(in crate::columnar::parquet) fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    profile: CellPatchParquetProfile,
-    link: &CellPatchLink,
-) -> Result<(), ColumnarError> {
-    let row_count =
-        u64::try_from(profile.row_count(link)).map_err(|_| ColumnarError::SizeOverflow)?;
-    if !record_matches_encoding(
-        record,
-        profile.role(),
-        SpatialPhysicalEncoding::Parquet,
-        row_count,
-    ) || record.dependencies() != cell_patch_dependencies(link)
-        || record.content().byte_len() != encoded_len
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
-}
-
 pub(crate) fn verify_cell_patch_assignment_table_parquet_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     record: &ArtifactRecord,
@@ -410,7 +385,7 @@ pub(crate) fn verify_cell_patch_assignment_table_parquet_reader<R: Read + Seek +
     validate_managed(
         reader,
         record,
-        CellPatchParquetProfile::Assignment,
+        CellPatchTable::Assignment,
         context.link,
         budgets,
         |_| (),
@@ -427,7 +402,7 @@ pub(crate) fn verify_cell_patch_edge_table_parquet_reader<R: Read + Seek + ?Size
     validate_managed(
         reader,
         record,
-        CellPatchParquetProfile::Edge,
+        CellPatchTable::Edge,
         context.link,
         budgets,
         |_| (),

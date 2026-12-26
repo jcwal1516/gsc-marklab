@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
 use marklab_simulation::{
-    simulate_vascular_transport, SimulationError, UptakeCell, VascularTransportSpec, VesselSource,
+    simulate_vascular_transport, UptakeCell, VascularTransportSpec, VesselSource,
 };
 use serde::Deserialize;
 
-use crate::{cli::project_output::write_new_file, MarklabError, Result};
+use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,26 +19,8 @@ struct Input {
     velocity_x_um_per_time_row_major: Vec<f64>,
     velocity_y_um_per_time_row_major: Vec<f64>,
     flow_approximation: String,
-    vessel_sources: Vec<VesselInput>,
-    uptake_cells: Vec<UptakeInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VesselInput {
-    vessel_id: String,
-    x_um: f64,
-    y_um: f64,
-    source_concentration_per_time: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UptakeInput {
-    cell_id: String,
-    x_um: f64,
-    y_um: f64,
-    linear_uptake_per_time: f64,
+    vessel_sources: Vec<VesselSource>,
+    uptake_cells: Vec<UptakeCell>,
 }
 
 /// Arguments of `marklab simulate vascular-transport`.
@@ -89,36 +71,13 @@ pub(crate) fn run(args: VascularTransportArgs) -> Result<()> {
         velocity_x_um_per_time_row_major: input.velocity_x_um_per_time_row_major,
         velocity_y_um_per_time_row_major: input.velocity_y_um_per_time_row_major,
         flow_approximation: input.flow_approximation,
-        vessel_sources: input
-            .vessel_sources
-            .into_iter()
-            .map(|source| VesselSource {
-                vessel_id: source.vessel_id,
-                x_um: source.x_um,
-                y_um: source.y_um,
-                source_concentration_per_time: source.source_concentration_per_time,
-            })
-            .collect(),
-        uptake_cells: input
-            .uptake_cells
-            .into_iter()
-            .map(|cell| UptakeCell {
-                cell_id: cell.cell_id,
-                x_um: cell.x_um,
-                y_um: cell.y_um,
-                linear_uptake_per_time: cell.linear_uptake_per_time,
-            })
-            .collect(),
+        vessel_sources: input.vessel_sources,
+        uptake_cells: input.uptake_cells,
         final_time,
         time_step,
         hypoxia_threshold,
         record_every_steps,
         maximum_cell_steps,
-    })
-    .map_err(map)?;
-    write_new_file(&out, &serde_json::to_vec_pretty(&result)?)
-}
-
-fn map(error: SimulationError) -> MarklabError {
-    MarklabError::Validation(error.to_string())
+    });
+    super::write_result(result, &out)
 }

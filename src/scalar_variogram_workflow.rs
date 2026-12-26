@@ -27,7 +27,6 @@ const RESULT_KIND: &str = "application/vnd.marklab.scalar-variogram-inference+js
 const NODE_KIND: &str = "scalar_variogram_inference";
 const ADAPTER_REVISION: &str = "scalar-variogram-inference-workflow-v3";
 
-/// Scalar-semivariogram inference as one durable workflow node.
 pub struct ScalarVariogramAnalysisNode<'input, 'pattern, 'window> {
     node: TypedNode<ScalarVariogramAnalysis<'input, 'pattern, 'window>>,
 }
@@ -43,7 +42,6 @@ struct ScalarVariogramAnalysis<'input, 'pattern, 'window> {
 }
 
 impl<'input, 'pattern, 'window> ScalarVariogramAnalysisNode<'input, 'pattern, 'window> {
-    /// Bind the exact typed input, frame-bound window, lag bins, null, seed, and work ceilings.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         project: &mut MarklabProject,
@@ -100,7 +98,6 @@ impl<'input, 'pattern, 'window> ScalarVariogramAnalysisNode<'input, 'pattern, 'w
         Ok(Self { node })
     }
 
-    /// Return the exact versioned source-node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }

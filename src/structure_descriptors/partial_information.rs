@@ -7,14 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::common::{bounded_label, identifier_error};
 use crate::{MarklabError, Result};
 
-/// Result format for the declared discrete I_min decomposition.
 pub const PARTIAL_INFORMATION_FORMAT: &str = "marklab.partial_information_decomposition";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAXIMUM_STATES: usize = 1_000_000;
 const MAXIMUM_OBSERVATIONS: u64 = 1_000_000_000_000;
 const ROUNDING_TOLERANCE_BITS: f64 = 1e-12;
 
-/// A declared categorical variable, including how its levels were obtained.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscreteInformationVariable {
@@ -54,7 +51,6 @@ struct Limits {
     maximum_observations: u64,
 }
 
-/// Specific information about an observed target state from each source.
 #[derive(Debug, Serialize)]
 pub struct TargetSpecificInformation {
     pub target_level: usize,
@@ -64,7 +60,6 @@ pub struct TargetSpecificInformation {
     pub minimum_bits: f64,
 }
 
-/// Descriptive empirical two-source decomposition; every information quantity is in bits.
 #[derive(Debug, Serialize)]
 pub struct PartialInformationDecompositionResult {
     pub format: &'static str,
@@ -115,18 +110,13 @@ fn valid_variable(variable: &DiscreteInformationVariable) -> bool {
         })
 }
 
-/// Decode a bounded joint-count table and compute the explicitly named I_min estimator.
-///
 /// Duplicate joint cells are summed exactly before calculation, so count-row order and
 /// splitting an entry do not affect the result. This is a discrete empirical estimator;
 /// it does not automatically bin embeddings or claim bias-corrected or causal information.
 pub fn partial_information_decomposition_from_json(
     input: &[u8],
 ) -> Result<PartialInformationDecompositionResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = super::parse_request(input, "partial information decomposition:")?;
     let variables = [&request.target, &request.sources[0], &request.sources[1]];
     let names: HashSet<_> = variables.iter().map(|variable| &variable.name).collect();
     if request.format != "marklab.partial_information_decomposition_request"

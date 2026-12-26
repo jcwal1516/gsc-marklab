@@ -46,6 +46,52 @@ pub(crate) use refit_request;
 /// `worker_only` fields are validated but omitted from both backend summaries.
 macro_rules! refit_payload {
     (
+        new_reply: $reply:ident,
+        request: $request:ident,
+        fit: $fit:ident,
+        format: $format:expr,
+        mismatch: $mismatch:literal,
+        summary: $summary:ident { $($field:ident: $ty:ty,)+ }
+        $(worker_only: { $($extra:ident: $extra_ty:ty,)+ })?
+    ) => {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $reply {
+            format: String,
+            version: u32,
+            backend: $crate::WorkerBackend,
+            jax_version: String,
+            request_sha256: String,
+            source_request_sha256: String,
+            fit_state: $crate::FitState,
+            sampling: $crate::SamplingSummary,
+            $($field: $ty,)+
+            $($($extra: $extra_ty,)+)?
+        }
+
+        refit_payload! {
+            reply: $reply,
+            request: $request,
+            fit: $fit,
+            format: $format,
+            mismatch: $mismatch,
+            summary: $summary { $($field: $ty,)+ }
+            $(worker_only: [$($extra),+],)?
+        }
+
+        impl $crate::cross_check::BackendFit for $fit {
+            type Summary = $summary;
+
+            fn fit_state(&self) -> $crate::FitState {
+                self.fit_state
+            }
+
+            fn into_summary(self) -> $summary {
+                $summary::from_fit(self)
+            }
+        }
+    };
+    (
         reply: $reply:ident,
         request: $request:ident,
         fit: $fit:ident,

@@ -7,7 +7,7 @@ use marklab_bayes::{
 use marklab_project::ArtifactRef;
 
 use super::cli_schema::NegativeBinomialHierarchyArgs;
-use super::{publish_json, read_input, run_worker, worker_identity};
+use super::{call_worker_at, publish_json, read_input, worker_identity};
 use crate::cli_error::CliError;
 
 const WORKER: &str = "marklab_numpyro_negative_binomial_hierarchy_worker.py";
@@ -69,13 +69,12 @@ pub(crate) fn prepare(input: &Path) -> Result<Prepared, CliError> {
 }
 
 pub(crate) fn execute(prepared: &Prepared) -> Result<NegativeBinomialHierarchyResult, CliError> {
-    let bytes = run_worker(
+    let result: NegativeBinomialHierarchyResult = call_worker_at(
         &prepared.repository,
         WORKER,
         &prepared.request_bytes,
         prepared.request.spec.timeout_seconds,
     )?;
-    let result: NegativeBinomialHierarchyResult = serde_json::from_slice(&bytes)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     Ok(result)
 }

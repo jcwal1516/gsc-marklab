@@ -16,7 +16,7 @@ import numpy as np
 import ot
 
 from . import versions
-from .protocol import ContractError, envelope, obj
+from .protocol import ContractError, envelope, integer, obj
 
 MAXIMUM_SUPPORT_POINTS = 32
 SUPPORT_KEYS = frozenset({"id", "mass", "features"})
@@ -73,7 +73,8 @@ def validate_request(
             raise ContractError(f"{support} dimensions differ")
         for index, row in enumerate(rows):
             obj(row, SUPPORT_KEYS, f"{support}[{index}]")
-    obj(request["resources"], RESOURCE_KEYS | set(extra_resource_keys), "resources")
+    resources = obj(request["resources"], RESOURCE_KEYS | set(extra_resource_keys), "resources")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return request
 
 

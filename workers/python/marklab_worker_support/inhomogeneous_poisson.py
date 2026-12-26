@@ -1,5 +1,3 @@
-"""Backend-neutral request contract for the rectangular Poisson point process."""
-
 from __future__ import annotations
 
 import math
@@ -8,9 +6,11 @@ from typing import Any
 import numpy as np
 
 from . import versions
+from .nuts_contract import nuts_sampling
 from .protocol import (
     MIB,
     ContractError,
+    close,
     envelope,
     exact,
     integer,
@@ -18,12 +18,11 @@ from .protocol import (
     number,
     obj,
 )
+from .pymc_request import validate_policy
 
 SOURCE_WORKER = "marklab_pymc_inhomogeneous_poisson_worker.py"
-
-
-def close(left: float, right: float) -> bool:
-    return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-12)
+INPUT_LIMIT = 48 * MIB
+"""Holds 100,000 events from a 16 MiB CSV, whose IDs may double in length as JSON."""
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
@@ -168,18 +167,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
     if int(observed_counts.sum()) != len(events):
         raise ContractError("observed cell counts do not sum to events")
 
-    sampling = obj(
-        request["sampling"],
-        {"chains", "tune_per_chain", "draws_per_chain", "target_accept", "seed"},
-        "sampling",
-    )
-    chains = integer(sampling["chains"], "sampling.chains", 2, 8)
-    tune = integer(sampling["tune_per_chain"], "sampling.tune", 100, 100_000)
-    draws = integer(sampling["draws_per_chain"], "sampling.draws", 100, 100_000)
-    target_accept = number(sampling["target_accept"], "sampling.target_accept")
-    seed = integer(sampling["seed"], "sampling.seed", 0, 2**64 - 1)
-    if not 0.5 <= target_accept < 1.0:
-        raise ContractError("target acceptance must be in [0.5,1)")
+    sampling = nuts_sampling(request["sampling"], "sampling")
+    chains, tune, draws = (sampling[name] for name in ("chains", "tune", "draws"))
     resources = obj(
         request["resources"],
         {
@@ -208,20 +197,6 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         resources["maximum_output_bytes"], "resources.output", 1, 4 * MIB
     )
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
-    policy = obj(
-        request["diagnostic_policy"],
-        {
-            "prior_predictive_draws",
-            "maximum_r_hat",
-            "minimum_bulk_ess",
-            "minimum_tail_ess",
-            "minimum_ebfmi",
-            "maximum_divergences",
-            "maximum_tree_depth_hits",
-            "maximum_tree_depth",
-        },
-        "policy",
-    )
     return {
         "intercept_prior_mean": intercept_prior_mean,
         "intercept_prior_sd": intercept_prior_sd,
@@ -239,22 +214,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         "cell_width": cell_width,
         "cell_height": cell_height,
         "cell_area": cell_area,
-        "chains": chains,
-        "tune": tune,
-        "draws": draws,
-        "target_accept": target_accept,
-        "seed": seed,
+        **sampling,
         "maximum_output_bytes": maximum_output_bytes,
-        "prior_draws": integer(policy["prior_predictive_draws"], "policy.prior_draws", 1, 100_000),
-        "maximum_r_hat": number(policy["maximum_r_hat"], "policy.rhat"),
-        "minimum_bulk_ess": number(policy["minimum_bulk_ess"], "policy.bulk"),
-        "minimum_tail_ess": number(policy["minimum_tail_ess"], "policy.tail"),
-        "minimum_ebfmi": number(policy["minimum_ebfmi"], "policy.ebfmi"),
-        "maximum_divergences": integer(
-            policy["maximum_divergences"], "policy.divergences", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth_hits": integer(
-            policy["maximum_tree_depth_hits"], "policy.depth_hits", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth": integer(policy["maximum_tree_depth"], "policy.depth", 1, 32),
+        **validate_policy(request["diagnostic_policy"]),
     }

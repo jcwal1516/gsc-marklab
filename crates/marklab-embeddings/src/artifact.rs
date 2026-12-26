@@ -2,10 +2,8 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use crate::{EmbeddingError, EmbeddingQcSummary, VerifiedCellEmbeddingArtifactGraph};
 
-/// Exact scalar dtype for a canonical cell-embedding matrix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EmbeddingDtype {
-    /// IEEE-754 single-precision components.
     F32,
 }
 
@@ -40,12 +38,10 @@ impl VerifiedCellEmbeddingTableArtifact {
         }
     }
 
-    /// Exact embedding-table artifact identity whose physical content was validated.
     pub fn embedding_artifact_id(self) -> ArtifactId {
         self.embedding_artifact_id
     }
 
-    /// Recomputed factual QC and format-independent logical identity.
     pub fn qc_summary(self) -> EmbeddingQcSummary {
         self.qc_summary
     }
@@ -76,12 +72,10 @@ impl VerifiedCellEmbeddingRowLinkArtifact {
         }
     }
 
-    /// Exact row-link artifact identity whose physical content was validated.
     pub fn row_link_artifact_id(self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Exact validated row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
@@ -105,7 +99,6 @@ pub struct CellEmbeddingArtifact {
 }
 
 impl CellEmbeddingArtifact {
-    /// Bind exact verified embedding and row-link receipts to a verified provenance graph.
     pub fn new(
         embedding: VerifiedCellEmbeddingTableArtifact,
         row_link: VerifiedCellEmbeddingRowLinkArtifact,
@@ -150,52 +143,42 @@ impl CellEmbeddingArtifact {
         })
     }
 
-    /// Physical embedding artifact identity.
     pub fn embedding_artifact_id(self) -> ArtifactId {
         self.embedding_artifact_id
     }
 
-    /// Exact expected-cell artifact identity shared by the table and row link.
     pub fn expected_cells_artifact_id(self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Format-independent identity of the exact expected-cell order.
     pub fn expected_cells_logical_digest(self) -> ContentDigest {
         self.expected_cells_logical_digest
     }
 
-    /// Physical row-link artifact identity.
     pub fn row_link_artifact_id(self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Canonical provenance artifact identity.
     pub fn provenance_artifact_id(self) -> ArtifactId {
         self.provenance_artifact_id
     }
 
-    /// Exact canonical row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Exact fixed vector dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Exact component dtype.
     pub fn dtype(self) -> EmbeddingDtype {
         self.dtype
     }
 
-    /// Format-independent logical table identity.
     pub fn logical_digest(self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Factual QC summary bound into this metadata.
     pub fn qc_summary(self) -> EmbeddingQcSummary {
         self.qc_summary
     }

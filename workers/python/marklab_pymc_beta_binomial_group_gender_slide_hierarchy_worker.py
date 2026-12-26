@@ -18,11 +18,11 @@ import numpy as np
 import pymc as pm
 
 from marklab_worker_support import pymc_nuts
+from marklab_worker_support.beta_binomial_slide_hierarchy import INPUT_LIMIT
 from marklab_worker_support.beta_binomial_slide_hierarchy import validate_request as validate
 from marklab_worker_support.count_summaries import slide_hierarchy_report
 from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
     read_request,
     require_versions,
@@ -113,7 +113,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 def main() -> None:
     require_versions(pymc=pm.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
+    raw = read_request(INPUT_LIMIT)
     config = validate(json.loads(raw), lock_sha, worker_sha)
     result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
     write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)

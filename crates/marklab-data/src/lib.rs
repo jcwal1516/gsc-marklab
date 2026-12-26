@@ -1,6 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
-//! In-memory cohort hierarchy and data contracts for Marklab.
 
 mod coordinate;
 mod geometry;

@@ -5,9 +5,9 @@ use marklab_topology::{
 };
 
 use super::{publish_json, read_input, CliError};
-use crate::worker_process::{run_python_worker, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, run_python_worker, WorkerBackend};
 
-const WORKER: &str = "marklab_gudhi_witness_persistence_worker.py";
+pub(super) const WORKER: &str = "marklab_gudhi_witness_persistence_worker.py";
 pub(super) const GUDHI_WORKER: WorkerBackend = WorkerBackend::jax_cpu("GUDHI worker");
 
 pub(crate) struct PreparedWitnessPersistence {
@@ -21,7 +21,7 @@ pub(crate) fn prepare_witness_persistence(
 ) -> Result<PreparedWitnessPersistence, CliError> {
     let bytes = read_input(input)?;
     let spec: WitnessPersistenceSpec = serde_json::from_slice(&bytes)?;
-    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
+    let assets = installed_worker(WORKER)?;
     let timeout_seconds = spec.timeout_seconds;
     let request = WitnessPersistenceWorkerRequest::new(
         spec,
@@ -40,7 +40,7 @@ pub(crate) fn prepare_witness_persistence(
 pub(crate) fn execute_witness_persistence(
     prepared: &PreparedWitnessPersistence,
 ) -> Result<WitnessPersistenceResult, CliError> {
-    let assets = worker_assets(&marklab::backend::python_backend_assets_root()?, WORKER)?;
+    let assets = installed_worker(WORKER)?;
     if assets.environment_lock_sha256 != prepared.request.backend.environment_lock_sha256
         || assets.worker_sha256 != prepared.request.backend.worker_sha256
     {

@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn paired_gaussian_pcca_recovers_the_shared_synthetic_direction_without_split_leakage() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("pcca.json");
     let rows = (0..12)
         .map(|index| {
             let z = index as f64 - 5.5;
@@ -40,24 +36,8 @@ fn paired_gaussian_pcca_recovers_the_shared_synthetic_direction_without_split_le
         "convergence_tolerance": 0.000000001,
         "timeout_seconds": 30
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "pcca",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal pcca", fixture.to_string());
     assert_eq!(result["format"], "marklab.probabilistic_cca");
     assert_eq!(result["design"]["validation_status"], "passed");
     assert_eq!(result["standardization"]["fit_split"], "train_only");

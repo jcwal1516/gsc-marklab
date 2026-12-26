@@ -1,21 +1,14 @@
 use crate::support::pattern as pattern_fixture;
 use pattern_fixture::pattern_meta;
 
+use super::fixtures::{window, SQUARE};
 use marklab::{
     spatial::{
         analyze_inhomogeneous_pair_correlation, analyze_inhomogeneous_spatial_pattern,
         InhomogeneousPairCorrelationConfig, InhomogeneousSpatialConfig, InhomogeneousSpatialLimits,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    Pattern,
 };
-
-fn window() -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
-}
 
 fn gradient_pattern(replicate: usize) -> Pattern {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ replicate as u64;
@@ -62,7 +55,7 @@ fn config_at(seed: u64, radii_um: Vec<f64>) -> InhomogeneousSpatialConfig {
 
 #[test]
 fn fixed_gradient_inhomogeneous_poisson_control_is_not_grossly_anti_conservative() {
-    let window = window();
+    let window = window(SQUARE);
     let mut rejections = 0;
     for replicate in 0..20 {
         let result = analyze_inhomogeneous_spatial_pattern(
@@ -86,7 +79,7 @@ fn fixed_gradient_inhomogeneous_poisson_control_is_not_grossly_anti_conservative
 #[test]
 fn prespecified_tight_cluster_control_has_excess_short_range_k_after_reweighting() {
     let pattern = tight_cluster_pattern();
-    let result = analyze_inhomogeneous_spatial_pattern(&pattern, &window(), &config(77))
+    let result = analyze_inhomogeneous_spatial_pattern(&pattern, &window(SQUARE), &config(77))
         .expect("cluster result");
     assert!(
         result.curve[0].k.expect("short-range K") > result.curve[0].theoretical_k,
@@ -96,7 +89,7 @@ fn prespecified_tight_cluster_control_has_excess_short_range_k_after_reweighting
 
 #[test]
 fn inhomogeneous_g_gradient_null_and_cluster_direction_are_prespecified() {
-    let window = window();
+    let window = window(SQUARE);
     let mut rejections = 0;
     for replicate in 0..20 {
         let result = analyze_inhomogeneous_pair_correlation(

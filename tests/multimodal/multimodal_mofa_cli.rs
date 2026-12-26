@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 fn mofa_request(row_count: usize) -> serde_json::Value {
     let train_count = row_count - 4;
@@ -42,46 +40,18 @@ fn mofa_request(row_count: usize) -> serde_json::Value {
     })
 }
 
-fn fit(
-    directory: &std::path::Path,
-    fixture: &serde_json::Value,
-    output: &std::path::Path,
-) -> assert_cmd::assert::Assert {
-    let input = directory.join("mofa.json");
-    fs::write(&input, serde_json::to_vec(fixture).unwrap()).expect("fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "mofa",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-}
-
 #[test]
 fn mofa_rejects_more_patient_rows_than_the_sibling_factor_models_accept() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let output = directory.path().join("result.json");
-    fit(directory.path(), &mofa_request(10_001), &output)
-        .code(1)
-        .stderr(predicates::str::contains(
-            "MOFA requires valid measured patient Gaussian views",
-        ));
-    assert!(!output.exists());
+    reject(
+        "multimodal mofa",
+        mofa_request(10_001).to_string(),
+        "MOFA requires valid measured patient Gaussian views",
+    );
 }
 
 #[test]
 fn pinned_mofa_recovers_shared_factor_and_structurally_masked_heldout_view() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let output = directory.path().join("result.json");
-    fit(directory.path(), &mofa_request(20), &output).success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal mofa", mofa_request(20).to_string());
     assert_eq!(result["format"], "marklab.multiview_factor_model");
     assert_eq!(result["backend"]["version"], "mofapy2-0.7.4");
     assert_eq!(result["design"]["validation_status"], "passed");

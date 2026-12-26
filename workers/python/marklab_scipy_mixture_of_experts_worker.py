@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Pinned SciPy worker for context-gated mixture-of-experts fusion."""
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -15,19 +13,15 @@ import numpy as np
 import scipy
 from scipy.optimize import minimize
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.logistic_calibration import apply_platt, fit_platt_to_probabilities
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     envelope,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
 )
 from marklab_worker_support.standardization import inactive_mask, inactive_names
 
@@ -267,17 +261,13 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    request = validate(json.loads(raw), lock_digest, worker_digest)
-    result = {
-        "format": "marklab.scipy_mixture_of_experts_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
-        **run(request),
-    }
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.scipy_mixture_of_experts_worker_result",
+    )
 
 
 if __name__ == "__main__":

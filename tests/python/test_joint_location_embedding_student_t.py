@@ -1,29 +1,16 @@
-import importlib.util
 import math
 import unittest
-from pathlib import Path
 
 import numpy as np
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "workers"
-    / "python"
-    / "marklab_numpyro_joint_replicated_location_embedding_worker.py"
-)
+from worker_loading import load_worker
 
-
-def load_module():
-    spec = importlib.util.spec_from_file_location("joint_embedding_worker", MODULE_PATH)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+WORKER = "marklab_numpyro_joint_replicated_location_embedding_worker"
 
 
 class StudentTEmbeddingLikelihoodTest(unittest.TestCase):
     def test_density_matches_closed_form_oracle(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         degrees = 5.0
         values = np.asarray([[1.25, -0.5]])
         mean = np.asarray([[[0.25, 0.5]]])
@@ -52,7 +39,7 @@ class StudentTEmbeddingLikelihoodTest(unittest.TestCase):
 
 class JointVectorPredictiveScoreTest(unittest.TestCase):
     def test_integrates_complete_vector_within_each_posterior_draw(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         log_density = np.asarray(
             [
                 [[0.0, -10.0], [-2.0, -2.0]],
@@ -66,7 +53,7 @@ class JointVectorPredictiveScoreTest(unittest.TestCase):
         self.assertLess(actual[0], actual[1])
 
     def test_handles_one_feature_identical_draws_permutations_and_extremes(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         one_feature = np.asarray([[[-3.0]], [[-7.0]]])
         expected_one = -3.0 + math.log((1.0 + math.exp(-4.0)) / 2.0)
         np.testing.assert_allclose(
@@ -87,7 +74,7 @@ class JointVectorPredictiveScoreTest(unittest.TestCase):
 
 class PairedPosteriorPredictiveTest(unittest.TestCase):
     def test_compares_each_replicated_discrepancy_with_matching_observed_draw(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
 
         actual = worker.paired_two_sided_tail(
             np.asarray([1.0, 11.0]), np.asarray([0.0, 10.0])
@@ -96,7 +83,7 @@ class PairedPosteriorPredictiveTest(unittest.TestCase):
         self.assertEqual(actual, 0.0)
 
     def test_preserves_draw_pairing(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         replicated = np.asarray([1.0, 11.0, 7.0, 3.0])
         observed = np.asarray([0.0, 10.0, 8.0, 4.0])
 
@@ -107,7 +94,7 @@ class PairedPosteriorPredictiveTest(unittest.TestCase):
         )
 
     def test_evaluate_uses_paired_rmse_for_gaussian_and_student_t_residuals(self):
-        worker = load_module()
+        worker = load_worker(WORKER)
         draws = 4
         config = {
             "patients": ["p0", "p1"],

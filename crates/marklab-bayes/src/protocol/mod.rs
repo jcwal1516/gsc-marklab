@@ -1,5 +1,3 @@
-//! Typed worker messages and scientific result checks shared with command-line execution.
-
 pub mod arbitrary_window_ipp_agreement;
 pub mod arbitrary_window_ipp_fit;
 pub mod arbitrary_window_ipp_quadrature_sensitivity;
@@ -11,15 +9,17 @@ pub mod arbitrary_window_lgcp_fit;
 pub mod arbitrary_window_lgcp_quadrature_sensitivity;
 pub mod arbitrary_window_lgcp_sbc;
 pub mod arbitrary_window_lgcp_sensitivity;
-mod conditional_mark_sbc_checks;
 pub mod conditional_multitype_mark;
 pub mod conditional_multitype_mark_agreement;
 pub mod conditional_multitype_mark_sbc;
 pub mod conditional_multitype_mark_sensitivity;
 pub mod correlated_replicated_arbitrary_window_multitype_lgcp;
+mod joint_location;
 pub mod joint_replicated_location_embedding;
 pub mod joint_replicated_location_mark;
+mod multitype_rows;
 pub mod posterior_validation;
+pub mod replay_agreement;
 pub mod replicated_arbitrary_window_lgcp_agreement;
 pub mod replicated_arbitrary_window_lgcp_fit;
 pub mod replicated_arbitrary_window_lgcp_inferred_kernel;
@@ -31,7 +31,6 @@ pub mod replicated_arbitrary_window_multitype_lgcp;
 pub mod replicated_arbitrary_window_multitype_lgcp_agreement;
 pub mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
 pub mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement;
-pub mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration;
 pub mod replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc;
 pub mod replicated_arbitrary_window_multitype_lgcp_prior_calibration;
 pub mod replicated_arbitrary_window_multitype_lgcp_sensitivity;
@@ -39,3 +38,4 @@ pub mod replicated_conditional_multitype_mark;
 pub mod replicated_conditional_multitype_mark_agreement;
 pub mod replicated_conditional_multitype_mark_sbc;
 pub mod replicated_conditional_multitype_mark_sensitivity;
+pub mod scenario_shift;

@@ -1,28 +1,16 @@
-import importlib.util
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
-WORKERS = Path(__file__).resolve().parents[2] / "workers/python"
-
-
-def load_worker(filename, module_name):
-    spec = importlib.util.spec_from_file_location(module_name, WORKERS / filename)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+from worker_loading import load_worker
 
 
 FIXED = load_worker(
-    "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker.py",
-    "fixed_multitype_lgcp_worker",
+    "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_worker",
 )
 INFERRED = load_worker(
-    "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker.py",
-    "inferred_multitype_lgcp_worker",
+    "marklab_pymc_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_worker",
 )
 
 
@@ -56,7 +44,7 @@ def base_config(intercept_mean=0.0):
         },
         "seed": 17,
         "policy": {
-            "prior_predictive_draws": 2,
+            "prior_draws": 2,
             "maximum_tree_depth": 10,
         },
         "request": {

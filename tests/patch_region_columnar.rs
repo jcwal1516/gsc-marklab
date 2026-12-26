@@ -1,10 +1,14 @@
 #![cfg(feature = "parquet")]
 
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/slide_domain.rs"]
+mod slide_domain;
 #[allow(dead_code, unused_imports)]
 #[path = "embeddings/patch_region_link/support.rs"]
 mod support;
 
-use std::{fs, io, io::Write, process::Command};
+use std::fs;
 
 use marklab::{
     embeddings::{
@@ -13,7 +17,7 @@ use marklab::{
         validate_patch_region_link_arrow_bytes, validate_patch_region_link_arrow_from_store,
         validate_patch_region_link_parquet_bytes, validate_patch_region_link_parquet_from_store,
         write_patch_region_link_arrow, write_patch_region_link_parquet, EmbeddingColumnarBudgets,
-        PatchRegionAssessment, PatchRegionDeclaration, PatchRegionLink,
+        PatchRegionDeclaration, PatchRegionLink,
     },
     workflow::{
         ArtifactRecord, ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId,
@@ -21,6 +25,8 @@ use marklab::{
     },
 };
 use tempfile::TempDir;
+
+use columnar_writers::{fresh_process_output, FragmentingWriter};
 
 fn budgets() -> EmbeddingColumnarBudgets {
     EmbeddingColumnarBudgets::new(
@@ -32,55 +38,14 @@ fn budgets() -> EmbeddingColumnarBudgets {
 }
 
 fn link() -> PatchRegionLink {
-    let fixture = support::fixture();
-    let assessment = PatchRegionAssessment::new(
-        &fixture.expected_patches,
-        &fixture.expected_regions,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.bindings,
-        support::declarations(),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("assessment");
-    let assessment_bytes = assessment.to_canonical_json().expect("assessment bytes");
-    PatchRegionLink::from_exhaustive_assessment(
-        &assessment,
-        support::artifact(b"patch-region-physical-assessment"),
-        ContentDigest::from_bytes(&assessment_bytes),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("patch-region link")
+    support::exhaustive_link(support::declarations(), b"patch-region-physical-assessment")
 }
 
 fn empty_sparse_link() -> PatchRegionLink {
-    let fixture = support::fixture();
-    let assessment = PatchRegionAssessment::new(
-        &fixture.expected_patches,
-        &fixture.expected_regions,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.bindings,
-        Vec::new(),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("empty sparse assessment");
-    let assessment_bytes = assessment.to_canonical_json().expect("assessment bytes");
-    PatchRegionLink::from_exhaustive_assessment(
-        &assessment,
-        support::artifact(b"patch-region-empty-physical-assessment"),
-        ContentDigest::from_bytes(&assessment_bytes),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("empty sparse patch-region link")
+    support::exhaustive_link(Vec::new(), b"patch-region-empty-physical-assessment")
 }
 
 fn high_bit_fraction_link() -> PatchRegionLink {
-    let fixture = support::fixture();
     let declaration = PatchRegionDeclaration::partial_overlap(
         support::patch("patch-a"),
         support::region("region-a"),
@@ -88,47 +53,7 @@ fn high_bit_fraction_link() -> PatchRegionLink {
         u64::MAX,
     )
     .expect("high-bit reduced fraction");
-    let assessment = PatchRegionAssessment::new(
-        &fixture.expected_patches,
-        &fixture.expected_regions,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.bindings,
-        vec![declaration],
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("high-bit assessment");
-    let assessment_bytes = assessment.to_canonical_json().expect("assessment bytes");
-    PatchRegionLink::from_exhaustive_assessment(
-        &assessment,
-        support::artifact(b"patch-region-high-bit-assessment"),
-        ContentDigest::from_bytes(&assessment_bytes),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("high-bit patch-region link")
-}
-
-#[derive(Default)]
-struct FragmentingWriter {
-    bytes: Vec<u8>,
-    calls: usize,
-}
-
-impl Write for FragmentingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        const FRAGMENTS: [usize; 7] = [1, 3, 2, 7, 5, 11, 4];
-        let maximum = FRAGMENTS[self.calls % FRAGMENTS.len()];
-        self.calls += 1;
-        let written = buffer.len().min(maximum);
-        self.bytes.extend_from_slice(&buffer[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    support::exhaustive_link(vec![declaration], b"patch-region-high-bit-assessment")
 }
 
 fn assert_exact_manifest(
@@ -328,22 +253,9 @@ fn patch_region_writers_are_deterministic_and_support_fragmented_sinks() {
 
 #[test]
 fn patch_region_writers_are_deterministic_across_fresh_processes() {
-    let temporary = TempDir::new().expect("temporary directory");
-    let executable = std::env::current_exe().expect("test executable");
-    let first = temporary.path().join("first.bin");
-    let second = temporary.path().join("second.bin");
-    for path in [&first, &second] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("patch_region_determinism_child")
-            .env("MARKLAB_PATCH_REGION_COLUMNAR_CHILD", path)
-            .status()
-            .expect("fresh child");
-        assert!(status.success());
-    }
-    assert_eq!(
-        fs::read(first).expect("first child output"),
-        fs::read(second).expect("second child output")
+    fresh_process_output(
+        "patch_region_determinism_child",
+        "MARKLAB_PATCH_REGION_COLUMNAR_CHILD",
     );
 }
 

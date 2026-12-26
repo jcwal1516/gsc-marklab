@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
+    inference_design::{
+        design_error, is_group_a, validate_label_pair, validate_permutation_count,
+        validate_permutation_work,
+    },
     numeric::{stable_mean, welch_contrast},
     CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
-    MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS, MAXIMUM_PERMUTATIONS,
 };
 
 const CLUSTER_PERMUTATION_NAMESPACE: u64 = 0x636c_7573_7465_725f;
@@ -53,7 +56,7 @@ pub fn cluster_level_permutation_test(
         )));
     }
     let mut patients = HashSet::with_capacity(records.len());
-    let mut clusters = BTreeMap::<&str, (Option<&str>, Vec<f64>)>::new();
+    let mut clusters = BTreeMap::<&str, (bool, Vec<f64>)>::new();
     for record in records {
         crate::require_identifier("cluster patient_id", &record.patient_id)?;
         crate::require_identifier("cluster_id", &record.cluster_id)?;
@@ -68,36 +71,34 @@ pub fn cluster_level_permutation_test(
                 record.patient_id
             )));
         }
-        if record.group != spec.group_a && record.group != spec.group_b {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                record.patient_id, record.group
-            )));
-        }
-        let entry = clusters
+        let in_group_a = is_group_a(
+            &record.patient_id,
+            &record.group,
+            &spec.group_a,
+            &spec.group_b,
+        )?;
+        let (cluster_in_group_a, endpoints) = clusters
             .entry(record.cluster_id.as_str())
-            .or_insert((None, Vec::new()));
-        if entry.0.is_some_and(|group| group != record.group) {
+            .or_insert((in_group_a, Vec::new()));
+        if *cluster_in_group_a != in_group_a {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "cluster {} contains conflicting group labels",
                 record.cluster_id
             )));
         }
-        entry.0 = Some(record.group.as_str());
-        entry.1.push(record.endpoint);
+        endpoints.push(record.endpoint);
     }
     let cluster_count = clusters.len();
-    let work = cluster_count
-        .checked_mul(spec.permutations)
-        .ok_or_else(work_limit_error)?;
-    if work > MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS {
-        return Err(work_limit_error());
-    }
+    validate_permutation_work(
+        cluster_count,
+        spec.permutations,
+        "cluster-by-permutation work",
+    )?;
     let mut values = Vec::with_capacity(cluster_count);
     let mut labels = Vec::with_capacity(cluster_count);
-    for (group, endpoints) in clusters.into_values() {
+    for (in_group_a, endpoints) in clusters.into_values() {
         values.push(stable_mean(&endpoints)?);
-        labels.push(group == Some(spec.group_a.as_str()));
+        labels.push(in_group_a);
     }
     let observed = welch_contrast(&values, &labels)?;
     let design = InferenceDesign::cluster_label_permutation(
@@ -107,28 +108,10 @@ pub fn cluster_level_permutation_test(
         CLUSTER_PERMUTATION_NAMESPACE,
         spec.alternative,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
-    let mut lower_tail = 0usize;
-    let mut upper_tail = 0usize;
-    for replicate in 0..spec.permutations {
-        let permuted = design
-            .permuted_indices(replicate)
-            .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
-            .iter()
-            .map(|source| labels[*source])
-            .collect::<Vec<_>>();
-        let statistic = welch_contrast(&values, &permuted)?.studentized;
-        lower_tail += usize::from(statistic <= observed.studentized);
-        upper_tail += usize::from(statistic >= observed.studentized);
-    }
-    let denominator = (spec.permutations + 1) as f64;
-    let p_value = match spec.alternative {
-        PermutationAlternative::Less => (lower_tail as f64 + 1.0) / denominator,
-        PermutationAlternative::Greater => (upper_tail as f64 + 1.0) / denominator,
-        PermutationAlternative::TwoSided => {
-            (2.0 * ((lower_tail.min(upper_tail) as f64 + 1.0) / denominator)).min(1.0)
-        }
-    };
+    .map_err(design_error)?;
+    let p_value = design.label_p_value(&labels, observed.studentized, |labels| {
+        Ok(welch_contrast(&values, labels)?.studentized)
+    })?;
     Ok(ClusterPermutationResult {
         inference_design: design,
         patient_count: records.len(),
@@ -147,23 +130,11 @@ pub fn cluster_level_permutation_test(
 }
 
 fn validate_spec(spec: &ClusterPermutationSpec) -> Result<(), CohortInferenceError> {
-    crate::require_identifier("cluster group", &spec.group_a)?;
-    crate::require_identifier("cluster group", &spec.group_b)?;
-    if spec.group_a == spec.group_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "cluster groups must be distinct exact non-empty labels".into(),
-        ));
-    }
-    if spec.permutations == 0 || spec.permutations > MAXIMUM_PERMUTATIONS {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "permutations must be between 1 and {MAXIMUM_PERMUTATIONS}"
-        )));
-    }
-    Ok(())
-}
-
-fn work_limit_error() -> CohortInferenceError {
-    CohortInferenceError::InvalidInput(format!(
-        "cluster-by-permutation work exceeds the {MAXIMUM_PATIENT_PERMUTATION_EVALUATIONS}-evaluation limit"
-    ))
+    validate_label_pair(
+        "cluster group",
+        &spec.group_a,
+        &spec.group_b,
+        "must be distinct exact non-empty labels",
+    )?;
+    validate_permutation_count(spec.permutations)
 }

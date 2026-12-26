@@ -4,9 +4,13 @@ use pattern_fixture::pattern_meta;
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
-        analyze_classical_spatial_pattern, ClassicalNullModel, ClassicalRandomizationUnit,
-        ClassicalSpatialConfig, ClassicalSpatialError, ClassicalSpatialLimits,
-        ClassicalSpatialStatus, KlPointStatus,
+        analyze_classical_spatial_pattern, analyze_isotropic_spatial_pattern,
+        analyze_nearest_space_pattern, analyze_translation_spatial_pattern, ClassicalNullModel,
+        ClassicalRandomizationUnit, ClassicalSpatialConfig, ClassicalSpatialError,
+        ClassicalSpatialLimits, ClassicalSpatialStatus, IsotropicSpatialConfig,
+        IsotropicSpatialError, IsotropicSpatialLimits, KlPointStatus, NearestSpaceConfig,
+        NearestSpaceError, NearestSpaceLimits, TranslationSpatialConfig, TranslationSpatialError,
+        TranslationSpatialLimits,
     },
     ObservationWindow2D, ObservationWindowError, ObservationWindowLimits, Pattern,
 };
@@ -396,6 +400,51 @@ fn conditional_csr_is_repeatable_and_honors_draw_and_memory_ceilings() {
     assert!(matches!(
         analyze_classical_spatial_pattern(&input, &window, &memory_limited),
         Err(ClassicalSpatialError::RetainedByteLimitExceeded { maximum: 1, .. })
+    ));
+}
+
+#[test]
+fn envelope_workspace_counts_against_the_retained_byte_limit() {
+    // One matrix of simulated curves takes 320 kB; ranking it takes another 1.8 MB.
+    let radii = vec![0.5, 1.0, 1.5, 2.0];
+    let (simulations, many, maximum) = (9_999, 1 << 40, 1 << 20);
+    let window = rectangle_window();
+    let pattern = pattern(vec![2.0, 4.0, 8.0], vec![2.0, 2.0, 8.0]);
+
+    let limits = ClassicalSpatialLimits::new(16, 16, many, many, maximum).expect("limits");
+    let config =
+        ClassicalSpatialConfig::new(radii.clone(), simulations, 7, 0.05, limits).expect("config");
+    assert!(matches!(
+        analyze_classical_spatial_pattern(&pattern, &window, &config),
+        Err(ClassicalSpatialError::RetainedByteLimitExceeded { required, .. }) if required > maximum
+    ));
+
+    let limits = NearestSpaceLimits::new(16, 16, 16, many, many, maximum).expect("limits");
+    let config =
+        NearestSpaceConfig::new(radii.clone(), [2, 2], simulations, 7, 0.05, 1e-12, limits)
+            .expect("config");
+    assert!(matches!(
+        analyze_nearest_space_pattern(&pattern, &window, &config),
+        Err(NearestSpaceError::RetainedByteLimitExceeded { required, .. }) if required > maximum
+    ));
+
+    let limits =
+        IsotropicSpatialLimits::new(16, 16, many, many, many, many, many, maximum).expect("limits");
+    let config =
+        IsotropicSpatialConfig::new(radii.clone(), simulations, 7, 0.05, limits).expect("config");
+    assert!(matches!(
+        analyze_isotropic_spatial_pattern(&pattern, &window, &config),
+        Err(IsotropicSpatialError::RetainedByteLimitExceeded { required, .. }) if required > maximum
+    ));
+
+    let limits =
+        TranslationSpatialLimits::new(16, 16, many, many, many, 64, many, maximum).expect("limits");
+    let config =
+        TranslationSpatialConfig::new(radii, simulations, 7, 0.05, limits).expect("config");
+    assert!(matches!(
+        analyze_translation_spatial_pattern(&pattern, &window, &config),
+        Err(TranslationSpatialError::RetainedByteLimitExceeded { required, .. })
+            if required > maximum
     ));
 }
 

@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn compartment_cellular_complex_preserves_boundary_under_segmentation_perturbation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("cellular.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph cellular-complex",
         r#"{
   "pathology_interpretation":"single annotated tumor compartment",
   "baseline":{
@@ -57,25 +53,7 @@ fn compartment_cellular_complex_preserves_boundary_under_segmentation_perturbati
   }],
   "maximum_incidence_entries":100
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "cellular-complex",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cellular_complex");
     assert_eq!(
         result["pathology_interpretation"],

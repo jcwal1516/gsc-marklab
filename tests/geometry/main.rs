@@ -1,3 +1,10 @@
+#[cfg(feature = "cli")]
+#[path = "../support"]
+mod support {
+    #[allow(dead_code)]
+    pub mod command;
+}
+
 mod registration_atlas_cli;
 mod registration_landmark_uncertainty_cli;
 mod registration_lddmm_cli;

@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 //! Project identity, [`DurableProject`] and [`LocalArtifactStore`].
 //!
 //! [`MarklabProject`] references inputs and keeps bytes only in the scheduler's bounded result cache.
@@ -21,9 +20,9 @@ mod durable;
 mod store;
 
 pub use artifact::{
-    ArtifactDraft, ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRecordError,
-    ArtifactSchema, StoreId, TableColumn, TableColumnType, TableFormat, TableManifest,
-    TableManifestError, TableScalarType,
+    is_identifier, ArtifactDraft, ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord,
+    ArtifactRecordError, ArtifactSchema, StoreId, TableColumn, TableColumnType, TableFormat,
+    TableManifest, TableManifestError, TableScalarType,
 };
 pub use catalog::{ArtifactCatalog, ArtifactCatalogError};
 pub use durable::{
@@ -37,15 +36,12 @@ pub use store::{
     VerifiedReaderError,
 };
 
-/// Default maximum retained bytes for one inline cached result (16 MiB).
 pub const DEFAULT_MAX_INLINE_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
-/// A SHA-256 content digest.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ContentDigest([u8; 32]);
 
 impl ContentDigest {
-    /// Hash one contiguous byte slice.
     pub fn from_bytes(bytes: &[u8]) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(bytes);
@@ -62,12 +58,10 @@ impl ContentDigest {
         Self(hasher.finalize().into())
     }
 
-    /// Create a streaming SHA-256 writer.
     pub fn builder() -> ContentDigestWriter {
         ContentDigestWriter::default()
     }
 
-    /// Return the raw digest bytes.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -114,7 +108,6 @@ fn hex_nibble(byte: u8) -> u8 {
 #[error("digest must be exactly 64 lowercase hexadecimal characters")]
 pub struct ContentDigestParseError;
 
-/// Streaming content hasher with an exact byte count.
 pub struct ContentDigestWriter {
     hasher: Sha256,
     byte_len: u64,
@@ -147,7 +140,6 @@ impl Write for ContentDigestWriter {
 }
 
 impl ContentDigestWriter {
-    /// Finish hashing and return the digest and exact number of bytes written.
     pub fn finish(self) -> (ContentDigest, u64) {
         (ContentDigest(self.hasher.finalize().into()), self.byte_len)
     }
@@ -162,7 +154,6 @@ pub struct ArtifactRef {
 }
 
 impl ArtifactRef {
-    /// Build a reference from an already-computed digest and length.
     pub fn new(
         kind: impl Into<String>,
         digest: ContentDigest,
@@ -177,34 +168,28 @@ impl ArtifactRef {
         })
     }
 
-    /// Hash a bounded byte slice and build its reference.
     pub fn from_bytes(kind: impl Into<String>, bytes: &[u8]) -> Result<Self, ProjectError> {
         let byte_len = u64::try_from(bytes.len()).map_err(|_| ProjectError::ArtifactTooLarge)?;
         Self::new(kind, ContentDigest::from_bytes(bytes), byte_len)
     }
 
-    /// Artifact media/schema kind.
     pub fn kind(&self) -> &str {
         &self.kind
     }
 
-    /// SHA-256 content identity.
     pub fn digest(&self) -> ContentDigest {
         self.digest
     }
 
-    /// Exact encoded byte length.
     pub fn byte_len(&self) -> u64 {
         self.byte_len
     }
 
-    /// Verify this reference against bounded bytes.
     pub fn verify_bytes(&self, bytes: &[u8]) -> Result<(), ProjectError> {
         let observed = Self::from_bytes(self.kind.clone(), bytes)?;
         self.verify_identity(observed.digest, observed.byte_len)
     }
 
-    /// Verify this reference against a separately streamed digest and length.
     pub fn verify_identity(
         &self,
         digest: ContentDigest,
@@ -224,7 +209,6 @@ impl ArtifactRef {
     }
 }
 
-/// A successful, cache-addressed node execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SuccessfulRun {
     node_id: String,
@@ -234,23 +218,19 @@ pub struct SuccessfulRun {
 }
 
 impl SuccessfulRun {
-    /// Node that produced the successful output.
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
 
-    /// Deterministic key under which the output was committed.
     pub fn cache_key(&self) -> ContentDigest {
         self.cache_key
     }
 
-    /// Content reference for the committed output.
     pub fn output(&self) -> &ArtifactRef {
         &self.output
     }
 }
 
-/// In-memory project with bounded inline artifacts and a cache of successful runs.
 pub struct MarklabProject {
     max_inline_artifact_bytes: usize,
     hierarchy: Option<CohortHierarchy>,
@@ -276,12 +256,10 @@ impl Default for MarklabProject {
 }
 
 impl MarklabProject {
-    /// Create an empty in-memory project.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create an empty project with an explicit positive per-artifact inline limit.
     pub fn with_inline_artifact_limit(
         max_inline_artifact_bytes: usize,
     ) -> Result<Self, ProjectError> {
@@ -294,7 +272,6 @@ impl MarklabProject {
         })
     }
 
-    /// Maximum bytes this project will retain for one inline artifact.
     pub fn max_inline_artifact_bytes(&self) -> usize {
         self.max_inline_artifact_bytes
     }
@@ -308,12 +285,10 @@ impl MarklabProject {
         Ok(())
     }
 
-    /// Borrow the installed cohort hierarchy, if one has been installed.
     pub fn hierarchy(&self) -> Option<&CohortHierarchy> {
         self.hierarchy.as_ref()
     }
 
-    /// Install one validated coordinate registry without silent replacement.
     pub fn install_coordinate_registry(
         &mut self,
         registry: CoordinateRegistry,
@@ -325,7 +300,6 @@ impl MarklabProject {
         Ok(())
     }
 
-    /// Borrow the installed coordinate registry, if present.
     pub fn coordinate_registry(&self) -> Option<&CoordinateRegistry> {
         self.coordinate_registry.as_ref()
     }
@@ -344,17 +318,14 @@ impl MarklabProject {
         Ok(())
     }
 
-    /// Borrow the strict schema-bound artifact catalog.
     pub fn artifact_catalog(&self) -> &ArtifactCatalog {
         &self.artifact_catalog
     }
 
-    /// Find one schema-bound record by exact ID.
     pub fn artifact_record(&self, id: ArtifactId) -> Option<&ArtifactRecord> {
         self.artifact_catalog.get(id)
     }
 
-    /// Catalog immutable artifact metadata without copying its content.
     pub fn register_reference(&mut self, artifact: ArtifactRef) -> Result<(), ProjectError> {
         if let Some(bytes) = self.inline_artifacts.get(&artifact) {
             artifact.verify_bytes(bytes)?;
@@ -363,18 +334,15 @@ impl MarklabProject {
         Ok(())
     }
 
-    /// Whether this project catalogs the exact reference.
     pub fn contains(&self, artifact: &ArtifactRef) -> bool {
         self.references.contains(artifact)
     }
 
-    /// Return the output reference for an exact successful node/cache key.
     pub fn cached_output(&self, node_id: &str, cache_key: ContentDigest) -> Option<&ArtifactRef> {
         self.successful_run(node_id, cache_key)
             .map(SuccessfulRun::output)
     }
 
-    /// Return the successful execution record for an exact node/cache key.
     pub fn successful_run(
         &self,
         node_id: &str,
@@ -446,7 +414,9 @@ impl MarklabProject {
         output_kind: &str,
         encoded_output: Box<[u8]>,
     ) -> Result<ArtifactRef, ProjectError> {
-        validate_node_id(node_id)?;
+        if !is_identifier(node_id) {
+            return Err(ProjectError::InvalidNodeId);
+        }
         if encoded_output.len() > self.max_inline_artifact_bytes {
             return Err(ProjectError::InlineArtifactTooLarge {
                 encoded_bytes: encoded_output.len(),
@@ -490,90 +460,61 @@ impl MarklabProject {
         Ok(output)
     }
 
-    /// Number of unique reference-only and inline artifacts.
     pub fn artifact_count(&self) -> usize {
         self.references.len()
     }
 
-    /// Number of unique bounded artifacts whose bytes are retained inline.
     pub fn inline_artifact_count(&self) -> usize {
         self.inline_artifacts.len()
     }
 
-    /// Number of successful node/cache-key records.
     pub fn successful_run_count(&self) -> usize {
         self.successful_runs.len()
     }
 }
 
-/// Project identity, integrity, and commit failures.
 #[derive(Debug, Error)]
 pub enum ProjectError {
-    /// Project already owns an immutable cohort hierarchy.
     #[error("project cohort hierarchy is already installed")]
     HierarchyAlreadyInstalled,
-    /// Project already owns an immutable coordinate registry.
     #[error("project coordinate registry is already installed")]
     CoordinateRegistryAlreadyInstalled,
-    /// Schema-bound artifact registration failed validation.
     #[error(transparent)]
     ArtifactCatalog(#[from] ArtifactCatalogError),
     /// Artifact kind is outside 1–255 bytes or contains a byte other than visible ASCII.
     #[error("artifact kind must be 1-255 visible ASCII bytes")]
     InvalidArtifactKind,
-    /// Encoded artifact length cannot be represented as `u64`.
     #[error("artifact length exceeds u64")]
     ArtifactTooLarge,
-    /// Project-level inline artifact limit is zero.
     #[error("project inline-artifact limit must be positive")]
     InvalidInlineArtifactLimit,
-    /// Encoded output exceeds the project's per-artifact inline limit.
     #[error("encoded inline artifact has {encoded_bytes} bytes, exceeding limit {limit_bytes}")]
     InlineArtifactTooLarge {
-        /// Actual encoded byte length.
         encoded_bytes: usize,
-        /// Configured project limit.
         limit_bytes: usize,
     },
-    /// Recomputed content identity differs from the recorded reference.
     #[error(
         "artifact digest mismatch for {kind}: expected {expected}/{expected_len} bytes, observed {observed}/{observed_len} bytes"
     )]
     DigestMismatch {
-        /// Artifact media/schema kind.
         kind: String,
         /// Recorded SHA-256 digest.
         expected: ContentDigest,
         /// Recomputed SHA-256 digest.
         observed: ContentDigest,
-        /// Recorded byte length.
         expected_len: u64,
-        /// Recomputed byte length.
         observed_len: u64,
     },
-    /// A success record names inline content that is not retained.
     #[error("inline artifact is missing for {kind} digest {digest}")]
-    MissingInlineArtifact {
-        /// Artifact media/schema kind.
-        kind: String,
-        /// Missing content digest.
-        digest: ContentDigest,
-    },
-    /// The same node/cache key was already committed with another output.
+    MissingInlineArtifact { kind: String, digest: ContentDigest },
     #[error("conflicting successful output for node {node_id} cache key {cache_key}")]
     ConflictingSuccess {
-        /// Conflicting node identifier.
         node_id: String,
-        /// Conflicting cache key.
         cache_key: ContentDigest,
     },
     /// Different bytes produced the same full artifact identity.
     #[error("distinct inline bytes share artifact identity {artifact:?}")]
-    DigestCollision {
-        /// Colliding artifact identity.
-        artifact: ArtifactRef,
-    },
-    /// Successful-run node ID violates the shared ID syntax.
+    DigestCollision { artifact: ArtifactRef },
     #[error("successful-run node ID must be 1-128 ASCII alphanumeric, '.', '-', or '_'")]
     InvalidNodeId,
 }
@@ -587,19 +528,6 @@ fn validate_kind(kind: &str) -> Result<(), ProjectError> {
             .all(|byte| (0x21..=0x7e).contains(byte))
     {
         Err(ProjectError::InvalidArtifactKind)
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_node_id(node_id: &str) -> Result<(), ProjectError> {
-    if node_id.is_empty()
-        || node_id.len() > 128
-        || !node_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
-    {
-        Err(ProjectError::InvalidNodeId)
     } else {
         Ok(())
     }

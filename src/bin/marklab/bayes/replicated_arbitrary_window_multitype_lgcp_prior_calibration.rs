@@ -1,27 +1,20 @@
-pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_prior_calibration::{Calibration, Resources, WorkerRequest, WorkerResult, Output, validate_result};
+use std::path::{Path, PathBuf};
 
-use std::path::PathBuf;
-
-use marklab_bayes::sha256_hex;
+use marklab_bayes::backend_versions::NUMPY_VERSION;
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp::WorkerRequest as FitRequest;
+use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_prior_calibration::{
+    Calibration, FieldTolerance, Kernel, KernelWork, Resources, WorkerRequest, WorkerResult,
+    FIXED_KERNEL, INFERRED_KERNEL,
+};
 
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
-use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
-use super::replicated_arbitrary_window_multitype_lgcp;
-use super::replicated_arbitrary_window_multitype_lgcp::Args as FitArgs;
+use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
-    MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
+    self, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
 };
-use super::run_worker;
-use super::worker_identity;
-use super::CliError;
-use super::PosteriorSamplingArgs;
-use marklab_bayes::backend_versions::NUMPY_VERSION;
-use marklab_core::backend::ClaimStatus;
-use marklab_core::vocabulary::StatisticalUnit;
-
-const WORKER: &str =
-    "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py";
+use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
+use super::{exchange, publish_json, worker_identity, CliError, PosteriorSamplingArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -38,6 +31,54 @@ pub(crate) struct Args {
     nuts: PosteriorSamplingArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
+    #[command(flatten)]
+    simulation: SimulationArgs,
+    #[command(flatten)]
+    moments: MomentArgs,
+    /// Largest admitted scaled covariance RMSE in field calibration.
+    #[arg(long)]
+    maximum_field_covariance_rmse_scale: f64,
+    #[command(flatten)]
+    poisson: PoissonArgs,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct InferredKernelArgs {
+    /// Per-node, per-type quadrature CSV (pattern_id, patient_id, group, type_id, count, ...).
+    #[arg(long)]
+    input: PathBuf,
+    #[command(flatten)]
+    levels: MultitypeLgcpLevelArgs,
+    #[command(flatten)]
+    priors: ReplicatedWindowPriorArgs,
+    #[command(flatten)]
+    kernel: InferredKernelPriorArgs,
+    #[command(flatten)]
+    nuts: PosteriorSamplingArgs,
+    #[command(flatten)]
+    limits: MultitypeLgcpLimitArgs,
+    /// Upper bound on kernel cube work.
+    #[arg(long)]
+    maximum_kernel_cube_work: u64,
+    /// Upper bound on tree depth.
+    #[arg(long)]
+    maximum_tree_depth: u32,
+    #[command(flatten)]
+    simulation: SimulationArgs,
+    /// Upper bound on kernel simulation work.
+    #[arg(long)]
+    maximum_kernel_simulation_work: u64,
+    #[command(flatten)]
+    moments: MomentArgs,
+    /// Largest admitted error in whitened field moments.
+    #[arg(long)]
+    maximum_field_whitened_moment_error: f64,
+    #[command(flatten)]
+    poisson: PoissonArgs,
+}
+
+#[derive(Debug, clap::Args)]
+struct SimulationArgs {
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     timeout_seconds: u64,
@@ -47,6 +88,10 @@ pub(crate) struct Args {
     /// Upper bound on simulation node type work.
     #[arg(long)]
     maximum_simulation_node_type_work: u64,
+}
+
+#[derive(Debug, clap::Args)]
+struct MomentArgs {
     /// Upper bound on working bytes.
     #[arg(long)]
     maximum_working_bytes: u64,
@@ -56,9 +101,10 @@ pub(crate) struct Args {
     /// Maximum relative error in the prior standard deviation.
     #[arg(long)]
     maximum_relative_sd_error: f64,
-    /// Largest admitted scaled covariance RMSE in field calibration.
-    #[arg(long)]
-    maximum_field_covariance_rmse_scale: f64,
+}
+
+#[derive(Debug, clap::Args)]
+struct PoissonArgs {
     /// Maximum absolute mean of standardized Poisson residuals.
     #[arg(long)]
     maximum_poisson_residual_mean: f64,
@@ -71,166 +117,170 @@ pub(crate) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), CliError> {
-    validate_controls(&args)?;
-    let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(FitArgs {
-        input: args.input,
-        levels: args.levels,
-        priors: args.priors,
-        field: args.field,
-        nuts: args.nuts,
-        limits: args.limits,
-        timeout_seconds: args.timeout_seconds,
-        out: PathBuf::new(),
-    })?;
-    let source: serde_json::Value = serde_json::from_slice(prepared.request_bytes())?;
-    let input_sha = source["input_sha256"]
-        .as_str()
-        .filter(|value| marklab_core::backend::is_sha256(value))
-        .ok_or_else(|| CliError::Input("prepared calibration input digest differs".into()))?
-        .to_owned();
-    let node_type_rows = source["node_type_counts"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared calibration rows differ".into()))?
-        .len();
-    let node_count = source["nodes"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared calibration nodes differ".into()))?
-        .len();
-    let patient_count = source["patients"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared calibration patients differ".into()))?
-        .len();
-    let pattern_count = source["patterns"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared calibration patterns differ".into()))?
-        .len();
-    let type_count = source["type_ids"]
-        .as_array()
-        .ok_or_else(|| CliError::Input("prepared calibration types differ".into()))?
-        .len();
-    let replicates = u64::from(args.replicates);
-    let simulation_work = replicates
-        .checked_mul(node_type_rows as u64)
-        .ok_or_else(|| CliError::Input("calibration work overflows".into()))?;
-    let estimated_working_bytes = replicates
-        .checked_mul(type_count as u64)
-        .and_then(|value| value.checked_mul(node_count as u64))
-        .and_then(|value| value.checked_mul(96))
-        .and_then(|field| {
-            replicates
-                .checked_mul(type_count as u64)
-                .and_then(|value| value.checked_mul((patient_count + pattern_count) as u64))
-                .and_then(|value| value.checked_mul(32))
-                .and_then(|hierarchy| field.checked_add(hierarchy))
-        })
-        .and_then(|arrays| arrays.checked_add(384 * 1_048_576))
-        .ok_or_else(|| CliError::Input("calibration memory estimate overflows".into()))?;
-    if simulation_work > args.maximum_simulation_node_type_work
-        || estimated_working_bytes > args.maximum_working_bytes
-    {
-        return Err(CliError::Input(
-            "replicated multitype LGCP prior-calibration resource ceiling exceeded".into(),
-        ));
-    }
-    let calibration = Calibration {
-        replicates: args.replicates,
-        maximum_mean_error_sd: args.maximum_mean_error_sd,
-        maximum_relative_sd_error: args.maximum_relative_sd_error,
-        maximum_field_covariance_rmse_scale: args.maximum_field_covariance_rmse_scale,
-        maximum_poisson_residual_mean: args.maximum_poisson_residual_mean,
-        maximum_poisson_residual_second_moment_error: args
-            .maximum_poisson_residual_second_moment_error,
-    };
-    let resources = Resources {
-        node_type_rows,
-        simulation_node_type_work: simulation_work,
-        maximum_simulation_node_type_work: args.maximum_simulation_node_type_work,
-        estimated_working_bytes,
-        maximum_working_bytes: args.maximum_working_bytes,
-        timeout_seconds: args.timeout_seconds,
-    };
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let backend = worker_identity(repository, WORKER)?.contract("numpy", NUMPY_VERSION);
-    let request = WorkerRequest {
-        format:
-            "marklab.numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_request",
-        version: 1,
-        backend: backend.clone(),
-        numpy_version: NUMPY_VERSION,
-        source_request_sha256: prepared.request_sha256(),
-        source_request: source,
-        calibration: calibration.clone(),
-        resources: resources.clone(),
-    };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha = sha256_hex(&request_bytes);
-    let worker_output = run_worker(repository, WORKER, &request_bytes, args.timeout_seconds)?;
-    let result: WorkerResult = serde_json::from_slice(&worker_output)?;
-    validate_result(
-        &result,
-        &backend,
-        &request_sha,
-        prepared.request_sha256(),
-        &input_sha,
-        &calibration,
-        simulation_work,
-    )
-    .map_err(super::protocol_error)?;
-    publish_json(
-        &args.out,
-        &Output {
-            format: "marklab.replicated_arbitrary_window_multitype_lgcp_prior_calibration",
-            version: 1,
-            backend: result.backend,
-            numpy_version: result.numpy_version,
-            input_sha256: result.input_sha256,
-            request_sha256: result.request_sha256,
-            source_request_sha256: result.source_request_sha256,
-            fit_state: result.fit_state,
-            calibration,
-            resources,
-            moment_checks: result.moment_checks,
-            field_oracle: result.field_oracle,
-            poisson_oracle: result.poisson_oracle,
-            statistical_unit: StatisticalUnit::Patient,
-            generative_model:
-                "patient_pattern_hierarchical_fixed_matern_multitype_poisson_intensity",
-            analytic_oracles: [
-                "gaussian_and_half_normal_prior_moments",
-                "exact_centered_cholesky_covariance",
-                "conditional_poisson_standardized_residual_moments",
-            ],
-            assumptions: [
-                "patients_are_the_population_units_and_patterns_remain_nested",
-                "type_specific_intensities_are_conditionally_independent_given_latent_effects",
-                "the_matern_amplitude_and_length_are_fixed_controls",
-                "calibration_thresholds_and_seed_are_declared_before_simulation",
-            ],
-            finite_result_policy:
-                "every_calibration_metric_must_be_finite_and_every_analytic_check_must_pass",
-            claim_status: ClaimStatus::ExperimentalPriorGenerativeCalibration,
+    let calibration = calibration(
+        &FIXED_KERNEL,
+        args.simulation.replicates,
+        &args.moments,
+        FieldTolerance::CovarianceRmse(args.maximum_field_covariance_rmse_scale),
+        &args.poisson,
+    )?;
+    let prepared = replicated_arbitrary_window_multitype_lgcp::prepare(
+        replicated_arbitrary_window_multitype_lgcp::Args {
+            input: args.input,
+            levels: args.levels,
+            priors: args.priors,
+            field: args.field,
+            nuts: args.nuts,
+            limits: args.limits,
+            timeout_seconds: args.simulation.timeout_seconds,
+            out: PathBuf::new(),
         },
+    )?;
+    let resources = resources(
+        prepared.request(),
+        &args.simulation,
+        args.moments.maximum_working_bytes,
+        96,
+        None,
+    );
+    calibrate(
+        &FIXED_KERNEL,
+        "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_prior_calibration_worker.py",
+        &prepared.request().input_sha256,
+        prepared.request_bytes(),
+        calibration,
+        resources,
+        &args.poisson.out,
     )
 }
 
-fn validate_controls(args: &Args) -> Result<(), CliError> {
-    let thresholds = [
-        args.maximum_mean_error_sd,
-        args.maximum_relative_sd_error,
-        args.maximum_field_covariance_rmse_scale,
-        args.maximum_poisson_residual_mean,
-        args.maximum_poisson_residual_second_moment_error,
-    ];
-    if !(1_024..=65_536).contains(&args.replicates)
-        || thresholds
-            .into_iter()
-            .any(|value| !value.is_finite() || value <= 0.0 || value > 1.0)
-        || args.maximum_simulation_node_type_work == 0
-        || args.maximum_working_bytes == 0
-    {
-        return Err(CliError::Input(
-            "replicated multitype LGCP prior-calibration controls are invalid".into(),
-        ));
+pub(super) fn run_inferred_kernel(args: InferredKernelArgs) -> Result<(), CliError> {
+    let calibration = calibration(
+        &INFERRED_KERNEL,
+        args.simulation.replicates,
+        &args.moments,
+        FieldTolerance::WhitenedMoments(args.maximum_field_whitened_moment_error),
+        &args.poisson,
+    )?;
+    let prepared = replicated_arbitrary_window_multitype_lgcp_inferred_kernel::prepare(
+        replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args {
+            input: args.input,
+            levels: args.levels,
+            priors: args.priors,
+            kernel: args.kernel,
+            nuts: args.nuts,
+            limits: args.limits,
+            maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+            maximum_tree_depth: args.maximum_tree_depth,
+            timeout_seconds: args.simulation.timeout_seconds,
+            out: PathBuf::new(),
+        },
+    )?;
+    let kernel_cube_work = prepared.kernel_cube_work();
+    let resources = resources(
+        prepared.source_request(),
+        &args.simulation,
+        args.moments.maximum_working_bytes,
+        112,
+        Some(KernelWork {
+            kernel_cube_work_per_replicate: kernel_cube_work,
+            kernel_simulation_work: u64::from(calibration.replicates) * kernel_cube_work,
+            maximum_kernel_simulation_work: args.maximum_kernel_simulation_work,
+        }),
+    );
+    calibrate(
+        &INFERRED_KERNEL,
+        "marklab_numpy_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_prior_calibration_worker.py",
+        &prepared.source_request().input_sha256,
+        prepared.request_bytes(),
+        calibration,
+        resources,
+        &args.poisson.out,
+    )
+}
+
+fn calibration(
+    kernel: &Kernel,
+    replicates: u32,
+    moments: &MomentArgs,
+    field: FieldTolerance,
+    poisson: &PoissonArgs,
+) -> Result<Calibration, CliError> {
+    let calibration = Calibration {
+        replicates,
+        maximum_mean_error_sd: moments.maximum_mean_error_sd,
+        maximum_relative_sd_error: moments.maximum_relative_sd_error,
+        field,
+        maximum_poisson_residual_mean: poisson.maximum_poisson_residual_mean,
+        maximum_poisson_residual_second_moment_error: poisson
+            .maximum_poisson_residual_second_moment_error,
+    };
+    if !calibration.is_valid() {
+        return Err(CliError::Input(format!(
+            "{} controls are invalid",
+            kernel.label
+        )));
     }
-    Ok(())
+    Ok(calibration)
+}
+
+fn resources(
+    fit: &FitRequest,
+    simulation: &SimulationArgs,
+    maximum_working_bytes: u64,
+    bytes_per_field_value: u64,
+    kernel: Option<KernelWork>,
+) -> Resources {
+    let replicates = u64::from(simulation.replicates);
+    let field_bytes = fit.nodes.len() as u64 * bytes_per_field_value;
+    let hierarchy_bytes = (fit.patients.len() + fit.patterns.len()) as u64 * 32;
+    let types = fit.type_ids.len() as u64;
+    Resources {
+        node_type_rows: fit.node_type_counts.len(),
+        simulation_node_type_work: replicates * fit.node_type_counts.len() as u64,
+        maximum_simulation_node_type_work: simulation.maximum_simulation_node_type_work,
+        kernel,
+        estimated_working_bytes: replicates * types * (field_bytes + hierarchy_bytes)
+            + 384 * 1_048_576,
+        maximum_working_bytes,
+        timeout_seconds: simulation.timeout_seconds,
+    }
+}
+
+fn calibrate(
+    kernel: &'static Kernel,
+    worker: &str,
+    input_sha256: &str,
+    source_request: &[u8],
+    calibration: Calibration,
+    resources: Resources,
+    out: &Path,
+) -> Result<(), CliError> {
+    if resources.simulation_node_type_work > resources.maximum_simulation_node_type_work
+        || resources.estimated_working_bytes > resources.maximum_working_bytes
+        || resources
+            .kernel
+            .as_ref()
+            .is_some_and(|work| work.kernel_simulation_work > work.maximum_kernel_simulation_work)
+    {
+        return Err(CliError::Input(format!(
+            "{} resource ceiling exceeded",
+            kernel.label
+        )));
+    }
+    let repository = marklab::backend::python_backend_assets_root()?;
+    let backend = worker_identity(&repository, worker)?.contract("numpy", NUMPY_VERSION);
+    let timeout_seconds = resources.timeout_seconds;
+    let request = WorkerRequest::new(
+        kernel,
+        input_sha256.to_owned(),
+        source_request,
+        calibration,
+        resources,
+        backend,
+    )?;
+    let (result, request_sha256): (WorkerResult, String) =
+        exchange(&repository, worker, &request, timeout_seconds)?;
+    result.validate(&request, &request_sha256)?;
+    publish_json(out, &result.into_result(request))
 }

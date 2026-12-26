@@ -1,4 +1,3 @@
-import importlib.util
 import math
 import os
 import unittest
@@ -6,13 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
+from worker_loading import load_worker
+
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location(
-    "projected_variogram_worker",
-    ROOT / "workers/python/marklab_scipy_projected_variograms_worker.py",
-)
-worker = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(worker)
+worker = load_worker("marklab_scipy_projected_variograms_worker")
 
 
 class NativeProjectedVariogramTest(unittest.TestCase):

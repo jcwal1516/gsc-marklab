@@ -3,14 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::binning::{bin_count, min_max, minimum_discs_for_two_bins, NearestGrid};
-use super::census::{
-    check_retained, disc_count, draw_discs, draw_seeds, present_variables, CensusCost, CensusPlan,
-};
-use super::ensembles::{selected_radii, selected_specimens, EnsembleOptions, Ensembles};
+use super::census::{check_visits, disc_count, draw_seeds, plan_census, present_variables};
+use super::ensembles::{ensemble_parameters, selected_radii, selected_specimens, Ensembles};
 use super::information::{co_information, joint_entropy, lexicographic_rank};
 use super::input::{Specimen, VariableSpec};
 use super::{
-    for_each_chunk, invalid, resource, worker_threads, SpaceError, SpaceInput, SpaceVariable,
+    for_each_chunk, invalid, worker_threads, SpaceError, SpaceInput, SpaceVariable,
     SPACE_FORMAT_VERSION, SPACE_REFERENCE_COMMIT,
 };
 use crate::common::seeds::{derive_seed, SeedEndpoint};
@@ -40,35 +38,8 @@ pub struct SpaceCisParameters {
     pub specimens: Vec<String>,
 }
 
-impl SpaceCisParameters {
-    fn options(&self) -> EnsembleOptions<'_> {
-        EnsembleOptions {
-            depth: self.depth,
-            bootstraps: self.bootstraps,
-            max_bins: self.max_bins,
-            all: &self.all,
-            alo: &self.alo,
-            not: &self.not,
-        }
-    }
-}
+ensemble_parameters!(SpaceCisParameters);
 
-impl Default for SpaceCisParameters {
-    fn default() -> Self {
-        Self {
-            depth: 3,
-            bootstraps: 100,
-            all: Vec::new(),
-            alo: Vec::new(),
-            not: Vec::new(),
-            max_bins: 100,
-            radii_um: Vec::new(),
-            specimens: Vec::new(),
-        }
-    }
-}
-
-/// Whether the randomized censuses varied for an ensemble.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceNullStatus {
@@ -140,7 +111,6 @@ pub struct SpaceCisResult {
     pub specimens: Vec<SpaceCisSpecimen>,
 }
 
-/// Rank every ensemble of up to `depth` variables in each specimen by cisMI.
 pub fn space_cis(
     input: &SpaceInput,
     parameters: &SpaceCisParameters,
@@ -277,12 +247,7 @@ fn analyze_radius(
     let visits = (total_ensembles as u64)
         .saturating_mul(censuses as u64)
         .saturating_mul(disc_count as u64);
-    if visits > input.limits.maximum_entropy_visits {
-        return Err(resource(format!(
-            "{visits} joint-entropy cell visits exceed the maximum of {}",
-            input.limits.maximum_entropy_visits
-        )));
-    }
+    check_visits(input, visits, "joint-entropy cell")?;
     let threads = worker_threads();
     // The discs and census plan share the remaining budget with per-worker scratch.
     let fixed = [
@@ -302,19 +267,7 @@ fn analyze_radius(
     ]
     .iter()
     .fold(retained_results, |sum, bytes| sum.saturating_add(*bytes));
-    let cost = CensusCost::new(specimen, specs, threads + 1);
-    check_retained(input, fixed.saturating_add(cost.bytes(disc_count, 0)))?;
-    let discs = draw_discs(
-        specimen,
-        seeds,
-        radius_um,
-        cost.member_cap(
-            disc_count,
-            input.limits.maximum_retained_bytes - fixed,
-            input.limits.maximum_disc_members,
-        ),
-    )?;
-    let plan = CensusPlan::new(specimen, &discs, specs);
+    let (_, plan) = plan_census(input, specimen, specs, seeds, radius_um, threads + 1, fixed)?;
 
     let bootstrap_seed =
         |bootstrap: usize| derive_seed(radius_seed, SeedEndpoint::SpaceCisNull, bootstrap);
@@ -404,12 +357,7 @@ fn analyze_radius(
     }
     drop(binned);
 
-    let mut rows = Vec::with_capacity(total_ensembles);
-    for size in 1..=ensembles.depth {
-        for index in 0..ensembles.count(size) {
-            rows.push((size, index));
-        }
-    }
+    let rows = ensembles.rows();
     let mut information = vec![0.0; total_ensembles * censuses];
     for_each_chunk(
         &mut information,
@@ -463,17 +411,20 @@ fn analyze_radius(
     Ok((variable_ranges, results))
 }
 
+pub(super) fn null_mean_sd(null: &[f64]) -> (f64, f64) {
+    let first = null[0];
+    if null.iter().all(|value| *value == first) {
+        return (first, 0.0);
+    }
+    let mean = null.iter().sum::<f64>() / null.len() as f64;
+    let squares = null.iter().map(|value| (value - mean).powi(2)).sum::<f64>();
+    (mean, (squares / (null.len() - 1) as f64).sqrt())
+}
+
 fn summarize(variables: Vec<String>, values: &[f64]) -> SpaceCisEnsemble {
     let observed = values[0];
     let null = &values[1..];
-    let first = null[0];
-    let (mean, sd) = if null.iter().all(|value| *value == first) {
-        (first, 0.0)
-    } else {
-        let mean = null.iter().sum::<f64>() / null.len() as f64;
-        let squares = null.iter().map(|value| (value - mean).powi(2)).sum::<f64>();
-        (mean, (squares / (null.len() - 1) as f64).sqrt())
-    };
+    let (mean, sd) = null_mean_sd(null);
     let cis_mi = observed - mean;
     let (z_score, status, p_value_normal) = if sd == 0.0 {
         let matches = cis_mi == 0.0;

@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 #[test]
 fn clone_phylogeography_and_niche_models_integrate_imported_uncertainty_and_patient_effects() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("clone_models.json");
     let mut cells = Vec::new();
     for patient in 0..4 {
         let patient_offset = (patient as f64 - 1.5) * 0.1;
@@ -37,22 +33,7 @@ fn clone_phylogeography_and_niche_models_integrate_imported_uncertainty_and_pati
         "seed":101,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "clone-models",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("spatial3d clone-models", fixture.to_string());
     assert_eq!(
         result["format"],
         "marklab.clone_phylogeography_and_niche_models"
@@ -105,20 +86,5 @@ fn clone_phylogeography_and_niche_models_integrate_imported_uncertainty_and_pati
         .unwrap()
         .push(serde_json::json!({"clone_id":"C","mean_xy_um":[0.0,1.0],
             "covariance_um2":[[0.01,0.0],[0.0,0.01]]}));
-    fs::write(&input, serde_json::to_vec(&invalid).unwrap()).unwrap();
-    let invalid_output = directory.path().join("invalid-tree.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "spatial3d",
-            "clone-models",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            invalid_output.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("rooted"));
-    assert!(!invalid_output.exists());
+    reject("spatial3d clone-models", invalid.to_string(), "rooted");
 }

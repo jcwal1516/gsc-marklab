@@ -33,7 +33,7 @@
       "total_overlap_evaluations": 3,
       "total_overlap_candidate_work": 108,
       "maximum_overlap_output_vertices_observed": 9,
-      "estimated_storage_bytes": 50400,
+      "estimated_storage_bytes": 51856,
       "logical_digest": "f73a229544a27730326ea3451695036df6a693105385658d476dc254b8d3cb32",
       "execution_mode": "exact",
       "duplicate_policy": "reject",

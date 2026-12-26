@@ -1,12 +1,18 @@
 use geo::{Area, InteriorPoint, LineString, Polygon};
 use marklab_numerics::summation::neumaier_sum;
 
-use crate::Result;
+use crate::{
+    geom::{
+        band_index,
+        window::{line_length, polygon_rings},
+    },
+    Result,
+};
 
 use super::{
     charge,
     front::Front,
-    geometry::{line_length, Point, RingIndex},
+    geometry::{Point, RingIndex},
     input::Design,
     invalid,
     preparation::SlideGeometry,
@@ -32,9 +38,7 @@ pub(super) fn measure(
     let mut rows = Vec::with_capacity(polygons.len());
     for (index, polygon) in polygons.iter().enumerate() {
         let area_um2 = polygon.unsigned_area();
-        let rings = std::iter::once(polygon.exterior())
-            .chain(polygon.interiors())
-            .collect::<Vec<_>>();
+        let rings = polygon_rings(polygon).collect::<Vec<_>>();
         let perimeter_um = neumaier_sum(rings.iter().map(|ring| line_length(ring)));
         let mut turning = Vec::with_capacity(rings.len());
         let mut contour_length = Vec::with_capacity(rings.len());
@@ -102,19 +106,6 @@ pub(super) fn measure(
         });
     }
     Ok(rows)
-}
-
-pub(super) fn band_index(distance: f64, edges: &[f64]) -> Option<usize> {
-    let bands = edges.len() - 1;
-    if distance < edges[0] || distance > edges[bands] {
-        return None;
-    }
-    Some(
-        edges
-            .partition_point(|edge| *edge <= distance)
-            .saturating_sub(1)
-            .min(bands - 1),
-    )
 }
 
 fn count_lumens(components: &[Polygon<f64>], lumens: &[Polygon<f64>]) -> Result<Vec<usize>> {

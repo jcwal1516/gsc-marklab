@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Independent NumPyro agreement fit for replicated conditional hard marks."""
 
 from __future__ import annotations
 
@@ -18,21 +17,18 @@ import numpy as np
 import numpyro
 import numpyro.distributions as dist
 
-from marklab_worker_support import versions
 from marklab_worker_support.conditional_mark import (
     HIERARCHY_PARAMETERS,
-    policy_met,
+    REPLICATED_INPUT_LIMIT,
     potential_design,
     replicated_posterior,
     validate_replicated_request,
 )
-from marklab_worker_support.numpyro_nuts import nuts_diagnostics, sample_nuts
+from marklab_worker_support.numpyro_nuts import nuts_diagnostics, result_header, sample_nuts
+from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import (
-    MIB,
-    backend_identity,
-    envelope,
-    exact,
     integer,
+    numpyro_envelope,
     read_request,
     require_versions,
     run_worker,
@@ -51,21 +47,13 @@ PYMC_WORKER = "marklab_pymc_replicated_conditional_multitype_mark_worker.py"
 def validate(
     request: Any, lock_sha: str, worker_sha: str, pymc_worker_sha: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "maximum_tree_depth",
-        },
+        {"source_request_sha256", "source_request", "maximum_tree_depth"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_sha, worker_sha),
+        lock_sha,
+        worker_sha,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source_request_sha256")
     depth = integer(request["maximum_tree_depth"], "maximum_tree_depth", 10, 14)
     config = validate_replicated_request(request["source_request"], lock_sha, pymc_worker_sha)
@@ -77,16 +65,7 @@ seed_for = seeder("marklab-numpyro-replicated-conditional-multitype-mark-v1")
 
 
 def make_model(config: dict[str, Any]) -> Any:
-    """Build the NumPyro patient/pattern hierarchical conditional multitype model.
-
-    Likelihood: each point's type is ``Categorical(logits=intercept_p + counts @ potential_p.T)``
-    with pattern-specific free intercepts and potentials (type 0 reference, symmetric potential).
-    Each free vector is ``baseline + group * group_shift + patient_sd * patient_z[patient] +
-    pattern_sd * pattern_z`` (non-centred). Priors: baselines ``~ Normal(0, intercept_sd)`` and
-    ``Normal(0, interaction_sd)``; group shifts ``~ Normal(0, group_effect_sd)``; patient SDs
-    ``~ HalfNormal(patient_sd_scale)``; pattern SDs ``~ HalfNormal(pattern_sd_scale)``;
-    ``z ~ Normal(0, 1)``. Matches the PyMC worker's model.
-    """
+    """Matches the PyMC worker's model."""
     types = len(config["types"])
     patients = len(config["patient_ids"])
     patterns = len(config["pattern_ids"])
@@ -175,31 +154,25 @@ def fit(
     prior_intercepts = prior_rng.normal(size=(500, 2 * (types - 1)))
     prior_potentials = prior_rng.normal(size=(500, 2 * (types * (types + 1) // 2 - 1)))
     prior_finite = bool(np.isfinite(prior_intercepts).all() and np.isfinite(prior_potentials).all())
-    complete = bool(prior_finite and summarized.finite and policy_met(config, convergence))
     return {
-        "format": RESULT_FORMAT,
-        "version": 1,
-        "backend": backend_identity("numpyro", numpyro.__version__, lock_sha, worker_sha),
-        "jax_version": jax.__version__,
-        "input_sha256": config["input_sha"],
-        "request_sha256": request_sha,
-        "source_request_sha256": source_sha,
-        "maximum_tree_depth": depth,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": summarized.completed_draws,
-        },
+        **result_header(
+            RESULT_FORMAT,
+            lock_sha,
+            worker_sha,
+            request_sha,
+            source_sha,
+            input_sha256=config["input_sha"],
+            maximum_tree_depth=depth,
+        ),
+        **fit_summary(
+            convergence,
+            config,
+            prior_finite,
+            summarized.finite,
+            summarized.finite,
+            identifiable=summarized.identifiable,
+        ),
         **summarized.sections,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": summarized.finite,
-            **convergence,
-            "constraints_valid": summarized.finite,
-            "identifiability_checks_passed": summarized.identifiable,
-        },
     }
 
 
@@ -207,7 +180,7 @@ def main() -> int:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
     pymc_worker_sha = worker_digests(Path(__file__).with_name(PYMC_WORKER))[1]
-    raw = read_request(64 * MIB)
+    raw = read_request(REPLICATED_INPUT_LIMIT)
     request, config = validate(json.loads(raw), lock_sha, worker_sha, pymc_worker_sha)
     result = fit(config, sha256_hex(raw), request["source_request_sha256"], lock_sha, worker_sha)
     write_result(result, max_bytes=config["maximum_output_bytes"])

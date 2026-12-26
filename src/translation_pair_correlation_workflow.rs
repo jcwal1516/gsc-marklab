@@ -1,14 +1,16 @@
-use crate::workflow_node::{PatternWindowAnalysis, PatternWindowEstimator, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, json_artifact, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+};
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
+    edge_corrected::document::SpatialResultDocument,
     spatial::PairCorrelationKernel,
     translation_pair_correlation::{
         analyze_translation_pair_correlation, translation_pair_correlation_configuration_digest,
         TranslationPairCorrelationConfig, TranslationPairCorrelationResult,
-        TranslationPairCorrelationResultDocument,
     },
     ObservationWindow2D, Pattern,
 };
@@ -17,13 +19,11 @@ const CONFIG_KIND: &str =
     "application/vnd.marklab.translation-pair-correlation-config+json;version=1";
 const ADAPTER_REVISION: &str = "translation-pair-correlation-analysis-node-v5";
 
-/// Cache-addressed exact translation-corrected homogeneous pair-correlation node.
 pub struct TranslationPairCorrelationAnalysisNode<'a> {
     node: TypedNode<PatternWindowAnalysis<'a, TranslationPairCorrelationConfig>>,
 }
 
 impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
-    /// Catalog exact pattern, window, bandwidth, null, and resource identities.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -48,17 +48,15 @@ impl<'a> TranslationPairCorrelationAnalysisNode<'a> {
             pattern,
             window,
             config,
-            format!(
-                "marklab/{};adapter={ADAPTER_REVISION};{}",
-                env!("CARGO_PKG_VERSION"),
+            adapter_identity(&format!(
+                "{ADAPTER_REVISION};{}",
                 crate::common::GEO_IDENTITY
-            ),
+            )),
             source_artifacts,
         )?;
         Ok(Self { node })
     }
 
-    /// Dependency-free graph specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -72,18 +70,19 @@ impl PatternWindowEstimator for TranslationPairCorrelationConfig {
     const EXECUTION_POLICY: &'static [u8] = b"serial;exact-polygon-translation-overlap;epanechnikov;explicit-bandwidth;whole-pattern-conditional-csr;erl";
 
     fn config_artifact(&self) -> Result<ArtifactRef, NodeError> {
-        let encoded = serde_json::to_vec(&ConfigArtifact {
-            radii_um: self.radii_um(),
-            bandwidth_um: self.bandwidth_um(),
-            kernel: PairCorrelationKernel::Epanechnikov,
-            simulations: self.simulations(),
-            seed: self.seed(),
-            alpha: self.alpha(),
-            limits: self.limits(),
-            logical_digest: translation_pair_correlation_configuration_digest(self).to_string(),
-        })
-        .map_err(NodeError::input)?;
-        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                radii_um: self.radii_um(),
+                bandwidth_um: self.bandwidth_um(),
+                kernel: PairCorrelationKernel::Epanechnikov,
+                simulations: self.simulations(),
+                seed: self.seed(),
+                alpha: self.alpha(),
+                limits: self.limits(),
+                logical_digest: translation_pair_correlation_configuration_digest(self).to_string(),
+            },
+        )
     }
 
     fn analyze(
@@ -95,12 +94,11 @@ impl PatternWindowEstimator for TranslationPairCorrelationConfig {
     }
 
     fn encode(output: &Self::Output) -> crate::errors::Result<String> {
-        TranslationPairCorrelationResultDocument::new(output.clone())?.to_json_pretty()
+        SpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
     fn decode(text: &str) -> crate::errors::Result<Self::Output> {
-        TranslationPairCorrelationResultDocument::from_json(text)
-            .map(TranslationPairCorrelationResultDocument::into_analysis)
+        SpatialResultDocument::from_json(text).map(SpatialResultDocument::into_analysis)
     }
 }
 

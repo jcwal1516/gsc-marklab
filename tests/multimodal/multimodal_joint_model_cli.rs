@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn modular_joint_pathology_model_compiles_and_predicts_heldout_patient_outcome() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("joint.json");
     let latents = [-1.5_f64, -0.5, 0.5, 1.5];
     let patients = (0..4).map(|index| format!("p{index}")).collect::<Vec<_>>();
     let mut regions = Vec::new();
@@ -61,24 +57,8 @@ fn modular_joint_pathology_model_compiles_and_predicts_heldout_patient_outcome()
         "seed":47,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "joint-pathology",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal joint-pathology", fixture.to_string());
     assert_eq!(result["format"], "marklab.joint_pathology_model_fit");
     assert_eq!(result["model_ir"]["hierarchy"]["patient_count"], 4);
     assert_eq!(result["model_ir"]["hierarchy"]["region_count"], 8);

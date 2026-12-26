@@ -2,41 +2,29 @@ use marklab_core::CoordinateFrameId;
 
 use super::CoordinateError;
 
-/// Semantic spatial axis carried by a coordinate frame.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SpatialAxis {
-    /// X spatial axis.
     X,
-    /// Y spatial axis.
     Y,
-    /// Z spatial axis.
     Z,
 }
 
-/// Supported spatial dimensionality.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpatialDimension {
-    /// Two spatial axes.
     Two,
-    /// Three spatial axes.
     Three,
 }
 
-/// Unit shared by the spatial axes of one coordinate frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoordinateUnit {
     /// Continuous pixel or voxel coordinates.
     Pixel,
-    /// Nanometres.
     Nanometer,
-    /// Micrometres.
     Micrometer,
-    /// Millimetres.
     Millimeter,
 }
 
 impl CoordinateUnit {
-    /// Whether this is a physical length unit rather than a pixel unit.
     pub fn is_physical(self) -> bool {
         !matches!(self, Self::Pixel)
     }
@@ -51,16 +39,12 @@ pub enum ImageCoordinateConvention {
     PixelCornerAtInteger,
 }
 
-/// Whether a frame describes image pixels or physical space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoordinateSpace {
-    /// Image coordinates with an explicit index-to-continuous convention.
     Image(ImageCoordinateConvention),
-    /// Physical spatial coordinates.
     Physical,
 }
 
-/// One explicitly named, ordered 2-D or 3-D spatial coordinate frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoordinateFrame {
     id: CoordinateFrameId,
@@ -82,12 +66,10 @@ impl Coordinate2D {
         Self { frame, values }
     }
 
-    /// Frame in which the coordinate is expressed.
     pub fn frame(&self) -> &CoordinateFrameId {
         &self.frame
     }
 
-    /// Coordinate values in the frame's exact declared axis order.
     pub fn values(&self) -> &[f64; 2] {
         &self.values
     }
@@ -105,19 +87,16 @@ impl Coordinate3D {
         Self { frame, values }
     }
 
-    /// Frame in which the coordinate is expressed.
     pub fn frame(&self) -> &CoordinateFrameId {
         &self.frame
     }
 
-    /// Coordinate values in the frame's exact declared axis order.
     pub fn values(&self) -> &[f64; 3] {
         &self.values
     }
 }
 
 impl CoordinateFrame {
-    /// Validate an explicit frame without inferring axes, unit, or pixel convention.
     pub fn new(
         id: CoordinateFrameId,
         axes: Vec<SpatialAxis>,
@@ -145,27 +124,22 @@ impl CoordinateFrame {
         })
     }
 
-    /// Typed frame identity.
     pub fn id(&self) -> &CoordinateFrameId {
         &self.id
     }
 
-    /// Spatial axes in the exact declared coordinate order.
     pub fn axes(&self) -> &[SpatialAxis] {
         &self.axes
     }
 
-    /// Two- or three-dimensional spatial arity.
     pub fn dimension(&self) -> SpatialDimension {
         self.dimension
     }
 
-    /// Unit shared by all declared spatial axes.
     pub fn unit(&self) -> CoordinateUnit {
         self.unit
     }
 
-    /// Image or physical coordinate-space semantics.
     pub fn space(&self) -> CoordinateSpace {
         self.space
     }

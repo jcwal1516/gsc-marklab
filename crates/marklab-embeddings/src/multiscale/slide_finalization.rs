@@ -5,7 +5,7 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use super::{
     allocation::{try_vec_capacity, try_vec_with_zeros},
-    finalization::require_working,
+    records::codec::{require_retained, require_working},
     EmbeddingEntityKind, EmbeddingFinalizationBudgets, ExpectedSlideSet, MultiscaleEmbeddingError,
     MultiscaleEmbeddingQcSummary, PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingRow,
     SlideEmbeddingTable, VerifiedDerivedSlideEmbeddingArtifactGraph,
@@ -33,37 +33,27 @@ impl std::fmt::Debug for DerivedSlideEmbeddingTableCandidate {
 }
 
 impl DerivedSlideEmbeddingTableCandidate {
-    /// Borrow the exactly recomputed immutable slide table for canonical publication.
     pub fn table(&self) -> &SlideEmbeddingTable {
         &self.table
     }
 
-    /// Number of canonical slide rows, exactly one for a valid expected-slide set.
     pub fn row_count(&self) -> usize {
         self.table.row_count()
     }
 
-    /// Fixed output dimension inherited from the selected lower table.
     pub fn dimension(&self) -> u32 {
         self.table.dimension()
     }
 
-    /// Format-independent logical identity of the recomputed slide table.
     pub fn logical_digest(&self) -> ContentDigest {
         self.table.logical_digest()
     }
 
-    /// Recomputed factual status, shape, zero-vector, and logical summary.
     pub fn qc_summary(&self) -> MultiscaleEmbeddingQcSummary {
         self.table.qc_summary()
     }
 }
 
-/// Deterministically recompute the singleton slide row from a verified patch-table graph.
-///
-/// # Errors
-///
-/// Returns a typed binding, resource, allocation, shape, or table-construction error.
 pub fn finalize_slide_embedding_table_from_patches(
     expected_slides: &ExpectedSlideSet,
     source_patch_table: &PatchEmbeddingTable,
@@ -78,11 +68,6 @@ pub fn finalize_slide_embedding_table_from_patches(
     )
 }
 
-/// Deterministically recompute the singleton slide row from a verified region-table graph.
-///
-/// # Errors
-///
-/// Returns a typed binding, resource, allocation, shape, or table-construction error.
 pub fn finalize_slide_embedding_table_from_regions(
     expected_slides: &ExpectedSlideSet,
     source_region_table: &RegionEmbeddingTable,
@@ -221,12 +206,7 @@ fn finalize_slide(
         SlideEmbeddingTable::predicted_final_retained_bytes(expected_slides, source.dimension())?
             .checked_add(retained_graph_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-    if candidate_retained > budgets.maximum_retained_bytes() {
-        return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-            required: candidate_retained,
-            maximum: budgets.maximum_retained_bytes(),
-        });
-    }
+    require_retained(candidate_retained, budgets.maximum_retained_bytes())?;
 
     let dimension =
         usize::try_from(source.dimension()).map_err(|_| MultiscaleEmbeddingError::SizeOverflow)?;
@@ -237,7 +217,7 @@ fn finalize_slide(
         base_working
             .checked_add(accumulator_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     let mut sums = try_vec_with_zeros::<f64>(dimension)?;
     for index in 0..source.row_count() {
@@ -262,7 +242,7 @@ fn finalize_slide(
             .and_then(|value| value.checked_add(size_of::<SlideEmbeddingRow>()))
             .and_then(|value| value.checked_add(output_vector_bytes))
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     let slide_id = expected_slides
         .ids()
@@ -287,7 +267,7 @@ fn finalize_slide(
         base_working
             .checked_add(construction_bytes)
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?,
-        budgets,
+        budgets.maximum_working_bytes(),
     )?;
     drop(sums);
     let table = SlideEmbeddingTable::from_rows(

@@ -6,7 +6,7 @@ use marklab_simulation::{
 
 use super::cli_schema::FitThomasMinimumContrastArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_scipy_thomas_minimum_contrast_worker.py";
 
@@ -43,20 +43,16 @@ pub(super) fn run(args: FitThomasMinimumContrastArgs) -> Result<(), CliError> {
         identity.worker_sha256,
         timeout_seconds,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: ThomasMinimumContrastWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(
+    let input = ThomasMinimumContrastInputIdentity {
+        path: input_path.display().to_string(),
+        sha256: sha256_hex(&input_bytes),
+    };
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
         &output_path,
-        &result.into_fit(
-            request,
-            ThomasMinimumContrastInputIdentity {
-                path: input_path.display().to_string(),
-                sha256: sha256_hex(&input_bytes),
-            },
-        ),
+        ThomasMinimumContrastWorkerResult::validate,
+        ThomasMinimumContrastWorkerResult::into_fit,
     )
 }
 

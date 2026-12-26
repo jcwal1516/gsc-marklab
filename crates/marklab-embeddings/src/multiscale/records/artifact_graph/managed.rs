@@ -97,6 +97,19 @@ pub(super) fn require_available_for<R: GraphRole>(
 }
 
 #[cfg(feature = "parquet")]
+pub(super) fn require_available_roles<R: GraphRole>(
+    store: &LocalArtifactStore,
+    catalog: &ArtifactCatalog,
+    role_ids: &[(R, ArtifactId)],
+    available: &[R],
+) -> Result<(), R::Error> {
+    role_ids
+        .iter()
+        .filter(|(role, _)| available.contains(role))
+        .try_for_each(|&(role, id)| require_available_for(store, catalog, role, id))
+}
+
+#[cfg(feature = "parquet")]
 pub(super) fn validate_physical_footprints<R: GraphRole>(
     store: &LocalArtifactStore,
     (role, record): (R, &ArtifactRecord),

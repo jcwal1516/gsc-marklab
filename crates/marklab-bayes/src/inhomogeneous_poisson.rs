@@ -1,5 +1,6 @@
 use crate::validation::{identifier_error, is_valid_identifier};
 pub use marklab_data::RectangularWindow;
+use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaierSum};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -180,35 +181,23 @@ pub(crate) fn validate_and_canonicalize(
 }
 
 fn stable_sum(values: impl Iterator<Item = f64>) -> Result<f64, InhomogeneousPoissonError> {
-    let mut sum = 0.0;
-    let mut correction = 0.0;
+    let mut sum = FiniteNeumaierSum::default();
     for value in values {
-        if !value.is_finite() {
-            return Err(InhomogeneousPoissonError::Numerical(
-                "linear predictor or integrated intensity is non-finite".into(),
-            ));
-        }
-        let next = sum + value;
-        if sum.abs() >= value.abs() {
-            correction += (sum - next) + value;
-        } else {
-            correction += (value - next) + sum;
-        }
-        sum = next;
-        if !sum.is_finite() || !correction.is_finite() {
-            return Err(InhomogeneousPoissonError::Numerical(
-                "likelihood accumulation is non-finite".into(),
-            ));
-        }
+        sum.add(value).map_err(summation_error)?;
     }
-    let result = sum + correction;
-    if result.is_finite() {
-        Ok(result)
-    } else {
-        Err(InhomogeneousPoissonError::Numerical(
-            "likelihood accumulation is non-finite".into(),
-        ))
-    }
+    sum.total().map_err(summation_error)
+}
+
+fn summation_error(error: FiniteNeumaierError) -> InhomogeneousPoissonError {
+    let message = match error {
+        FiniteNeumaierError::NonFiniteInput => {
+            "linear predictor or integrated intensity is non-finite"
+        }
+        FiniteNeumaierError::SumOverflow
+        | FiniteNeumaierError::CorrectionOverflow
+        | FiniteNeumaierError::TotalOverflow => "likelihood accumulation is non-finite",
+    };
+    InhomogeneousPoissonError::Numerical(message.into())
 }
 
 #[cfg(test)]

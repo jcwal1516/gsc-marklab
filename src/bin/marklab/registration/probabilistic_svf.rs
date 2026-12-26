@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::lddmm_landmarks::require_identifiers;
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, worker_assets, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 
 use super::{
     super::topology::{publish_json, read_input},
@@ -34,10 +34,7 @@ pub(super) fn run_probabilistic_svf(input: PathBuf, out: PathBuf) -> Result<(), 
     let bytes = read_input(&input)?;
     let spec: ProbabilisticSvfSpec = serde_json::from_slice(&bytes)?;
     validate_probabilistic_svf(&spec)?;
-    let assets = worker_assets(
-        &marklab::backend::python_backend_assets_root()?,
-        "marklab_jax_probabilistic_svf_worker.py",
-    )?;
+    let assets = installed_worker("marklab_jax_probabilistic_svf_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_probabilistic_svf_request",
         "version": 1,
@@ -87,24 +84,12 @@ fn validate_probabilistic_svf(spec: &ProbabilisticSvfSpec) -> Result<(), CliErro
             spec.moving.frame.as_str(),
         ),
     ])?;
-    let height = spec.fixed.pixels.len();
-    let width = spec.fixed.pixels.first().map(Vec::len).unwrap_or(0);
-    let valid_image = |image: &RegistrationImage| {
-        image.spacing_um == spec.fixed.spacing_um
-            && image
-                .spacing_um
-                .iter()
-                .all(|value| value.is_finite() && *value > 0.0)
-            && image.pixels.len() == height
-            && image
-                .pixels
-                .iter()
-                .all(|row| row.len() == width && row.iter().all(|value| value.is_finite()))
-    };
+    let (height, width) = spec.fixed.size();
     if !(16..=64).contains(&height)
         || !(16..=64).contains(&width)
-        || !valid_image(&spec.fixed)
-        || !valid_image(&spec.moving)
+        || spec.moving.spacing_um != spec.fixed.spacing_um
+        || !spec.fixed.is_finite_grid((height, width))
+        || !spec.moving.is_finite_grid((height, width))
         || spec.fixed.frame == spec.moving.frame
         || spec.velocity_family != "constant_translation_svf"
         || !spec.prior_standard_deviation_pixels.is_finite()

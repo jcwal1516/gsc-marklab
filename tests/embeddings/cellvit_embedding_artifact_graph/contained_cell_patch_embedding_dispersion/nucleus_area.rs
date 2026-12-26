@@ -15,43 +15,6 @@ struct NucleusAreaScalarFixture {
     nucleus_area_mark: NucleusAreaUm2MarkDeclaration,
 }
 
-fn measurement_status_name(status: MeasurementStatus) -> &'static str {
-    match status {
-        MeasurementStatus::Measured => "measured",
-        MeasurementStatus::ImportedPrediction => "imported_prediction",
-        MeasurementStatus::MorphologyPrediction => "morphology_prediction",
-        MeasurementStatus::DerivedSummary => "derived_summary",
-    }
-}
-
-fn binary_mark_metadata() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("mark_id".into(), "mmr_loss".into()),
-        ("mark_label".into(), "MMR loss".into()),
-        (
-            "measurement_status".into(),
-            measurement_status_name(MeasurementStatus::Measured).into(),
-        ),
-        ("origin".into(), "independent".into()),
-        ("unit".into(), "unitless".into()),
-        ("value_kind".into(), "binary".into()),
-    ])
-}
-
-fn nucleus_area_metadata() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("mark_id".into(), "nucleus_area_um2".into()),
-        ("mark_label".into(), "Nucleus area".into()),
-        (
-            "measurement_status".into(),
-            measurement_status_name(MeasurementStatus::Measured).into(),
-        ),
-        ("modality".into(), "morphology".into()),
-        ("unit".into(), "square_micrometer".into()),
-        ("value_kind".into(), "continuous".into()),
-    ])
-}
-
 fn publish_scalar_record(
     embedding: &Fixture,
     label: &[u8],
@@ -72,31 +35,6 @@ fn publish_scalar_record(
         .into_record()
 }
 
-fn scalar_hierarchy(cell_ids: &[CellId], slide_id: &SlideId) -> CohortHierarchy {
-    let patient = HierarchyId::from(
-        PatientId::new(format!("{}-patient", slide_id.as_str())).expect("patient ID"),
-    );
-    let slide = HierarchyId::from(slide_id.clone());
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(cell_ids.iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("scalar hierarchy")
-}
-
 fn nucleus_area_scalar_fixture(
     embedding: &Fixture,
     slide_id: SlideId,
@@ -105,7 +43,11 @@ fn nucleus_area_scalar_fixture(
 ) -> NucleusAreaScalarFixture {
     let cell_ids = embedding.expected.cells().to_vec();
     let frame_id = CoordinateFrameId::new("nucleus-area-physical-xy").expect("frame ID");
-    let hierarchy = scalar_hierarchy(&cell_ids, &slide_id);
+    let hierarchy = slide_hierarchy(
+        &format!("{}-patient", slide_id.as_str()),
+        &slide_id,
+        cell_ids.iter().cloned(),
+    );
     let registry = CoordinateRegistry::new(
         vec![CoordinateFrame::new(
             frame_id.clone(),
@@ -130,12 +72,17 @@ fn nucleus_area_scalar_fixture(
     let binary_record = publish_scalar_record(
         embedding,
         format!("nucleus-area-binary-{}", slide_id.as_str()).as_bytes(),
-        binary_mark_metadata(),
+        declared_scalar_support::binary_metadata(
+            "mmr_loss",
+            "MMR loss",
+            MeasurementStatus::Measured,
+            "independent",
+        ),
     );
     let nucleus_record = publish_scalar_record(
         embedding,
         format!("nucleus-area-{}", slide_id.as_str()).as_bytes(),
-        nucleus_area_metadata(),
+        declared_scalar_support::nucleus_area_um2_metadata(MeasurementStatus::Measured),
     );
     let binary_artifact_id = binary_record.id();
     let nucleus_artifact_id = nucleus_record.id();

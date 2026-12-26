@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    filter::chebyshev_recurrence,
-    heat_chebyshev_coefficients, heat_grid_error,
-    sparse_radius_graph::{build_sparse_radius_graph, graph_digest, laplacian_product},
+    filter::{chebyshev_recurrence, select_heat_approximation, HeatApproximation},
+    sparse_radius_graph::{
+        build_sparse_radius_graph, graph_digest, laplacian_product, radius_controls_are_valid,
+        SPARSE_GRAPH_RULE, SPARSE_LAPLACIAN_KIND,
+    },
     GraphError, GraphNodeInput,
 };
 use marklab_core::backend::ClaimStatus;
@@ -53,11 +55,18 @@ pub struct GraphSparseRadiusHeatResult {
 }
 
 impl GraphSparseRadiusHeatResult {
+    pub(crate) fn work(&self) -> HeatWork {
+        HeatWork {
+            candidate_pairs: self.candidate_pair_evaluations,
+            matrix_vector: self.matrix_vector_work,
+        }
+    }
+
     pub fn validate_for_spec(&self, spec: &GraphSparseRadiusHeatSpec) -> Result<(), GraphError> {
         if self.format != "marklab.graph_sparse_radius_heat"
             || self.version != 1
-            || self.graph_rule != "uniform_cell_exact_physical_radius"
-            || self.laplacian_kind != "combinatorial_binary_sparse"
+            || self.graph_rule != SPARSE_GRAPH_RULE
+            || self.laplacian_kind != SPARSE_LAPLACIAN_KIND
             || self.claim_status != ClaimStatus::ExperimentalSparseGraphSignal
             || self.node_count != spec.nodes.len()
             || self.filtered_signal.len() != spec.nodes.len()
@@ -94,6 +103,55 @@ impl GraphSparseRadiusHeatResult {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HeatWork {
+    pub(crate) candidate_pairs: u64,
+    pub(crate) matrix_vector: u64,
+}
+
+impl HeatWork {
+    pub(crate) fn add(&mut self, run: HeatWork) -> Result<(), GraphError> {
+        self.candidate_pairs = self
+            .candidate_pairs
+            .checked_add(run.candidate_pairs)
+            .ok_or_else(|| GraphError::Invalid("aggregate candidate work overflow".into()))?;
+        self.matrix_vector = self
+            .matrix_vector
+            .checked_add(run.matrix_vector)
+            .ok_or_else(|| GraphError::Invalid("aggregate matrix-vector work overflow".into()))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn admit_aggregate_work(
+    runs: u64,
+    per_run: HeatWork,
+    maximum: HeatWork,
+) -> Result<(), GraphError> {
+    for (kind, per_run, maximum) in [
+        (
+            "candidate",
+            per_run.candidate_pairs,
+            maximum.candidate_pairs,
+        ),
+        (
+            "matrix-vector",
+            per_run.matrix_vector,
+            maximum.matrix_vector,
+        ),
+    ] {
+        let planned = runs
+            .checked_mul(per_run)
+            .ok_or_else(|| GraphError::Invalid(format!("aggregate {kind} work overflow")))?;
+        if planned > maximum {
+            return Err(GraphError::Invalid(format!(
+                "aggregate {kind} work exceeds caller maximum"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn graph_sparse_radius_heat_workflow(
     mut spec: GraphSparseRadiusHeatSpec,
 ) -> Result<GraphSparseRadiusHeatResult, GraphError> {
@@ -111,33 +169,22 @@ pub fn graph_sparse_radius_heat_workflow(
     let candidates = graph.candidate_pair_evaluations;
     let maximum_degree = degrees.iter().copied().max().unwrap_or(0);
     let spectral_upper_bound = 2.0 * f64::from(maximum_degree);
-    let reference_order = (spec.maximum_order + 32).clamp(64, 512);
-    let reference = heat_chebyshev_coefficients(spec.time, spectral_upper_bound, reference_order);
-    let mut selected = None;
-    for order in 1..=spec.maximum_order {
-        let coefficients = reference[..=order].to_vec();
-        let estimated_tail_bound = reference[(order + 1)..]
-            .iter()
-            .map(|value| value.abs())
-            .sum::<f64>();
-        let verified_grid_error =
-            heat_grid_error(spec.time, spectral_upper_bound, &coefficients, 4_097);
-        if estimated_tail_bound <= spec.tolerance && verified_grid_error <= spec.tolerance {
-            selected = Some((
-                order,
-                coefficients,
-                estimated_tail_bound,
-                verified_grid_error,
-            ));
-            break;
-        }
-    }
-    let (selected_order, coefficients, estimated_tail_bound, verified_grid_error) = selected
-        .ok_or_else(|| {
-            GraphError::Invalid(
-                "requested sparse heat tolerance was not achieved by maximum order".into(),
-            )
-        })?;
+    let HeatApproximation {
+        order: selected_order,
+        coefficients,
+        estimated_tail_bound,
+        verified_grid_error,
+    } = select_heat_approximation(
+        spec.time,
+        spectral_upper_bound,
+        spec.maximum_order,
+        spec.tolerance,
+    )
+    .ok_or_else(|| {
+        GraphError::Invalid(
+            "requested sparse heat tolerance was not achieved by maximum order".into(),
+        )
+    })?;
     let matrix_vector_work = (selected_order as u64)
         .checked_mul(
             (spec.nodes.len() as u64)
@@ -188,8 +235,8 @@ pub fn graph_sparse_radius_heat_workflow(
         format: "marklab.graph_sparse_radius_heat".into(),
         version: 1,
         graph_digest: graph_digest(&spec.nodes, &edges, spec.radius_um),
-        graph_rule: "uniform_cell_exact_physical_radius".into(),
-        laplacian_kind: "combinatorial_binary_sparse".into(),
+        graph_rule: SPARSE_GRAPH_RULE.into(),
+        laplacian_kind: SPARSE_LAPLACIAN_KIND.into(),
         node_count: spec.nodes.len(),
         edge_count: edges.len() as u64,
         isolated_node_count: degrees.iter().filter(|degree| **degree == 0).count(),
@@ -213,19 +260,17 @@ pub fn graph_sparse_radius_heat_workflow(
 }
 
 fn validate(spec: &GraphSparseRadiusHeatSpec) -> Result<(), GraphError> {
-    if spec.nodes.len() < 2
-        || spec.maximum_nodes < 2
-        || spec.nodes.len() > spec.maximum_nodes
-        || !spec.radius_um.is_finite()
-        || spec.radius_um <= 0.0
-        || !(spec.radius_um * spec.radius_um).is_finite()
-        || !spec.time.is_finite()
+    if !radius_controls_are_valid(
+        spec.nodes.len(),
+        spec.radius_um,
+        spec.maximum_nodes,
+        spec.maximum_candidate_pairs,
+        spec.maximum_edges,
+    ) || !spec.time.is_finite()
         || spec.time <= 0.0
         || !spec.tolerance.is_finite()
         || !(0.0..1.0).contains(&spec.tolerance)
         || !(1..=256).contains(&spec.maximum_order)
-        || spec.maximum_candidate_pairs == 0
-        || spec.maximum_edges == 0
         || spec.maximum_matrix_vector_work == 0
         || spec.maximum_working_bytes == 0
     {

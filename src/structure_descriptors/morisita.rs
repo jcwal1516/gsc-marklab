@@ -7,13 +7,12 @@ use geo::{Coord, LineString, Polygon, Rect};
 use serde::{Deserialize, Serialize};
 use statrs::distribution::{ChiSquared, ContinuousCDF};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, request_window, require_cell_ids};
+use crate::errors::Result;
 use crate::geom::window::StudyTile;
-use crate::{ObservationWindow2D, ObservationWindowLimits};
+use crate::ObservationWindow2D;
 
-/// Result format of [`morisita_dispersion_from_json`].
 pub const MORISITA_DISPERSION_FORMAT: &str = "marklab.morisita_dispersion";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const FULL_AREA_RELATIVE_TOLERANCE: f64 = 1e-12;
 
 #[derive(Deserialize)]
@@ -36,7 +35,6 @@ struct Cell {
     y_um: f64,
 }
 
-/// Declared quadrat grid.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quadrat {
@@ -61,7 +59,6 @@ pub struct QuadratCount {
     pub count: u64,
 }
 
-/// Morisita dispersion of one pattern.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MorisitaDispersionResult {
@@ -87,16 +84,8 @@ pub struct MorisitaDispersionResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.morisita_dispersion_request` version 1 and compute the dispersion.
 pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("Morisita input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "Morisita")?;
     let limits = request.limits;
     let Quadrat {
         origin_um,
@@ -116,17 +105,8 @@ pub fn morisita_dispersion_from_json(input: &[u8]) -> Result<MorisitaDispersionR
         ));
     }
     super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
-    let window = ObservationWindow2D::from_geojson_str(
-        &serde_json::to_string(&request.window)?,
-        ObservationWindowLimits::default(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
+    let window = request_window(&request.window)?;
     let mut ids = std::collections::HashSet::new();
     for cell in &request.cells {
         if !ids.insert(cell.id.as_str()) || !window.contains(cell.x_um, cell.y_um) {

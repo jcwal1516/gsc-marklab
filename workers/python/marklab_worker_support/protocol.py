@@ -1,8 +1,5 @@
-"""Request validation and result output shared by the workers.
-
-A worker reads one JSON request from stdin, validates it against an exact contract, and writes
-one canonical JSON result (no NaN or infinity, compact separators) to stdout. On failure it
-prints one line to stderr and exits with status 2. The Rust caller computes the same
+"""A worker reads one JSON request from stdin and writes one canonical JSON result to stdout. On
+failure it prints one line to stderr and exits with status 2. The Rust caller computes the same
 digests that ``worker_digests`` computes and places them in the request's backend block.
 """
 
@@ -37,13 +34,11 @@ class ContractError(ValueError):
 
 
 def exact(value: Any, expected: Any, path: str) -> None:
-    """Require ``value == expected``."""
     if value != expected:
         raise ContractError(f"{path} must equal {expected!r}")
 
 
 def obj(value: Any, keys: Collection[str], path: str) -> dict[str, Any]:
-    """Require a JSON object whose field names are exactly ``keys``."""
     if not isinstance(value, dict) or set(value) != set(keys):
         actual = set(value) if isinstance(value, dict) else set()
         missing = sorted(set(keys) - actual)
@@ -53,7 +48,6 @@ def obj(value: Any, keys: Collection[str], path: str) -> dict[str, Any]:
 
 
 def fields(value: Any, required: set[str], optional: set[str], path: str) -> dict[str, Any]:
-    """Require a JSON object with every ``required`` field and none beyond ``optional``."""
     if (
         not isinstance(value, dict)
         or not required <= value.keys()
@@ -80,11 +74,8 @@ def _is_control(character: str) -> bool:
 
 
 def is_identifier(value: Any) -> bool:
-    """Whether ``value`` satisfies ``marklab_core::is_valid_identifier``.
-
-    An identifier is a nonempty string of at most 255 UTF-8 bytes with no leading or trailing
-    White_Space and no control character. A string holding a lone surrogate has no UTF-8 form,
-    and no Rust string can hold one, so it is rejected.
+    """Equal to ``marklab_core::is_valid_identifier``. A string holding a lone surrogate has no
+    UTF-8 form, and no Rust string can hold one, so it is rejected.
     """
     if (
         not isinstance(value, str)
@@ -102,7 +93,6 @@ def is_identifier(value: Any) -> bool:
 
 
 def identifier(value: Any, path: str) -> str:
-    """Require an identifier under the rule of ``is_identifier``; never strip or truncate it."""
     if not is_identifier(value):
         raise ContractError(
             f"{path} must be a nonempty identifier of at most 255 bytes without surrounding "
@@ -111,8 +101,22 @@ def identifier(value: Any, path: str) -> str:
     return value
 
 
+def identities(value: Any, path: str, low: int, high: int) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or not low <= len(value) <= high
+        or not all(is_identifier(item) for item in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ContractError(f"{path} identities are invalid")
+    return value
+
+
+def close(left: float, right: float) -> bool:
+    return math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-12)
+
+
 def number(value: Any, path: str, low: float = -math.inf, high: float = math.inf) -> float:
-    """Require a finite JSON number (not a boolean) in ``[low, high]``; return it as a float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ContractError(f"{path} must be numeric")
     result = float(value)
@@ -124,14 +128,12 @@ def number(value: Any, path: str, low: float = -math.inf, high: float = math.inf
 
 
 def integer(value: Any, path: str, low: int, high: int) -> int:
-    """Require a JSON integer (not a boolean) in ``[low, high]``."""
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise ContractError(f"{path} must be an integer in [{low}, {high}]")
     return value
 
 
 def sha256_digest(value: Any, path: str) -> str:
-    """Require a lowercase hexadecimal SHA-256 digest."""
     if (
         not isinstance(value, str)
         or len(value) != 64
@@ -182,7 +184,6 @@ def worker_digests(worker_file: str | Path) -> tuple[str, str]:
 
 
 def _source_entries(directory: Path) -> list[tuple[str, Path, bool]]:
-    """Regular ``.py`` files and real subdirectories, skipping dot names and ``__pycache__``."""
     admitted = []
     with os.scandir(directory) as entries:
         for entry in entries:
@@ -210,11 +211,6 @@ def python_version() -> str:
 
 
 def require_versions(**observed: str) -> None:
-    """Refuse to run unless Python and each named package match ``versions.PINS``.
-
-    Keywords name ``versions.PINS`` entries and give the version found at run time, for
-    example ``require_versions(numpyro=numpyro.__version__, jax=jax.__version__)``.
-    """
     if python_version() != versions.PYTHON:
         raise ContractError(
             f"backend version drift: Python expected {versions.PYTHON}, found {python_version()}"
@@ -236,7 +232,6 @@ def validate_backend(
     lock_sha256: str,
     worker_sha256: str,
 ) -> dict[str, Any]:
-    """Validate a request backend block against this worker's identity."""
     backend = obj(value, BACKEND_KEYS, path)
     exact(backend["name"], name, f"{path}.name")
     exact(backend["version"], version, f"{path}.version")
@@ -247,7 +242,6 @@ def validate_backend(
 
 
 def backend_identity(name: str, version: str, lock_sha256: str, worker_sha256: str) -> dict:
-    """The backend block a worker reports in its result."""
     return {
         "name": name,
         "version": version,
@@ -258,22 +252,16 @@ def backend_identity(name: str, version: str, lock_sha256: str, worker_sha256: s
 
 
 def derive_seed(domain: str, *parts: object, width: int = 4) -> int:
-    """Derive a sampler seed from a request seed.
-
-    The seed is the first ``width`` bytes, read little-endian, of the SHA-256 of ``domain`` and
-    ``parts`` (formatted with ``str``) joined by NUL characters. ``domain`` names the worker and
-    contract version so that seeds are independent across workers.
+    """``domain`` names the worker and contract version so that seeds are independent across
+    workers.
     """
     message = "\0".join([domain, *(str(part) for part in parts)])
     return int.from_bytes(hashlib.sha256(message.encode()).digest()[:width], "little")
 
 
 def seeder(domain: str, *, indexed: bool = False, width: int = 4) -> Callable[..., int]:
-    """Return a worker's ``seed_for``: ``derive_seed`` bound to its ``domain`` and ``width``.
-
-    ``seed_for(seed, *parts)`` hashes the parts in call order. With ``indexed`` the function is
-    ``seed_for(seed, purpose, index=0)`` and always hashes the index, so a call without an index
-    derives the same seed as a call with index zero.
+    """With ``indexed`` the index is always hashed, so a call without an index derives the same seed
+    as a call with index zero.
     """
 
     def indexed_seed_for(seed: int, purpose: str, index: int = 0) -> int:
@@ -286,7 +274,6 @@ def seeder(domain: str, *, indexed: bool = False, width: int = 4) -> Callable[..
 
 
 def read_request(max_bytes: int) -> bytes:
-    """Read the raw request from stdin, rejecting empty input and input above ``max_bytes``."""
     raw = sys.stdin.buffer.read(max_bytes + 1)
     if not raw:
         raise ContractError("request is empty")
@@ -302,10 +289,6 @@ def write_result(
     sort_keys: bool = True,
     newline: bool = True,
 ) -> None:
-    """Write ``result`` as compact JSON, refusing NaN, infinity, and output above ``max_bytes``.
-
-    ``max_bytes`` bounds every byte written, including the optional trailing newline.
-    """
     encoded = json.dumps(result, allow_nan=False, sort_keys=sort_keys, separators=(",", ":"))
     payload = (encoded + "\n" if newline else encoded).encode()
     if len(payload) > max_bytes:
@@ -321,11 +304,6 @@ def run_worker(
     *,
     errors: tuple[type[BaseException], ...] = (Exception,),
 ) -> NoReturn:
-    """Run ``main`` and exit with its status.
-
-    An exception of a type in ``errors`` is reported on stderr as one line prefixed with
-    ``failure_label`` and ends the process with status 2. Other exceptions propagate.
-    """
     try:
         status = main()
     except errors as error:
@@ -345,9 +323,7 @@ def envelope(
 ) -> dict[str, Any]:
     """Check a request's field set, ``format``, ``version`` and ``backend``, in that order.
 
-    ``keys`` is the request's whole field set. The version must equal 1; ``integer_version``
-    also refuses ``true`` and ``1.0``. ``backend`` is ``(name, version, lock_sha256,
-    worker_sha256)`` as ``validate_backend`` takes them, checked under ``backend_path``.
+    ``integer_version`` also refuses ``true`` and ``1.0``.
     """
     request = obj(request, keys, "request")
     exact(request["format"], request_format, "request.format")
@@ -367,6 +343,26 @@ def envelope(
     return request
 
 
+def numpyro_envelope(
+    request: Any,
+    data_keys: Collection[str],
+    request_format: str,
+    lock_sha256: str,
+    worker_sha256: str,
+    *,
+    backend_path: str = "backend",
+) -> dict[str, Any]:
+    request = envelope(
+        request,
+        {"format", "version", "backend", "jax_version", *data_keys},
+        request_format,
+        ("numpyro", versions.NUMPYRO, lock_sha256, worker_sha256),
+        backend_path=backend_path,
+    )
+    exact(request["jax_version"], versions.JAX, "request.jax_version")
+    return request
+
+
 def serve(
     worker_file: str | Path,
     max_input_bytes: int,
@@ -375,12 +371,8 @@ def serve(
     *,
     output_limit: int | str = DEFAULT_MAX_OUTPUT_BYTES,
 ) -> None:
-    """Answer one request from stdin: validate it, fit it and write the result to stdout.
-
-    ``validate(request, lock_sha256, worker_sha256)`` returns the configuration that
-    ``fit(configuration, request_sha256, lock_sha256, worker_sha256)`` turns into the result.
-    ``output_limit`` is the result's byte bound, or the name of the configuration field that
-    holds it. Errors propagate to the caller, normally ``run_worker``.
+    """``output_limit`` is the result's byte bound, or the name of the configuration field that
+    holds it.
     """
     lock_sha256, worker_sha256 = worker_digests(worker_file)
     raw = read_request(max_input_bytes)

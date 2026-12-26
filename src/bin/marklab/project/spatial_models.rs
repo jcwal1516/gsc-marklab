@@ -6,7 +6,7 @@ use super::{
     ArbitraryWindowLgcpFitProjectArgs, CliError, Codec, ContentDigest, Cow, InProject,
     NodeContract, NodeError, ReplicatedArbitraryWindowLgcpFitProjectArgs,
     ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, Source, SourceNode,
-    StaticBackendWorkflow, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    StaticBackendWorkflow, MAXIMUM_INPUT_BYTES,
 };
 
 pub(super) fn run_arbitrary_window_ipp(
@@ -88,17 +88,12 @@ pub(super) fn run_arbitrary_window_ipp(
                 .map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "arbitrary-window-ipp-likelihood",
         &project_path,
         &node,
         ("marklab.arbitrary_window_ipp_likelihood_result", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "arbitrary-window-ipp-likelihood",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -107,51 +102,34 @@ pub(super) fn run_arbitrary_window_ipp_fit(
 ) -> Result<(), CliError> {
     let ArbitraryWindowIppFitProjectArgs {
         project: project_path,
-        inputs:
-            bayes::ArbitraryWindowInputArgs {
-                events: events_path,
-                quadrature: quadrature_path,
-                window: window_path,
-            },
-        priors:
-            bayes::ArbitraryWindowPriorArgs {
-                intercept_prior_mean,
-                intercept_prior_sd,
-                coefficient_prior_mean,
-                coefficient_prior_sd,
-            },
+        inputs,
+        priors,
         nuts,
-        limits:
-            bayes::ArbitraryWindowLimitArgs {
-                maximum_events,
-                maximum_quadrature_nodes,
-            },
+        limits,
         maximum_draw_node_work,
         timeout_seconds,
         out: output_path,
     } = args;
-    let sampling = nuts.spec();
     const LABEL: &str = "arbitrary-window IPP fit source";
     let backend = StaticBackendWorkflow::PymcArbitraryWindowIpp.descriptor();
     let sources = Source::identify_all(
-        [events_path, quadrature_path, window_path],
+        [inputs.events, inputs.quadrature, inputs.window],
         backend.input_kinds,
     )?;
-    let prepared =
-        bayes::prepare_arbitrary_window_ipp_fit(crate::bayes::ArbitraryWindowIppFitParameters {
-            events_path: sources[0].path().to_owned(),
-            quadrature_path: sources[1].path().to_owned(),
-            window_path: sources[2].path().to_owned(),
-            intercept_prior_mean,
-            intercept_prior_sd,
-            coefficient_prior_mean,
-            coefficient_prior_sd,
-            sampling,
-            maximum_events,
-            maximum_quadrature_nodes,
+    let prepared = bayes::prepare_arbitrary_window_ipp_fit(
+        bayes::ArbitraryWindowIppFitParameters::from_groups(
+            bayes::ArbitraryWindowInputArgs {
+                events: sources[0].path().to_owned(),
+                quadrature: sources[1].path().to_owned(),
+                window: sources[2].path().to_owned(),
+            },
+            priors,
+            nuts.spec(),
+            &limits,
             maximum_draw_node_work,
             timeout_seconds,
-        })?;
+        ),
+    )?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let contract = backend.contract(
         &prepared.request.backend,
@@ -168,17 +146,12 @@ pub(super) fn run_arbitrary_window_ipp_fit(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "fit-arbitrary-window-ipp",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "fit-arbitrary-window-ipp",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -187,13 +160,7 @@ pub(super) fn run_arbitrary_window_lgcp(
 ) -> Result<(), CliError> {
     let ArbitraryWindowLgcpFitProjectArgs {
         project: project_path,
-        inputs:
-            bayes::ArbitraryWindowMembershipInputArgs {
-                events: events_path,
-                event_membership: membership_path,
-                quadrature: quadrature_path,
-                window: window_path,
-            },
+        inputs,
         priors,
         field,
         nuts,
@@ -203,30 +170,23 @@ pub(super) fn run_arbitrary_window_lgcp(
         timeout_seconds,
         out: output_path,
     } = args;
-    let sampling = nuts.spec();
     const LABEL: &str = "arbitrary-window LGCP source";
     let backend = StaticBackendWorkflow::PymcArbitraryWindowLgcp.descriptor();
     let sources = Source::identify_all(
-        [events_path, membership_path, quadrature_path, window_path],
+        [
+            inputs.events.clone(),
+            inputs.event_membership.clone(),
+            inputs.quadrature.clone(),
+            inputs.window.clone(),
+        ],
         backend.input_kinds,
     )?;
     let prepared =
         bayes::prepare_arbitrary_window_lgcp_fit(crate::bayes::ArbitraryWindowLgcpFitArgs {
-            inputs: bayes::ArbitraryWindowMembershipInputArgs {
-                events: sources[0].path().to_owned(),
-                event_membership: sources[1].path().to_owned(),
-                quadrature: sources[2].path().to_owned(),
-                window: sources[3].path().to_owned(),
-            },
+            inputs,
             priors,
             field,
-            nuts: bayes::PosteriorSamplingArgs {
-                chains: sampling.chains,
-                tune: sampling.tune_per_chain,
-                draws: sampling.draws_per_chain,
-                target_accept: sampling.target_accept,
-                seed: sampling.seed,
-            },
+            nuts: nuts.into(),
             limits,
             maximum_draw_node_work,
             prediction,
@@ -249,17 +209,12 @@ pub(super) fn run_arbitrary_window_lgcp(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "arbitrary-window-lgcp",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "arbitrary-window-lgcp",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -268,12 +223,7 @@ pub(super) fn run_replicated_arbitrary_window_lgcp(
 ) -> Result<(), CliError> {
     let ReplicatedArbitraryWindowLgcpFitProjectArgs {
         project: project_path,
-        inputs:
-            bayes::ReplicatedLgcpInputArgs {
-                input: input_path,
-                reference_group,
-                comparison_group,
-            },
+        inputs,
         priors,
         field,
         nuts,
@@ -282,26 +232,15 @@ pub(super) fn run_replicated_arbitrary_window_lgcp(
         timeout_seconds,
         out: output_path,
     } = args;
-    let sampling = nuts.spec();
     const LABEL: &str = "replicated LGCP source";
     let backend = StaticBackendWorkflow::PymcReplicatedArbitraryWindowLgcp.descriptor();
-    let source = Source::identify(input_path.clone(), backend.input_kinds[0])?;
+    let source = Source::identify(inputs.input.clone(), backend.input_kinds[0])?;
     let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_fit(
         crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-            inputs: bayes::ReplicatedLgcpInputArgs {
-                input: input_path,
-                reference_group,
-                comparison_group,
-            },
+            inputs,
             priors,
             field,
-            nuts: bayes::PosteriorSamplingArgs {
-                chains: sampling.chains,
-                tune: sampling.tune_per_chain,
-                draws: sampling.draws_per_chain,
-                target_accept: sampling.target_accept,
-                seed: sampling.seed,
-            },
+            nuts: nuts.into(),
             limits,
             maximum_draw_node_work,
             timeout_seconds,
@@ -327,17 +266,12 @@ pub(super) fn run_replicated_arbitrary_window_lgcp(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "replicated-arbitrary-window-lgcp",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "replicated-arbitrary-window-lgcp",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -346,12 +280,7 @@ pub(super) fn run_replicated_arbitrary_window_lgcp_inferred_kernel(
 ) -> Result<(), CliError> {
     let ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
         project: project_path,
-        inputs:
-            bayes::ReplicatedLgcpInputArgs {
-                input: input_path,
-                reference_group,
-                comparison_group,
-            },
+        inputs,
         priors,
         kernel,
         nuts,
@@ -362,27 +291,16 @@ pub(super) fn run_replicated_arbitrary_window_lgcp_inferred_kernel(
         timeout_seconds,
         out: output_path,
     } = args;
-    let sampling = nuts.spec();
     const LABEL: &str = "inferred-kernel replicated LGCP source";
     let backend =
         StaticBackendWorkflow::PymcReplicatedArbitraryWindowLgcpInferredKernel.descriptor();
-    let source = Source::identify(input_path.clone(), backend.input_kinds[0])?;
+    let source = Source::identify(inputs.input.clone(), backend.input_kinds[0])?;
     let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_inferred_kernel(
         crate::bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs {
-            inputs: bayes::ReplicatedLgcpInputArgs {
-                input: input_path,
-                reference_group,
-                comparison_group,
-            },
+            inputs,
             priors,
             kernel,
-            nuts: bayes::PosteriorSamplingArgs {
-                chains: sampling.chains,
-                tune: sampling.tune_per_chain,
-                draws: sampling.draws_per_chain,
-                target_accept: sampling.target_accept,
-                seed: sampling.seed,
-            },
+            nuts: nuts.into(),
             limits,
             maximum_draw_node_work,
             maximum_kernel_cube_work,
@@ -410,17 +328,12 @@ pub(super) fn run_replicated_arbitrary_window_lgcp_inferred_kernel(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "replicated-arbitrary-window-lgcp-inferred-kernel",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "replicated-arbitrary-window-lgcp-inferred-kernel",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -455,17 +368,12 @@ pub(super) fn run_replicated_arbitrary_window_multitype_lgcp(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "replicated-arbitrary-window-multitype-lgcp",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "replicated-arbitrary-window-multitype-lgcp",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -532,23 +440,19 @@ pub(super) fn run_conditional_multitype_mark(
                     input_sha256,
                     &arguments.model.reference_type,
                     arguments.model.radius_um,
+                    &arguments.nuts.spec(),
                     request_backend,
                 )
                 .map_err(bayes::protocol_error)
                 .map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "conditional-multitype-mark",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "conditional-multitype-mark",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -585,17 +489,12 @@ pub(super) fn run_replicated_arbitrary_window_multitype_lgcp_inferred_kernel(
             prepared.validate_result(output).map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "replicated-arbitrary-window-multitype-lgcp-inferred-kernel",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "replicated-arbitrary-window-multitype-lgcp-inferred-kernel",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -669,22 +568,18 @@ pub(super) fn run_replicated_conditional_multitype_mark(
                     &arguments.reference_group,
                     &arguments.model.reference_type,
                     arguments.model.radius_um,
+                    &arguments.nuts.spec(),
                     request_backend,
                 )
                 .map_err(bayes::protocol_error)
                 .map_err(NodeError::decode)
         },
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "replicated-conditional-multitype-mark",
         &project_path,
         &node,
         backend.result_schema(),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "replicated-conditional-multitype-mark",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

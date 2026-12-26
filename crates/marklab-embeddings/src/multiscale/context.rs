@@ -1,9 +1,10 @@
 use std::{fmt, io::Read, mem::size_of};
 
 use marklab_data::{
-    CohortHierarchy, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    HierarchyId, ImageCoordinateConvention, SlideId, SpatialAxis, TransformId,
+    CohortHierarchy, CoordinateFrameId, CoordinateRegistry, HierarchyId, ImageCoordinateConvention,
+    SlideId, TransformId,
 };
+use marklab_numerics::canonical_zero;
 use marklab_project::ContentDigest;
 
 use crate::{PatchBoundaryPolicy, PositiveRational};
@@ -12,13 +13,16 @@ use super::{
     digest::LogicalDigest,
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
+    records::codec::{require_decoded, require_encoded, require_retained},
 };
 
 mod wire;
-use crate::context::image_coordinate_convention_name as convention_name;
+use crate::context::{
+    calibrated_pixel_transform, image_coordinate_convention_name as convention_name,
+};
 use wire::WireContext;
 
 const CONTEXT_FORMAT: &str = "marklab.patch_embedding_context";
@@ -26,21 +30,15 @@ const CONTEXT_VERSION: u32 = 1;
 const CONTEXT_DOMAIN: &[u8] = b"marklab-patch-embedding-context-logical-v1";
 const MAX_CONTEXT_BYTES: usize = 64 * 1024;
 
-/// Closed effective receptive field within one input patch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EffectiveReceptiveField {
-    /// The complete input patch contributes to the extracted vector.
     FullInput,
-    /// A centered exact rectangle contributes to the extracted vector.
     CenteredRectangle {
-        /// Exact receptive-field width in input pixels.
         width_px: PositiveRational,
-        /// Exact receptive-field height in input pixels.
         height_px: PositiveRational,
     },
 }
 
-/// Exact per-slide, per-scale patch extraction context.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchEmbeddingContext {
     owning_slide_id: SlideId,
@@ -74,7 +72,6 @@ impl fmt::Debug for PatchEmbeddingContext {
 }
 
 impl PatchEmbeddingContext {
-    /// Validate exact hierarchy, frames, calibration, patch grid, receptive field, and boundary.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         hierarchy: &CohortHierarchy,
@@ -105,12 +102,7 @@ impl PatchEmbeddingContext {
             &physical_frame_id,
             &transform_id,
         )?;
-        if retained_bytes > maximum_retained_bytes {
-            return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-                required: retained_bytes,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        require_retained(retained_bytes, maximum_retained_bytes)?;
         for axis in 0..2 {
             if overlap_px[axis] >= patch_px[axis]
                 || stride_px[axis]
@@ -123,61 +115,21 @@ impl PatchEmbeddingContext {
         }
         validate_receptive_field(effective_receptive_field, patch_px)?;
 
-        let image = registry
-            .frame(&image_frame_id)
-            .ok_or(MultiscaleEmbeddingError::InvalidPatchContext)?;
-        let pixel_convention = match image.space() {
-            CoordinateSpace::Image(convention)
-                if image.axes() == [SpatialAxis::X, SpatialAxis::Y]
-                    && image.unit() == CoordinateUnit::Pixel =>
-            {
-                convention
-            }
-            _ => return Err(MultiscaleEmbeddingError::InvalidPatchContext),
-        };
-        let physical = registry
-            .frame(&physical_frame_id)
-            .ok_or(MultiscaleEmbeddingError::InvalidPatchContext)?;
-        if physical.axes() != [SpatialAxis::X, SpatialAxis::Y]
-            || physical.space() != CoordinateSpace::Physical
-            || physical.unit() != CoordinateUnit::Micrometer
-        {
-            return Err(MultiscaleEmbeddingError::InvalidPatchContext);
-        }
-        let transform = registry
-            .transform(&transform_id)
-            .ok_or(MultiscaleEmbeddingError::InvalidPatchContext)?;
-        if transform.source() != &image_frame_id
-            || transform.target() != &physical_frame_id
-            || transform.uncertainty().is_some()
-        {
-            return Err(MultiscaleEmbeddingError::InvalidPatchContext);
-        }
-        let coefficients: [f64; 6] = transform
-            .matrix()
-            .coefficients()
-            .try_into()
-            .map_err(|_| MultiscaleEmbeddingError::InvalidPatchContext)?;
-        let mpp_x_value = rational_as_f64(mpp_x);
-        let mpp_y_value = rational_as_f64(mpp_y);
-        if coefficients[1].to_bits() != 0
-            || coefficients[3].to_bits() != 0
-            || !coefficients[0].is_finite()
-            || !coefficients[4].is_finite()
-            || coefficients[0] <= 0.0
-            || coefficients[4] <= 0.0
-            || coefficients[0].to_bits() != mpp_x_value.to_bits()
-            || coefficients[4].to_bits() != mpp_y_value.to_bits()
-        {
-            return Err(MultiscaleEmbeddingError::InvalidPatchContext);
-        }
+        let (pixel_convention, coefficients) = calibrated_pixel_transform(
+            registry,
+            &image_frame_id,
+            &physical_frame_id,
+            &transform_id,
+            [mpp_x, mpp_y],
+        )
+        .ok_or(MultiscaleEmbeddingError::InvalidPatchContext)?;
         let matrix_bits = [
             coefficients[0].to_bits(),
             0,
-            canonical_f64_bits(coefficients[2]),
+            canonical_zero(coefficients[2]).to_bits(),
             0,
             coefficients[4].to_bits(),
-            canonical_f64_bits(coefficients[5]),
+            canonical_zero(coefficients[5]).to_bits(),
         ];
         let logical_digest = context_digest(
             &owning_slide_id,
@@ -213,18 +165,12 @@ impl PatchEmbeddingContext {
             logical_digest,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&WireContext::from(&context))?;
-        if encoded_len > MAX_CONTEXT_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_CONTEXT_BYTES,
-            });
-        }
+        let encoded_len =
+            bounded_canonical_json_len(&WireContext::from(&context), MAX_CONTEXT_BYTES)?;
         context.encoded_len = encoded_len;
         Ok(context)
     }
 
-    /// Decode and revalidate the exact canonical JSON against hierarchy and registry values.
     pub fn from_canonical_json(
         bytes: &[u8],
         hierarchy: &CohortHierarchy,
@@ -233,22 +179,11 @@ impl PatchEmbeddingContext {
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_CONTEXT_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(bytes.len(), maximum_encoded_bytes.min(MAX_CONTEXT_BYTES))?;
         let decoded_required = size_of::<WireContext>()
             .checked_add(bytes.len())
             .ok_or(MultiscaleEmbeddingError::SizeOverflow)?;
-        if decoded_required > maximum_decoded_bytes {
-            return Err(MultiscaleEmbeddingError::DecodedByteBudgetExceeded {
-                required: decoded_required,
-                maximum: maximum_decoded_bytes,
-            });
-        }
+        require_decoded(decoded_required, maximum_decoded_bytes)?;
         let wire: WireContext = serde_json::from_slice(bytes)
             .map_err(|_| MultiscaleEmbeddingError::InvalidCanonicalJson)?;
         let context = wire.into_context(hierarchy, registry, maximum_retained_bytes)?;
@@ -258,7 +193,6 @@ impl PatchEmbeddingContext {
         Ok(context)
     }
 
-    /// Encode exact version-one canonical JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(
             &WireContext::from(self),
@@ -279,12 +213,10 @@ impl PatchEmbeddingContext {
         )
     }
 
-    /// Owning slide identity.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
 
-    /// Exact image coordinate frame containing patch origins and cell anchors.
     pub fn image_frame_id(&self) -> &CoordinateFrameId {
         &self.image_frame_id
     }
@@ -309,17 +241,14 @@ impl PatchEmbeddingContext {
         self.overlap_px
     }
 
-    /// Frozen effective receptive field.
     pub fn effective_receptive_field(&self) -> EffectiveReceptiveField {
         self.effective_receptive_field
     }
 
-    /// Closed source-boundary policy.
     pub fn boundary_policy(&self) -> PatchBoundaryPolicy {
         self.boundary_policy
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
@@ -344,10 +273,6 @@ fn validate_receptive_field(
     Ok(())
 }
 
-fn rational_as_f64(value: PositiveRational) -> f64 {
-    value.numerator() as f64 / value.denominator() as f64
-}
-
 fn context_retained_bytes(
     owning_slide_id: &SlideId,
     image_frame_id: &CoordinateFrameId,
@@ -360,14 +285,6 @@ fn context_retained_bytes(
         .and_then(|value| value.checked_add(physical_frame_id.as_str().len()))
         .and_then(|value| value.checked_add(transform_id.as_str().len()))
         .ok_or(MultiscaleEmbeddingError::SizeOverflow)
-}
-
-fn canonical_f64_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0
-    } else {
-        value.to_bits()
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

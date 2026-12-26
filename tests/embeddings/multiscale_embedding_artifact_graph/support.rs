@@ -2,23 +2,21 @@ pub(super) use std::{collections::BTreeMap, str::FromStr};
 
 pub(super) use marklab::{
     embeddings::{
-        EffectiveReceptiveField, EmbeddingStatus, ExpectedPatchSet, MultiscaleArtifactBinding,
+        EmbeddingStatus, ExpectedPatchSet, MultiscaleArtifactBinding,
         MultiscaleDirectPatchInputArtifacts, MultiscaleDirectPatchModelProvenance,
         MultiscaleEmbeddingExecutionProvenance, MultiscaleEmbeddingProvenance,
         MultiscaleEmbeddingSupport, PatchBoundaryPolicy, PatchEmbeddingContext,
         PatchEmbeddingInputNormalization, PatchEmbeddingSourceRowLink,
         PatchEmbeddingSourceRowLinkEntry, PatchFootprint, PatchFootprintSet, PatchIdentityMap,
         PatchIdentityMapEntry, PatchNormalizationDecimal, PatchOverlapGraph,
-        PatchSourceEntityEntry, PatchSourceEntitySet, PositiveRational,
+        PatchSourceEntityEntry, PatchSourceEntitySet,
     },
     workflow::{
         ArtifactCatalog, ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef,
         ArtifactSchema, ContentDigest, LocalArtifactStore, StoreId, TableColumn, TableColumnType,
         TableFormat, TableManifest, TableScalarType,
     },
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    CohortHierarchy, PatchId, SlideId,
 };
 pub(super) use tempfile::TempDir;
 

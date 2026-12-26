@@ -1,7 +1,7 @@
 use crate::{
     classical::{
         sample_conditional_csr, ClassicalInferenceSummary, ClassicalNullDesign,
-        ClassicalSpatialLimits, SpatialGeometryPlan2D,
+        ClassicalSpatialError, ClassicalSpatialLimits, SpatialGeometryPlan2D,
     },
     common::{
         finite::canonical_zero,
@@ -21,9 +21,19 @@ pub(crate) struct CsrResult<P> {
 
 pub(crate) enum CsrError<E> {
     Allocation,
-    Simulation(String),
+    Simulation(ClassicalSpatialError),
     Evaluation(E),
     Inference(String),
+}
+
+impl From<CsrError<ClassicalSpatialError>> for ClassicalSpatialError {
+    fn from(error: CsrError<Self>) -> Self {
+        match error {
+            CsrError::Allocation => Self::AllocationFailed,
+            CsrError::Simulation(error) | CsrError::Evaluation(error) => error,
+            CsrError::Inference(reason) => Self::Inference { reason },
+        }
+    }
 }
 
 pub(crate) fn conditional_csr_envelope<P, E>(
@@ -77,9 +87,9 @@ pub(crate) fn conditional_csr_envelope_on_plans<P, E>(
             &mut candidate_draws,
             limits.maximum_csr_draws,
         )
-        .map_err(|error| CsrError::Simulation(error.to_string()))?;
-        let plan = SpatialGeometryPlan2D::new(&x, &y, window, limits)
-            .map_err(|error| CsrError::Simulation(error.to_string()))?;
+        .map_err(CsrError::Simulation)?;
+        let plan =
+            SpatialGeometryPlan2D::new(&x, &y, window, limits).map_err(CsrError::Simulation)?;
         let evaluated = evaluate(&x, &y, plan).map_err(CsrError::Evaluation)?;
         for (joint, current) in eligible.iter_mut().zip(&evaluated.eligible) {
             *joint &= *current;

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for Marklab's scaled-ICAR Poisson BYM2 disease-mapping model."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -18,11 +16,10 @@ import pymc as pm
 
 from marklab_worker_support import areal, pymc_nuts, versions
 from marklab_worker_support.nuts_contract import (
-    convergence_passes,
+    fit_summary,
     nuts_policy,
     nuts_sampling,
     pymc_nuts_diagnostics,
-    sampling_record,
 )
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
@@ -222,12 +219,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         and np.all((arrays["phi"] > 0.0) & (arrays["phi"] < 1.0))
         and areal.component_sums_vanish(flat_structured_unit, config["components"])
     )
-    complete = (
-        checks["prior_finite"]
-        and checks["posterior_finite"]
-        and constraints_valid
-        and convergence_passes(config, diagnostics)
-    )
     flat_coefficient = arrays["coefficient"].reshape(-1, predictors)
     flat_fields = {name: arrays[name].reshape(-1, dimension) for name in fields}
     regions = [
@@ -244,8 +235,13 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": sampling_record(config),
+        **fit_summary(
+            diagnostics,
+            config,
+            checks["prior_finite"],
+            checks["posterior_finite"],
+            constraints_valid,
+        ),
         "posterior": {
             "intercept": summary(arrays["intercept"]),
             "coefficients": [
@@ -256,13 +252,6 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
             "phi": summary(arrays["phi"]),
         },
         "regions": regions,
-        "diagnostics": {
-            "prior_predictive_finite": checks["prior_finite"],
-            "posterior_finite": checks["posterior_finite"],
-            **diagnostics,
-            "constraints_valid": constraints_valid,
-            "identifiability_checks_passed": True,
-        },
         "posterior_predictive": areal.count_predictive_check(
             config["counts"], checks["replicated"]
         ),

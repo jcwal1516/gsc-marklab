@@ -1,5 +1,3 @@
-use std::{collections::BTreeMap, path::PathBuf};
-
 use marklab_cohort::{
     cluster_covariate_matrix_freedman_lane, ClusterCovariatePatientRecord,
     ClusterCovariatePermutationResult, CovariatePermutationSpec, InferenceAnalysisLevel,
@@ -7,7 +5,11 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{input::read_input_file, publication::publish_json, CliAlternative, CohortError};
+use super::{
+    input::{csv_rows, group_covariates, read_input_file},
+    publication::publish_json,
+    CliAlternative, CohortError, GroupPermutationArgs,
+};
 
 pub(crate) const EXCHANGEABILITY_ASSUMPTION: &str =
     "reduced-model residuals are exchangeable across independent clusters conditional on the fixed cluster-level nuisance matrix";
@@ -86,32 +88,7 @@ pub(crate) struct Permutations {
     pub(crate) alternative: CliAlternative,
 }
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct RunArgs {
-    /// CSV with patient_id, cluster_id, group, outcome, covariate and value columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Direction of the alternative hypothesis.
-    #[arg(long, value_enum)]
-    pub(super) alternative: CliAlternative,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
+pub(super) fn run(args: GroupPermutationArgs) -> Result<(), CohortError> {
     let records = read_records(&args.input)?;
     let result = cluster_covariate_matrix_freedman_lane(
         &records,
@@ -194,59 +171,30 @@ fn read_records(path: &std::path::Path) -> Result<Vec<ClusterCovariatePatientRec
 pub(crate) fn read_records_from_bytes(
     bytes: &[u8],
 ) -> Result<Vec<ClusterCovariatePatientRecord>, CohortError> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(bytes);
-    if !reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .iter()
-        .eq([
-            "patient_id",
-            "cluster_id",
-            "group",
-            "outcome",
-            "covariate",
-            "value",
-        ])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,cluster_id,group,outcome,covariate,value".into(),
-        ));
-    }
-    let mut grouped = BTreeMap::<String, (String, String, f64, BTreeMap<String, f64>)>::new();
-    for row in reader.deserialize::<CsvRow>() {
-        let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-        let entry = grouped.entry(row.patient_id.clone()).or_insert_with(|| {
-            (
-                row.cluster_id.clone(),
-                row.group.clone(),
-                row.outcome,
-                BTreeMap::new(),
-            )
-        });
-        if entry.0 != row.cluster_id
-            || entry.1 != row.group
-            || entry.2.to_bits() != row.outcome.to_bits()
-        {
-            return Err(CohortError::Input(format!(
-                "patient {} has conflicting cluster, group, or outcome values",
-                row.patient_id
-            )));
-        }
-        if entry.3.insert(row.covariate.clone(), row.value).is_some() {
-            return Err(CohortError::Input(format!(
-                "patient {} has duplicate covariate {:?}",
-                row.patient_id, row.covariate
-            )));
-        }
-    }
+    let columns = [
+        "patient_id",
+        "cluster_id",
+        "group",
+        "outcome",
+        "covariate",
+        "value",
+    ];
+    let grouped = group_covariates(
+        csv_rows::<CsvRow>(bytes, &columns)?,
+        "cluster, group, or outcome",
+        |row| {
+            let fixed = (row.cluster_id, row.group, row.outcome.to_bits());
+            (row.patient_id, fixed, row.covariate, row.value)
+        },
+    )?;
     Ok(grouped
         .into_iter()
-        .map(|(patient_id, (cluster_id, group, outcome, covariates))| {
+        .map(|(patient_id, ((cluster_id, group, outcome), covariates))| {
             ClusterCovariatePatientRecord {
                 patient_id,
                 cluster_id,
                 group,
-                outcome,
+                outcome: f64::from_bits(outcome),
                 covariates: covariates.values().copied().collect(),
                 covariate_names: covariates.into_keys().collect(),
             }

@@ -25,6 +25,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 from marklab_worker_support import versions
 from marklab_worker_support.diagnostics import mcse_extremes, rank_convergence
 from marklab_worker_support.numpyro_nuts import EXTRA_FIELDS
+from marklab_worker_support.nuts_contract import CONVERGENCE_LIMITS
 from marklab_worker_support.posterior import summary as posterior_summary
 from marklab_worker_support.protocol import (
     MIB,
@@ -49,13 +50,8 @@ MAXIMUM_OUTPUT_BYTES = MIB
 MAXIMUM_DRAW_OBSERVATION_PRODUCTS = 16_000_000
 MAXIMUM_TOTAL_ITERATIONS = 100_000
 FIXED_POLICY = {
+    **CONVERGENCE_LIMITS,
     "prior_predictive_draws": 500,
-    "maximum_r_hat": 1.01,
-    "minimum_bulk_ess": 400.0,
-    "minimum_tail_ess": 400.0,
-    "minimum_ebfmi": 0.3,
-    "maximum_divergences": 0,
-    "maximum_tree_depth_hits": 0,
     "maximum_tree_depth": 10,
 }
 MONITORED = [

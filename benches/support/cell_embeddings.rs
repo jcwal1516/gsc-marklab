@@ -18,12 +18,14 @@ use marklab::{
         ArtifactCatalog, ArtifactId, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef,
         ArtifactSchema, ContentDigest, ContentDigestWriter, LocalArtifactStore, StoreId,
     },
-    CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatientId, ReplicationRole, SlideId, SpatialAxis, TransformId,
-    TransformMatrix,
+    CellId, CohortHierarchy, SlideId,
 };
 use tempfile::TempDir;
+
+#[path = "../../tests/support/slide_domain.rs"]
+mod slide_domain;
+
+use slide_domain::{half_micron_registry, slide_hierarchy};
 
 const SMOKE_ROWS: usize = 10_000;
 const SMOKE_DIMENSION: u32 = 1_280;
@@ -252,7 +254,11 @@ impl SmokeFixture {
         let cells = benchmark_cells(SMOKE_ROWS);
         let expected = marklab::embeddings::ExpectedCellSet::new("benchmark-all.v1", cells.clone())
             .expect("benchmark expected cells");
-        let hierarchy = benchmark_hierarchy(&expected);
+        let hierarchy = slide_hierarchy(
+            "benchmark-patient",
+            &SlideId::new("benchmark-slide").expect("slide"),
+            expected.cells().iter().cloned(),
+        );
 
         let records = publish_graph_records(
             &store,
@@ -716,43 +722,16 @@ fn benchmark_provenance(
 }
 
 fn benchmark_context() -> EmbeddingSpatialContext {
-    let image = CoordinateFrameId::new("benchmark-image-pixels").expect("image frame");
-    let physical = CoordinateFrameId::new("benchmark-slide-micrometers").expect("physical frame");
-    let transform = TransformId::new("benchmark-pixel-to-micrometer").expect("transform");
-    let registry = CoordinateRegistry::new(
-        vec![
-            CoordinateFrame::new(
-                image.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Pixel,
-                CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-            )
-            .expect("image frame"),
-            CoordinateFrame::new(
-                physical.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Micrometer,
-                CoordinateSpace::Physical,
-            )
-            .expect("physical frame"),
-        ],
-        Vec::new(),
-        vec![FrameTransform::new(
-            transform.clone(),
-            image.clone(),
-            physical.clone(),
-            TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0])
-                .expect("benchmark transform"),
-            None,
-        )],
-        Vec::new(),
-    )
-    .expect("benchmark coordinate registry");
+    let frames = half_micron_registry(
+        "benchmark-image-pixels",
+        "benchmark-slide-micrometers",
+        "benchmark-pixel-to-micrometer",
+    );
     EmbeddingSpatialContext::new(
-        &registry,
-        image,
-        physical,
-        transform,
+        &frames.registry,
+        frames.image,
+        frames.physical,
+        frames.transform,
         PositiveRational::new(1, 2).expect("benchmark mpp x"),
         PositiveRational::new(1, 2).expect("benchmark mpp y"),
         [1_024, 1_024],
@@ -761,29 +740,6 @@ fn benchmark_context() -> EmbeddingSpatialContext {
         PatchBoundaryPolicy::FullyContainedOnly,
     )
     .expect("benchmark spatial context")
-}
-
-fn benchmark_hierarchy(expected: &marklab::embeddings::ExpectedCellSet) -> CohortHierarchy {
-    let patient = HierarchyId::from(PatientId::new("benchmark-patient").expect("patient"));
-    let slide = HierarchyId::from(SlideId::new("benchmark-slide").expect("slide"));
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(expected.cells().iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    CohortHierarchy::new(nodes, Vec::new()).expect("benchmark hierarchy")
 }
 
 fn build_domain_table(

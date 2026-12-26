@@ -1,6 +1,4 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{framed_window, unmarked_pattern};
 use approx::assert_abs_diff_eq;
 use marklab::{
     compartments::{BinaryCompartmentPartition2D, CompartmentPartitionLimits},
@@ -11,22 +9,8 @@ use marklab::{
         PiecewiseCompartmentSpatialConfig, PiecewiseCompartmentSpatialLimits,
     },
     CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace, CoordinateUnit,
-    ObservationWindow2D, ObservationWindowLimits, Pattern, SpatialAxis,
+    ObservationWindow2D, Pattern, SpatialAxis,
 };
-
-fn framed_window(
-    text: &str,
-    registry: &CoordinateRegistry,
-    frame: &CoordinateFrameId,
-) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        text,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
-    .with_coordinate_frame(registry, frame.clone())
-    .expect("framed window")
-}
 
 #[test]
 fn leave_one_out_piecewise_compartment_intensity_flows_into_epanechnikov_g() {
@@ -137,18 +121,7 @@ fn fixture() -> (Pattern, ObservationWindow2D, BinaryCompartmentPartition2D) {
         CompartmentPartitionLimits::new(64).expect("partition limits"),
     )
     .expect("partition");
-    let pattern = Pattern::from_arrays(
-        vec![2.0, 4.0, 6.0, 8.0, 9.0],
-        vec![5.0; 5],
-        vec![0; 5],
-        pattern_meta(
-            "piecewise-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("piecewise-slide".into()),
-        ),
-    )
-    .expect("pattern");
+    let pattern = unmarked_pattern("piecewise-case", &[2.0, 4.0, 6.0, 8.0, 9.0], &[5.0; 5]);
     (pattern, observation, partition)
 }
 

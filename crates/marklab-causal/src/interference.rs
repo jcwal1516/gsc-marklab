@@ -5,10 +5,10 @@ mod workflow;
 
 pub use model::{
     BaselineCovariate, CausalError, CausalUnit, ClusterAssignment, ExposureContrast,
-    ExposureContrastStatus, ExposureMeanEstimate, ExposureMeanStatus, InterferenceEdge,
-    InterferenceRandomizationResult, JointBinaryExposure, JointExposureProbabilities,
-    ObservedUnitExposure, RandomizedInterferenceResult, RandomizedInterferenceSpec,
-    UnitExposureProbabilities,
+    ExposureContrastName, ExposureContrastStatus, ExposureMeanEstimate, ExposureMeanStatus,
+    InterferenceEdge, InterferenceRandomizationResult, JointBinaryExposure,
+    JointExposureProbabilities, ObservedUnitExposure, RandomizedInterferenceResult,
+    RandomizedInterferenceSpec, UnitExposureProbabilities,
 };
 pub use workflow::randomized_binary_interference;
 

@@ -3,6 +3,10 @@ use marklab_cohort::{
     InferenceAnalysisLevel, InferenceNullFamily, InferencePermutationUnit, PermutationAlternative,
 };
 
+mod support;
+
+use support::{one_block, welch, Shuffles, Tails};
+
 const NAMESPACE: u64 = 0x636c_7573_7465_725f;
 
 #[test]
@@ -76,57 +80,14 @@ fn records() -> Vec<ClusterPatientEndpoint> {
 }
 
 fn slow_p_value(values: &[f64], labels: &[bool], spec: &ClusterPermutationSpec) -> f64 {
-    let observed = welch(values, labels);
-    let mut lower = 0usize;
-    let mut upper = 0usize;
-    for replicate in 0..spec.permutations {
-        let mut sources = (0..labels.len()).collect::<Vec<_>>();
-        let mut state = splitmix64(splitmix64(spec.seed ^ NAMESPACE) ^ replicate as u64);
-        for index in (1..sources.len()).rev() {
-            state = splitmix64(state ^ index as u64);
-            let other = (state % (index as u64 + 1)) as usize;
-            sources.swap(index, other);
-        }
-        let permuted = sources
-            .iter()
-            .map(|source| labels[*source])
-            .collect::<Vec<_>>();
-        let statistic = welch(values, &permuted);
-        lower += usize::from(statistic <= observed);
-        upper += usize::from(statistic >= observed);
-    }
-    let denominator = (spec.permutations + 1) as f64;
-    (2.0 * ((lower.min(upper) as f64 + 1.0) / denominator)).min(1.0)
-}
-
-fn welch(values: &[f64], labels: &[bool]) -> f64 {
-    let group = |target| {
-        values
-            .iter()
-            .zip(labels)
-            .filter_map(|(value, label)| (*label == target).then_some(*value))
-            .collect::<Vec<_>>()
+    let shuffles = Shuffles {
+        namespace: NAMESPACE,
+        seed: spec.seed,
+        permutations: spec.permutations,
+        blocks: &one_block(labels.len()),
     };
-    let a = group(true);
-    let b = group(false);
-    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
-    let mean_a = mean(&a);
-    let mean_b = mean(&b);
-    let variance = |values: &[f64], mean: f64| {
-        values
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / (values.len() - 1) as f64
-    };
-    (mean_a - mean_b)
-        / (variance(&a, mean_a) / a.len() as f64 + variance(&b, mean_b) / b.len() as f64).sqrt()
-}
-
-fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut mixed = value;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
+    let null = shuffles
+        .labels(labels)
+        .map(|permuted| welch(values, &permuted));
+    Tails::count(welch(values, labels), null).p_value(spec.alternative)
 }

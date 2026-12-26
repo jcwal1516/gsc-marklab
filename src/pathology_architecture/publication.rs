@@ -1,13 +1,8 @@
-use std::{
-    fmt::Write as _,
-    fs,
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::{fmt::Write as _, path::Path};
 
 use crate::{
     output::{quoted_csv_field as csv, OutputTransaction},
-    MarklabError, Result,
+    Result,
 };
 
 use super::PathologyArchitectureResult;
@@ -16,27 +11,13 @@ fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-/// Atomically publish one architecture result, CSV tables and GeoJSON front overlays.
-///
 /// Geometry is in the explicitly declared micrometre frame, not geographic longitude/latitude.
-/// Missing CSV values are empty fields. The output transaction rejects nonempty destinations.
 pub fn publish_pathology_architecture(
     result: &PathologyArchitectureResult,
     output: &Path,
 ) -> Result<()> {
     let transaction = OutputTransaction::new(output)?;
-    let write = |name: &str, bytes: &[u8]| -> Result<()> {
-        let path = transaction.staging_path().join(name);
-        fs::write(&path, bytes).map_err(|error| MarklabError::io(path, error))
-    };
-    let result_path = transaction.staging_path().join("result.json");
-    let file =
-        fs::File::create(&result_path).map_err(|error| MarklabError::io(&result_path, error))?;
-    let mut writer = BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, result)?;
-    writer
-        .flush()
-        .map_err(|error| MarklabError::io(&result_path, error))?;
+    transaction.write_pretty_json("result.json", result)?;
     let mut components = String::from(
         "slide_id,patient_id,component_id,class,x_um,y_um,area_um2,perimeter_um,hole_count,lumen_count,\
          isoperimetric_quotient,mean_absolute_curvature_per_um,signed_front_distance_um,band_lower_um,band_upper_um,\
@@ -190,23 +171,23 @@ pub fn publish_pathology_architecture(
                 "geometry": {"type": "Point", "coordinates": [row.x_um, row.y_um]},
                 "properties": properties}));
         }
-        write(
+        transaction.write(
             &format!("slide-{index:03}-architecture.geojson"),
-            &serde_json::to_vec(&serde_json::json!({
+            serde_json::to_vec(&serde_json::json!({
                 "type": "FeatureCollection", "coordinate_unit": "micrometer",
                 "coordinate_frame_id": slide.coordinate_frame_id, "features": features,
             }))?,
         )?;
     }
-    write("components.csv", components.as_bytes())?;
-    write("bands.csv", bands.as_bytes())?;
+    transaction.write("components.csv", components)?;
+    transaction.write("bands.csv", bands)?;
     if result.cells.is_some() {
-        write("cells.csv", cells.as_bytes())?;
+        transaction.write("cells.csv", cells)?;
     }
     if result.spots.is_some() {
-        write("spots.csv", spots.as_bytes())?;
+        transaction.write("spots.csv", spots)?;
     }
-    write(
+    transaction.write(
         "report.md",
         format!(
             "# Epithelial architecture relative to the invasive front\n\n{} slides. Research-tier descriptive geometry.\n\n\
@@ -231,8 +212,7 @@ pub fn publish_pathology_architecture(
             result.design.closing_radius_um,
             result.design.minimum_bulk_area_um2,
             result.design.tissue_edge_tolerance_um,
-        )
-        .as_bytes(),
+        ),
     )?;
     transaction.commit()
 }

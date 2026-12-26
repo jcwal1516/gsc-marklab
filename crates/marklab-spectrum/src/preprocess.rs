@@ -2,23 +2,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{MassSpectrum, SpectrumError};
 
-/// One preprocessing operation. Steps run in the order they are declared.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PreprocessStep {
-    /// Replace each intensity by its square root.
     Sqrt,
     /// Savitzky-Golay smoothing over `2 half_window + 1` points, then negative values set to
     /// zero.
     SavitzkyGolay {
-        /// Points on each side of the smoothed point.
         half_window: usize,
-        /// Degree of the local least-squares polynomial.
         polynomial_order: usize,
     },
     /// Subtract a SNIP baseline estimated with clipping windows `1..=iterations`.
     SnipBaseline {
-        /// Largest clipping half-window.
         iterations: usize,
         /// Apply clipping windows from largest to smallest.
         decreasing: bool,
@@ -27,29 +22,21 @@ pub enum PreprocessStep {
     TotalIonCurrent,
     /// Keep the points with `min_mz <= m/z <= max_mz`.
     Trim {
-        /// Smallest kept m/z.
         min_mz: f64,
-        /// Largest kept m/z.
         max_mz: f64,
     },
 }
 
-/// Equal-width m/z bins: `bins` intervals between `min_mz` and `max_mz`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BinSpec {
-    /// Lower edge of the first bin.
     pub min_mz: f64,
-    /// Upper edge of the last bin.
     pub max_mz: f64,
-    /// Number of bins.
     pub bins: usize,
-    /// How each bin's value is formed; `sum` when absent. Not serialized when `sum`.
     #[serde(default, skip_serializing_if = "BinAggregate::is_sum")]
     pub aggregate: BinAggregate,
 }
 
-/// How a bin's value is formed from the spectrum.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinAggregate {
@@ -68,21 +55,15 @@ impl BinAggregate {
     }
 }
 
-/// One value per bin.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BinnedSpectrum {
-    /// Lower edge of the first bin.
     pub min_mz: f64,
-    /// Upper edge of the last bin.
     pub max_mz: f64,
-    /// Number of bins.
     pub bins: usize,
-    /// How each bin's value was formed. Not serialized when `sum`.
     #[serde(skip_serializing_if = "BinAggregate::is_sum")]
     pub aggregate: BinAggregate,
     /// Points outside the bin range. They can still affect interpolated edge areas.
     pub points_outside: usize,
-    /// Summed intensity or area of each bin, in m/z order.
     pub intensity: Vec<f64>,
 }
 

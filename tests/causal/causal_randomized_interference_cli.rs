@@ -1,48 +1,34 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run_twice;
 
 #[test]
 fn complete_randomization_derives_exact_exposure_probabilities_and_replays() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("input.json");
-    fs::write(
-        &input,
-        serde_json::to_vec(&serde_json::json!({
-            "design_provenance": "synthetic_line_randomized_v1",
-            "graph_provenance": "prespecified_line_before_outcomes",
-            "units": [
-                unit("u1", true, 3.0),
-                unit("u2", true, 3.0),
-                unit("u3", false, 1.0),
-                unit("u4", false, 0.0)
-            ],
-            "graph_edges": [
-                {"left_unit": "u1", "right_unit": "u2"},
-                {"left_unit": "u2", "right_unit": "u3"},
-                {"left_unit": "u3", "right_unit": "u4"}
-            ],
-            "cluster_assignments": [
-                {"cluster_id": "cluster", "treated_units": 2}
-            ],
-            "test_exposure_high": {"own_treated": true, "neighbor_any_treated": true},
-            "test_exposure_low": {"own_treated": false, "neighbor_any_treated": false},
-            "permutations": 199,
-            "seed": 20260825,
-            "maximum_assignment_states": 100,
-            "maximum_unit_assignment_evaluations": 10000
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    run(&input, &first);
-    run(&input, &second);
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let input = serde_json::json!({
+        "design_provenance": "synthetic_line_randomized_v1",
+        "graph_provenance": "prespecified_line_before_outcomes",
+        "units": [
+            unit("u1", true, 3.0),
+            unit("u2", true, 3.0),
+            unit("u3", false, 1.0),
+            unit("u4", false, 0.0)
+        ],
+        "graph_edges": [
+            {"left_unit": "u1", "right_unit": "u2"},
+            {"left_unit": "u2", "right_unit": "u3"},
+            {"left_unit": "u3", "right_unit": "u4"}
+        ],
+        "cluster_assignments": [
+            {"cluster_id": "cluster", "treated_units": 2}
+        ],
+        "test_exposure_high": {"own_treated": true, "neighbor_any_treated": true},
+        "test_exposure_low": {"own_treated": false, "neighbor_any_treated": false},
+        "permutations": 199,
+        "seed": 20260825,
+        "maximum_assignment_states": 100,
+        "maximum_unit_assignment_evaluations": 10000
+    });
+    let result = run_twice("causal randomized-interference", input.to_string());
     assert_eq!(result["format"], "marklab.randomized_binary_interference");
     assert_eq!(result["analysis_level"], "clustered_units");
     assert_eq!(
@@ -96,21 +82,6 @@ fn unit(id: &str, treatment: bool, outcome: f64) -> serde_json::Value {
             {"name": "baseline", "value": 0.0, "measurement_time": -1.0}
         ]
     })
-}
-
-fn run(input: &std::path::Path, output: &std::path::Path) {
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "causal",
-            "randomized-interference",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
 }
 
 fn assert_close(actual: f64, expected: f64) {

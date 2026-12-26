@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::census::{check_retained, draw_discs, draw_seeds, CensusCost, CensusPlan, Discs};
+use super::census::{check_retained, check_visits, draw_seeds, plan_census, Discs};
 use super::ensembles::{selected_radii, selected_specimens};
 use super::som::{nearest, path_order, train, Schedule, SomGrid};
 use super::{
-    for_each_chunk, invalid, resource, SpaceError, SpaceInput, SpaceVariableKind,
-    SPACE_FORMAT_VERSION, SPACE_REFERENCE_COMMIT,
+    for_each_chunk, invalid, SpaceError, SpaceInput, SpaceVariableKind, SPACE_FORMAT_VERSION,
+    SPACE_REFERENCE_COMMIT,
 };
 use crate::common::seeds::{derive_seed, splitmix64, SeedEndpoint};
 use crate::permutation::labels::deterministic_shuffle;
@@ -33,7 +33,6 @@ pub enum SpaceNormalization {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpacePatternParameters {
-    /// The ensemble's variables.
     pub variables: Vec<String>,
     pub radius_um: f64,
     /// Specimens whose censuses are used; empty for all.
@@ -81,7 +80,6 @@ impl Default for SpacePatternParameters {
     }
 }
 
-/// What the focal discs were compared with.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpacePatternReference {
@@ -163,24 +161,13 @@ pub(super) fn ensemble_census(
     let specs = present.iter().map(|(_, spec)| *spec).collect::<Vec<_>>();
     let seeds = draw_seeds(input, position, radius_position)?;
     let count = seeds.len();
-    let cost = CensusCost::new(specimen, &specs, 1);
     let fixed = held.saturating_add(
         count
             .saturating_mul(variables.len() + specs.len())
             .saturating_mul(8),
     );
-    check_retained(input, fixed.saturating_add(cost.bytes(count, 0)))?;
-    let discs = draw_discs(
-        specimen,
-        seeds,
-        input.census.radii_um[radius_position],
-        cost.member_cap(
-            count,
-            input.limits.maximum_retained_bytes - fixed,
-            input.limits.maximum_disc_members,
-        ),
-    )?;
-    let plan = CensusPlan::new(specimen, &discs, &specs);
+    let radius_um = input.census.radii_um[radius_position];
+    let (discs, plan) = plan_census(input, specimen, &specs, seeds, radius_um, 1, fixed)?;
     let mut scratch = plan.scratch();
     let census = match randomized {
         Some(seed) => {
@@ -261,7 +248,6 @@ struct Design {
     kind: SpacePatternReference,
 }
 
-/// Learn the spatial pattern of one ensemble at one radius.
 pub fn space_pattern(
     input: &SpaceInput,
     parameters: &SpacePatternParameters,
@@ -339,12 +325,7 @@ pub fn space_pattern(
         .saturating_add((focal_count + reference_count) as u64)
         .saturating_mul(nodes as u64)
         .saturating_mul(dims as u64 + 1);
-    if work > input.limits.maximum_entropy_visits {
-        return Err(resource(format!(
-            "{work} map visits exceed the maximum of {}",
-            input.limits.maximum_entropy_visits
-        )));
-    }
+    check_visits(input, work, "map")?;
     // Allow for simultaneous censuses, the map, per-disc indices and padded rolling windows.
     let result_bytes = (focal_count + 2 * parameters.smooth_window)
         .saturating_mul(8 * dims + 3)
@@ -627,7 +608,7 @@ pub(super) fn nearest_nodes(codes: &[f64], dims: usize, rows: &[f64]) -> Vec<usi
         |(), index, slots| {
             for (offset, slot) in slots.iter_mut().enumerate() {
                 let row = index * chunk + offset;
-                *slot = nearest(codes, dims, &rows[row * dims..(row + 1) * dims]);
+                *slot = nearest(codes, dims, &rows[row * dims..(row + 1) * dims]).0;
             }
         },
     );

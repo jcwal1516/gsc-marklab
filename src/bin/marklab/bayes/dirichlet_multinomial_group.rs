@@ -8,6 +8,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::{DirichletGroupArgs, Fit, GroupContrast};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -38,6 +39,18 @@ const WORKER: &str = "marklab_pymc_dirichlet_multinomial_group_worker.py";
 
 pub(crate) type PreparedDirichletMultinomialGroup =
     Prepared<DirichletMultinomialGroupWorkerRequest, DirichletMultinomialGroupInputIdentity>;
+
+checked_model_args!(
+    DirichletGroupArgs,
+    DirichletMultinomialGroup,
+    PreparedDirichletMultinomialGroup,
+    |self| prepare(self),
+    {
+        "logit_sd" => logit_prior_sd,
+        "group_effect_sd" => group_effect_prior_sd,
+        "concentration_sd" => concentration_prior_sd,
+    }
+);
 
 pub(crate) fn prepare(
     model: DirichletGroupArgs,

@@ -346,7 +346,7 @@ mod tests {
     use crate::{
         api::{context::MarkedAnalysisContext, mark_pair_stage, spatial_stage, spectrum_stage},
         config::AnalysisConfig,
-        data::{Pattern, PatternMeta},
+        data::Pattern,
         geom::spatial_index::SpatialIndex2D,
         multiscale_residual::territories::{
             plan_build_call_count as residual_plan_build_call_count,
@@ -369,16 +369,7 @@ mod tests {
             (0..40).map(|index| index as f64).collect(),
             (0..40).map(|index| (index % 5) as f64).collect(),
             (0..40).map(|index| u8::from(index % 4 == 0)).collect(),
-            PatternMeta {
-                case_id: "case".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("case"),
         )
         .expect("pattern");
         pattern.window.analysis_effective_length_um = 40.0;
@@ -428,16 +419,7 @@ mod tests {
             (0..side * side)
                 .map(|index| u8::from(index % 2 == 0))
                 .collect(),
-            PatternMeta {
-                case_id: "geometry-budget".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("geometry-budget"),
         )
         .expect("pattern");
         pattern.window.area_um2 = 100.0;
@@ -468,16 +450,7 @@ mod tests {
             (0..40).map(|index| index as f64).collect(),
             (0..40).map(|index| (index % 5) as f64).collect(),
             (0..40).map(|index| u8::from(index % 4 == 0)).collect(),
-            PatternMeta {
-                case_id: "case".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("case"),
         )
         .expect("pattern");
         pattern.window.analysis_effective_length_um = 40.0;
@@ -515,16 +488,7 @@ mod tests {
             (0..40).map(|index| (index % 8) as f64).collect(),
             (0..40).map(|index| (index / 8) as f64).collect(),
             (0..40).map(|index| u8::from(index % 4 == 0)).collect(),
-            PatternMeta {
-                case_id: "case".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
+            crate::common::test_pattern_meta("case"),
         )
         .expect("pattern");
         pattern.window.analysis_effective_length_um = 8.0;

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chebyshev_apply,
-    filter::{heat_chebyshev_coefficients, heat_grid_error, spectral_filter},
+    filter::{select_heat_approximation, spectral_filter, HeatApproximation},
     graph_spectral_workflow, GraphError, GraphSpectralSpec,
 };
 use marklab_core::backend::ClaimStatus;
@@ -61,27 +61,12 @@ pub fn graph_chebyshev_heat_workflow(
             "Chebyshev scaling requires positive maximum eigenvalue".into(),
         ));
     }
-    let reference_order = (spec.maximum_order + 32).clamp(64, 512);
-    let reference = heat_chebyshev_coefficients(spec.time, lambda_max, reference_order);
-    let mut selected = None;
-    for order in 1..=spec.maximum_order {
-        let coefficients = reference[..=order].to_vec();
-        let estimated_tail_bound = reference[(order + 1)..]
-            .iter()
-            .map(|value| value.abs())
-            .sum::<f64>();
-        let verified_grid_error = heat_grid_error(spec.time, lambda_max, &coefficients, 4_097);
-        if estimated_tail_bound <= spec.tolerance && verified_grid_error <= spec.tolerance {
-            selected = Some((
-                order,
-                coefficients,
-                estimated_tail_bound,
-                verified_grid_error,
-            ));
-            break;
-        }
-    }
-    let (selected_order, coefficients, estimated_tail_bound, verified_grid_error) = selected
+    let HeatApproximation {
+        order: selected_order,
+        coefficients,
+        estimated_tail_bound,
+        verified_grid_error,
+    } = select_heat_approximation(spec.time, lambda_max, spec.maximum_order, spec.tolerance)
         .ok_or_else(|| {
             GraphError::Invalid(
                 "requested Chebyshev heat tolerance was not achieved by maximum order".into(),

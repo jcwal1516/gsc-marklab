@@ -7,10 +7,10 @@ use marklab_cohort::{
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::PatientNestedFieldsProjectArgs;
+use super::cli_schema::InProject;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::cohort::{
     patient_nested_fields::{self, PatientNestedFieldsOutput},
@@ -20,8 +20,10 @@ use crate::cohort::{
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.patient-nested-field-endpoints+csv;version=1";
 
-pub(super) fn run(args: PatientNestedFieldsProjectArgs) -> Result<(), CliError> {
-    let PatientNestedFieldsProjectArgs {
+pub(super) fn run(
+    args: InProject<crate::cohort::patient_nested_fields::RunArgs>,
+) -> Result<(), CliError> {
+    let InProject {
         project: project_path,
         command,
     } = args;
@@ -107,16 +109,11 @@ pub(super) fn run(args: PatientNestedFieldsProjectArgs) -> Result<(), CliError> 
             }
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "patient-nested-fields",
         &project_path,
         &node,
         ("marklab.cohort_patient_nested_fields", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "patient-nested-fields",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

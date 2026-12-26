@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use super::{invalid, parse_request, request_window, require_cell_ids};
+use crate::errors::Result;
 use crate::geom::spatial_index::SpatialIndex2D;
-use crate::{ObservationWindow2D, ObservationWindowLimits};
 
-/// Result format of [`bond_orientational_order_from_json`].
 pub const BOND_ORIENTATIONAL_ORDER_FORMAT: &str = "marklab.bond_orientational_order";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +27,6 @@ struct Cell {
     y_um: f64,
 }
 
-/// Declared neighbor rule.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum NeighborRule {
@@ -43,7 +40,6 @@ struct Limits {
     maximum_cells: usize,
 }
 
-/// One cell's order parameter.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellOrder {
@@ -57,7 +53,6 @@ pub struct CellOrder {
     pub magnitude: Option<f64>,
 }
 
-/// Bond-orientational order of one pattern.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BondOrientationalOrderResult {
@@ -76,16 +71,8 @@ pub struct BondOrientationalOrderResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.bond_orientational_order_request` version 1 and compute `ψ_k`.
 pub fn bond_orientational_order_from_json(input: &[u8]) -> Result<BondOrientationalOrderResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("bond-orientational order input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "bond-orientational order")?;
     let valid_rule = match request.neighbors {
         NeighborRule::NearestCount { count } => (1..=64).contains(&count),
         NeighborRule::Radius { radius_um } => radius_um.is_finite() && radius_um > 0.0,
@@ -101,17 +88,8 @@ pub fn bond_orientational_order_from_json(input: &[u8]) -> Result<BondOrientatio
         ));
     }
     super::require_identifiers([("coordinate_frame_id", request.coordinate_frame_id.as_str())])?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
-    let window = ObservationWindow2D::from_geojson_str(
-        &serde_json::to_string(&request.window)?,
-        ObservationWindowLimits::default(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
+    let window = request_window(&request.window)?;
     let mut ids = std::collections::HashSet::new();
     if !request
         .cells
@@ -122,16 +100,11 @@ pub fn bond_orientational_order_from_json(input: &[u8]) -> Result<BondOrientatio
             "cells need unique identifiers and finite coordinates inside the window",
         ));
     }
-    let xs = request
+    let (xs, ys): (Vec<_>, Vec<_>) = request
         .cells
         .iter()
-        .map(|cell| cell.x_um)
-        .collect::<Vec<_>>();
-    let ys = request
-        .cells
-        .iter()
-        .map(|cell| cell.y_um)
-        .collect::<Vec<_>>();
+        .map(|cell| (cell.x_um, cell.y_um))
+        .unzip();
     let index = SpatialIndex2D::new(&xs, &ys)?;
     let k = f64::from(request.symmetry);
     let mut cells = Vec::with_capacity(xs.len());

@@ -1,7 +1,8 @@
 use marklab_numerics::summation::neumaier_sum;
 
+use crate::geom::band_index;
+
 use super::{
-    components::band_index,
     front::Front,
     geometry::RingIndex,
     input::{Cell, Nucleus},

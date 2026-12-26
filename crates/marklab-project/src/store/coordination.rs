@@ -57,7 +57,6 @@ impl LocalArtifactStore {
         Ok(store)
     }
 
-    /// Logical binding name associated with this capability root.
     pub fn store_id(&self) -> &StoreId {
         &self.store_id
     }

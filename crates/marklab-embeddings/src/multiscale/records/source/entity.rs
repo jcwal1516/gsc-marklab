@@ -4,14 +4,15 @@ mod wire;
 use wire::{parse_collect, parse_preflight, EntrySlice, WireRef};
 
 use super::super::codec::{
-    checked_slots, preflight_json_strings, require_decoded, require_retained, valid_token,
-    validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES, MAX_SOURCE_RECORD_BYTES,
+    checked_slots, preflight_json_strings, require_decoded, require_encoded, require_retained,
+    valid_token, validate_source_row_count, MAX_RAW_SOURCE_JSON_STRING_BYTES,
+    MAX_SOURCE_RECORD_BYTES,
 };
 use crate::multiscale::{
     digest::LogicalDigest,
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
 };
@@ -37,7 +38,6 @@ impl fmt::Debug for PatchSourceEntityEntry {
 }
 
 impl PatchSourceEntityEntry {
-    /// Validate one bounded, unpadded, control-free source-local key.
     pub fn new(
         source_patch_id: impl Into<String>,
         source_entity_row: u64,
@@ -63,7 +63,6 @@ impl PatchSourceEntityEntry {
     }
 }
 
-/// Exact source-local patch-key universe for one declared source profile.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchSourceEntitySet {
     source_profile: Box<str>,
@@ -113,41 +112,26 @@ impl PatchSourceEntitySet {
         }
         entries.sort_unstable_by(|left, right| left.source_patch_id.cmp(&right.source_patch_id));
         let logical_digest = source_digest(&source_profile, &entries)?;
-        let wire = WireRef {
-            format: FORMAT,
-            version: VERSION,
-            source_profile: &source_profile,
-            entries: EntrySlice(&entries),
-        };
-        let encoded_len = canonical_json_len(&wire)?;
-        if encoded_len > MAX_SOURCE_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SOURCE_RECORD_BYTES,
-            });
-        }
-        Ok(Self {
+        let mut source = Self {
             source_profile: source_profile.into_boxed_str(),
             entries: entries.into_boxed_slice(),
             logical_digest,
-            encoded_len,
-        })
+            encoded_len: 0,
+        };
+        source.encoded_len = bounded_canonical_json_len(&source.wire(), MAX_SOURCE_RECORD_BYTES)?;
+        Ok(source)
     }
 
-    /// Decode with a count/string pass before exact-capacity semantic construction.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SOURCE_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SOURCE_JSON_STRING_BYTES)?;
         let preflight = parse_preflight(bytes)?;
         validate_source_row_count(preflight.entry_count)?;
@@ -165,7 +149,6 @@ impl PatchSourceEntitySet {
         Ok(source)
     }
 
-    /// Encode the exact version-one canonical JSON with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SOURCE_RECORD_BYTES)
     }
@@ -182,7 +165,6 @@ impl PatchSourceEntitySet {
         )
     }
 
-    /// Explicit bounded source-profile token.
     pub fn source_profile(&self) -> &str {
         &self.source_profile
     }
@@ -192,7 +174,6 @@ impl PatchSourceEntitySet {
         &self.entries
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }

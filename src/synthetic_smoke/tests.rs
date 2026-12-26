@@ -140,16 +140,7 @@ fn judge_scenario(
 }
 
 fn meta() -> PatternMeta {
-    PatternMeta {
-        case_id: "case_001".into(),
-        timepoint: "post".into(),
-        protein: "MSH6".into(),
-        slide_id: None,
-        section_id: None,
-        stain_batch: None,
-        block_id: None,
-        region_id: None,
-    }
+    crate::common::test_pattern_meta("case_001")
 }
 
 #[test]
@@ -857,26 +848,29 @@ fn validation_flags_extreme_prevalence_even_when_counts_pass() {
     );
 }
 
-#[test]
-fn csv_loader_preserves_optional_qc_bin_for_stratified_permutations() {
+/// The mask spans x in [-1, `x_max`] and y in [-1, 1] µm.
+fn load_cells(csv: &str, x_max: u32) -> crate::Result<crate::io::PatternLoadResult> {
     let dir = tempfile::tempdir().expect("temp dir");
     let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    fs::write(&cells, csv).expect("write cells");
+    let mask = TumorMask::from_geojson_str(&format!(
+        r#"{{"type":"MultiPolygon","coordinates":[[[[-1,-1],[{x_max},-1],[{x_max},1],[-1,1],[-1,-1]]]]}}"#
+    ))
+    .expect("mask");
+    load_pattern_csv_with_diagnostics(&cells, &mask)
+}
+
+#[test]
+fn csv_loader_preserves_optional_qc_bin_for_stratified_permutations() {
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,qc_bin,mark_probability\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,10,0.90\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,10,0.20\n\
 2.0,0.0,1,case_001,post,MSH6,true,true,20,0.75\n",
+        3,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[3,-1],[3,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(pattern.qc_bin.as_deref(), Some(&[10, 10, 20][..]));
     assert_eq!(pattern.mark_prob.as_deref(), Some(&[0.90, 0.20, 0.75][..]));
@@ -884,24 +878,15 @@ fn csv_loader_preserves_optional_qc_bin_for_stratified_permutations() {
 
 #[test]
 fn csv_loader_encodes_allowed_string_strata_for_stratified_permutations() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,internal_control_local,block_id,slide_region,histologic_compartment,stain_batch\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,valid,block_a,region_left,tumor,batch_a\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,valid,block_a,region_left,tumor,batch_a\n\
 2.0,0.0,1,case_001,post,MSH6,true,true,valid,block_b,region_right,stroma,batch_b\n",
+        3,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[3,-1],[3,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
     let strata = &pattern.categorical_strata;
 
     for field in [
@@ -926,24 +911,15 @@ fn csv_loader_encodes_allowed_string_strata_for_stratified_permutations() {
 
 #[test]
 fn csv_loader_preserves_tumor_probability_and_nucleus_area_metrics() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,tumor_probability,nucleus_area_um2\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,0.95,42.0\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,0.80,38.5\n\
 2.0,0.0,1,case_001,post,MSH6,true,true,0.70,44.5\n",
+        3,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[3,-1],[3,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(
         pattern.tumor_probability.as_deref(),
@@ -957,22 +933,13 @@ fn csv_loader_preserves_tumor_probability_and_nucleus_area_metrics() {
 
 #[test]
 fn csv_loader_rejects_partially_populated_dense_optional_metrics() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("partial_metric.csv");
-    fs::write(
-        &cells,
+    let error = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,local_dab_od\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,0.25\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,\n",
+        2,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[2,-1],[2,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let error = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect_err("partially populated metrics must not receive fabricated values");
+    .expect_err("partially populated metrics must not receive fabricated values");
 
     assert!(error.to_string().contains("local_dab_od"));
     assert!(error.to_string().contains("every retained row or none"));
@@ -980,22 +947,13 @@ fn csv_loader_rejects_partially_populated_dense_optional_metrics() {
 
 #[test]
 fn metadata_mismatch_rejected() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("metadata_mismatch.csv");
-    fs::write(
-        &cells,
+    let error = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
 0.0,0.0,1,case_001,post,MSH6,true,true\n\
 1.0,0.0,0,case_002,post,MSH6,true,true\n",
+        2,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[2,-1],[2,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let error = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect_err("mixed case metadata must be rejected");
+    .expect_err("mixed case metadata must be rejected");
 
     assert!(error
         .to_string()
@@ -1004,56 +962,35 @@ fn metadata_mismatch_rejected() {
 
 #[test]
 fn csv_loader_rejects_invalid_tumor_probability_and_nucleus_area_metrics() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[2,-1],[2,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let invalid_probability = dir.path().join("invalid_probability.csv");
-    fs::write(
-        &invalid_probability,
+    let probability_error = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,tumor_probability,nucleus_area_um2\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,1.20,42.0\n",
+        2,
     )
-    .expect("write invalid probability cells");
-    let probability_error = load_pattern_csv_with_diagnostics(&invalid_probability, &mask)
-        .expect_err("invalid tumor_probability should be rejected");
+    .expect_err("invalid tumor_probability should be rejected");
     assert!(probability_error.to_string().contains("tumor_probability"));
 
-    let invalid_nucleus_area = dir.path().join("invalid_nucleus_area.csv");
-    fs::write(
-        &invalid_nucleus_area,
+    let area_error = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,tumor_probability,nucleus_area_um2\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,0.80,-1.0\n",
+        2,
     )
-    .expect("write invalid nucleus area cells");
-    let area_error = load_pattern_csv_with_diagnostics(&invalid_nucleus_area, &mask)
-        .expect_err("invalid nucleus_area_um2 should be rejected");
+    .expect_err("invalid nucleus_area_um2 should be rejected");
     assert!(area_error.to_string().contains("nucleus_area_um2"));
 }
 
 #[test]
 fn csv_loader_uses_internal_control_local_as_validity_mask() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,internal_control_local\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,valid\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,valid\n\
 2.0,0.0,1,case_001,post,MSH6,true,true,absent\n\
 3.0,0.0,0,case_001,post,MSH6,true,true,unknown\n",
+        4,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(pattern.len(), 2);
     assert_eq!(pattern.n_marked(), 1);
@@ -1065,25 +1002,16 @@ fn csv_loader_uses_internal_control_local_as_validity_mask() {
 
 #[test]
 fn remediation_internal_control_fraction_is_not_final_retained_fraction() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,internal_control_local,artifact\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,valid,false\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,valid,false\n\
 2.0,0.0,1,case_001,post,MSH6,true,true,absent,false\n\
 3.0,0.0,0,case_001,post,MSH6,true,true,valid,true\n",
+        4,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(pattern.len(), 2);
     assert!((pattern.window.valid_mask_fraction - 0.5).abs() < 1.0e-12);
@@ -1092,10 +1020,7 @@ fn remediation_internal_control_fraction_is_not_final_retained_fraction() {
 
 #[test]
 fn csv_loader_tracks_each_qc_fraction_against_all_in_mask_cells() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,internal_control_local,artifact,necrosis\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,valid,false,false\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,valid,false,false\n\
@@ -1105,16 +1030,10 @@ fn csv_loader_tracks_each_qc_fraction_against_all_in_mask_cells() {
 5.0,0.0,0,case_001,post,MSH6,true,true,valid,true,false\n\
 6.0,0.0,1,case_001,post,MSH6,true,true,valid,false,true\n\
 7.0,0.0,0,case_001,post,MSH6,false,false,absent,true,true\n",
+        8,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[8,-1],[8,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(pattern.len(), 2);
     assert_eq!(pattern.valid_tumor_fraction, Some(6.0 / 8.0));
@@ -1127,22 +1046,13 @@ fn csv_loader_tracks_each_qc_fraction_against_all_in_mask_cells() {
 
 #[test]
 fn csv_loader_rejects_an_empty_in_mask_qc_denominator() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let error = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
 10.0,10.0,1,case_001,post,MSH6,true,true\n\
 11.0,10.0,0,case_001,post,MSH6,true,true\n",
+        1,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[1,-1],[1,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let error = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect_err("a zero in-mask denominator must not produce numeric QC fractions");
+    .expect_err("a zero in-mask denominator must not produce numeric QC fractions");
 
     assert!(error
         .to_string()
@@ -1151,10 +1061,7 @@ fn csv_loader_rejects_an_empty_in_mask_qc_denominator() {
 
 #[test]
 fn csv_loader_excludes_artifact_and_nonviable_rows_from_analysis_window() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let mut pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,artifact,edge_artifact,fold_artifact,necrosis,nonviable_therapy_effect\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,false,false,false,false,false\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,true,false,false,false,false\n\
@@ -1163,16 +1070,10 @@ fn csv_loader_excludes_artifact_and_nonviable_rows_from_analysis_window() {
 4.0,0.0,1,case_001,post,MSH6,true,true,false,false,false,true,false\n\
 5.0,0.0,0,case_001,post,MSH6,true,true,false,false,false,false,true\n\
 6.0,0.0,0,case_001,post,MSH6,true,true,false,false,false,false,false\n",
+        7,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[7,-1],[7,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-
-    let mut pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
 
     assert_eq!(pattern.mark.as_ref(), &[1, 0]);
     assert!((pattern.window.valid_mask_fraction - (2.0 / 7.0)).abs() < 1e-12);
@@ -1206,10 +1107,7 @@ fn csv_loader_excludes_artifact_and_nonviable_rows_from_analysis_window() {
 
 #[test]
 fn engine_flags_internal_control_dropout_with_required_suppression_wording() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    fs::write(
-        &cells,
+    let mut pattern = load_cells(
         "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc,internal_control_local\n\
 0.0,0.0,1,case_001,post,MSH6,true,true,valid\n\
 1.0,0.0,0,case_001,post,MSH6,true,true,weak\n\
@@ -1217,15 +1115,10 @@ fn engine_flags_internal_control_dropout_with_required_suppression_wording() {
 3.0,0.0,0,case_001,post,MSH6,true,true,unknown\n\
 4.0,0.0,1,case_001,post,MSH6,true,true,valid\n\
 5.0,0.0,0,case_001,post,MSH6,true,true,valid\n",
+        6,
     )
-    .expect("write cells");
-    let mask = TumorMask::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[6,-1],[6,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("mask");
-    let mut pattern = load_pattern_csv_with_diagnostics(&cells, &mask)
-        .expect("load pattern")
-        .pattern;
+    .expect("load pattern")
+    .pattern;
     pattern.window.analysis_effective_length_um = 6.0;
     pattern.window.d_nn_mean_um = 1.0;
     pattern.window.area_um2 = 6.0;

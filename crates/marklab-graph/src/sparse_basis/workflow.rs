@@ -3,11 +3,15 @@ use super::{
         GraphSparseRadiusBasisResult, GraphSparseRadiusBasisSpec, SparseRadiusBasisComponent,
         SparseRadiusBasisMode,
     },
-    numerical::{approximate_component_modes, orient_mode, orthogonality_error, CandidateMode},
+    numerical::{approximate_component_modes, orthogonality_error, CandidateMode},
     planning::{component_graphs, plan_work, validate_spec},
+    BASIS_METHOD, COMPONENT_POLICY, EIGENVALUE_CLUSTER_POLICY,
 };
 use crate::{
-    sparse_radius_graph::{build_sparse_radius_graph, graph_digest},
+    eigendecomposition::orient_mode,
+    sparse_radius_graph::{
+        build_sparse_radius_graph, graph_digest, SPARSE_GRAPH_RULE, SPARSE_LAPLACIAN_KIND,
+    },
     GraphError,
 };
 use marklab_core::backend::ClaimStatus;
@@ -231,10 +235,10 @@ pub fn graph_sparse_radius_basis_workflow(
         format: "marklab.graph_sparse_radius_basis".into(),
         version: 2,
         graph_digest: graph_hash,
-        graph_rule: "uniform_cell_exact_physical_radius".into(),
-        laplacian_kind: "combinatorial_binary_sparse".into(),
-        basis_method: "component_zero_modes_plus_shifted_laplacian_subspace_iteration_ritz".into(),
-        component_policy: "retain_complete_component_zero_eigenspace_then_global_low_modes".into(),
+        graph_rule: SPARSE_GRAPH_RULE.into(),
+        laplacian_kind: SPARSE_LAPLACIAN_KIND.into(),
+        basis_method: BASIS_METHOD.into(),
+        component_policy: COMPONENT_POLICY.into(),
         signal_policy: "ignored_basis_depends_only_on_geometry".into(),
         node_ids: graph.nodes.iter().map(|node| node.id.clone()).collect(),
         node_count: graph.nodes.len(),
@@ -258,8 +262,7 @@ pub fn graph_sparse_radius_basis_workflow(
         returned_mode_count: modes.len(),
         iterations: spec.maximum_iterations,
         residual_tolerance: spec.residual_tolerance,
-        eigenvalue_cluster_policy:
-            "adjacent_ritz_intervals_overlap_under_two_residuals_plus_roundoff".into(),
+        eigenvalue_cluster_policy: EIGENVALUE_CLUSTER_POLICY.into(),
         eigenvalue_cluster_tolerance: cluster_tolerance,
         cutoff_boundary_gap,
         cutoff_status: if spec.mode_count == graph.nodes.len() {
@@ -282,7 +285,7 @@ pub fn graph_sparse_radius_basis_workflow(
     })
 }
 
-pub(super) fn eigenvalue_cluster_tolerance(residual_tolerance: f64, node_count: usize) -> f64 {
+pub(crate) fn eigenvalue_cluster_tolerance(residual_tolerance: f64, node_count: usize) -> f64 {
     // Ritz uncertainty intervals can overlap by two residual norms. The roundoff allowance
     // uses the Laplacian norm bound of twice the maximum degree, at most twice the node
     // count.

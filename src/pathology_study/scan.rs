@@ -1,7 +1,7 @@
 use super::common::*;
 use crate::{
     common::seeds::{derive_seed, SeedEndpoint},
-    geom::spatial_index::SpatialIndex2D,
+    geom::{spatial_index::SpatialIndex2D, window::polygon_vertices},
     permutation::stratified::StratifiedPermutationPlan,
     ObservationWindow2D, Result,
 };
@@ -71,7 +71,6 @@ pub struct ScanSlide {
     pub permutations_completed: usize,
     pub unavailable: Option<String>,
 }
-/// One-marker stratified Bernoulli scan with complete-search and across-slide correction.
 #[derive(Clone, Debug, Serialize)]
 pub struct PathologyScanResult {
     pub format: &'static str,
@@ -92,7 +91,6 @@ struct Candidate {
     inside_by_stratum: Vec<u64>,
 }
 
-/// Search fixed cell-centered disks using one-sided enrichment scores and stratified null maxima.
 pub fn analyze_pathology_scan(bytes: &[u8]) -> Result<PathologyScanResult> {
     let (recipe, windows, mut budget) =
         parse::<ScanDesign>(bytes, "marklab.pathology_scan_recipe")?;
@@ -321,15 +319,7 @@ fn analyze_slide(
             budget.limits.maximum_geometry_vertices,
         )
         .map_err(|e| invalid(e.to_string()))?;
-    budget.retain(
-        geometry
-            .0
-            .iter()
-            .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
-            .map(|r| r.0.len())
-            .sum::<usize>()
-            .saturating_mul(256),
-    )?;
+    budget.retain(polygon_vertices(&geometry).saturating_mul(256))?;
     let inside_cases = scratch.iter().sum::<u64>();
     let total_cases = cases.iter().sum::<u64>();
     result.winner = Some(ScanWinner {

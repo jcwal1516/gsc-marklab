@@ -23,8 +23,6 @@ use super::{
     },
 };
 
-/// Write the exact deterministic Parquet profile for a canonical embedding table.
-///
 /// The retained-byte budget excludes buffering owned by the caller-provided output sink.
 pub fn write_cell_embedding_table_parquet(
     output: &mut (dyn Write + Send),

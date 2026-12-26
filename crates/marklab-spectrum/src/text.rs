@@ -7,7 +7,6 @@ use crate::{read::read_capped, MassSpectrum, SpectrumError, MAXIMUM_BRUKER_TIME_
 
 const MAXIMUM_TEXT_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Read a text spectrum file; see [`parse_text_spectrum`].
 pub fn read_text_spectrum(path: &Path) -> Result<MassSpectrum, SpectrumError> {
     parse_text_spectrum(&read_capped(path, MAXIMUM_TEXT_BYTES)?)
 }

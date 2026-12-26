@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""PyMC worker for a rectangular log-linear Poisson point process."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -19,23 +16,16 @@ import pymc as pm
 import pytensor.tensor as pt
 
 from marklab_worker_support import pymc_nuts
+from marklab_worker_support.inhomogeneous_poisson import INPUT_LIMIT
 from marklab_worker_support.inhomogeneous_poisson import validate_request as validate
-from marklab_worker_support.nuts_contract import (
-    convergence_passes,
-    pymc_nuts_diagnostics,
-    sampling_record,
-)
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
-    read_request,
     require_versions,
     run_worker,
     seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
+    serve,
 )
 
 MONITORED = ["intercept", "coefficient"]
@@ -66,9 +56,7 @@ def sample_model(config: dict[str, Any]) -> dict[str, Any]:
             "point_process_likelihood",
             pt.sum(event_eta) - config["cell_area"] * pt.sum(pt.exp(grid_eta)),
         )
-        prior = pm.sample_prior_predictive(
-            draws=config["prior_draws"], random_seed=seed_for(config["seed"], "prior")
-        )
+        prior = pymc_nuts.prior_predictive(config, seed_for)
         posterior = pymc_nuts.nuts(config, seed_for)
 
     intercept_draws = np.asarray(
@@ -132,12 +120,6 @@ def result_from_sample(
     )
     diagnostics = pymc_nuts_diagnostics(posterior, MONITORED)
     constraints_valid = bool(np.all(intensity > 0.0) and np.all(expected > 0.0))
-    complete = (
-        prior_finite
-        and posterior_finite
-        and constraints_valid
-        and convergence_passes(config, diagnostics)
-    )
     cells = []
     for index in range(config["grid_covariate"].size):
         ix = index % config["grid_x"]
@@ -163,20 +145,12 @@ def result_from_sample(
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": sampling_record(config),
+        **fit_summary(diagnostics, config, prior_finite, posterior_finite, constraints_valid),
         "posterior": {
             "intercept": summary(intercept_draws),
             "coefficient": summary(coefficient_draws),
         },
         "cells": cells,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": constraints_valid,
-            "identifiability_checks_passed": True,
-        },
         "posterior_predictive": {
             "observed_total_count": int(config["observed_counts"].sum()),
             "observed_zero_cells": int((config["observed_counts"] == 0).sum()),
@@ -193,11 +167,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(16 * MIB)
-    config = validate(json.loads(raw), lock_sha, worker_sha)
-    result = fit(config, sha256_hex(raw), lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"])
+    serve(__file__, INPUT_LIMIT, validate, fit, output_limit="maximum_output_bytes")
 
 
 if __name__ == "__main__":

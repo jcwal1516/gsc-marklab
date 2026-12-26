@@ -1,9 +1,12 @@
 use std::{
     ffi::OsString,
     fs,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use serde::Serialize;
 
 use crate::errors::{MarklabError, Result};
 
@@ -64,6 +67,21 @@ impl OutputTransaction {
         &self.staging_path
     }
 
+    pub(crate) fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> Result<()> {
+        let path = self.staging_path.join(name);
+        fs::write(&path, contents).map_err(|source| MarklabError::io(&path, source))
+    }
+
+    pub(crate) fn write_pretty_json(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        let path = self.staging_path.join(name);
+        let file = fs::File::create(&path).map_err(|source| MarklabError::io(&path, source))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, value)?;
+        writer
+            .flush()
+            .map_err(|source| MarklabError::io(&path, source))
+    }
+
     pub(crate) fn commit(mut self) -> Result<()> {
         if self.replace_empty_target {
             fs::remove_dir(&self.final_path)
@@ -82,6 +100,24 @@ impl Drop for OutputTransaction {
             let _ = fs::remove_dir_all(&self.staging_path);
         }
     }
+}
+
+#[cfg(feature = "cli")]
+pub(super) fn write_run_files(
+    out: &Path,
+    result_json: &str,
+    manifest_json: &str,
+    report: &str,
+) -> Result<()> {
+    let transaction = OutputTransaction::new(out)?;
+    for (name, text) in [
+        ("result.json", result_json),
+        ("run_manifest.json", manifest_json),
+        ("report.md", report),
+    ] {
+        transaction.write(name, text)?;
+    }
+    transaction.commit()
 }
 
 fn create_staging_directory(parent: &Path, file_name: &std::ffi::OsStr) -> Result<PathBuf> {

@@ -1,4 +1,5 @@
 use super::{
+    inference_design::design_error,
     max_t::{adjust_max_t, validate_alpha, validate_endpoint_names, validate_work},
     numeric::{mean_standard_error, sign_flip_replicate_statistic},
     paired::{pair_by_patient, validate_conditions, PairMember},
@@ -7,76 +8,46 @@ use super::{
 
 const PAIRED_MAX_T_NAMESPACE: u64 = 0x7061_6972_6d61_7874;
 
-/// One complete condition-specific endpoint vector belonging to one patient pair.
 #[derive(Clone, Debug)]
 pub struct PairedPatientEndpointVector {
-    /// Stable patient-pair identifier.
     pub patient_id: String,
-    /// Exact declared condition label.
     pub condition: String,
-    /// Exact ordered endpoint names shared by every condition vector.
     pub endpoints: Vec<String>,
-    /// Finite values aligned to `endpoints`.
     pub values: Vec<f64>,
 }
 
-/// Frozen paired endpoint-family Max-T design.
 #[derive(Clone, Debug)]
 pub struct PairedMaxTPermutationSpec {
-    /// First condition label; effects are condition B minus condition A.
     pub condition_a: String,
-    /// Second condition label.
     pub condition_b: String,
-    /// Positive bounded sign-flip count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
-    /// Family-wise error rate used for the initial complete-family critical value.
     pub alpha: f64,
-    /// Single-step or step-down Max-T adjustment.
     pub correction: MaxTCorrection,
 }
 
-/// One paired endpoint's observed and family-wise adjusted result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairedMaxTEndpointResult {
-    /// Exact endpoint name.
     pub endpoint: String,
-    /// Mean exact condition-B-minus-condition-A patient difference.
     pub effect_condition_b_minus_condition_a: f64,
-    /// Studentized mean paired difference.
     pub studentized_statistic: f64,
-    /// Inclusive-plus-one Max-T adjusted p-value.
     pub adjusted_p_value: f64,
 }
 
-/// Patient-paired endpoint-family Max-T result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairedMaxTPermutationResult {
-    /// Exact paired vector sign-flip design.
     pub inference_design: InferenceDesign,
-    /// Exact multiplicity correction.
     pub correction: MaxTCorrection,
-    /// Number of complete independent patient pairs.
     pub pair_count: usize,
-    /// Exact first condition label.
     pub condition_a: String,
-    /// Exact second condition label.
     pub condition_b: String,
-    /// Ordered endpoint results.
     pub endpoints: Vec<PairedMaxTEndpointResult>,
-    /// Conservative empirical complete-family `(1-alpha)` null maximum threshold.
     pub critical_value: f64,
-    /// Family-wise alpha.
     pub alpha: f64,
-    /// Requested sign-flip count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
 }
 
-/// Test a complete paired endpoint family while signing each patient's difference vector once.
-///
 /// Zero-spread sign flips contribute infinite statistics to maxima that include the
 /// endpoint. An infinite critical value prevents reporting the test.
 pub fn paired_max_t_permutation(
@@ -129,7 +100,7 @@ pub fn paired_max_t_permutation(
         spec.seed,
         PAIRED_MAX_T_NAMESPACE,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
+    .map_err(design_error)?
     .declare_complete_endpoint_family_max_t();
 
     let mut signed = vec![0.0; pairs.len()];
@@ -140,8 +111,8 @@ pub fn paired_max_t_permutation(
         spec.correction,
         |replicate, null| {
             let signs = design
-                .paired_difference_vector_signs(replicate)
-                .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?;
+                .paired_difference_signs(replicate)
+                .map_err(design_error)?;
             for (statistic, endpoint_differences) in null.iter_mut().zip(&differences) {
                 for ((target, difference), sign) in signed
                     .iter_mut()

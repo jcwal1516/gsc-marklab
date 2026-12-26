@@ -8,7 +8,7 @@ use marklab_workflow::NodeError;
 use super::{
     bayes::{gaussian_crossed_nested_hierarchy, NutsArgs},
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const INPUT_KIND: &str =
@@ -92,7 +92,6 @@ pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
             "marklab.pymc_gaussian_crossed_nested_hierarchy_worker_result",
             1,
         ),
-        MAXIMUM_RESULT_BYTES,
     )?;
     let prepared = node.payload();
     let fit = run

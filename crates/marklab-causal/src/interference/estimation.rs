@@ -1,6 +1,6 @@
 use super::{
-    validation::CompiledCluster, CausalError, CausalUnit, ExposureContrast, ExposureContrastStatus,
-    ExposureMeanEstimate, ExposureMeanStatus, JointBinaryExposure,
+    validation::CompiledCluster, CausalError, CausalUnit, ExposureContrast, ExposureContrastName,
+    ExposureContrastStatus, ExposureMeanEstimate, ExposureMeanStatus, JointBinaryExposure,
 };
 
 pub(super) fn enumerate_assignments(
@@ -161,26 +161,30 @@ fn weighted_terms(
 pub(super) fn contrasts(means: &[ExposureMeanEstimate]) -> Vec<ExposureContrast> {
     [
         (
-            "direct_neighbor_untreated",
+            ExposureContrastName::DirectNeighborUntreated,
             exposure(true, false),
             exposure(false, false),
         ),
         (
-            "direct_neighbor_treated",
+            ExposureContrastName::DirectNeighborTreated,
             exposure(true, true),
             exposure(false, true),
         ),
         (
-            "spillover_untreated",
+            ExposureContrastName::SpilloverUntreated,
             exposure(false, true),
             exposure(false, false),
         ),
         (
-            "spillover_treated",
+            ExposureContrastName::SpilloverTreated,
             exposure(true, true),
             exposure(true, false),
         ),
-        ("total_joint", exposure(true, true), exposure(false, false)),
+        (
+            ExposureContrastName::TotalJoint,
+            exposure(true, true),
+            exposure(false, false),
+        ),
     ]
     .into_iter()
     .map(|(name, high, low)| {

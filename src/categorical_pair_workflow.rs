@@ -2,7 +2,9 @@ use crate::result_vocabulary::{
     EdgeCorrection, MarkNullModel, MarkPermutationUnit, MultiplicityCorrection,
 };
 use crate::workflow_codec::{invalid, nearly_equal, unit_interval};
-use crate::workflow_node::{MarkCurve, MarkCurveEstimator, NodeKind, TypedNode};
+use crate::workflow_node::{
+    json_artifact, validate_envelope, MarkCurve, MarkCurveEstimator, NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_data::{CoordinateFrameId, MeasurementStatus};
@@ -21,6 +23,7 @@ use crate::{
     },
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::ClassicalWindowSummary,
+    spatial_config::resolvable_inference,
     ObservationWindow2D,
 };
 
@@ -29,14 +32,14 @@ const CONFIG_KIND: &str = "application/vnd.marklab.categorical-pair-config+json;
 const RESULT_KIND: &str = "application/vnd.marklab.categorical-pair-result+json;version=3";
 const EXECUTION_POLICY: &[u8] = b"serial;exact-rstar;retained-directed-pairs;standard-border-cross-k-l;complete-row-random-labeling;two-component-erl";
 const IMPLEMENTATION: &str = "categorical-pair-analysis-node-v4";
+const INVALID_ENVELOPE: &str = "invalid categorical pair envelope";
+const INELIGIBLE_ENVELOPE: &str = "ineligible categorical pair radius contains an envelope";
 
-/// Exact typed categorical pair workflow node with store-verified MarkTable provenance.
 pub struct CategoricalPairAnalysisNode<'a> {
     node: TypedNode<MarkCurve<'a, CategoricalPairConfig>>,
 }
 
 impl<'a> CategoricalPairAnalysisNode<'a> {
-    /// Bind exact typed marks, physical window, level pair, null controls, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -53,7 +56,6 @@ impl<'a> CategoricalPairAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Return the exact versioned node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -179,18 +181,19 @@ struct ConfigArtifact<'a> {
 }
 
 fn config_artifact(config: &CategoricalPairConfig) -> Result<ArtifactRef, NodeError> {
-    let encoded = serde_json::to_vec(&ConfigArtifact {
-        radii_um: config.radii_um(),
-        source_level: config.source_level(),
-        target_level: config.target_level(),
-        permutations: config.permutations(),
-        seed: config.seed(),
-        alpha: config.alpha(),
-        limits: config.limits().store(),
-        logical_digest: configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: config.radii_um(),
+            source_level: config.source_level(),
+            target_level: config.target_level(),
+            permutations: config.permutations(),
+            seed: config.seed(),
+            alpha: config.alpha(),
+            limits: config.limits().store(),
+            logical_digest: configuration_digest(config).to_string(),
+        },
+    )
 }
 
 mirror! {
@@ -273,19 +276,16 @@ fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
         || result.geometry.estimated_storage_bytes > result.limits.maximum_retained_bytes
         || result.curve.is_empty()
         || result.curve.len() > result.limits.maximum_radii
-        || result.inference.permutations_requested == 0
         || result.inference.permutation_pair_evaluations
             > result.limits.maximum_permutation_pair_evaluations
         || result.inference.null_model != MarkNullModel::RandomLabeling
         || result.inference.permutation_unit != MarkPermutationUnit::CompleteCategoricalRow
         || result.inference.alternative != marklab_cohort::InferenceAlternative::TwoSided
         || result.inference.multiplicity != MultiplicityCorrection::SeparateComponentwiseErlFamilies
-        || !result.inference.alpha.is_finite()
-        || result.inference.alpha <= 0.0
-        || result.inference.alpha >= 1.0
-        || (result.inference.permutations_requested.saturating_add(1) as f64)
-            * result.inference.alpha
-            < 1.0
+        || !resolvable_inference(
+            result.inference.permutations_requested,
+            result.inference.alpha,
+        )
         || result.inference.permutation_pair_evaluations
             != result
                 .geometry
@@ -361,15 +361,19 @@ fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
         }
         connection_eligible += validate_envelope(
             point.connection_inference_eligible,
-            point.lower_connection,
-            point.upper_connection,
             point.connection_probability,
+            [point.lower_connection, point.upper_connection],
+            unit_interval,
+            INVALID_ENVELOPE,
+            INELIGIBLE_ENVELOPE,
         )?;
         cross_k_eligible += validate_envelope(
             point.cross_k_inference_eligible,
-            point.lower_cross_k,
-            point.upper_cross_k,
             point.cross_k,
+            [point.lower_cross_k, point.upper_cross_k],
+            f64::is_finite,
+            INVALID_ENVELOPE,
+            INELIGIBLE_ENVELOPE,
         )?;
         match (
             point.cross_k_inference_eligible,
@@ -410,28 +414,4 @@ fn validate_result(result: &CategoricalPairResult) -> io::Result<()> {
         "invalid categorical pair component inference",
     )?;
     Ok(())
-}
-
-fn validate_envelope(
-    eligible: bool,
-    lower: Option<f64>,
-    upper: Option<f64>,
-    observed: Option<f64>,
-) -> io::Result<usize> {
-    if eligible {
-        if observed.is_none()
-            || !lower.is_some_and(f64::is_finite)
-            || !upper.is_some_and(f64::is_finite)
-            || lower > upper
-        {
-            return Err(invalid("invalid categorical pair envelope"));
-        }
-        Ok(1)
-    } else if lower.is_some() || upper.is_some() {
-        Err(invalid(
-            "ineligible categorical pair radius contains an envelope",
-        ))
-    } else {
-        Ok(0)
-    }
 }

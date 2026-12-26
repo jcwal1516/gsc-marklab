@@ -1,76 +1,34 @@
 use super::{
-    pairwise::PairwiseStatistic, CohortInferenceError, Fingerprint, InferenceDesign,
+    pairwise::PairwiseStatistic, BlockedResult, CohortInferenceError, Fingerprint,
     PatientExchangeabilityBlock,
 };
 
-/// Prespecified negative-type metric for energy distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnergyMetric {
-    /// Exact Euclidean distance over the complete fingerprint.
     Euclidean,
 }
 
-/// Frozen patient-level energy-distance design.
 #[derive(Clone, Debug)]
 pub struct EnergyDistanceSpec {
-    /// First group label.
     pub group_a: String,
-    /// Second group label.
     pub group_b: String,
-    /// Frozen negative-type metric.
     pub metric: EnergyMetric,
-    /// Positive bounded permutation count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
 }
 
-/// Patient-level energy-distance permutation result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnergyDistanceResult {
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Feature dimension.
     pub feature_count: usize,
-    /// Frozen metric.
     pub metric: EnergyMetric,
-    /// Observed energy V-statistic.
     pub energy_distance: f64,
-    /// Inclusive-plus-one one-sided-high p-value.
     pub p_value: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
 }
 
-/// Patient-level energy-distance result with its exact exchangeability design.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BlockedEnergyDistanceResult {
-    result: EnergyDistanceResult,
-    design: InferenceDesign,
-}
-
-impl BlockedEnergyDistanceResult {
-    /// Permutation-test result computed under the blocked design.
-    pub fn result(&self) -> &EnergyDistanceResult {
-        &self.result
-    }
-
-    /// Exact patient-level exchangeability design used for every replicate.
-    pub fn design(&self) -> &InferenceDesign {
-        &self.design
-    }
-
-    /// Consume the wrapper into its result and design.
-    pub fn into_parts(self) -> (EnergyDistanceResult, InferenceDesign) {
-        (self.result, self.design)
-    }
-}
-
-/// Compare patient fingerprint distributions with a frozen exact distance matrix.
 pub fn patient_level_energy_distance(
     fingerprints: &[Fingerprint],
     spec: &EnergyDistanceSpec,
@@ -78,12 +36,11 @@ pub fn patient_level_energy_distance(
     run(fingerprints, None, spec).map(|test| test.result)
 }
 
-/// Compare patient fingerprint distributions within exact exchangeability blocks.
 pub fn patient_level_blocked_energy_distance(
     fingerprints: &[Fingerprint],
     assignments: &[PatientExchangeabilityBlock],
     spec: &EnergyDistanceSpec,
-) -> Result<BlockedEnergyDistanceResult, CohortInferenceError> {
+) -> Result<BlockedResult<EnergyDistanceResult>, CohortInferenceError> {
     run(fingerprints, Some(assignments), spec)
 }
 
@@ -91,7 +48,7 @@ fn run(
     fingerprints: &[Fingerprint],
     assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &EnergyDistanceSpec,
-) -> Result<BlockedEnergyDistanceResult, CohortInferenceError> {
+) -> Result<BlockedResult<EnergyDistanceResult>, CohortInferenceError> {
     let comparison = PairwiseStatistic::Energy(spec.metric).test(
         fingerprints,
         assignments,
@@ -110,7 +67,7 @@ fn run(
         permutations_requested: spec.permutations,
         seed: spec.seed,
     };
-    Ok(BlockedEnergyDistanceResult {
+    Ok(BlockedResult {
         result,
         design: comparison.design,
     })

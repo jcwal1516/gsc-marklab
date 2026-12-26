@@ -1,8 +1,9 @@
 use std::io::Write;
 
-use marklab_project::{ContentDigest, ContentDigestWriter, MarklabProject};
+use marklab_project::{ContentDigest, MarklabProject};
 use thiserror::Error;
 
+use crate::common::{finite::canonical_zero, write_framed};
 use crate::scalar_mark::{
     validate_nucleus_area_um2_provenance, BinaryMarkDeclaration, DeclaredScalarIdentity,
     DeclaredScalarInputError, DeclaredScalarPatternInput, NucleusAreaUm2MarkDeclaration,
@@ -12,16 +13,12 @@ use crate::scalar_mark::{
 const PAIRED_VALUES_DIGEST_DOMAIN: &[u8] =
     b"marklab-declared-binary-group-nucleus-area-um2-values-v1";
 
-/// Availability of the declared binary-group nucleus-area contrast.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredBinaryGroupNucleusAreaContrastStatus {
-    /// Both exact binary groups contain at least one row.
     Available,
-    /// At least one exact binary group contains no rows.
     InsufficientGroups,
 }
 
-/// Descriptive within-input nucleus-area means and their signed binary-group contrast.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredBinaryGroupNucleusAreaContrast {
     status: DeclaredBinaryGroupNucleusAreaContrastStatus,
@@ -39,47 +36,38 @@ pub struct DeclaredBinaryGroupNucleusAreaContrast {
 }
 
 impl DeclaredBinaryGroupNucleusAreaContrast {
-    /// Whether both binary groups support the signed contrast.
     pub fn status(&self) -> DeclaredBinaryGroupNucleusAreaContrastStatus {
         self.status
     }
 
-    /// Exact dense input row count.
     pub fn row_count(&self) -> usize {
         self.row_count
     }
 
-    /// Exact number of binary-marked rows.
     pub fn marked_count(&self) -> usize {
         self.marked_count
     }
 
-    /// Exact number of binary-unmarked rows.
     pub fn unmarked_count(&self) -> usize {
         self.unmarked_count
     }
 
-    /// Mean declared nucleus area among marked rows, when that group is nonempty.
     pub fn marked_mean_nucleus_area_um2(&self) -> Option<f64> {
         self.marked_mean_nucleus_area_um2
     }
 
-    /// Mean declared nucleus area among unmarked rows, when that group is nonempty.
     pub fn unmarked_mean_nucleus_area_um2(&self) -> Option<f64> {
         self.unmarked_mean_nucleus_area_um2
     }
 
-    /// Signed marked-minus-unmarked mean area, when both groups are nonempty.
     pub fn marked_minus_unmarked_mean_nucleus_area_um2(&self) -> Option<f64> {
         self.marked_minus_unmarked_mean_nucleus_area_um2
     }
 
-    /// Exact declared row, slide, frame, and binary/probability identity.
     pub fn scalar_identity(&self) -> &DeclaredScalarIdentity {
         &self.scalar_identity
     }
 
-    /// Required binary declaration that selects the two groups.
     pub fn binary_mark(&self) -> &BinaryMarkDeclaration {
         &self.binary_mark
     }
@@ -89,49 +77,27 @@ impl DeclaredBinaryGroupNucleusAreaContrast {
         self.probability_mark.as_ref()
     }
 
-    /// Exact fixed nucleus-area declaration whose values are summarized.
     pub fn nucleus_area_mark(&self) -> &NucleusAreaUm2MarkDeclaration {
         &self.nucleus_area_mark
     }
 
-    /// Domain-separated identity of every ordered binary/area value pair.
     pub fn paired_values_logical_digest(&self) -> ContentDigest {
         self.paired_values_logical_digest
     }
 }
 
-/// Invalid declaration/value binding or caller row limit.
 #[derive(Debug, Error)]
 pub enum DeclaredBinaryGroupNucleusAreaContrastError {
-    /// The declared scalar input or the nucleus-area provenance is invalid.
     #[error(transparent)]
     ScalarInput(#[from] DeclaredScalarInputError),
-    /// The compatibility Pattern has no dense nucleus-area column.
     #[error("declared binary nucleus-area contrast requires Pattern::nucleus_area_um2")]
     NucleusAreaColumnRequired,
-    /// The dense nucleus-area column has the wrong number of rows.
     #[error("nucleus-area column has {observed} rows; expected {expected}")]
-    NucleusAreaLengthMismatch {
-        /// Pattern row count.
-        expected: usize,
-        /// Observed nucleus-area row count.
-        observed: usize,
-    },
-    /// A nucleus-area value is non-finite or not strictly positive.
+    NucleusAreaLengthMismatch { expected: usize, observed: usize },
     #[error("nucleus area at row {row} must be finite and strictly positive")]
-    InvalidNucleusAreaValue {
-        /// First invalid row.
-        row: usize,
-    },
-    /// Row traversal exceeds the caller maximum.
+    InvalidNucleusAreaValue { row: usize },
     #[error("declared binary nucleus-area rows {required} exceed caller maximum {maximum}")]
-    RowCountBudgetExceeded {
-        /// Exact input row count.
-        required: usize,
-        /// Caller-provided row maximum.
-        maximum: usize,
-    },
-    /// A checked count or digest write overflowed.
+    RowCountBudgetExceeded { required: usize, maximum: usize },
     #[error("declared binary nucleus-area size computation overflowed")]
     SizeOverflow,
 }
@@ -143,11 +109,6 @@ pub enum DeclaredBinaryGroupNucleusAreaContrastError {
 /// context but never select groups. Runtime is `O(N)` with fixed incremental storage. The result is
 /// descriptive only and proves no patient/specimen effect, segmentation accuracy, classification,
 /// spatial association, inference, real-source result, or biological meaning.
-///
-/// # Errors
-///
-/// Returns a typed category when project/provenance validation fails, the nucleus-area column is
-/// absent or invalid, the row limit is insufficient, or a checked count/digest operation fails.
 pub fn declared_binary_group_nucleus_area_contrast(
     project: &MarklabProject,
     input: &DeclaredScalarPatternInput<'_>,
@@ -182,26 +143,20 @@ pub fn declared_binary_group_nucleus_area_contrast(
     let row_count_u64 = u64::try_from(row_count)
         .map_err(|_| DeclaredBinaryGroupNucleusAreaContrastError::SizeOverflow)?;
     let mut paired_digest = ContentDigest::builder();
-    write_digest_part(&mut paired_digest, PAIRED_VALUES_DIGEST_DOMAIN)?;
-    write_digest_part(
-        &mut paired_digest,
-        input.scalar_identity().cell_ids_logical_digest().as_bytes(),
-    )?;
-    write_digest_part(
-        &mut paired_digest,
-        input
-            .scalar_identity()
-            .declared_input_logical_digest()
-            .as_bytes(),
-    )?;
-    write_digest_part(
-        &mut paired_digest,
+    let identity = input.scalar_identity();
+    for part in [
+        PAIRED_VALUES_DIGEST_DOMAIN,
+        identity.cell_ids_logical_digest().as_bytes(),
+        identity.declared_input_logical_digest().as_bytes(),
         nucleus_area_mark
             .provenance_artifact_id()
             .digest()
             .as_bytes(),
-    )?;
-    write_digest_part(&mut paired_digest, &row_count_u64.to_be_bytes())?;
+        &row_count_u64.to_be_bytes(),
+    ] {
+        write_framed(&mut paired_digest, part)
+            .map_err(|_| DeclaredBinaryGroupNucleusAreaContrastError::SizeOverflow)?;
+    }
 
     let mut marked_count = 0_usize;
     let mut unmarked_count = 0_usize;
@@ -239,10 +194,7 @@ pub fn declared_binary_group_nucleus_area_contrast(
     };
     let marked_minus_unmarked_mean_nucleus_area_um2 =
         match (marked_mean_nucleus_area_um2, unmarked_mean_nucleus_area_um2) {
-            (Some(marked), Some(unmarked)) => {
-                let difference = marked - unmarked;
-                Some(if difference == 0.0 { 0.0 } else { difference })
-            }
+            (Some(marked), Some(unmarked)) => Some(canonical_zero(marked - unmarked)),
             _ => None,
         };
 
@@ -263,22 +215,5 @@ pub fn declared_binary_group_nucleus_area_contrast(
 }
 
 fn group_mean(sum: f64, count: usize) -> Option<f64> {
-    (count > 0).then(|| {
-        let mean = sum / count as f64;
-        if mean == 0.0 {
-            0.0
-        } else {
-            mean
-        }
-    })
-}
-
-fn write_digest_part(
-    writer: &mut ContentDigestWriter,
-    bytes: &[u8],
-) -> Result<(), DeclaredBinaryGroupNucleusAreaContrastError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
-        .map_err(|_| DeclaredBinaryGroupNucleusAreaContrastError::SizeOverflow)
+    (count > 0).then(|| canonical_zero(sum / count as f64))
 }

@@ -5,7 +5,7 @@ use marklab_project::{
     ContentDigest, StoreId, TableManifest,
 };
 
-use super::{require_patch_region_profile, require_patch_table_profile};
+use super::{require_patch_region_profile, require_source_matrix_profile};
 use crate::multiscale::{
     physical::{
         content_kind, table_manifest, MatrixPhysicalProfile, SpatialArtifactRole,
@@ -81,13 +81,16 @@ fn link_record(encoding: SpatialPhysicalEncoding, row_count: u64) -> ArtifactRec
 
 #[test]
 fn derived_physical_profiles_accept_both_exact_formats() {
+    let profile = MatrixPhysicalProfile::Patch;
     for encoding in [
         SpatialPhysicalEncoding::Arrow,
         SpatialPhysicalEncoding::Parquet,
     ] {
         assert_eq!(
-            require_patch_table_profile(
+            require_source_matrix_profile(
                 &patch_record(encoding, ROW_COUNT, DIMENSION),
+                MultiscaleEmbeddingArtifactRole::SourcePatchTable,
+                profile,
                 ROW_COUNT,
                 DIMENSION,
             ),
@@ -188,7 +191,13 @@ fn source_patch_profile_rejects_each_manifest_layer() {
     ];
     for (record, expected) in cases {
         assert_eq!(
-            require_patch_table_profile(&record, ROW_COUNT, DIMENSION),
+            require_source_matrix_profile(
+                &record,
+                MultiscaleEmbeddingArtifactRole::SourcePatchTable,
+                profile,
+                ROW_COUNT,
+                DIMENSION
+            ),
             Err(expected)
         );
     }

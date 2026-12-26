@@ -15,6 +15,26 @@ pub(super) fn fixture_status(status: EmbeddingStatus) -> FixtureEmbeddingStatus 
     }
 }
 
+pub(super) fn domain_rows(
+    cell_ids: &[CellId],
+    rows: Vec<(EmbeddingStatus, Option<Vec<f32>>)>,
+) -> Vec<CellEmbeddingRow> {
+    cell_ids
+        .iter()
+        .cloned()
+        .zip(rows)
+        .map(|(cell_id, (status, vector))| match status {
+            EmbeddingStatus::Present => {
+                CellEmbeddingRow::present(cell_id, vector.expect("present vector"))
+            }
+            status => {
+                assert!(vector.is_none());
+                CellEmbeddingRow::non_present(cell_id, status).expect("non-present row")
+            }
+        })
+        .collect()
+}
+
 pub(super) fn verified_embedding(
     cell_ids: &[CellId],
     dimension: u32,
@@ -31,20 +51,7 @@ pub(super) fn verified_embedding(
             .zip(rows.iter().map(|(status, _)| fixture_status(*status)))
             .collect(),
     );
-    let domain_rows = cell_ids
-        .iter()
-        .cloned()
-        .zip(rows)
-        .map(|(cell_id, (status, vector))| match status {
-            EmbeddingStatus::Present => {
-                CellEmbeddingRow::present(cell_id, vector.expect("present vector"))
-            }
-            status => {
-                assert!(vector.is_none());
-                CellEmbeddingRow::non_present(cell_id, status).expect("non-present row")
-            }
-        })
-        .collect();
+    let domain_rows = domain_rows(cell_ids, rows);
     let verified = verified_graph(&fixture);
     let (table, bytes, embedding_record) =
         write_embedding_rows_arrow(&fixture, domain_rows, embedding_budgets());
@@ -140,6 +147,28 @@ pub(super) fn declared_input<'a>(
         declared_scalar_support::cell_id_text_bytes(cell_ids),
     )
     .expect("declared scalar input")
+}
+
+pub(super) fn centroid_rows(dimension: u32) -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
+    present_rows(dimension, [(0.0, 0.0), (2.0, 4.0), (4.0, 8.0), (2.0, 0.0)])
+}
+
+pub(super) fn cross_covariance_rows(dimension: u32) -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
+    present_rows(dimension, [(0.0, 0.0), (2.0, 0.0), (4.0, 2.0), (6.0, 2.0)])
+}
+
+fn present_rows(
+    dimension: u32,
+    even_odd: [(f32, f32); 4],
+) -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
+    even_odd
+        .map(|(even, odd)| {
+            (
+                EmbeddingStatus::Present,
+                Some(alternating(dimension, even, odd)),
+            )
+        })
+        .into()
 }
 
 pub(super) fn alternating(dimension: u32, even: f32, odd: f32) -> Vec<f32> {

@@ -1,93 +1,35 @@
-use crate::edge_corrected::document::{self, valid_digest, Analysis, Limits, Point, Statistic};
+use crate::edge_corrected::document::{
+    self, valid_digest, Analysis, DocumentTexts, Limits, Point, Statistic, StoredAnalysis,
+};
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::{MarklabError, Result},
     spatial::{
-        IsotropicPairCorrelationConfig, IsotropicPairCorrelationResult, IsotropicWorkflowIdentity,
-        PairCorrelationKernel,
+        IsotropicPairCorrelationConfig, IsotropicPairCorrelationResult, PairCorrelationKernel,
     },
 };
 
 use super::analysis::isotropic_pair_correlation_configuration_digest;
 
-/// Stable standalone format identifier.
 pub const ISOTROPIC_PAIR_CORRELATION_FORMAT: &str = "marklab.isotropic_pair_correlation";
-/// Current standalone format version.
 pub const ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION: &str = "1";
 
-/// Strict standalone document for exact isotropic homogeneous g.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct IsotropicPairCorrelationResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<IsotropicWorkflowIdentity>,
-    analysis: IsotropicPairCorrelationResult,
-}
+impl StoredAnalysis for IsotropicPairCorrelationResult {
+    const FORMAT: &'static str = ISOTROPIC_PAIR_CORRELATION_FORMAT;
+    const FORMAT_VERSION: &'static str = ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "isotropic pair-correlation",
+        encoded: "isotropic g",
+        normalized: Some("isotropic g"),
+        format_error: "format differs",
+        workflow_error: "workflow identity invalid",
+    };
 
-impl IsotropicPairCorrelationResultDocument {
-    /// Wrap and semantically validate a typed result.
-    pub fn new(analysis: IsotropicPairCorrelationResult) -> Result<Self> {
-        let document = Self {
-            format: ISOTROPIC_PAIR_CORRELATION_FORMAT.into(),
-            format_version: ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-    /// Decode and semantically validate strict version-one JSON.
-    pub fn from_json(text: &str) -> Result<Self> {
-        document::decode(text, "isotropic pair-correlation", Self::validate)
-    }
-    /// Borrow the typed analysis.
-    pub fn analysis(&self) -> &IsotropicPairCorrelationResult {
-        &self.analysis
-    }
-    /// Consume the document and return the typed analysis.
-    pub fn into_analysis(self) -> IsotropicPairCorrelationResult {
-        self.analysis
-    }
-    /// Attach exact durable workflow identity.
-    pub fn with_workflow_identity(mut self, workflow: IsotropicWorkflowIdentity) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-    /// Borrow durable workflow identity when present.
-    pub fn workflow(&self) -> Option<&IsotropicWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-    /// Encode deterministic human-readable JSON.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        document::stable_pretty_json(self, "isotropic g", "isotropic g")
-    }
-
-    fn validate(&self) -> Result<()> {
-        document::validate_header(
-            (&self.format, &self.format_version),
-            (
-                ISOTROPIC_PAIR_CORRELATION_FORMAT,
-                ISOTROPIC_PAIR_CORRELATION_FORMAT_VERSION,
-            ),
-            self.workflow.as_ref().map(|workflow| {
-                (
-                    workflow.cache_key.as_str(),
-                    workflow.output_artifact_digest.as_str(),
-                    workflow.output_artifact_bytes,
-                )
-            }),
-            "format differs",
-            "workflow identity invalid",
-        )?;
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    filter::spectral_filter, graph_spectral_workflow, CanonicalGraphNode, GraphError,
-    GraphSpectralSpec,
+    filter::spectral_filter, graph_spectral_workflow, is_increasing_positive, CanonicalGraphNode,
+    GraphError, GraphSpectralSpec,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -38,13 +38,7 @@ pub struct GraphWaveletResult {
 }
 
 pub fn graph_wavelet_workflow(spec: GraphWaveletSpec) -> Result<GraphWaveletResult, GraphError> {
-    if spec.scales.is_empty()
-        || spec.scales.len() > 64
-        || spec
-            .scales
-            .iter()
-            .any(|scale| !scale.is_finite() || *scale <= 0.0)
-        || spec.scales.windows(2).any(|pair| pair[0] >= pair[1])
+    if !is_increasing_positive(&spec.scales, 64)
         || !spec.lowpass_scale.is_finite()
         || spec.lowpass_scale <= 0.0
     {

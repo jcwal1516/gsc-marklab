@@ -1,79 +1,22 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
+use crate::support::{
+    bayes_inputs::patient_models::{HIERARCHICAL_NORMAL, HIERARCHICAL_NORMAL_CSV},
+    command::run,
+    input_files::InputFiles,
+};
 
 #[test]
 fn hierarchical_normal_recovers_population_and_partially_pools_patients() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("observations.csv");
-    fs::write(
-        &input,
-        "patient_id,observation\n\
-p-1,0.2\n\
-p-1,0.4\n\
-p-1,0.6\n\
-p-1,0.8\n\
-p-2,0.8\n\
-p-2,1.0\n\
-p-2,1.2\n\
-p-2,1.4\n\
-p-3,1.4\n\
-p-3,1.6\n\
-p-3,1.8\n\
-p-3,2.0\n\
-p-4,2.0\n\
-p-4,2.2\n\
-p-4,2.4\n\
-p-4,2.6\n\
-p-5,2.6\n\
-p-5,2.8\n\
-p-5,3.0\n\
-p-5,3.2\n\
-p-6,3.2\n\
-p-6,3.4\n\
-p-6,3.6\n\
-p-6,3.8\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "hierarchical-normal",
-            "--input",
-            input.to_str().expect("input path"),
-            "--global-prior-mean",
-            "0",
-            "--global-prior-sd",
-            "5",
-            "--between-patient-sd-prior",
-            "2",
-            "--known-sigma",
-            "1",
-            "--chains",
-            "2",
-            "--tune",
-            "1000",
-            "--draws",
-            "2000",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "20260825",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(
+        &format!(
+            "bayes hierarchical-normal {HIERARCHICAL_NORMAL} --tune 1000 --draws 2000 \
+             --target-accept 0.95 --seed 20260825"
+        ),
+        HIERARCHICAL_NORMAL_CSV,
+    );
     assert_eq!(result["format"], "marklab.bayesian_hierarchical_fit");
     assert_eq!(result["version"], 1);
     assert_eq!(result["fit_state"], "complete", "{}", result["diagnostics"]);
@@ -132,4 +75,50 @@ p-6,3.8\n",
             .expect("predictive mean")
             .is_finite()
     );
+}
+
+#[test]
+fn patient_hierarchies_refuse_only_fits_whose_result_could_pass_the_worker_output_limit() {
+    const SAMPLING: &str = "--tune 100 --draws 100 --target-accept 0.9 --seed 1";
+    const STARTS_THE_BACKEND: &str = "external backend execution is disabled";
+    let student_t = |command: &str| {
+        format!(
+            "bayes {command} --global-prior-mean 0 --global-prior-sd 1 \
+             --between-patient-sd-prior 1 --observation-sd-prior 1 \
+             --degrees-of-freedom-excess-rate 0.1 --chains 2 --timeout-seconds 60 {SAMPLING}"
+        )
+    };
+    let fits = [
+        format!("bayes hierarchical-normal {HIERARCHICAL_NORMAL} {SAMPLING}"),
+        student_t("student-t-hierarchy"),
+    ];
+    let accented = "\u{e9}".repeat(120);
+    for (patients, suffix, message) in [
+        (
+            50_000,
+            "",
+            "a result for 50000 patients can take 18.2 MiB, more than the 16 MiB a worker may return",
+        ),
+        (16_000, &accented, "a result for 16000 patients can take 16.8 MiB"),
+        (44_000, "", STARTS_THE_BACKEND),
+        (15_000, &accented, STARTS_THE_BACKEND),
+    ] {
+        let mut table = String::from("patient_id,observation\n");
+        for patient in 0..patients {
+            writeln!(table, "p{patient}{suffix},0\np{patient}{suffix},1").unwrap();
+        }
+        let inputs = InputFiles::new(&[("--input", &table)]);
+        for fit in &fits {
+            inputs.assert_rejected(fit, message);
+        }
+        if patients == 50_000 {
+            // Calibration returns no patient rows.
+            let calibration = format!(
+                "{} --replicates 20 --minimum-rank-uniformity-p-value 0.001 \
+                 --minimum-coverage-90 0.7 --maximum-coverage-90 1",
+                student_t("student-t-hierarchy-sbc")
+            );
+            inputs.assert_rejected(&calibration, STARTS_THE_BACKEND);
+        }
+    }
 }

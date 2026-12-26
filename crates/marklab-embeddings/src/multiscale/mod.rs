@@ -15,6 +15,7 @@ mod json;
 mod matrix_artifact;
 mod overlap;
 mod overlap_dispersion;
+mod patch_buckets;
 mod patch_dependency;
 mod patch_region;
 pub(crate) mod physical;

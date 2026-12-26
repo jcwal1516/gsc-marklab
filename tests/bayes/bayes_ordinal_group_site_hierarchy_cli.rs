@@ -1,14 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write, fs};
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
+use crate::support::{bayes_inputs::patient_models::ORDINAL_GROUP_SITE, command::run};
 
 #[test]
 fn ordinal_site_hierarchy_recovers_patient_group_shift_with_site_variation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("patient_stage_sites.csv");
-    let output = directory.path().join("fit.json");
     let mut csv = String::from("patient_id,site_id,group,outcome\n");
     for site in 0..8 {
         for patient in 0..4 {
@@ -24,49 +21,10 @@ fn ordinal_site_hierarchy_recovers_patient_group_shift_with_site_variation() {
             writeln!(csv, "s{site}-msi-{patient},s{site},MSI,{outcome}").expect("comparison row");
         }
     }
-    fs::write(&input, csv).expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "ordinal-group-site-hierarchy",
-            "--input",
-            input.to_str().unwrap(),
-            "--reference-group",
-            "MSS",
-            "--comparison-group",
-            "MSI",
-            "--ordered-levels",
-            "I,II,III,IV",
-            "--cutpoint-prior-sd",
-            "2",
-            "--group-effect-prior-sd",
-            "2",
-            "--site-intercept-sd-prior-sd",
-            "1",
-            "--site-group-slope-sd-prior-sd",
-            "1",
-            "--chains",
-            "4",
-            "--tune",
-            "800",
-            "--draws",
-            "800",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "20260831",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("result JSON");
+    let result = run(
+        &format!("bayes ordinal-group-site-hierarchy {ORDINAL_GROUP_SITE} --seed 20260831"),
+        csv,
+    );
     assert_eq!(
         result["format"],
         "marklab.bayesian_ordinal_group_site_hierarchy"

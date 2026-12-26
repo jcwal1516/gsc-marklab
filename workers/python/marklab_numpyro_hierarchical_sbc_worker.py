@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded simulation-based calibration for Marklab's NumPyro Gaussian patient hierarchy."""
 
 from __future__ import annotations
 
@@ -19,15 +18,16 @@ from numpyro.infer import NUTS
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import marklab_numpyro_hierarchical_worker as hierarchy
-from marklab_worker_support import numpyro_sbc, versions
-from marklab_worker_support.nuts_contract import nuts_sampling
+from marklab_worker_support import numpyro_sbc
+from marklab_worker_support.normal_models import hierarchy_model
+from marklab_worker_support.nuts_contract import UNBOUNDED_COUNT, nuts_policy, nuts_sampling
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    envelope,
     exact,
     integer,
     number,
+    numpyro_envelope,
     obj,
     run_worker,
     seeder,
@@ -39,68 +39,16 @@ PARAMETERS = ["global_mean", "between_patient_sd"]
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "model",
-            "sampling",
-            "calibration",
-            "diagnostic_policy",
-            "resources",
-        },
+        {"model", "sampling", "calibration", "diagnostic_policy", "resources"},
         REQUEST_FORMAT,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        lock_digest,
+        worker_digest,
         backend_path="request.backend",
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
 
-    model = obj(
-        request["model"],
-        {
-            "format",
-            "version",
-            "family",
-            "global_mean_prior",
-            "between_patient_sd_prior",
-            "patient_effect_parameterization",
-            "likelihood",
-            "observation_unit",
-            "biological_unit",
-            "hierarchy",
-            "spatial_component",
-            "generated_quantities",
-            "posterior_predictive_statistics",
-            "backend_capability",
-            "maturity",
-        },
-        "request.model",
-    )
-    exact(model["format"], "marklab.bayesian_model_ir", "model.format")
-    exact(model["version"], 1, "model.version")
-    exact(model["family"], "gaussian_patient_varying_intercept", "model.family")
-    global_prior = obj(
-        model["global_mean_prior"], {"family", "mean", "sd", "rationale"}, "global prior"
-    )
-    exact(global_prior["family"], "normal", "global prior family")
-    global_mean = number(global_prior["mean"], "global prior mean")
-    global_sd = number(global_prior["sd"], "global prior sd")
-    between_prior = obj(
-        model["between_patient_sd_prior"],
-        {"family", "sd", "support", "rationale"},
-        "between prior",
-    )
-    exact(between_prior["family"], "half_normal", "between prior family")
-    between_sd = number(between_prior["sd"], "between prior sd")
-    likelihood = obj(model["likelihood"], {"family", "known_sigma", "link"}, "likelihood")
-    exact(likelihood["family"], "normal_known_sigma", "likelihood.family")
-    known_sigma = number(likelihood["known_sigma"], "known sigma")
-    if min(global_sd, between_sd, known_sigma) <= 0.0:
-        raise ContractError("hierarchy scales must be positive")
-
+    model = hierarchy_model(request["model"], "request.model")
     sampling = nuts_sampling(request["sampling"], "sampling")
 
     calibration = obj(
@@ -132,20 +80,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     minimum_coverage = number(calibration["minimum_coverage"], "calibration.minimum_coverage")
     maximum_coverage = number(calibration["maximum_coverage"], "calibration.maximum_coverage")
 
-    policy = obj(
-        request["diagnostic_policy"],
-        {
-            "prior_predictive_draws",
-            "maximum_r_hat",
-            "minimum_bulk_ess",
-            "minimum_tail_ess",
-            "minimum_ebfmi",
-            "maximum_divergences",
-            "maximum_tree_depth_hits",
-            "maximum_tree_depth",
-        },
-        "diagnostic_policy",
-    )
+    policy = nuts_policy(request["diagnostic_policy"], "policy", count_ceiling=UNBOUNDED_COUNT)
     resources = obj(
         request["resources"],
         {
@@ -170,11 +105,12 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     if replicates * patients * observations_per_patient > maximum_observations:
         raise ContractError("simulated observations exceed resources")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
-        "global_mean": global_mean,
-        "global_sd": global_sd,
-        "between_sd": between_sd,
-        "known_sigma": known_sigma,
+        "global_mean": model["global_prior_mean"],
+        "global_sd": model["global_prior_sd"],
+        "between_sd": model["between_prior_sd"],
+        "known_sigma": model["known_sigma"],
         **sampling,
         "replicates": replicates,
         "patients": patients,
@@ -183,19 +119,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "minimum_rank_p": minimum_rank_p,
         "minimum_coverage": minimum_coverage,
         "maximum_coverage": maximum_coverage,
-        "maximum_r_hat": number(policy["maximum_r_hat"], "policy.maximum_r_hat"),
-        "minimum_bulk_ess": number(policy["minimum_bulk_ess"], "policy.minimum_bulk_ess"),
-        "minimum_tail_ess": number(policy["minimum_tail_ess"], "policy.minimum_tail_ess"),
-        "minimum_ebfmi": number(policy["minimum_ebfmi"], "policy.minimum_ebfmi"),
-        "maximum_divergences": integer(
-            policy["maximum_divergences"], "policy.maximum_divergences", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth_hits": integer(
-            policy["maximum_tree_depth_hits"], "policy.maximum_tree_depth_hits", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth": integer(
-            policy["maximum_tree_depth"], "policy.maximum_tree_depth", 1, 32
-        ),
+        **policy,
         "maximum_output_bytes": integer(
             resources["maximum_output_bytes"], "resources.output", 1, 2 * MIB
         ),
@@ -206,11 +130,6 @@ seed_for = seeder("marklab-hierarchical-sbc-v1")
 
 
 def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str, Any], Any]:
-    """Draw the truth and the observations from the hierarchy that ``hierarchy.model`` defines.
-
-    A normal global mean, a half-normal between-patient SD, non-centred patient means, and
-    normal observations with the known SD; return the truth and the model arguments.
-    """
     patient_index = np.repeat(
         np.arange(config["patients"], dtype=np.int32), config["observations_per_patient"]
     )
@@ -233,7 +152,6 @@ def simulate(config: dict[str, Any], rng: np.random.Generator) -> tuple[dict[str
 def fit(
     kernel: NUTS, config: dict[str, Any], arguments: dict[str, Any], seed: int
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Refit ``hierarchy.model`` to one simulated data set by NUTS."""
     key = jax.random.PRNGKey(seed)
     return numpyro_sbc.sample_replicate(kernel, config, key, PARAMETERS, arguments)
 
@@ -241,14 +159,11 @@ def fit(
 def ranks(
     config: dict[str, Any], samples: Any, truth: dict[str, Any], arguments: Any, index: int
 ) -> dict[str, Any]:
-    """Rank the true global mean and between-patient SD among the posterior draws."""
     return numpyro_sbc.scalar_ranks(truth, {name: samples[name].reshape(-1) for name in truth})
 
 
 def run_sbc(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Simulate prior-generated data sets and refit the hierarchy to each by NUTS.
-
-    The E-BFMI gates convergence but, unlike the other diagnostics, is not reported per
+    """The E-BFMI gates convergence but, unlike the other diagnostics, is not reported per
     replicate.
     """
     kernel = NUTS(

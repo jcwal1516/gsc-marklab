@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn permutation_equivariant_flow_and_diffusion_generate_supported_diverse_point_sets() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("point_sets.json");
     let patterns = (0..16)
         .map(|patient| {
             let context = if (patient as usize).is_multiple_of(2) {
@@ -43,24 +39,8 @@ fn permutation_equivariant_flow_and_diffusion_generate_supported_diverse_point_s
         "seed":79,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "neural",
-            "point-set-generators",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("neural point-set-generators", fixture.to_string());
     assert_eq!(result["format"], "marklab.point_set_flow_and_diffusion");
     assert!(
         result["flow"]["heldout_log_likelihood"].as_f64().unwrap()

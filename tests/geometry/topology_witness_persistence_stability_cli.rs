@@ -1,14 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 #[test]
 fn witness_stability_has_an_exact_zero_jitter_oracle_and_total_work_bound() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("stability.json");
-    let output = directory.path().join("result.json");
     let mut spec = serde_json::json!({
         "points":[
             {"id":"a","coordinates_um":[0.0]},
@@ -37,22 +32,8 @@ fn witness_stability_has_an_exact_zero_jitter_oracle_and_total_work_bound() {
         "maximum_total_simplex_budget":300,
         "maximum_total_timeout_seconds":90
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "witness-persistence-stability",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(&output).expect("result")).expect("result JSON");
+    let result = run("topology witness-persistence-stability", spec.to_string());
     assert_eq!(result["format"], "marklab.witness_persistence_stability");
     assert_eq!(result["backend_executions"], 3);
     assert_eq!(result["perturbations"].as_array().unwrap().len(), 2);
@@ -69,20 +50,9 @@ fn witness_stability_has_an_exact_zero_jitter_oracle_and_total_work_bound() {
         }));
 
     spec["maximum_total_point_work"] = serde_json::json!(14);
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("one-short fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "witness-persistence-stability",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "aggregate point work exceeds caller maximum",
-        ));
+    reject(
+        "topology witness-persistence-stability",
+        spec.to_string(),
+        "aggregate point work exceeds caller maximum",
+    );
 }

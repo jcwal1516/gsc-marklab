@@ -55,7 +55,6 @@ pub struct UnitExposureValue {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether a unit's exposure value could be constructed.
     pub enum ExposureValueStatus {
         Available => "available",
         AvailableDeclaredField => "available_declared_field",

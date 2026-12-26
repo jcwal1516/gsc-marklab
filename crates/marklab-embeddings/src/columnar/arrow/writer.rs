@@ -28,7 +28,6 @@ use super::{
     },
 };
 
-/// Write the exact deterministic Arrow IPC profile for a canonical embedding table.
 pub fn write_cell_embedding_table_arrow(
     output: &mut dyn Write,
     table: &CellEmbeddingTable,

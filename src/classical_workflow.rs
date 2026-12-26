@@ -1,5 +1,5 @@
 use crate::workflow_node::{
-    adapter_identity, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
+    adapter_identity, json_artifact, PatternWindowAnalysis, PatternWindowEstimator, TypedNode,
 };
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
@@ -8,8 +8,9 @@ use serde::Serialize;
 use crate::{
     classical::{
         analyze_classical_spatial_pattern, ClassicalSpatialConfig, ClassicalSpatialLimits,
-        ClassicalSpatialResult, ClassicalSpatialResultDocument,
+        ClassicalSpatialResult,
     },
+    edge_corrected::document::SpatialResultDocument,
     geom::window::ObservationWindow2D,
     Pattern,
 };
@@ -17,13 +18,11 @@ use crate::{
 const CONFIG_KIND: &str = "application/vnd.marklab.classical-spatial-config+json;version=1";
 const ADAPTER_REVISION: &str = "classical-spatial-analysis-node-v2";
 
-/// Complete classical spatial workflow exposed as one cache-addressed project node.
 pub struct ClassicalSpatialAnalysisNode<'a> {
     node: TypedNode<PatternWindowAnalysis<'a, ClassicalSpatialConfig>>,
 }
 
 impl<'a> ClassicalSpatialAnalysisNode<'a> {
-    /// Catalog exact pattern, window, and configuration identities and construct the node.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -54,7 +53,6 @@ impl<'a> ClassicalSpatialAnalysisNode<'a> {
         Ok(Self { node })
     }
 
-    /// Return the dependency-free graph specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
@@ -76,19 +74,20 @@ impl PatternWindowEstimator for ClassicalSpatialConfig {
             maximum_csr_draws,
             maximum_retained_bytes,
         } = self.limits();
-        let encoded = serde_json::to_vec(&ConfigArtifact {
-            radii_um: self.radii_um(),
-            simulations: self.simulations(),
-            seed: self.seed(),
-            alpha: self.alpha(),
-            maximum_points,
-            maximum_radii,
-            maximum_pair_visits,
-            maximum_csr_draws,
-            maximum_retained_bytes,
-        })
-        .map_err(NodeError::input)?;
-        ArtifactRef::from_bytes(CONFIG_KIND, &encoded).map_err(NodeError::input)
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                radii_um: self.radii_um(),
+                simulations: self.simulations(),
+                seed: self.seed(),
+                alpha: self.alpha(),
+                maximum_points,
+                maximum_radii,
+                maximum_pair_visits,
+                maximum_csr_draws,
+                maximum_retained_bytes,
+            },
+        )
     }
 
     fn analyze(
@@ -100,12 +99,11 @@ impl PatternWindowEstimator for ClassicalSpatialConfig {
     }
 
     fn encode(output: &Self::Output) -> crate::errors::Result<String> {
-        ClassicalSpatialResultDocument::new(output.clone())?.to_json_pretty()
+        SpatialResultDocument::new(output.clone())?.to_json_pretty()
     }
 
     fn decode(text: &str) -> crate::errors::Result<Self::Output> {
-        ClassicalSpatialResultDocument::from_json(text)
-            .map(ClassicalSpatialResultDocument::into_analysis)
+        SpatialResultDocument::from_json(text).map(SpatialResultDocument::into_analysis)
     }
 }
 

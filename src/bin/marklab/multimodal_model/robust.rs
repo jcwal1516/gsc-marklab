@@ -3,9 +3,9 @@ use std::{collections::HashSet, path::PathBuf};
 
 use super::super::topology::{publish_json, read_input};
 use super::schema::{DropoutRobustSpec, JointPathologySpec};
-use super::{require_identifiers, worker_assets, MAXIMUM_PATIENT_ROWS};
+use super::{require_identifiers, MAXIMUM_PATIENT_ROWS};
 use crate::cli_error::CliError;
-use crate::worker_process::{round_trip, WorkerBackend};
+use crate::worker_process::{installed_worker, round_trip, WorkerBackend};
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPY_VERSION;
 use marklab_bayes::backend_versions::PYTHON_VERSION;
@@ -22,7 +22,7 @@ pub(super) fn run_joint_pathology(input: PathBuf, out: PathBuf) -> Result<(), Cl
     spec.patient_outcomes
         .sort_by(|left, right| left.patient_id.cmp(&right.patient_id));
     validate_joint_pathology(&spec)?;
-    let assets = worker_assets::load("marklab_jax_joint_pathology_worker.py")?;
+    let assets = installed_worker("marklab_jax_joint_pathology_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_joint_pathology_request",
         "version": 1,
@@ -189,7 +189,7 @@ pub(super) fn run_dropout_robust(input: PathBuf, out: PathBuf) -> Result<(), Cli
         .sort_by(|left, right| left.pattern_id.cmp(&right.pattern_id));
     spec.required_anchor_modalities.sort();
     validate_dropout_robust(&spec)?;
-    let assets = worker_assets::load("marklab_jax_modality_dropout_worker.py")?;
+    let assets = installed_worker("marklab_jax_modality_dropout_worker.py")?;
     let request = serde_json::json!({
         "format": "marklab.jax_modality_dropout_request",
         "version": 1,

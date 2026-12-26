@@ -8,7 +8,7 @@ use super::cli_schema::ModelProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.ordinal-site-heldout+csv;version=1";
@@ -55,16 +55,11 @@ pub(super) fn run(args: ModelProjectArgs<bayes::OrdinalHeldoutArgs>) -> Result<(
             }
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "ordinal-site-heldout-comparison",
         &project_path,
         &node,
         ("marklab.ordinal_site_heldout_comparison", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "ordinal-site-heldout-comparison",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

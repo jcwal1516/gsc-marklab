@@ -19,6 +19,21 @@ pub(crate) fn is_inactive(values: impl IntoIterator<Item = f64>, centre: f64) ->
     spread <= INACTIVE_FEATURE_TOLERANCE * magnitude
 }
 
+pub(crate) fn standardize(
+    values: &[f64],
+    means: &[f64],
+    sds: &[f64],
+    inactive: &[bool],
+) -> Vec<f64> {
+    values
+        .iter()
+        .zip(means)
+        .zip(sds)
+        .zip(inactive)
+        .map(|(((value, mean), sd), inactive)| if *inactive { 0.0 } else { (value - mean) / sd })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_inactive;

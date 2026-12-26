@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
     approximately_equal, audit_plan, require_support_ids, same_plan, same_values,
-    structural_objective, valid_structure, valid_support,
+    structural_objective, valid_structure, valid_support, INITIALIZATIONS,
 };
 use crate::{FgwPlanEntry, FgwSupport};
 use marklab_core::backend::versions::POT_VERSION;
@@ -222,8 +222,7 @@ impl PartialFusedGromovWassersteinWorkerResult {
                 "partial FGW worker identity or sensitivity dimensions differ".into(),
             ));
         }
-        let initializations = ["independent_mass", "feature_emd", "structure_profile_emd"];
-        for (fit, expected) in self.initialization_sensitivity.iter().zip(initializations) {
+        for (fit, expected) in self.initialization_sensitivity.iter().zip(INITIALIZATIONS) {
             if fit.scenario != "baseline" || fit.initialization != expected {
                 return Err(WorkerError::WorkerContract(
                     "partial FGW initialization sensitivity differs".into(),

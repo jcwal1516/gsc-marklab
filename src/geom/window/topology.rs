@@ -15,6 +15,12 @@ pub(super) struct Polygon {
     pub(super) holes: Vec<Ring>,
 }
 
+impl Polygon {
+    pub(super) fn rings(&self) -> impl Iterator<Item = &Ring> {
+        std::iter::once(&self.exterior).chain(&self.holes)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundarySegment {
     pub(super) start: Point,
@@ -83,12 +89,7 @@ pub(super) fn validate_and_canonicalize(
 ) -> Result<TopologySummary, ObservationWindowError> {
     let mut total_area = 0.0;
     let mut perimeter = 0.0;
-    let mut bounds = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
+    let mut bounds = EMPTY_BOUNDS;
     let mut hole_count = 0_usize;
 
     for polygon in polygons.iter_mut() {
@@ -132,7 +133,7 @@ pub(super) fn validate_and_canonicalize(
 pub(super) fn window_contains(polygons: &[Polygon], point: Point) -> bool {
     if polygons
         .iter()
-        .flat_map(|polygon| std::iter::once(&polygon.exterior).chain(polygon.holes.iter()))
+        .flat_map(Polygon::rings)
         .flat_map(|ring| ring.windows(2))
         .any(|segment| point_on_segment(point, segment[0], segment[1]))
     {
@@ -200,7 +201,7 @@ fn compare_point(left: Point, right: Point) -> Ordering {
         .then_with(|| left[1].total_cmp(&right[1]))
 }
 
-fn signed_area(ring: &[Point]) -> f64 {
+pub(super) fn signed_area(ring: &[Point]) -> f64 {
     ring.windows(2)
         .map(|segment| segment[0][0] * segment[1][1] - segment[1][0] * segment[0][1])
         .sum::<f64>()
@@ -228,6 +229,13 @@ fn ring_perimeter(ring: &[Point]) -> Result<f64, ObservationWindowError> {
     }
 }
 
+const EMPTY_BOUNDS: [f64; 4] = [
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+];
+
 fn update_bounds(bounds: &mut [f64; 4], ring: &[Point]) {
     for [x, y] in ring.iter().copied().take(ring.len().saturating_sub(1)) {
         bounds[0] = bounds[0].min(x);
@@ -240,7 +248,7 @@ fn update_bounds(bounds: &mut [f64; 4], ring: &[Point]) {
 fn build_segments(polygons: &[Polygon]) -> Result<Vec<BoundarySegment>, ObservationWindowError> {
     let capacity = polygons
         .iter()
-        .flat_map(|polygon| std::iter::once(&polygon.exterior).chain(polygon.holes.iter()))
+        .flat_map(Polygon::rings)
         .try_fold(0_usize, |total, ring| {
             total
                 .checked_add(ring.len().saturating_sub(1))
@@ -250,11 +258,7 @@ fn build_segments(polygons: &[Polygon]) -> Result<Vec<BoundarySegment>, Observat
     segments
         .try_reserve_exact(capacity)
         .map_err(|_| ObservationWindowError::SizeOverflow)?;
-    for (ring_id, ring) in polygons
-        .iter()
-        .flat_map(|polygon| std::iter::once(&polygon.exterior).chain(polygon.holes.iter()))
-        .enumerate()
-    {
+    for (ring_id, ring) in polygons.iter().flat_map(Polygon::rings).enumerate() {
         let segment_count = ring.len() - 1;
         for (index_in_ring, segment) in ring.windows(2).enumerate() {
             segments.push(BoundarySegment {
@@ -330,12 +334,7 @@ fn first_vertex_nested(rings: &[&[Point]], inside: impl Fn(usize, Point) -> bool
             .iter()
             .enumerate()
             .map(|(index, ring)| {
-                let mut bounds = [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ];
+                let mut bounds = EMPTY_BOUNDS;
                 update_bounds(&mut bounds, ring);
                 GeomWithData::new(
                     Rectangle::from_corners([bounds[0], bounds[1]], [bounds[2], bounds[3]]),

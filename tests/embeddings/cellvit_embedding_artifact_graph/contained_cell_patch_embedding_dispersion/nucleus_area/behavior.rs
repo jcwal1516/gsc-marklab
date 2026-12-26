@@ -284,7 +284,7 @@ fn contained_patch_binary_nucleus_area_preserves_declared_input_failure_preceden
     let absent_record = publish_scalar_record(
         &embedding,
         b"absent-nucleus-area-provenance",
-        nucleus_area_metadata(),
+        declared_scalar_support::nucleus_area_um2_metadata(MeasurementStatus::Measured),
     );
     let absent_nucleus =
         NucleusAreaUm2MarkDeclaration::new(MeasurementStatus::Measured, absent_record.id())

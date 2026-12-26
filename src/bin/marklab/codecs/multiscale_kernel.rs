@@ -1,4 +1,6 @@
-use marklab_embeddings::analysis::{MultiscaleEmbeddingSummary, MultiscaleKernelWeight};
+use marklab_embeddings::analysis::{
+    EmbeddingKernelKind, MultiscaleEmbeddingSummary, MultiscaleKernelError, MultiscaleKernelWeight,
+};
 
 use crate::cli_error::CliError;
 
@@ -65,4 +67,17 @@ pub(crate) fn read_weights(bytes: &[u8]) -> Result<Vec<MultiscaleKernelWeight>, 
             })
         })
         .collect()
+}
+
+pub(crate) fn parse_base_kernel(value: &str) -> Result<EmbeddingKernelKind, CliError> {
+    EmbeddingKernelKind::parse(value).map_err(|_| {
+        CliError::Input("base kernel must be linear, cosine, rbf, or laplacian".into())
+    })
+}
+
+pub(crate) fn map_error(error: MultiscaleKernelError) -> CliError {
+    match error {
+        MultiscaleKernelError::Invalid(message) => CliError::Input(message),
+        MultiscaleKernelError::Numeric => CliError::Backend(error.to_string()),
+    }
 }

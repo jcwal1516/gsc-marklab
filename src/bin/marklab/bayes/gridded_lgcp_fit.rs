@@ -5,6 +5,7 @@ use marklab_bayes::{
 
 use super::cli_schema::SimulateLgcpPpcArgs;
 use super::cli_schema::{Fit, GriddedLgcpModelArgs};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{
@@ -49,6 +50,19 @@ const WORKER: &str = "marklab_pymc_gridded_lgcp_worker.py";
 
 pub(crate) type PreparedGriddedLgcpFit =
     Prepared<GriddedLgcpFitWorkerRequest, GriddedLgcpFitInputIdentity>;
+
+checked_model_args!(
+    GriddedLgcpModelArgs,
+    GriddedLgcp,
+    PreparedGriddedLgcpFit,
+    |self| prepare(None, self),
+    {
+        "intercept_sd" => intercept_prior_sd,
+        "coefficient_sd" => coefficient_prior_sd,
+        "field_amplitude" => field_amplitude,
+        "field_length_scale" => field_length_scale_um,
+    }
+);
 
 pub(crate) fn prepare(
     prediction: Option<(u32, u64, u64)>,

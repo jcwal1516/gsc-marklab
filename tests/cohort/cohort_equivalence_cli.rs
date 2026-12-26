@@ -1,47 +1,18 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn tost_equivalence_cli_matches_student_t_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("effects.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort equivalence --lower-margin -0.2 --upper-margin 0.2 --alpha 0.05 \
+         --margin-rationale protocol-margin-v1",
         "patient_id,effect\n\
 p-1,-0.1\n\
 p-2,0\n\
 p-3,0.1\n\
 p-4,0\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "equivalence",
-            "--input",
-            input.to_str().expect("input path"),
-            "--lower-margin",
-            "-0.2",
-            "--upper-margin",
-            "0.2",
-            "--alpha",
-            "0.05",
-            "--margin-rationale",
-            "protocol-margin-v1",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.cohort_equivalence");
     assert_eq!(result["version"], 1);
     assert_eq!(result["patient_count"], 4);

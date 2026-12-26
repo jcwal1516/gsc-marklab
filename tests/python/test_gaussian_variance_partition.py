@@ -1,16 +1,10 @@
-import importlib.util
 import unittest
-from pathlib import Path
 
 import numpy as np
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "workers/python/marklab_pymc_gaussian_crossed_nested_hierarchy_worker.py"
-)
-spec = importlib.util.spec_from_file_location("crossed_nested_worker", MODULE_PATH)
-worker = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(worker)
+from worker_loading import load_worker
+
+worker = load_worker("marklab_pymc_gaussian_crossed_nested_hierarchy_worker")
 
 
 class GaussianVariancePartitionTest(unittest.TestCase):

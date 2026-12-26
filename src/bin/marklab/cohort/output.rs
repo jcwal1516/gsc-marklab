@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
 use marklab_cohort::{
-    BlockedEnergyDistanceResult, BlockedFunctionalPermutationResult, BlockedMmdPermutationResult,
-    EnergyDistanceResult, EnergyMetric, FunctionalPermutationResult, InferenceNullFamily,
-    InferencePermutationUnit, MaxTPermutationResult, MmdEstimator, MmdKernel, MmdPermutationResult,
-    PairedMaxTPermutationResult, PairedPatientPermutationResult, PatientPermutationResult,
+    BlockedResult, EnergyDistanceResult, EnergyMetric, FunctionalPermutationResult,
+    InferenceNullFamily, InferencePermutationUnit, MaxTPermutationResult, MmdEstimator, MmdKernel,
+    MmdPermutationResult, PairedMaxTPermutationResult, PairedPatientPermutationResult,
+    PatientPermutationResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -314,9 +314,9 @@ impl FunctionalPermutationOutput {
     pub(super) fn from_blocked_result(
         input: PathBuf,
         statistic: CliFunctionalStatistic,
-        blocked: BlockedFunctionalPermutationResult,
+        blocked: BlockedResult<FunctionalPermutationResult>,
     ) -> Self {
-        let (result, design) = blocked.into_parts();
+        let BlockedResult { result, design } = blocked;
         let mut output = Self::from_result(input, statistic, result);
         output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output
@@ -471,9 +471,9 @@ impl MmdOutput {
 
     pub(crate) fn from_blocked_result(
         input: PathBuf,
-        blocked: BlockedMmdPermutationResult,
+        blocked: BlockedResult<MmdPermutationResult>,
     ) -> Self {
-        let (result, design) = blocked.into_parts();
+        let BlockedResult { result, design } = blocked;
         let mut output = Self::from_result(input, result);
         output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output
@@ -546,9 +546,9 @@ impl EnergyOutput {
 
     pub(crate) fn from_blocked_result(
         input: PathBuf,
-        blocked: BlockedEnergyDistanceResult,
+        blocked: BlockedResult<EnergyDistanceResult>,
     ) -> Self {
-        let (result, design) = blocked.into_parts();
+        let BlockedResult { result, design } = blocked;
         let mut output = Self::from_result(input, result);
         output.design = PopulationDesignSummary::new(Some(design.block_count()));
         output

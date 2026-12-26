@@ -1,4 +1,4 @@
-use crate::workflow_codec::{invalid, invalid_owned};
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
@@ -20,7 +20,6 @@ const CONFIG_KIND: &str = "application/vnd.marklab.soft-class-composition-config
 const RESULT_KIND: &str = "application/vnd.marklab.soft-class-composition+json;version=1";
 const POLICY: &[u8] = b"serial;complete-probability-simplex-rows;no-threshold;shannon-nats";
 
-/// Cache-addressed soft class-composition node over one typed simplex column.
 pub struct SoftClassCompositionAnalysisNode<'a> {
     node: TypedNode<SoftClassCompositionAnalysis<'a>>,
 }
@@ -121,13 +120,14 @@ fn config_artifact(
     limits: &SoftClassCompositionLimits,
 ) -> Result<ArtifactRef, NodeError> {
     let digest = configuration_digest(declared_digest, mark_id, limits);
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        limits: *limits,
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    crate::workflow_node::json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            mark_id: mark_id.as_str(),
+            limits: *limits,
+            logical_digest: digest.to_string(),
+        },
+    )
 }
 
 fn validate(
@@ -177,11 +177,9 @@ fn validate(
         || result.class_count < 2
         || values.len() != expected_value_count
         || result.classes.len() != levels.len()
-        || result
-            .classes
-            .iter()
-            .zip(levels)
-            .any(|(class, level)| class.class_id != *level || !finite_unit(class.mean_probability))
+        || result.classes.iter().zip(levels).any(|(class, level)| {
+            class.class_id != *level || !unit_interval(class.mean_probability)
+        })
         || result.configuration_digest != expected_digest.to_string()
         || result.estimated_storage_bytes > limits.maximum_retained_bytes
         || result.limits != *limits
@@ -203,8 +201,4 @@ fn validate(
         ));
     }
     Ok(())
-}
-
-fn finite_unit(value: f64) -> bool {
-    value.is_finite() && (0.0..=1.0).contains(&value)
 }

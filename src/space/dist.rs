@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::binning::{min_max, NearestGrid};
-use super::census::{check_retained, draw_discs, draw_seeds, CensusCost, CensusPlan};
+use super::census::{draw_seeds, plan_census};
 use super::distribution::chao_jost;
 use super::ensembles::{selected_radii, selected_specimens};
 use super::input::VariableSpec;
@@ -25,7 +25,6 @@ pub struct SpaceDistParameters {
     pub randomized: bool,
 }
 
-/// Which census the values come from.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceDistCensus {
@@ -38,12 +37,10 @@ pub enum SpaceDistCensus {
 #[serde(deny_unknown_fields)]
 pub struct SpaceDistVariable {
     pub name: String,
-    /// Smallest and largest value over this census's discs.
     pub minimum: f64,
     pub maximum: f64,
 }
 
-/// The values one variable takes in the distribution.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceDistAxis {
@@ -58,7 +55,6 @@ pub struct SpaceDistAxis {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceDistCell {
-    /// One axis value per variable.
     pub values: Vec<f64>,
     /// Smoothed probability; absent where the variables are classes of one categorical
     /// channel whose percentages sum above 100 (R `NA`).
@@ -94,7 +90,6 @@ pub struct SpaceDistResult {
     pub values: SpaceDistValues,
 }
 
-/// Describe how one or two variables co-occur across one specimen's discs.
 pub fn space_dist(
     input: &SpaceInput,
     parameters: &SpaceDistParameters,
@@ -140,19 +135,8 @@ pub fn space_dist(
     let discs_drawn = seeds.len();
     let cells = parameters.bins.map_or(0, |bins| bins.pow(count as u32));
     let fixed = (2 * count * discs_drawn * 8).saturating_add(cells.saturating_mul(48));
-    let cost = CensusCost::new(specimen, &specs, 1);
-    check_retained(input, fixed.saturating_add(cost.bytes(discs_drawn, 0)))?;
-    let discs = draw_discs(
-        specimen,
-        seeds,
-        parameters.radius_um,
-        cost.member_cap(
-            discs_drawn,
-            input.limits.maximum_retained_bytes - fixed,
-            input.limits.maximum_disc_members,
-        ),
-    )?;
-    let plan = CensusPlan::new(specimen, &discs, &specs);
+    let radius_um = parameters.radius_um;
+    let (_, plan) = plan_census(input, specimen, &specs, seeds, radius_um, 1, fixed)?;
     let mut scratch = plan.scratch();
     let values = if parameters.randomized {
         let mut values = vec![0.0; count * discs_drawn];

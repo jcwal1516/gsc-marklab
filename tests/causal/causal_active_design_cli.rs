@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn active_design_selects_budgeted_actions_and_robust_biological_replication() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("active.json");
     let fixture = serde_json::json!({
         "posterior":{"mean":0.0,"variance":1.0,"observation_variance":0.25},
         "candidates":[
@@ -26,21 +22,7 @@ fn active_design_selects_budgeted_actions_and_robust_biological_replication() {
         "power_designs":[{"id":"n20","clusters":20,"effect":0.5,"standard_deviation":1.0},{"id":"n80","clusters":80,"effect":0.5,"standard_deviation":1.0}],
         "power_replicates":1000,"alpha":0.05,"seed":227,"timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "causal",
-            "active-design",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = run("causal active-design", fixture.to_string());
     assert_eq!(result["format"], "marklab.synthetic_active_design");
     assert_eq!(result["roi_selection"]["selected_ids"][0], "roi_a");
     assert_eq!(result["stain_selection"]["selected_ids"][0], "stain_a");

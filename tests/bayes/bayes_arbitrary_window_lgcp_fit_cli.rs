@@ -1,19 +1,14 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write as _, fs, path::Path};
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
+use crate::support::{
+    bayes_inputs::exact_window::{LGCP, LGCP_QUADRATURE, LGCP_WINDOW},
+    input_files::InputFiles,
+};
 
 #[test]
 fn weighted_exact_window_lgcp_matches_the_existing_rectangular_field_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let events = directory.path().join("events.csv");
-    let membership = directory.path().join("membership.csv");
-    let quadrature = directory.path().join("quadrature.csv");
-    let grid = directory.path().join("grid.csv");
-    let window = directory.path().join("window.geojson");
-    let exact_output = directory.path().join("exact.json");
-    let rectangular_output = directory.path().join("rectangular.json");
     let counts = [2, 4, 8, 16];
     let mut event_csv = String::from("event_id,x_um,y_um,covariate,offset\n");
     let mut membership_csv = String::from("event_id,quadrature_node_id\n");
@@ -29,92 +24,30 @@ fn weighted_exact_window_lgcp_matches_the_existing_rectangular_field_oracle() {
             writeln!(membership_csv, "{event_id},q-{index}").unwrap();
         }
     }
-    fs::write(&events, event_csv).unwrap();
-    fs::write(&membership, membership_csv).unwrap();
-    fs::write(
-        &quadrature,
-        "node_id,x_um,y_um,weight_um2,covariate,offset\nq-0,0.5,0.5,1,-1,0\nq-1,1.5,0.5,1,1,0\nq-2,0.5,1.5,1,-1,0\nq-3,1.5,1.5,1,1,0\n",
-    )
-    .unwrap();
-    fs::write(
-        &grid,
-        "ix,iy,covariate,offset\n0,0,-1,0\n1,0,1,0\n0,1,-1,0\n1,1,1,0\n",
-    )
-    .unwrap();
-    fs::write(
-        &window,
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[2,0],[2,2],[0,2],[0,0]]]]}"#,
-    )
-    .unwrap();
 
-    rectangular_command(&events, &grid, &rectangular_output)
-        .assert()
-        .success();
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "fit-arbitrary-window-lgcp",
-            "--events",
-            events.to_str().unwrap(),
-            "--event-membership",
-            membership.to_str().unwrap(),
-            "--quadrature",
-            quadrature.to_str().unwrap(),
-            "--window",
-            window.to_str().unwrap(),
-            "--intercept-prior-mean",
-            "1",
-            "--intercept-prior-sd",
-            "1",
-            "--coefficient-prior-mean",
-            "0",
-            "--coefficient-prior-sd",
-            "1",
-            "--field-amplitude",
-            "0.2",
-            "--field-length-scale-um",
-            "1",
-            "--jitter",
-            "0.000001",
-            "--chains",
-            "2",
-            "--tune",
-            "1000",
-            "--draws",
-            "1000",
-            "--target-accept",
-            "0.95",
-            "--seed",
-            "16101",
-            "--maximum-events",
-            "30",
-            "--maximum-quadrature-nodes",
-            "4",
-            "--maximum-draw-node-work",
-            "8000",
-            "--prediction-replicates",
-            "8",
-            "--prediction-seed",
-            "16102",
-            "--maximum-predictive-points",
-            "10000",
-            "--neighbor-radius-um",
-            "1.1",
-            "--maximum-neighbor-pairs",
-            "4",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            exact_output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let exact: serde_json::Value =
-        serde_json::from_slice(&fs::read(exact_output).unwrap()).unwrap();
-    let rectangular: serde_json::Value =
-        serde_json::from_slice(&fs::read(rectangular_output).unwrap()).unwrap();
+    let exact = InputFiles::new(&[
+        ("--events", &event_csv),
+        ("--event-membership", &membership_csv),
+        ("--quadrature", LGCP_QUADRATURE),
+        ("--window", LGCP_WINDOW),
+    ])
+    .run(&format!(
+        "bayes fit-arbitrary-window-lgcp {LGCP} --maximum-draw-node-work 8000"
+    ));
+    let rectangular = InputFiles::new(&[
+        ("--events", &event_csv),
+        (
+            "--grid",
+            "ix,iy,covariate,offset\n0,0,-1,0\n1,0,1,0\n0,1,-1,0\n1,1,1,0\n",
+        ),
+    ])
+    .run(
+        "bayes fit-gridded-lgcp --xmin-um 0 --ymin-um 0 --xmax-um 2 --ymax-um 2 --grid-x 2 \
+         --grid-y 2 --intercept-prior-mean 1 --intercept-prior-sd 1 --coefficient-prior-mean 0 \
+         --coefficient-prior-sd 1 --field-amplitude 0.2 --field-length-scale-um 1 \
+         --jitter 0.000001 --chains 2 --tune 1000 --draws 1000 --target-accept 0.95 \
+         --seed 16101 --timeout-seconds 180",
+    );
     assert_eq!(
         exact["format"],
         "marklab.bayesian_arbitrary_window_lgcp_fit"
@@ -168,57 +101,4 @@ fn weighted_exact_window_lgcp_matches_the_existing_rectangular_field_oracle() {
         exact["claim_status"],
         "experimental_single_pattern_latent_field"
     );
-}
-
-fn rectangular_command(events: &Path, grid: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "bayes",
-        "fit-gridded-lgcp",
-        "--events",
-        events.to_str().unwrap(),
-        "--grid",
-        grid.to_str().unwrap(),
-        "--xmin-um",
-        "0",
-        "--ymin-um",
-        "0",
-        "--xmax-um",
-        "2",
-        "--ymax-um",
-        "2",
-        "--grid-x",
-        "2",
-        "--grid-y",
-        "2",
-        "--intercept-prior-mean",
-        "1",
-        "--intercept-prior-sd",
-        "1",
-        "--coefficient-prior-mean",
-        "0",
-        "--coefficient-prior-sd",
-        "1",
-        "--field-amplitude",
-        "0.2",
-        "--field-length-scale-um",
-        "1",
-        "--jitter",
-        "0.000001",
-        "--chains",
-        "2",
-        "--tune",
-        "1000",
-        "--draws",
-        "1000",
-        "--target-accept",
-        "0.95",
-        "--seed",
-        "16101",
-        "--timeout-seconds",
-        "180",
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
 }

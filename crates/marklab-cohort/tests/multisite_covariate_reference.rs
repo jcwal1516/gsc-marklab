@@ -3,6 +3,10 @@ use marklab_cohort::{
     MultisiteInferenceSpec,
 };
 
+mod support;
+
+use support::fwl;
+
 #[test]
 fn adjusted_site_effects_and_fixed_pool_match_an_independent_qr_fwl_oracle() {
     let records = records();
@@ -36,7 +40,7 @@ fn adjusted_site_effects_and_fixed_pool_match_an_independent_qr_fwl_oracle() {
             .iter()
             .map(|record| record.endpoint)
             .collect::<Vec<_>>();
-        let (effect, standard_error) = fwl(&nuisance, &group, &outcome);
+        let (effect, standard_error, _) = fwl(&nuisance, &group, &outcome);
         assert!((site.effect - effect).abs() < 1e-12);
         assert!((site.standard_error - standard_error).abs() < 1e-12);
         let weight = 1.0 / standard_error.powi(2);
@@ -97,68 +101,4 @@ fn records() -> Vec<MultisiteCovariatePatientRecord> {
             })
         })
         .collect()
-}
-
-fn fwl(nuisance: &[Vec<f64>], group: &[f64], outcome: &[f64]) -> (f64, f64) {
-    let group_fit = qr_fitted(nuisance, group);
-    let outcome_fit = qr_fitted(nuisance, outcome);
-    let group_residual = group
-        .iter()
-        .zip(group_fit)
-        .map(|(value, fit)| value - fit)
-        .collect::<Vec<_>>();
-    let outcome_residual = outcome
-        .iter()
-        .zip(outcome_fit)
-        .map(|(value, fit)| value - fit)
-        .collect::<Vec<_>>();
-    let denominator = dot(&group_residual, &group_residual);
-    let coefficient = dot(&group_residual, &outcome_residual) / denominator;
-    let rss = outcome_residual
-        .iter()
-        .zip(&group_residual)
-        .map(|(outcome, group)| (outcome - coefficient * group).powi(2))
-        .sum::<f64>();
-    let degrees = outcome.len() - nuisance[0].len() - 1;
-    (coefficient, (rss / degrees as f64 / denominator).sqrt())
-}
-
-fn qr_fitted(design: &[Vec<f64>], outcome: &[f64]) -> Vec<f64> {
-    let columns = design[0].len();
-    let mut q = Vec::<Vec<f64>>::with_capacity(columns);
-    let mut r = vec![vec![0.0; columns]; columns];
-    for column in 0..columns {
-        let mut vector = design.iter().map(|row| row[column]).collect::<Vec<_>>();
-        for prior in 0..column {
-            r[prior][column] = dot(&q[prior], &vector);
-            for (value, basis) in vector.iter_mut().zip(&q[prior]) {
-                *value -= r[prior][column] * basis;
-            }
-        }
-        r[column][column] = dot(&vector, &vector).sqrt();
-        assert!(r[column][column] > 1e-12);
-        for value in &mut vector {
-            *value /= r[column][column];
-        }
-        q.push(vector);
-    }
-    let qty = q
-        .iter()
-        .map(|column| dot(column, outcome))
-        .collect::<Vec<_>>();
-    let mut beta = vec![0.0; columns];
-    for row in (0..columns).rev() {
-        let remainder = ((row + 1)..columns)
-            .map(|column| r[row][column] * beta[column])
-            .sum::<f64>();
-        beta[row] = (qty[row] - remainder) / r[row][row];
-    }
-    design.iter().map(|row| dot(row, &beta)).collect()
-}
-
-fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
 }

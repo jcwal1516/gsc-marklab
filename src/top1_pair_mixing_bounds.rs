@@ -13,7 +13,6 @@ use marklab_numerics::summation::NeumaierSum;
 pub(crate) const TOP1_PAIR_MIXING_UNCERTAINTY_SEMANTICS: &str =
     "coordinatewise_conservative_bounds_from_top1_probability_with_declared_source_class_count_without_simplex_imputation";
 
-/// Fixed work and retained-memory ceilings for top-1 multiclass pair bounds.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Top1PairMixingBoundsLimits {
@@ -24,36 +23,16 @@ pub struct Top1PairMixingBoundsLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl Top1PairMixingBoundsLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_classes: usize,
-        maximum_pair_visits: usize,
-        maximum_bound_products: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, Top1PairMixingBoundsError> {
-        if [
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_bound_products,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(Top1PairMixingBoundsError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_classes,
-            maximum_pair_visits,
-            maximum_bound_products,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    Top1PairMixingBoundsLimits,
+    Top1PairMixingBoundsError,
+    maximum_points,
+    maximum_classes,
+    maximum_pair_visits,
+    maximum_bound_products,
+    maximum_retained_bytes,
+);
 
-/// One fixed physical scale for conservative top-1 probability bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Top1PairMixingBoundsConfig {
     radius_um: f64,

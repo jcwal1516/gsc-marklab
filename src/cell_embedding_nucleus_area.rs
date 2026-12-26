@@ -1,17 +1,9 @@
-use std::io::Write;
-
-use marklab_embeddings::{
-    CellEmbeddingArtifact, CellEmbeddingTable, EmbeddingQcSummary, EmbeddingStatus,
-};
-use marklab_project::{ArtifactId, ContentDigest, ContentDigestWriter, MarklabProject};
+use marklab_embeddings::{CellEmbeddingArtifact, CellEmbeddingTable, EmbeddingQcSummary};
+use marklab_project::{ArtifactId, ContentDigest, MarklabProject};
 use thiserror::Error;
 
 use crate::{
-    cell_embedding_cross_covariance::{
-        energy as scalar_embedding_cross_covariance_energy,
-        requirements as scalar_embedding_cross_covariance_requirements,
-        ScalarEmbeddingCrossCovarianceError,
-    },
+    cell_embedding_cross_covariance::{bound_scalar_energy, ScalarEmbeddingLimits},
     scalar_mark::{
         validate_nucleus_area_um2_provenance, BinaryMarkDeclaration, DeclaredScalarIdentity,
         DeclaredScalarInputError, DeclaredScalarPatternInput, NucleusAreaUm2MarkDeclaration,
@@ -22,18 +14,13 @@ use crate::{
 const NUCLEUS_AREA_VALUES_DIGEST_DOMAIN: &[u8] =
     b"marklab-declared-nucleus-area-um2-cell-embedding-values-v1";
 
-/// Availability of declared nucleus-area–cell-embedding cross-covariance energy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus {
-    /// At least two present rows carry nonconstant declared nucleus areas.
     Available,
-    /// Fewer than two embedding rows are present.
     InsufficientPresentRows,
-    /// At least two rows are present but their declared nucleus areas are equal.
     NoNucleusAreaVariation,
 }
 
-/// Descriptive nucleus-area–embedding cross-covariance energy over exact aligned rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
     status: DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus,
@@ -54,22 +41,18 @@ pub struct DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
 }
 
 impl DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
-    /// Whether the numeric energy is available and, if not, why.
     pub fn status(&self) -> DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus {
         self.status
     }
 
-    /// Exact number of embedding rows whose vectors are present.
     pub fn present_row_count(&self) -> u64 {
         self.present_row_count
     }
 
-    /// Fixed-order mean declared nucleus area among present embedding rows.
     pub fn present_nucleus_area_mean_um2(&self) -> Option<f64> {
         self.present_nucleus_area_mean_um2
     }
 
-    /// Exact positive embedding dimension.
     pub fn dimension(&self) -> u32 {
         self.dimension
     }
@@ -79,7 +62,6 @@ impl DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
         self.cross_covariance_energy
     }
 
-    /// Exact declared row, slide, frame, and binary/probability declaration identity.
     pub fn scalar_identity(&self) -> &DeclaredScalarIdentity {
         &self.scalar_identity
     }
@@ -94,32 +76,26 @@ impl DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
         self.probability_mark.as_ref()
     }
 
-    /// Exact concrete nucleus-area declaration whose dense values enter the estimand.
     pub fn nucleus_area_mark(&self) -> &NucleusAreaUm2MarkDeclaration {
         &self.nucleus_area_mark
     }
 
-    /// Domain-separated identity of all ordered CellId-bound nucleus-area `f32` bits.
     pub fn nucleus_area_values_logical_digest(&self) -> ContentDigest {
         self.nucleus_area_values_logical_digest
     }
 
-    /// Exact verified physical embedding-table artifact identity.
     pub fn embedding_artifact_id(&self) -> ArtifactId {
         self.embedding_artifact_id
     }
 
-    /// Exact verified physical row-link artifact identity.
     pub fn row_link_artifact_id(&self) -> ArtifactId {
         self.row_link_artifact_id
     }
 
-    /// Exact cell-embedding model/provenance artifact identity.
     pub fn embedding_provenance_artifact_id(&self) -> ArtifactId {
         self.embedding_provenance_artifact_id
     }
 
-    /// Factual verified embedding status, shape, zero-vector, and logical summary.
     pub fn embedding_qc_summary(&self) -> EmbeddingQcSummary {
         self.embedding_qc_summary
     }
@@ -130,98 +106,40 @@ impl DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
     }
 }
 
-/// Invalid declaration/value/artifact binding, caller limit, or bounded allocation.
 #[derive(Debug, Error)]
 pub enum DeclaredNucleusAreaCellEmbeddingCrossCovarianceError {
-    /// The declared scalar input or the nucleus-area provenance is invalid.
     #[error(transparent)]
     ScalarInput(#[from] DeclaredScalarInputError),
-    /// The compatibility Pattern has no dense nucleus-area column.
     #[error("declared nucleus-area covariance requires Pattern::nucleus_area_um2")]
     NucleusAreaColumnRequired,
-    /// The dense nucleus-area column has the wrong number of rows.
     #[error("nucleus-area column has {observed} rows; expected {expected}")]
-    NucleusAreaLengthMismatch {
-        /// Pattern row count.
-        expected: usize,
-        /// Observed nucleus-area row count.
-        observed: usize,
-    },
-    /// A nucleus-area value is non-finite or not strictly positive.
+    NucleusAreaLengthMismatch { expected: usize, observed: usize },
     #[error("nucleus area at row {row} must be finite and strictly positive")]
-    InvalidNucleusAreaValue {
-        /// First invalid row.
-        row: usize,
-    },
-    /// The materialized table does not match the verified embedding artifact.
+    InvalidNucleusAreaValue { row: usize },
     #[error("declared nucleus-area cell-embedding table and verified artifact disagree")]
     EmbeddingArtifactBindingMismatch,
-    /// A typed vector-artifact mark references a different verified embedding artifact.
     #[error("declared vector mark and supplied verified embedding artifact disagree")]
     VectorArtifactReferenceMismatch,
-    /// Declared and embedding CellIds disagree at one row.
     #[error("declared nucleus-area and cell-embedding identities disagree at row {row}")]
-    CellIdBindingMismatch {
-        /// First mismatched or absent row.
-        row: usize,
-    },
-    /// The validated row traversal exceeds the caller maximum.
+    CellIdBindingMismatch { row: usize },
     #[error(
         "declared nucleus-area cell-embedding rows {required} exceed caller maximum {maximum}"
     )]
-    RowCountBudgetExceeded {
-        /// Exact table row count.
-        required: usize,
-        /// Caller-provided row maximum.
-        maximum: usize,
-    },
-    /// Conservative component visits exceed the caller maximum.
+    RowCountBudgetExceeded { required: usize, maximum: usize },
     #[error(
         "declared nucleus-area cell-embedding component operations {required} exceed caller maximum {maximum}"
     )]
-    ComponentOperationBudgetExceeded {
-        /// Checked two present-row passes plus two dimension passes.
-        required: u64,
-        /// Caller-provided component-operation maximum.
-        maximum: u64,
-    },
-    /// Exact two-accumulator storage exceeds the caller maximum.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error(
         "declared nucleus-area cell-embedding working bytes {required} exceed caller maximum {maximum}"
     )]
-    WorkingByteBudgetExceeded {
-        /// Exact two-accumulator byte count.
-        required: usize,
-        /// Caller-provided working-byte maximum.
-        maximum: usize,
-    },
-    /// A checked count or byte computation overflowed.
+    WorkingByteBudgetExceeded { required: usize, maximum: usize },
     #[error("declared nucleus-area cell-embedding size computation overflowed")]
     SizeOverflow,
-    /// Exact bounded accumulator allocation failed.
     #[error(
         "declared nucleus-area cell-embedding accumulator allocation failed for {requested} bytes"
     )]
-    AllocationFailed {
-        /// Exact requested working bytes.
-        requested: usize,
-    },
-}
-
-impl From<ScalarEmbeddingCrossCovarianceError>
-    for DeclaredNucleusAreaCellEmbeddingCrossCovarianceError
-{
-    fn from(error: ScalarEmbeddingCrossCovarianceError) -> Self {
-        match error {
-            ScalarEmbeddingCrossCovarianceError::RowUnavailable { row } => {
-                Self::CellIdBindingMismatch { row }
-            }
-            ScalarEmbeddingCrossCovarianceError::SizeOverflow => Self::SizeOverflow,
-            ScalarEmbeddingCrossCovarianceError::AllocationFailed { requested } => {
-                Self::AllocationFailed { requested }
-            }
-        }
-    }
+    AllocationFailed { requested: usize },
 }
 
 /// Measure population cross-covariance energy for declared nucleus area and cell embeddings.
@@ -234,12 +152,6 @@ impl From<ScalarEmbeddingCrossCovarianceError>
 /// descriptive only and proves no correlation, normalization, segmentation accuracy, spatial
 /// association, classification, calibration, embedding quality, patient effect, inference,
 /// real-source result, or biological meaning.
-///
-/// # Errors
-///
-/// Returns a typed category when target-project/provenance validation fails, the nucleus-area
-/// column is absent or invalid, the verified artifact/table or ordered CellIds disagree, a caller
-/// limit is insufficient, a checked size overflows, or the bounded allocation fails.
 #[allow(clippy::too_many_arguments)]
 pub fn declared_nucleus_area_cell_embedding_cross_covariance_energy(
     project: &MarklabProject,
@@ -270,181 +182,58 @@ pub fn declared_nucleus_area_cell_embedding_cross_covariance_energy(
         );
     }
 
-    let embedding_qc_summary = table.qc_summary();
-    if embedding_qc_summary != artifact.qc_summary() {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::EmbeddingArtifactBindingMismatch,
-        );
-    }
-    if input
-        .vector_artifact_ref()
-        .is_some_and(|declared_artifact| declared_artifact != artifact)
-    {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::VectorArtifactReferenceMismatch,
-        );
-    }
-    let row_count = table.row_count();
-    if row_count > maximum_rows {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::RowCountBudgetExceeded {
-                required: row_count,
-                maximum: maximum_rows,
-            },
-        );
-    }
-    if input.cell_ids().len() != row_count || nucleus_areas.len() != row_count {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::CellIdBindingMismatch {
-                row: input
-                    .cell_ids()
-                    .len()
-                    .min(nucleus_areas.len())
-                    .min(row_count),
-            },
-        );
-    }
-
-    let mut values_digest = ContentDigest::builder();
-    write_digest_part(&mut values_digest, NUCLEUS_AREA_VALUES_DIGEST_DOMAIN)?;
-    write_digest_part(
-        &mut values_digest,
-        input.scalar_identity().cell_ids_logical_digest().as_bytes(),
-    )?;
-    write_digest_part(
-        &mut values_digest,
-        input
-            .scalar_identity()
-            .declared_input_logical_digest()
-            .as_bytes(),
-    )?;
-    write_digest_part(
-        &mut values_digest,
-        nucleus_area_mark
-            .provenance_artifact_id()
-            .digest()
-            .as_bytes(),
-    )?;
-    let row_count_u64 = u64::try_from(row_count)
-        .map_err(|_| DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::SizeOverflow)?;
-    write_digest_part(&mut values_digest, &row_count_u64.to_be_bytes())?;
-
-    let mut present_area_count = 0_u64;
-    let mut present_area_sum = 0.0_f64;
-    let mut first_present_area = None;
-    let mut has_area_variation = false;
-    for (row_index, ((cell_id, &area), embedding_row)) in input
-        .cell_ids()
-        .iter()
-        .zip(nucleus_areas)
-        .zip((0..row_count).map(|index| table.row(index)))
-        .enumerate()
-    {
-        let embedding_row = embedding_row.map_err(|_| {
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::CellIdBindingMismatch {
-                row: row_index,
-            }
-        })?;
-        if embedding_row.cell_id() != cell_id {
-            return Err(
-                DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::CellIdBindingMismatch {
-                    row: row_index,
-                },
-            );
-        }
-        if !area.is_finite() || area <= 0.0 {
-            return Err(
-                DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::InvalidNucleusAreaValue {
-                    row: row_index,
-                },
-            );
-        }
-        values_digest
-            .write_all(&area.to_bits().to_be_bytes())
-            .map_err(|_| DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::SizeOverflow)?;
-        if embedding_row.status() == EmbeddingStatus::Present {
-            present_area_count = present_area_count
-                .checked_add(1)
-                .ok_or(DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::SizeOverflow)?;
-            present_area_sum += f64::from(area);
-            if let Some(first) = first_present_area {
-                has_area_variation |= area != first;
+    let identity = input.scalar_identity();
+    let covariance = bound_scalar_energy(
+        input,
+        nucleus_areas,
+        table,
+        artifact,
+        &[
+            NUCLEUS_AREA_VALUES_DIGEST_DOMAIN,
+            identity.cell_ids_logical_digest().as_bytes(),
+            identity.declared_input_logical_digest().as_bytes(),
+            nucleus_area_mark
+                .provenance_artifact_id()
+                .digest()
+                .as_bytes(),
+        ],
+        ScalarEmbeddingLimits {
+            maximum_rows,
+            maximum_component_operations,
+            maximum_working_bytes,
+        },
+        |row, area| {
+            if area.is_finite() && area > 0.0 {
+                Ok(())
             } else {
-                first_present_area = Some(area);
+                Err(
+                    DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::InvalidNucleusAreaValue {
+                        row,
+                    },
+                )
             }
-        }
-    }
-    if present_area_count != embedding_qc_summary.present_count() {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::EmbeddingArtifactBindingMismatch,
-        );
-    }
-    let (nucleus_area_values_logical_digest, _) = values_digest.finish();
-
-    let dimension = embedding_qc_summary.dimension();
-    let covariance_requirements =
-        scalar_embedding_cross_covariance_requirements(present_area_count, dimension)
-            .map_err(DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::from)?;
-    if covariance_requirements.component_operations > maximum_component_operations {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::ComponentOperationBudgetExceeded {
-                required: covariance_requirements.component_operations,
-                maximum: maximum_component_operations,
-            },
-        );
-    }
-    if covariance_requirements.working_bytes > maximum_working_bytes {
-        return Err(
-            DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::WorkingByteBudgetExceeded {
-                required: covariance_requirements.working_bytes,
-                maximum: maximum_working_bytes,
-            },
-        );
-    }
-
-    let present_nucleus_area_mean_um2 = (present_area_count > 0).then(|| {
-        let mean = present_area_sum / present_area_count as f64;
-        if mean == 0.0 {
-            0.0
-        } else {
-            mean
-        }
-    });
-    let status = if present_area_count < 2 {
+        },
+    )?;
+    let status = if covariance.present_rows < 2 {
         DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus::InsufficientPresentRows
-    } else if !has_area_variation {
+    } else if covariance.energy.is_none() {
         DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus::NoNucleusAreaVariation
     } else {
         DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus::Available
     };
-
-    let cross_covariance_energy =
-        if status == DeclaredNucleusAreaCellEmbeddingCrossCovarianceStatus::Available {
-            Some(
-                scalar_embedding_cross_covariance_energy(
-                    table,
-                    nucleus_areas,
-                    present_area_count,
-                    present_nucleus_area_mean_um2.expect("available mean must exist"),
-                    covariance_requirements,
-                )
-                .map_err(DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::from)?,
-            )
-        } else {
-            None
-        };
+    let embedding_qc_summary = table.qc_summary();
 
     Ok(DeclaredNucleusAreaCellEmbeddingCrossCovarianceEnergy {
         status,
-        present_row_count: present_area_count,
-        present_nucleus_area_mean_um2,
-        dimension,
-        cross_covariance_energy,
+        present_row_count: covariance.present_rows,
+        present_nucleus_area_mean_um2: covariance.present_mean,
+        dimension: embedding_qc_summary.dimension(),
+        cross_covariance_energy: covariance.energy,
         scalar_identity: input.scalar_identity().clone(),
         binary_mark: input.binary_mark().clone(),
         probability_mark: input.probability_mark().cloned(),
         nucleus_area_mark,
-        nucleus_area_values_logical_digest,
+        nucleus_area_values_logical_digest: covariance.values_digest,
         embedding_artifact_id: artifact.embedding_artifact_id(),
         row_link_artifact_id: artifact.row_link_artifact_id(),
         embedding_provenance_artifact_id: artifact.provenance_artifact_id(),
@@ -453,19 +242,13 @@ pub fn declared_nucleus_area_cell_embedding_cross_covariance_energy(
     })
 }
 
-fn write_digest_part(
-    writer: &mut ContentDigestWriter,
-    bytes: &[u8],
-) -> Result<(), DeclaredNucleusAreaCellEmbeddingCrossCovarianceError> {
-    writer
-        .write_all(&(bytes.len() as u128).to_be_bytes())
-        .and_then(|()| writer.write_all(bytes))
-        .map_err(|_| DeclaredNucleusAreaCellEmbeddingCrossCovarianceError::SizeOverflow)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cell_embedding_cross_covariance::{
+        requirements as scalar_embedding_cross_covariance_requirements,
+        ScalarEmbeddingCrossCovarianceError,
+    };
 
     #[test]
     fn checked_resource_helpers_expose_overflow_and_allocation_failures() {

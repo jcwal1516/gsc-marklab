@@ -24,37 +24,16 @@ pub struct SoftPairMixingLimits {
     pub maximum_retained_bytes: usize,
 }
 
-impl SoftPairMixingLimits {
-    pub fn new(
-        maximum_points: usize,
-        maximum_classes: usize,
-        maximum_values: usize,
-        maximum_pair_visits: usize,
-        maximum_probability_products: usize,
-        maximum_retained_bytes: usize,
-    ) -> Result<Self, SoftPairMixingError> {
-        if [
-            maximum_points,
-            maximum_classes,
-            maximum_values,
-            maximum_pair_visits,
-            maximum_probability_products,
-            maximum_retained_bytes,
-        ]
-        .contains(&0)
-        {
-            return Err(SoftPairMixingError::InvalidResourceLimit);
-        }
-        Ok(Self {
-            maximum_points,
-            maximum_classes,
-            maximum_values,
-            maximum_pair_visits,
-            maximum_probability_products,
-            maximum_retained_bytes,
-        })
-    }
-}
+crate::spatial_config::impl_spatial_limits!(
+    SoftPairMixingLimits,
+    SoftPairMixingError,
+    maximum_points,
+    maximum_classes,
+    maximum_values,
+    maximum_pair_visits,
+    maximum_probability_products,
+    maximum_retained_bytes,
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoftPairMixingConfig {

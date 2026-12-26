@@ -8,7 +8,7 @@ use super::{
     correlated_multitype_lgcp, gaussian_crossed_nested_hierarchy, joint_location_embedding,
     joint_location_mark, multitype_lgcp_sbc,
 };
-use crate::bayes::NutsArgs;
+use crate::{bayes::NutsArgs, spec_files::input_help};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct ArbitraryWindowIppProjectArgs {
@@ -65,57 +65,20 @@ pub(crate) struct ArbitraryWindowIppSpatialPpcProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// Observed point events with coordinates and model covariates.
-    #[arg(long)]
-    pub(super) events: PathBuf,
-    /// Table binding observed events to their declared components or quadrature cells.
-    #[arg(long)]
-    pub(super) event_membership: PathBuf,
-    /// Quadrature nodes, weights and covariates for spatial integration.
-    #[arg(long)]
-    pub(super) quadrature: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior mean for coefficient.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient_prior_mean: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(super) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(super) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(super) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    pub(super) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
+    #[command(flatten)]
+    pub(super) inputs: crate::bayes::ArbitraryWindowMembershipInputArgs,
+    #[command(flatten)]
+    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
+    #[command(flatten)]
+    pub(super) nuts: crate::bayes::PosteriorSamplingArgs,
     /// Random seed for posterior predictive simulation.
     #[arg(long)]
     pub(super) prediction_seed: u64,
     /// Neighborhood radius in micrometers.
     #[arg(long)]
     pub(super) neighbor_radius_um: f64,
-    /// Upper bound on events.
-    #[arg(long)]
-    pub(super) maximum_events: usize,
-    /// Upper bound on quadrature nodes.
-    #[arg(long)]
-    pub(super) maximum_quadrature_nodes: usize,
+    #[command(flatten)]
+    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
     /// Upper bound on neighbor pairs.
     #[arg(long)]
     pub(super) maximum_neighbor_pairs: usize,
@@ -216,15 +179,6 @@ pub(crate) struct ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
     pub(super) out: PathBuf,
 }
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct SmcAbcGrowthFrontProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::bayes::SmcAbcGrowthFrontArgs,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum ProjectCommand {
     /// Test whether cell and patch embeddings add complementary information; cache results in a durable project.
@@ -232,9 +186,15 @@ pub(crate) enum ProjectCommand {
     /// Compare multivariate patient distributions with an energy-distance test; cache results in a durable project.
     CohortEnergy(CohortEnergyProjectArgs),
     /// Estimate randomized treatment effects under declared spatial interference; cache results in a durable project.
-    CausalRandomizedInterference(CausalRandomizedInterferenceProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: units, graph_edges, cluster_assignments, test exposures, permutations and seed"
+    )))]
+    CausalRandomizedInterference(SpecProjectArgs),
     /// Estimate expected information gain for a Gaussian observation design; cache results in a durable project.
-    GaussianEig(GaussianEigProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: candidate_id, prior_mean, prior_sd, sensitivity, noise_sd and sample counts"
+    )))]
+    GaussianEig(SpecProjectArgs),
     /// Test covariate-adjusted group effects with cluster-level permutations; cache results in a durable project.
     CohortClusterCovariatePermutation(CohortClusterCovariatePermutationProjectArgs),
     /// Cache hierarchical Max-T tests of ordered endpoint families in a durable project.
@@ -242,21 +202,21 @@ pub(crate) enum ProjectCommand {
     /// Bootstrap patients and their nested specimens; cache results in a durable project.
     CohortHierarchicalBootstrap(CohortHierarchicalBootstrapProjectArgs),
     /// Cache an equivalence test of the mean patient effect in a durable project.
-    CohortEquivalence(CohortEquivalenceProjectArgs),
+    CohortEquivalence(InProject<crate::cohort::EquivalenceArgs>),
     /// Cache a noninferiority test of the mean patient effect in a durable project.
-    CohortNoninferiority(CohortNoninferiorityProjectArgs),
+    CohortNoninferiority(InProject<crate::cohort::NoninferiorityArgs>),
     /// Test multiple patient-level endpoints with max-T correction; cache results in a durable project.
     CohortMaxT(CohortMaxTProjectArgs),
     /// Reduce nested spatial fields to patient-level endpoint inference; cache results in a durable project.
-    PatientNestedFields(PatientNestedFieldsProjectArgs),
+    PatientNestedFields(InProject<crate::cohort::patient_nested_fields::RunArgs>),
     /// Cache exact Max-T calibration over assignments of fixed patient vectors in a durable project.
-    MaxTCalibration(MaxTCalibrationProjectArgs),
+    MaxTCalibration(InProject<crate::cohort::max_t_calibration::RunArgs>),
     /// Compare multivariate patient distributions with a kernel MMD test; cache results in a durable project.
     CohortMmd(CohortMmdProjectArgs),
     /// Estimate site-aware group contrasts with covariate adjustment; cache results in a durable project.
     CohortMultisiteCovariateContrast(CohortMultisiteCovariateContrastProjectArgs),
     /// Compute semivariograms after projecting embedding vectors; cache results in a durable project.
-    ProjectedEmbeddingVariograms(ProjectedEmbeddingVariogramsProjectArgs),
+    ProjectedEmbeddingVariograms(InProject<crate::bayes::ProjectedEmbeddingVariogramsArgs>),
     /// Measure embedding-vector dissimilarity across distance bins; cache results in a durable project.
     VectorSemivariogram(VectorSemivariogramProjectArgs),
     /// Measure local spatial association in multivariate observations; cache results in a durable project.
@@ -274,7 +234,10 @@ pub(crate) enum ProjectCommand {
     /// Measure local embedding variation around graph nodes; cache results in a durable project.
     LocalEmbeddingRoughness(LocalEmbeddingRoughnessProjectArgs),
     /// Smooth repeated observations with a linear Gaussian state-space model; cache results in a durable project.
-    LongitudinalKalmanSmooth(LongitudinalKalmanSmoothProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON state-space spec: observations, transition/observation matrices, covariances, prior"
+    )))]
+    LongitudinalKalmanSmooth(SpecProjectArgs),
     /// Combine embedding kernels across declared spatial scales; cache results in a durable project.
     MultiscaleEmbeddingKernel(MultiscaleEmbeddingKernelProjectArgs),
     /// Retrieve embedding-nearest regions under a declared leakage policy; cache results in a durable project.
@@ -282,47 +245,95 @@ pub(crate) enum ProjectCommand {
     /// Compare marked spatial patterns before and after a declared transition; cache results in a durable project.
     MarkedPrepost(MarkedPrepostProjectArgs),
     /// Diffuse a signal on a sparse radius-neighbor graph; cache results in a durable project.
-    SparseRadiusHeat(SparseRadiusHeatProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: nodes, radius_um, time, tolerance, maximum_order and work limits"
+    )))]
+    SparseRadiusHeat(SpecProjectArgs),
     /// Construct a spectral basis on a sparse radius-neighbor graph; cache results in a durable project.
-    SparseRadiusBasis(SparseRadiusBasisProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: nodes, radius_um, mode_count, solver tolerances and work limits"
+    )))]
+    SparseRadiusBasis(SpecProjectArgs),
     /// Summarize typed triangle motifs in a graph; cache results in a durable project.
-    GraphMotifTriangleSummary(GraphMotifTriangleSummaryProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: labelled nodes, edges, motif_id, required_labels, permutations and seed"
+    )))]
+    GraphMotifTriangleSummary(SpecProjectArgs),
     /// Infer a growth rate with sequentially tightened ABC tolerances; cache results in a durable project.
-    SmcAbcGrowthFront(Box<SmcAbcGrowthFrontProjectArgs>),
+    SmcAbcGrowthFront(Box<InProject<crate::bayes::SmcAbcGrowthFrontArgs>>),
     /// Fit a regression whose selected coefficient varies over space; cache results in a durable project.
     SpatialVaryingCoefficient(SpatialVaryingCoefficientProjectArgs),
     /// Estimate a three-dimensional K function in a declared window; cache results in a durable project.
-    Spatial3dKFunction(Spatial3dKFunctionProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: points, cuboid window, voxel_spacing, radii_um, correction and pair limit"
+    )))]
+    Spatial3dKFunction(SpecProjectArgs),
     /// Estimate a three-dimensional K function within a voxel window; cache results in a durable project.
-    Spatial3dVoxelKFunction(Spatial3dVoxelKFunctionProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: points, voxel-union window, radii_um, correction and work limits"
+    )))]
+    Spatial3dVoxelKFunction(SpecProjectArgs),
     /// Propagate serial-section registration into a voxel-window K analysis; cache results in a durable project.
-    Spatial3dRegisteredSerialVoxelK(Spatial3dRegisteredSerialVoxelKProjectArgs),
+    #[command(mut_args(input_help("JSON spec: patient, specimen and timepoint IDs, registered sections, voxel window, radii_um")))]
+    Spatial3dRegisteredSerialVoxelK(SpecProjectArgs),
     /// Compare longitudinal voxel-window K curves under registration uncertainty; cache results in a durable project.
-    Spatial3dRegisteredLongitudinalVoxelKChange(
-        Spatial3dRegisteredLongitudinalVoxelKChangeProjectArgs,
-    ),
+    #[command(mut_args(input_help(
+        "JSON spec: patient/lesion IDs, baseline and follow_up volumes, deformation draws, limits"
+    )))]
+    Spatial3dRegisteredLongitudinalVoxelKChange(SpecProjectArgs),
     /// Measure signal energy in a sparse radius-graph spectral basis; cache results in a durable project.
-    SparseRadiusFourierEnergy(SparseRadiusFourierEnergyProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: a sparse-radius basis spec plus projection and retained-byte limits"
+    )))]
+    SparseRadiusFourierEnergy(SpecProjectArgs),
     /// Assess heat-diffusion sensitivity to graph perturbations; cache results in a durable project.
-    SparseRadiusHeatStability(SparseRadiusHeatStabilityProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: sparse-radius heat settings plus jitter replicates, seed and total limits"
+    )))]
+    SparseRadiusHeatStability(SpecProjectArgs),
     /// Compute diffusion-wavelet features on a sparse radius graph; cache results in a durable project.
-    SparseRadiusDiffusionWavelet(SparseRadiusDiffusionWaveletProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: nodes, radius_um, wavelet times, tolerance and work limits"
+    )))]
+    SparseRadiusDiffusionWavelet(SpecProjectArgs),
     /// Compute multiscale scattering features on a sparse radius graph; cache results in a durable project.
-    SparseRadiusScattering(SparseRadiusScatteringProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: nodes, radius_um, times, scattering_order, tolerance and work limits"
+    )))]
+    SparseRadiusScattering(SpecProjectArgs),
     /// Fit a sparse conditional autoregressive spatial model; cache results in a durable project.
-    SparseCarFit(SparseCarFitProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: observations, edges, rho, tau, draws, seed and solver limits"
+    )))]
+    SparseCarFit(SpecProjectArgs),
     /// Fit overdispersed counts with hierarchical rate variation; cache results in a durable project.
-    NegativeBinomialHierarchy(NegativeBinomialHierarchyProjectArgs),
+    #[command(mut_args(input_help("JSON spec: patient/slide/ROI observations with count, area and predictor; priors; sampling")))]
+    NegativeBinomialHierarchy(SpecProjectArgs),
     /// Compute witness-complex persistence from selected landmarks; cache results in a durable project.
-    WitnessPersistence(WitnessPersistenceProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: points, landmark method and count, max_scale_um, coefficient field and limits"
+    )))]
+    WitnessPersistence(SpecProjectArgs),
     /// Cache witness persistence under perturbations of all point coordinates in a durable project.
-    WitnessPersistenceStability(WitnessPersistenceStabilityProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: witness persistence settings plus jitter replicates, seed and tolerances"
+    )))]
+    WitnessPersistenceStability(SpecProjectArgs),
     /// Measure bottleneck stability of witness persistence diagrams; cache results in a durable project.
-    WitnessPersistenceBottleneckStability(WitnessPersistenceBottleneckStabilityProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: a witness stability spec plus bottleneck distance and execution limits"
+    )))]
+    WitnessPersistenceBottleneckStability(SpecProjectArgs),
     /// Fit a spatial factor on an adaptive mesh inside a polygonal window; cache results in a durable project.
-    AdaptiveWindowSpde(AdaptiveWindowSpdeProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: window_frame, MultiPolygon window, mesh controls, kappa, tau and observations"
+    )))]
+    AdaptiveWindowSpde(SpecProjectArgs),
     /// Fit an adaptive SPDE with declared local scale and anisotropy; cache results in a durable project.
-    NonstationaryAdaptiveWindowSpde(NonstationaryAdaptiveWindowSpdeProjectArgs),
+    #[command(mut_args(input_help(
+        "JSON spec: window, mesh controls, background and parameter_regions, factor_observations"
+    )))]
+    NonstationaryAdaptiveWindowSpde(SpecProjectArgs),
     /// Evaluate an inhomogeneous Poisson likelihood in a polygonal window; cache results in a durable project.
     ArbitraryWindowIppLikelihood(Box<ArbitraryWindowIppProjectArgs>),
     /// Fit a Poisson intensity model in a polygonal observation window; cache results in a durable project.
@@ -403,26 +414,17 @@ pub(crate) struct InProject<A: clap::Args> {
     pub(super) command: A,
 }
 
+// Each variant supplies the `input` help with `input_help`.
 #[derive(Debug, clap::Args)]
-pub(crate) struct NegativeBinomialHierarchyProjectArgs {
+pub(crate) struct SpecProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
     pub(super) project: PathBuf,
-    /// JSON spec: patient/slide/ROI observations with count, area and predictor; priors; sampling.
     #[arg(long)]
     pub(super) input: PathBuf,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct MaxTCalibrationProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::cohort::max_t_calibration::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -507,32 +509,6 @@ pub(crate) struct CohortEnergyLimits {
     /// Maximum working memory in mebibytes.
     #[arg(long)]
     pub(super) memory_budget_mib: usize,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct CausalRandomizedInterferenceProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: units, graph_edges, cluster_assignments, test exposures, permutations and seed.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct GaussianEigProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: candidate_id, prior_mean, prior_sd, sensitivity, noise_sd and sample counts.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
@@ -683,33 +659,6 @@ pub(crate) struct CohortHierarchicalBootstrapLimits {
     /// Maximum working memory in mebibytes.
     #[arg(long)]
     pub(super) memory_budget_mib: usize,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct CohortEquivalenceProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::cohort::EquivalenceArgs,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct CohortNoninferiorityProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::cohort::NoninferiorityArgs,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct PatientNestedFieldsProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::cohort::patient_nested_fields::RunArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -872,15 +821,6 @@ pub(crate) struct CohortMultisiteCovariateContrastLimits {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct ProjectedEmbeddingVariogramsProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) command: crate::bayes::ProjectedEmbeddingVariogramsArgs,
-}
-
-#[derive(Debug, clap::Args)]
 pub(crate) struct VectorSemivariogramProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
@@ -897,18 +837,8 @@ pub(crate) struct VectorSemivariogramProjectArgs {
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-    /// Upper bound on points.
-    #[arg(long)]
-    pub(super) maximum_points: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on pair visits.
-    #[arg(long)]
-    pub(super) maximum_pair_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
+    #[command(flatten)]
+    pub(super) limits: EmbeddingPairLimits,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1001,14 +931,14 @@ pub(crate) struct KernelMarkCorrelationProjectArgs {
     pub(super) global_reference_tolerance: f64,
 
     #[command(flatten)]
-    pub(super) limits: KernelMarkCorrelationLimits,
+    pub(super) limits: EmbeddingPairLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct KernelMarkCorrelationLimits {
+pub(crate) struct EmbeddingPairLimits {
     /// Upper bound on points.
     #[arg(long)]
     pub(super) maximum_points: usize,
@@ -1048,26 +978,10 @@ pub(crate) struct EmbeddingSpatialDependenceEnvelopeProjectArgs {
     pub(super) seed: u64,
 
     #[command(flatten)]
-    pub(super) limits: EmbeddingSpatialDependenceEnvelopeLimits,
+    pub(super) limits: EmbeddingPairLimits,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, clap::Args)]
-pub(crate) struct EmbeddingSpatialDependenceEnvelopeLimits {
-    /// Upper bound on points.
-    #[arg(long)]
-    pub(super) maximum_points: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on pair visits.
-    #[arg(long)]
-    pub(super) maximum_pair_visits: u64,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1159,19 +1073,6 @@ pub(crate) struct LocalEmbeddingRoughnessProjectArgs {
 
     #[command(flatten)]
     pub(super) limits: GraphSignalLimits,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct LongitudinalKalmanSmoothProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON state-space spec: observations, transition/observation matrices, covariances, prior.
-    #[arg(long)]
-    pub(super) input: PathBuf,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,
@@ -1270,45 +1171,6 @@ pub(crate) struct MarkedPrepostProjectArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusHeatProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: nodes, radius_um, time, tolerance, maximum_order and work limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusBasisProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: nodes, radius_um, mode_count, solver tolerances and work limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct GraphMotifTriangleSummaryProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: labelled nodes, edges, motif_id, required_labels, permutations and seed.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
 pub(crate) struct SpatialVaryingCoefficientProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
@@ -1349,188 +1211,6 @@ pub(crate) struct SpatialVaryingCoefficientProjectArgs {
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseCarFitProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: observations, edges, rho, tau, draws, seed and solver limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct Spatial3dKFunctionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: points, cuboid window, voxel_spacing, radii_um, correction and pair limit.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct Spatial3dVoxelKFunctionProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: points, voxel-union window, radii_um, correction and work limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct Spatial3dRegisteredSerialVoxelKProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: patient, specimen and timepoint IDs, registered sections, voxel window, radii_um.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct Spatial3dRegisteredLongitudinalVoxelKChangeProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: patient/lesion IDs, baseline and follow_up volumes, deformation draws, limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusFourierEnergyProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: a sparse-radius basis spec plus projection and retained-byte limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusHeatStabilityProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: sparse-radius heat settings plus jitter replicates, seed and total limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusDiffusionWaveletProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: nodes, radius_um, wavelet times, tolerance and work limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SparseRadiusScatteringProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: nodes, radius_um, times, scattering_order, tolerance and work limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct WitnessPersistenceProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: points, landmark method and count, max_scale_um, coefficient field and limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct WitnessPersistenceStabilityProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: witness persistence settings plus jitter replicates, seed and tolerances.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct WitnessPersistenceBottleneckStabilityProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: a witness stability spec plus bottleneck distance and execution limits.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct AdaptiveWindowSpdeProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: window_frame, MultiPolygon window, mesh controls, kappa, tau and observations.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct NonstationaryAdaptiveWindowSpdeProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON spec: window, mesh controls, background and parameter_regions, factor_observations.
-    #[arg(long)]
-    pub(super) input: PathBuf,
     /// Destination for the analysis output.
     #[arg(long)]
     pub(super) out: PathBuf,

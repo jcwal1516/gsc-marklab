@@ -1,4 +1,4 @@
-use marklab_project::ArtifactId;
+use marklab_project::{ArtifactId, ArtifactRecord};
 
 use crate::{
     multiscale::physical::{
@@ -9,8 +9,58 @@ use crate::{
     CellPatchLink,
 };
 
-use super::ColumnarError;
-use crate::columnar::logical::{ColumnRole, LogicalColumn, LogicalRow};
+use super::{validate_spatial_record, ColumnarError};
+use crate::columnar::logical::{aggregate_decoded_bytes, ColumnRole, LogicalColumn, LogicalRow};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CellPatchTable {
+    Assignment,
+    Edge,
+}
+
+impl CellPatchTable {
+    pub(crate) fn role(self) -> SpatialArtifactRole {
+        match self {
+            Self::Assignment => SpatialArtifactRole::CellPatchAssignment,
+            Self::Edge => SpatialArtifactRole::CellPatchEdge,
+        }
+    }
+
+    pub(crate) fn row_count(self, link: &CellPatchLink) -> usize {
+        match self {
+            Self::Assignment => link.assignment_count(),
+            Self::Edge => link.edge_count(),
+        }
+    }
+
+    pub(crate) fn decoded_bytes(
+        self,
+        link: &CellPatchLink,
+        batch_rows: usize,
+    ) -> Result<u64, ColumnarError> {
+        match self {
+            Self::Assignment => aggregate_decoded_bytes(link.assignments(), batch_rows),
+            Self::Edge => aggregate_decoded_bytes(link.edges(), batch_rows),
+        }
+    }
+
+    pub(crate) fn validate_record(
+        self,
+        record: &ArtifactRecord,
+        encoded_len: u64,
+        encoding: SpatialPhysicalEncoding,
+        link: &CellPatchLink,
+    ) -> Result<(), ColumnarError> {
+        validate_spatial_record(
+            record,
+            encoded_len,
+            self.role(),
+            encoding,
+            self.row_count(link),
+            &cell_patch_dependencies(link),
+        )
+    }
+}
 
 impl LogicalRow for CellPatchAssignment {
     const COLUMNS: &'static [LogicalColumn<Self>] = &[

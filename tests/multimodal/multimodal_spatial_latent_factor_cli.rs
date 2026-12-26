@@ -1,13 +1,12 @@
 #![cfg(feature = "cli")]
 
+use crate::support::command::run;
 use std::fs;
 
 use assert_cmd::Command;
 
 #[test]
 fn pymc_matern_spatial_factor_recovers_masked_shared_field_values() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("spatial_factor.json");
     let rows = (0..12)
         .map(|index| {
             let x = index as f64 / 11.0;
@@ -41,24 +40,8 @@ fn pymc_matern_spatial_factor_recovers_masked_shared_field_values() {
         "seed":37,
         "timeout_seconds":90
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
 
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "spatial-latent-factor",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    let result = run("multimodal spatial-latent-factor", fixture.to_string());
     assert_eq!(result["format"], "marklab.spatial_latent_factor_model");
     assert_eq!(result["backend"]["version"], "pymc-6.3.0");
     assert_eq!(result["masked_predictions"].as_array().unwrap().len(), 3);

@@ -107,6 +107,51 @@ fn composition_pools_exposure_keeps_zeros_and_respects_holes() {
 }
 
 #[test]
+fn composition_accepts_one_tile_that_covers_a_window() {
+    // Clipping the whole window rounds its corners to the overlay engine's grid, which is coarser
+    // for a wider tile.
+    for (width, corners, area_um2) in [
+        (
+            2_000,
+            [
+                [-39.6, -36.2],
+                [1021.4, -75.2],
+                [1043.1, 1078.9],
+                [-61.6, 1038.0],
+            ],
+            1_206_457.47,
+        ),
+        (
+            20_000,
+            [
+                [-87.2, -67.9],
+                [1059.8, -72.9],
+                [1086.9, 1026.8],
+                [-50.9, 1036.7],
+            ],
+            1_259_332.325,
+        ),
+    ] {
+        let mut input = recipe();
+        let [a, b, c, d] = corners;
+        for slide in input["study"]["slides"].as_array_mut().unwrap() {
+            slide["window"] = json!({"type":"MultiPolygon","coordinates":[[[a, b, c, d, a]]]});
+        }
+        input["design"]["maup"]["origin_um"] = json!([-500, -500]);
+        input["design"]["maup"]["grids"] =
+            json!([{"id":"base","width_um":width,"offset_um":[0,0]}]);
+        let result = serde_json::to_value(
+            marklab::pathology::analyze_pathology_composition(&serde_json::to_vec(&input).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let grid = &result["slides"][0]["grids"][0];
+        assert_eq!(grid["tiles"].as_array().unwrap().len(), 1);
+        assert!((grid["area_mm2"].as_f64().unwrap() - area_um2 / 1e6).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn composition_balances_and_grid_offsets_have_independent_oracles() {
     let mut input = recipe();
     input["design"]["balances"][0]["kind"] = json!("geometric_balance");

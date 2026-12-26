@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""SciPy worker for patient-level probability calibration (Platt scaling)."""
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -16,20 +14,16 @@ from scipy.special import expit
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.logistic_calibration import clipped_logit, platt_targets
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     is_identifier,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
     validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 100,000 patient rows. Each CSV
@@ -193,8 +187,7 @@ def reliability(
     return rows, ece
 
 
-def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = validate_request(json.loads(raw), lock_digest, worker_digest)
+def run(request: dict[str, Any]) -> dict[str, Any]:
     training = [row for row in request["rows"] if row["split"] == "training_oof"]
     test = [row for row in request["rows"] if row["split"] == "test"]
     training_scores = np.asarray([row["score"] for row in training], dtype=np.float64)
@@ -206,10 +199,6 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     calibration_intercept, calibration_slope = calibration_diagnostics(probabilities, test_labels)
     bins, ece = reliability(probabilities, test_labels, request["bins"])
     return {
-        "format": "marklab.scipy_prediction_calibration_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
         "calibrator": {
             "intercept": float(parameters[0]),
             "slope": float(parameters[1]),
@@ -236,10 +225,13 @@ def run(raw: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    result = run(raw, lock_digest, worker_digest)
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate_request,
+        run,
+        "marklab.scipy_prediction_calibration_worker_result",
+    )
 
 
 if __name__ == "__main__":

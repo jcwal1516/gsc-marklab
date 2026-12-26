@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPy prior-generator calibration of the fixed-kernel replicated multitype LGCP."""
 
 from __future__ import annotations
 
@@ -13,8 +12,8 @@ import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
+from marklab_worker_support import multitype_lgcp as lgcp
 from marklab_worker_support import multitype_lgcp_calibration as calibration
-from marklab_worker_support.multitype_lgcp import validate_fixed_kernel_request
 from marklab_worker_support.protocol import (
     MIB,
     integer,
@@ -42,7 +41,7 @@ def validate(request: Any, lock_sha: str, worker_sha: str, source_sha: str) -> d
         REQUEST_FORMAT,
         lock_sha,
         worker_sha,
-        lambda source: validate_fixed_kernel_request(source, lock_sha, source_sha),
+        lambda source: lgcp.validate_fixed_kernel_request(source, lock_sha, source_sha),
         "maximum_field_covariance_rmse_scale",
     )
     resources = obj(
@@ -96,15 +95,6 @@ def field_oracle(config: dict[str, Any], latent: np.ndarray) -> dict[str, Any]:
 def calibrate(
     config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 ) -> dict[str, Any]:
-    """Draw from the model prior and compare the draws with their analytic moments.
-
-    Prior: per type, ``intercept ~ Normal(intercept_mean, intercept_sd)``, group and covariate
-    effects ``~ Normal(0, sd)``, and patient and pattern SDs ``~ HalfNormal(scale)``; patient
-    effects ``sd * z`` and pattern effects ``sd * z`` with ``z`` centred within each patient;
-    the latent field is ``L w`` with ``w ~ Normal(0, I)`` for the fixed Matern-3/2 Cholesky
-    factor ``L``, centred within each pattern. Counts are Poisson with the log intensity of
-    ``calibration.log_expected_counts``.
-    """
     rng = np.random.default_rng(seed_for(config["seed"]))
     replicates = config["replicates"]
     types = len(config["types"])
@@ -112,7 +102,7 @@ def calibrate(
     patient_raw = rng.normal(size=(replicates, len(config["patient_ids"]), types))
     pattern_raw = rng.normal(size=(replicates, len(config["pattern_ids"]), types))
     patient_effect = draws["patient_sd"][:, None, :] * patient_raw
-    calibration.center_patterns_within_patients(pattern_raw, config)
+    lgcp.center_patterns_within_patients(pattern_raw, config)
     pattern_effect = draws["pattern_sd"][:, None, :] * pattern_raw
     field_raw = rng.normal(size=(replicates, types, len(config["weights"])))
     latent = np.einsum("rtn,mn->rtm", field_raw, config["cholesky"])
@@ -124,9 +114,7 @@ def calibrate(
             maximum_centering_error,
             float(np.max(np.abs(latent[:, :, selected].sum(axis=2)))),
         )
-    log_expected = calibration.log_expected_counts(
-        config, draws, patient_effect, pattern_effect, latent
-    )
+    log_expected = lgcp.log_expected_counts(config, draws, patient_effect, pattern_effect, latent)
     poisson = calibration.poisson_oracle(config, rng, log_expected)
     moments = calibration.hierarchy_moment_checks(config, draws)
     field = {"maximum_centering_error": maximum_centering_error, **field_oracle(config, latent)}

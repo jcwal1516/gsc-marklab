@@ -12,7 +12,7 @@ use super::cli_schema::PartialOtArgs;
 use super::cli_schema::SinkhornOtArgs;
 use super::cli_schema::UnbalancedSinkhornArgs;
 use super::worker_identity;
-use super::{embedding_spatial, exact_csv_rows, publish_json, run_worker, CliError};
+use super::{embedding_spatial, exact_csv_rows, publish_json, CliError, Prepared};
 
 #[derive(Deserialize)]
 struct SourceRow {
@@ -134,14 +134,12 @@ pub(super) fn run_partial(args: PartialOtArgs) -> Result<(), CliError> {
         identity.environment_lock_sha256,
         identity.worker_sha256,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, worker_name, &request_bytes, timeout_seconds)?;
-    let result: PartialTransportWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(
+    Prepared::new(request, (), timeout_seconds)?.publish_fit(
+        repository,
+        worker_name,
         &out,
-        &PartialOutput {
+        PartialTransportWorkerResult::validate,
+        |result, _, ()| PartialOutput {
             format: "marklab.partial_ot",
             version: 1,
             source_sha256: marklab_bayes::sha256_hex(&inputs.files.source),

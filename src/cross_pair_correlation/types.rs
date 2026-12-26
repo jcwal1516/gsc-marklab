@@ -65,12 +65,7 @@ impl CategoricalCrossPairCorrelationConfig {
                 "source and target must be distinct bounded labels".into(),
             ));
         }
-        if permutations == 0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha >= 1.0
-            || (permutations.saturating_add(1) as f64) * alpha < 1.0
-        {
+        if !crate::spatial_config::resolvable_inference(permutations, alpha) {
             return Err(CategoricalCrossPairCorrelationError::InvalidConfig(
                 "permutations/alpha do not support exact inference".into(),
             ));

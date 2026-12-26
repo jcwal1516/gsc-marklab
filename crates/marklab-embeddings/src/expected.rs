@@ -14,7 +14,6 @@ use crate::{
 const MAGIC: &[u8; 8] = b"ML-ECS\0\x01";
 const DIGEST_DOMAIN: &[u8] = b"marklab-cell-embedding-expected-cells-v1";
 
-/// Immutable canonical set of cells expected to have embedding rows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpectedCellSet {
     selection_rule: String,
@@ -23,7 +22,6 @@ pub struct ExpectedCellSet {
 }
 
 impl ExpectedCellSet {
-    /// Validate a bounded rule and strictly increasing unique cell IDs.
     pub fn new(
         selection_rule: impl Into<String>,
         cells: Vec<CellId>,
@@ -44,7 +42,6 @@ impl ExpectedCellSet {
         })
     }
 
-    /// Bounded token naming the explicit selection rule.
     pub fn selection_rule(&self) -> &str {
         &self.selection_rule
     }
@@ -54,12 +51,10 @@ impl ExpectedCellSet {
         &self.cells
     }
 
-    /// Domain-separated logical digest independent of artifact encoding.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Encode the exact streamable expected-cell artifact bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, EmbeddingError> {
         let required = self.encoded_byte_len()?;
         let count = u64::try_from(self.cells.len()).map_err(|_| EmbeddingError::SizeOverflow)?;
@@ -123,7 +118,6 @@ impl ExpectedCellSet {
         comparator.finish()
     }
 
-    /// Decode exact bytes after enforcing the caller's encoded-byte budget.
     pub fn from_bytes(bytes: &[u8], maximum_bytes: usize) -> Result<Self, EmbeddingError> {
         if bytes.len() > maximum_bytes {
             return Err(EmbeddingError::EncodedByteBudgetExceeded {

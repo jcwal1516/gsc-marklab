@@ -4,23 +4,20 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use arrow_ipc::convert::try_fb_to_schema;
 use marklab_project::ContentDigest;
 
-use crate::{CellPatchAssignment, CellPatchEdge, CellPatchLink};
+use crate::CellPatchLink;
 
 #[cfg(test)]
 use super::super::super::physical::validate_record_batch_features;
 use super::super::super::physical::{
     decode_footer, read_footer, traverse_record_batches, validate_footer_features,
 };
-use super::profile::{
-    arrow_failure, expected_schema, validate_flatbuffer_schema, CellPatchArrowProfile,
-};
+use super::profile::{arrow_failure, expected_schema, validate_flatbuffer_schema};
 use crate::columnar::{
     arrow::{
         columns::{validate_record_message, BitmapPadding, BodyChecks},
         profile::{EOS_BYTES, RECORD_BATCH_ROWS},
     },
-    logical::aggregate_decoded_bytes,
-    multiscale::{enforce_decoded_budget, enforce_file_budget},
+    multiscale::{enforce_decoded_budget, enforce_file_budget, CellPatchTable},
     ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 
@@ -55,29 +52,27 @@ pub(crate) struct CommonArrowPreflight {
     pub(super) maximum_batch_decoded_bytes: usize,
 }
 
-/// Validate borrowed cell-patch assignment Arrow bytes through raw bounded preflight only.
 pub fn preflight_cell_patch_assignment_table_arrow_bytes(
     bytes: &[u8],
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchAssignmentArrowPreflight, ColumnarError> {
-    preflight_bytes(bytes, CellPatchArrowProfile::Assignment, link, budgets)
+    preflight_bytes(bytes, CellPatchTable::Assignment, link, budgets)
         .map(CellPatchAssignmentArrowPreflight::from_common)
 }
 
-/// Validate borrowed cell-patch edge Arrow bytes through raw bounded preflight only.
 pub fn preflight_cell_patch_edge_table_arrow_bytes(
     bytes: &[u8],
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchEdgeArrowPreflight, ColumnarError> {
-    preflight_bytes(bytes, CellPatchArrowProfile::Edge, link, budgets)
+    preflight_bytes(bytes, CellPatchTable::Edge, link, budgets)
         .map(CellPatchEdgeArrowPreflight::from_common)
 }
 
 fn preflight_bytes(
     bytes: &[u8],
-    profile: CellPatchArrowProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CommonArrowPreflight, ColumnarError> {
@@ -95,7 +90,7 @@ fn preflight_bytes(
 pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     content_digest: ContentDigest,
-    profile: CellPatchArrowProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CommonArrowPreflight, ColumnarError> {
@@ -118,7 +113,7 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
     let row_count = profile.row_count(link);
-    let expected_decoded_bytes = decoded_bytes(profile, link)?;
+    let expected_decoded_bytes = profile.decoded_bytes(link, RECORD_BATCH_ROWS)?;
     enforce_decoded_budget(expected_decoded_bytes, budgets)?;
     let schema_end = super::super::super::physical::validate_schema_message(
         reader,
@@ -144,7 +139,7 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
         row_count,
         budgets,
         |message, body, declared_body_len, start, rows| match profile {
-            CellPatchArrowProfile::Assignment => validate_record_message(
+            CellPatchTable::Assignment => validate_record_message(
                 message,
                 body,
                 declared_body_len,
@@ -153,7 +148,7 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
                 rows,
                 BODY_CHECKS,
             ),
-            CellPatchArrowProfile::Edge => validate_record_message(
+            CellPatchTable::Edge => validate_record_message(
                 message,
                 body,
                 declared_body_len,
@@ -181,20 +176,6 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
         maximum_batch_decoded_bytes: usize::try_from(traversal.maximum_batch_decoded_bytes)
             .map_err(|_| ColumnarError::SizeOverflow)?,
     })
-}
-
-fn decoded_bytes(
-    profile: CellPatchArrowProfile,
-    link: &CellPatchLink,
-) -> Result<u64, ColumnarError> {
-    match profile {
-        CellPatchArrowProfile::Assignment => {
-            aggregate_decoded_bytes::<CellPatchAssignment>(link.assignments(), RECORD_BATCH_ROWS)
-        }
-        CellPatchArrowProfile::Edge => {
-            aggregate_decoded_bytes::<CellPatchEdge>(link.edges(), RECORD_BATCH_ROWS)
-        }
-    }
 }
 
 #[cfg(test)]

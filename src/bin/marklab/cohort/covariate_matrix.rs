@@ -1,5 +1,3 @@
-use std::{collections::BTreeMap, path::PathBuf};
-
 use marklab_cohort::{
     patient_blocked_covariate_matrix_freedman_lane, patient_covariate_matrix_freedman_lane,
     CovariateMatrixPatientRecord, CovariateMatrixPermutationResult, CovariatePermutationSpec,
@@ -7,7 +5,12 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{input::open_input_file, publication::publish_json, CliAlternative, CohortError};
+use super::{
+    covariate::{Groups, Patients, Permutations},
+    input::{csv_rows_with_optional_block, group_covariates, open_input_file},
+    publication::publish_json,
+    CliAlternative, CohortError, GroupPermutationArgs,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,58 +64,13 @@ struct Design {
 }
 
 #[derive(Debug, Serialize)]
-struct Patients {
-    total: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Groups {
-    group_a: String,
-    group_b: String,
-    group_a_patients: usize,
-    group_b_patients: usize,
-}
-
-#[derive(Debug, Serialize)]
 struct Covariates {
     names: Vec<String>,
     centers: Vec<f64>,
     scales: Vec<f64>,
 }
 
-#[derive(Debug, Serialize)]
-struct Permutations {
-    requested: usize,
-    seed: u64,
-    alternative: CliAlternative,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct RunArgs {
-    /// CSV with patient_id, group, outcome, covariate and value columns, plus optional block.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
-    pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
-    pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Direction of the alternative hypothesis.
-    #[arg(long, value_enum)]
-    pub(super) alternative: CliAlternative,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
+pub(super) fn run(args: GroupPermutationArgs) -> Result<(), CohortError> {
     let input = read_records(&args.input)?;
     let spec = CovariatePermutationSpec {
         group_a: args.group_a,
@@ -189,61 +147,18 @@ impl Output {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Input, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("covariate-matrix input"))?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    let blocked = headers.iter().eq([
-        "patient_id",
-        "group",
-        "outcome",
-        "covariate",
-        "value",
-        "block",
-    ]);
-    if !blocked
-        && !headers
-            .iter()
-            .eq(["patient_id", "group", "outcome", "covariate", "value"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,group,outcome,covariate,value with optional trailing block".into(),
-        ));
-    }
-    let mut grouped =
-        BTreeMap::<String, (String, f64, Option<String>, BTreeMap<String, f64>)>::new();
-    for row in reader.deserialize::<CsvRow>() {
-        let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
-        let entry = grouped.entry(row.patient_id.clone()).or_insert_with(|| {
-            (
-                row.group.clone(),
-                row.outcome,
-                row.block.clone(),
-                BTreeMap::new(),
-            )
-        });
-        if entry.0 != row.group
-            || entry.1.to_bits() != row.outcome.to_bits()
-            || entry.2 != row.block
-        {
-            return Err(CohortError::Input(format!(
-                "patient {} has conflicting group, outcome, or block values",
-                row.patient_id
-            )));
-        }
-        if entry.3.insert(row.covariate.clone(), row.value).is_some() {
-            return Err(CohortError::Input(format!(
-                "patient {} has duplicate covariate {:?}",
-                row.patient_id, row.covariate
-            )));
-        }
-    }
+    let (blocked, rows) = csv_rows_with_optional_block::<CsvRow>(
+        open_input_file(path, Some("covariate-matrix input"))?,
+        &["patient_id", "group", "outcome", "covariate", "value", "block"],
+        "CSV header must be exactly patient_id,group,outcome,covariate,value with optional trailing block",
+    )?;
+    let grouped = group_covariates(rows, "group, outcome, or block", |row| {
+        let fixed = (row.group, row.outcome.to_bits(), row.block);
+        (row.patient_id, fixed, row.covariate, row.value)
+    })?;
     let mut records = Vec::with_capacity(grouped.len());
     let mut blocks = blocked.then(|| Vec::with_capacity(grouped.len()));
-    for (patient_id, (group, outcome, block, covariates)) in grouped {
+    for (patient_id, ((group, outcome, block), covariates)) in grouped {
         if let Some(assignments) = &mut blocks {
             assignments.push(
                 PatientExchangeabilityBlock::new(patient_id.clone(), block.unwrap_or_default())
@@ -253,7 +168,7 @@ fn read_records(path: &std::path::Path) -> Result<Input, CohortError> {
         records.push(CovariateMatrixPatientRecord {
             patient_id,
             group,
-            outcome,
+            outcome: f64::from_bits(outcome),
             covariates: covariates.values().copied().collect(),
             covariate_names: covariates.into_keys().collect(),
         });

@@ -1,17 +1,10 @@
-"""Request validation and result assembly shared by the region-level PyMC workers.
-
-The BYM and BYM2 Poisson disease-mapping workers share their region, ICAR-component, count,
-and design validation and their result layout; the SAR worker shares the region, predictor, and
-design checks; the BYM, BYM2, SAR, and spatially varying coefficient workers share one resource
-block.
-"""
-
 from __future__ import annotations
 
 from typing import Any
 
 import numpy as np
 
+from .exact_gp import draws_are_finite
 from .protocol import MIB, ContractError, integer, is_identifier, number, obj
 
 RESOURCE_KEYS = frozenset(
@@ -20,14 +13,12 @@ RESOURCE_KEYS = frozenset(
 
 
 def finite_vector(value: Any, length: int, path: str) -> np.ndarray:
-    """Require a list of exactly ``length`` finite numbers; return it as float64."""
     if not isinstance(value, list) or len(value) != length:
         raise ContractError(f"{path} must contain exactly {length} entries")
     return np.asarray([number(item, f"{path}[]") for item in value], dtype=np.float64)
 
 
 def region_ids(value: Any) -> list[str]:
-    """Require 6-64 strictly increasing region identifiers (``protocol.is_identifier``)."""
     if not isinstance(value, list) or not 6 <= len(value) <= 64:
         raise ContractError("region IDs must contain 6-64 entries")
     if any(
@@ -39,7 +30,6 @@ def region_ids(value: Any) -> list[str]:
 
 
 def predictor_names(value: Any) -> list[str]:
-    """Require 1-16 distinct predictor identifiers, none called ``intercept``."""
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ContractError("predictor names must contain 1-16 entries")
     if any(
@@ -51,7 +41,6 @@ def predictor_names(value: Any) -> list[str]:
 
 
 def weights_digest(value: Any) -> str:
-    """Require a 64-character hexadecimal digest of the spatial weights (either case)."""
     if (
         not isinstance(value, str)
         or len(value) != 64
@@ -62,7 +51,6 @@ def weights_digest(value: Any) -> str:
 
 
 def design_matrix(value: Any, dimension: int, predictors: int) -> np.ndarray:
-    """Require a row-major design whose columns, with an intercept, have full rank."""
     design = finite_vector(value, dimension * predictors, "design").reshape(dimension, predictors)
     if np.linalg.matrix_rank(np.column_stack([np.ones(dimension), design])) != predictors + 1:
         raise ContractError("design including intercept must have full column rank")
@@ -70,10 +58,6 @@ def design_matrix(value: Any, dimension: int, predictors: int) -> np.ndarray:
 
 
 def dense_resources(value: Any, path: str, observations: int, iterations: int) -> int:
-    """Validate the resource block of the small dense models; return the output byte limit.
-
-    The models accept at most 64 observations and 400000 total NUTS iterations.
-    """
     resources = obj(value, RESOURCE_KEYS, path)
     if observations > integer(resources["maximum_observations"], f"{path}.observations", 1, 64):
         raise ContractError("observation count exceeds resource limit")
@@ -88,9 +72,7 @@ def dense_resources(value: Any, path: str, observations: int, iterations: int) -
 
 
 def bym_regions(request: dict[str, Any], transform_key: str) -> dict[str, Any]:
-    """Validate the regions, ICAR components and transform, counts, and design of a BYM request.
-
-    ``request[transform_key]`` is a row-major ``region x (region - rank deficiency)`` basis whose
+    """``request[transform_key]`` is a row-major ``region x (region - rank deficiency)`` basis whose
     columns sum to zero within every connected component, so ``transform @ z`` is an ICAR field
     satisfying the per-component sum-to-zero constraints exactly.
     """
@@ -154,11 +136,6 @@ def bym_posterior_checks(
     monitored: list[str],
     derived: list[str],
 ) -> dict[str, Any]:
-    """Collect posterior draws and finiteness checks of a Poisson BYM-type fit.
-
-    Returns float64 draws for ``monitored + derived``, the replicated counts, and whether the
-    prior (monitored variables and prior predictive counts) and posterior draws are finite.
-    """
     arrays = {
         name: np.asarray(posterior["posterior"][name].values, dtype=np.float64)
         for name in monitored + derived
@@ -166,12 +143,8 @@ def bym_posterior_checks(
     replicated = np.asarray(
         predictive["posterior_predictive"]["observed_count"].values, dtype=np.float64
     )
-    prior_finite = bool(
-        all(np.isfinite(prior["prior"][name].values).all() for name in monitored)
-        and np.isfinite(prior["prior_predictive"]["observed_count"].values).all()
-    )
-    posterior_finite = bool(
-        all(np.isfinite(value).all() for value in arrays.values()) and np.isfinite(replicated).all()
+    prior_finite, posterior_finite = draws_are_finite(
+        prior, monitored, "observed_count", *arrays.values(), replicated
     )
     return {
         "arrays": arrays,
@@ -182,14 +155,12 @@ def bym_posterior_checks(
 
 
 def component_sums_vanish(flat_field: np.ndarray, components: list[list[int]]) -> bool:
-    """Whether every draw of a ``(draw, region)`` field sums to zero within each component."""
     return all(
         np.abs(flat_field[:, component].sum(axis=1)).max() <= 1e-8 for component in components
     )
 
 
 def count_predictive_check(counts: np.ndarray, replicated: np.ndarray) -> dict[str, Any]:
-    """Compare observed and replicated total counts and numbers of zero-count regions."""
     replicated_totals = replicated.sum(axis=-1)
     replicated_zeros = (replicated == 0).sum(axis=-1)
     return {

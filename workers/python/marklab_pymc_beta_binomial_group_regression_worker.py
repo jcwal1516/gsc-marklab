@@ -96,7 +96,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    serve(__file__, 2 * MIB, validate, fit, output_limit=2 * MIB)
+    serve(__file__, 2 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

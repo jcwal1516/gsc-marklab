@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for Marklab's Gaussian patient-hierarchy contract."""
 
 from __future__ import annotations
 
@@ -9,31 +8,27 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
 import numpy as np
 import pymc as pm
 
+from marklab_worker_support import pymc_nuts
 from marklab_worker_support.normal_models import (
+    HIERARCHY_INPUT_LIMIT,
     hierarchy_summaries,
     patient_index,
     validate_hierarchy_request,
 )
-from marklab_worker_support.nuts_contract import (
-    convergence_passes,
-    pymc_nuts_diagnostics,
-)
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
     require_versions,
     run_worker,
     seeder,
     serve,
 )
-from marklab_worker_support.pymc_nuts import sample_nuts
 
 RESULT_FORMAT = "marklab.pymc_hierarchical_worker_result"
 CONTRACT_VERSION = 1
@@ -55,9 +50,6 @@ def fit_hierarchy(
     """
     observation_patient = patient_index(config["patient_values"], np.int64)
     observations = np.concatenate(config["patient_values"])
-    chain_seeds = [
-        derived_seed(config["seed"], "chain", index) for index in range(config["chains"])
-    ]
     with pm.Model(coords={"patient": config["patient_ids"]}):
         global_mean = pm.Normal(
             "global_mean", mu=config["global_prior_mean"], sigma=config["global_prior_sd"]
@@ -73,12 +65,8 @@ def fit_hierarchy(
             sigma=config["known_sigma"],
             observed=observations,
         )
-        prior = pm.sample_prior_predictive(
-            draws=config["prior_draws"],
-            random_seed=derived_seed(config["seed"], "prior"),
-            return_inferencedata=True,
-        )
-        fit = sample_nuts(config, chain_seeds)
+        prior = pymc_nuts.prior_predictive(config, derived_seed)
+        fit = pymc_nuts.nuts(config, derived_seed)
         predictive = pm.sample_posterior_predictive(
             fit,
             var_names=["y"],
@@ -103,7 +91,6 @@ def fit_hierarchy(
         and np.isfinite(predictive_draws).all()
     )
     diagnostics = pymc_nuts_diagnostics(fit, monitored)
-    complete = prior_finite and posterior_finite and convergence_passes(config, diagnostics)
     summaries = hierarchy_summaries(
         config,
         observations,
@@ -118,21 +105,14 @@ def fit_hierarchy(
         "version": CONTRACT_VERSION,
         "backend": backend_identity("pymc", pm.__version__, lock_digest, worker_digest),
         "request_sha256": request_sha256,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": {
-            "chains": config["chains"],
-            "tune_per_chain": config["tune"],
-            "draws_per_chain": config["draws"],
-            "completed_draws": config["chains"] * config["draws"],
-        },
+        **fit_summary(
+            diagnostics,
+            config,
+            prior_finite,
+            posterior_finite,
+            bool(np.all(between_draws >= 0.0)),
+        ),
         **summaries,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": bool(np.all(between_draws >= 0.0)),
-            "identifiability_checks_passed": True,
-        },
     }
 
 
@@ -140,7 +120,7 @@ def main() -> None:
     require_versions(pymc=pm.__version__)
     serve(
         __file__,
-        16 * MIB,
+        HIERARCHY_INPUT_LIMIT,
         validate_hierarchy_request,
         fit_hierarchy,
         output_limit="maximum_output_bytes",

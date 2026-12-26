@@ -1,6 +1,6 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
 use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
 use std::{borrow::Cow, io};
 
 use marklab_project::{ArtifactRef, MarklabProject};
@@ -8,17 +8,20 @@ use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    cross_pair_correlation::window_artifact,
-    marked_workflow::pattern_artifact,
+    common::level_code,
+    cross_pair_correlation::input_artifacts,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
-    ObservationWindow2D, Pattern,
+    ObservationWindow2D,
 };
 
 use super::{
-    categorical_cross_g::{configuration_digest, inhomogeneous_categorical_cross_pair_correlation},
-    codec::validate_intensity_summary,
+    categorical_cross_g::{
+        configuration_digest, inhomogeneous_categorical_cross_pair_correlation, matching_rows,
+        subset_pattern,
+    },
+    codec::{validate_inference, validate_intensity_summary},
     InhomogeneousCategoricalCrossEdgeCorrection,
     InhomogeneousCategoricalCrossPairCorrelationConfig,
     InhomogeneousCategoricalCrossPairCorrelationPoint,
@@ -54,11 +57,8 @@ impl<'a> InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(config)?;
-        let configuration_digest = config_ref.digest();
+        let inputs = input_artifacts(input, window, config_artifact(config)?)?;
+        let configuration_digest = inputs[3].digest();
         let cross_fit = config.intensity_config().cross_fit_folds().map_or_else(
             || "type-specific-leave-one-out".to_owned(),
             |folds| format!("type-specific-balanced-cell-id-rank-{folds}-fold"),
@@ -98,12 +98,11 @@ impl<'a> InhomogeneousCategoricalCrossPairCorrelationAnalysisNode<'a> {
             id,
             kind,
             analysis,
-            [pattern, declared, window_ref, config_ref],
+            inputs,
             configuration_digest,
-            format!(
-                "marklab/{};adapter={implementation_version};erl=finite-sample-v2;empty-kernel=zero",
-                env!("CARGO_PKG_VERSION"),
-            ),
+            adapter_identity(&format!(
+                "{implementation_version};erl=finite-sample-v2;empty-kernel=zero"
+            )),
         )?;
         Ok(Self { node })
     }
@@ -122,14 +121,7 @@ impl NodeAnalysis for InhomogeneousCategoricalCrossPairCorrelationAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(self.config)?,
-        ];
+        let current = input_artifacts(self.input, self.window, config_artifact(self.config)?)?;
         crate::workflow_node::verify_inputs(inputs, current)
     }
 
@@ -188,24 +180,25 @@ fn config_artifact(
     config: &InhomogeneousCategoricalCrossPairCorrelationConfig,
 ) -> Result<ArtifactRef, NodeError> {
     let intensity = config.intensity_config();
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: intensity.radii_um(),
-        intensity_bandwidth_um: intensity.bandwidth_um(),
-        pair_bandwidth_um: config.pair_bandwidth_um(),
-        source_level: config.source_level(),
-        target_level: config.target_level(),
-        integration_grid: intensity.integration_grid(),
-        simulations: intensity.simulations(),
-        seed: intensity.seed(),
-        alpha: intensity.alpha(),
-        minimum_intensity_per_um2: intensity.minimum_intensity_per_um2(),
-        cross_fit_folds: intensity.cross_fit_folds(),
-        limits: intensity.limits(),
-        logical_digest: configuration_digest(config).to_string(),
-        edge_correction: edge_correction_name(config.edge_correction()),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: intensity.radii_um(),
+            intensity_bandwidth_um: intensity.bandwidth_um(),
+            pair_bandwidth_um: config.pair_bandwidth_um(),
+            source_level: config.source_level(),
+            target_level: config.target_level(),
+            integration_grid: intensity.integration_grid(),
+            simulations: intensity.simulations(),
+            seed: intensity.seed(),
+            alpha: intensity.alpha(),
+            minimum_intensity_per_um2: intensity.minimum_intensity_per_um2(),
+            cross_fit_folds: intensity.cross_fit_folds(),
+            limits: intensity.limits(),
+            logical_digest: configuration_digest(config).to_string(),
+            edge_correction: edge_correction_name(config.edge_correction()),
+        },
+    )
 }
 
 fn validate(
@@ -224,12 +217,13 @@ fn validate(
     let codes = table
         .categorical_values(&mark_id)
         .ok_or_else(|| invalid("categorical values are absent"))?;
-    let source_code = level_code(levels, config.source_level())?;
-    let target_code = level_code(levels, config.target_level())?;
-    let source_rows = matching_rows(codes, source_code);
-    let target_rows = matching_rows(codes, target_code);
-    let source_pattern = subset_pattern(input.pattern(), &source_rows)?;
-    let target_pattern = subset_pattern(input.pattern(), &target_rows)?;
+    let absent_level = || invalid("categorical level is absent");
+    let source_code = level_code(levels, config.source_level()).ok_or_else(absent_level)?;
+    let target_code = level_code(levels, config.target_level()).ok_or_else(absent_level)?;
+    let source_rows = matching_rows(codes, source_code).map_err(invalid_owned)?;
+    let target_rows = matching_rows(codes, target_code).map_err(invalid_owned)?;
+    let source_pattern = subset_pattern(input.pattern(), &source_rows).map_err(invalid_owned)?;
+    let target_pattern = subset_pattern(input.pattern(), &target_rows).map_err(invalid_owned)?;
     let intensity = config.intensity_config();
     let expected_status = table
         .measurement_status(&mark_id)
@@ -309,6 +303,8 @@ fn validate_curve(
         };
         if !status_consistent
             || point.radius_um.to_bits() != radius.to_bits()
+            || !point.inverse_intensity_kernel_sum.is_finite()
+            || !point.eligible_source_inverse_intensity_sum.is_finite()
             || point
                 .cross_g
                 .is_some_and(|value| !value.is_finite() || value < 0.0)
@@ -334,22 +330,13 @@ fn validate_curve(
             return Err(invalid("cross-g curve is inconsistent or non-finite"));
         }
     }
-    let fields = [
-        inference.p_global,
-        inference.erl_depth,
-        inference.critical_depth,
-    ];
-    if fields.iter().flatten().any(|value| !value.is_finite())
-        || fields.iter().any(Option::is_some) != fields.iter().all(Option::is_some)
-        || inference.eligible_radius_count
-            != curve
-                .iter()
-                .filter(|point| point.inference_eligible)
-                .count()
-    {
-        return Err(invalid("inference is inconsistent or non-finite"));
-    }
-    Ok(())
+    validate_inference(
+        inference,
+        curve
+            .iter()
+            .filter(|point| point.inference_eligible)
+            .count(),
+    )
 }
 
 fn edge_correction_name(correction: InhomogeneousCategoricalCrossEdgeCorrection) -> &'static str {
@@ -399,39 +386,4 @@ fn validate_edge_work(
         }
         _ => false,
     }
-}
-
-fn level_code(levels: &[String], requested: &str) -> io::Result<u32> {
-    levels
-        .iter()
-        .position(|level| level == requested)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| invalid("categorical level is absent"))
-}
-
-fn matching_rows(codes: &[u32], requested: u32) -> Vec<usize> {
-    codes
-        .iter()
-        .enumerate()
-        .filter_map(|(row, code)| (*code == requested).then_some(row))
-        .collect()
-}
-
-fn subset_pattern(pattern: &Pattern, rows: &[usize]) -> io::Result<Pattern> {
-    let mut subset = Pattern::from_arrays(
-        rows.iter().map(|row| pattern.x_um[*row]).collect(),
-        rows.iter().map(|row| pattern.y_um[*row]).collect(),
-        vec![0; rows.len()],
-        pattern.meta.clone(),
-    )
-    .map_err(invalid_owned)?;
-    if let Some(ids) = pattern.cell_ids.as_deref() {
-        subset.cell_ids = Some(
-            rows.iter()
-                .map(|row| ids[*row].clone())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
-    }
-    Ok(subset)
 }

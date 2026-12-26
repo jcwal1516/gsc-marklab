@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the repeated-slide group/gender count hierarchy."""
 
 from __future__ import annotations
 
-import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,24 +20,11 @@ sys.path.append(str(Path(__file__).resolve().parent))
 from marklab_worker_support import beta_binomial_slide_hierarchy as source_contract
 from marklab_worker_support.count_summaries import slide_hierarchy_report
 from marklab_worker_support.numpyro_nuts import (
-    fit_with_predictive,
-    nuts_diagnostics,
-    posterior_is_finite,
-    prior_is_finite,
+    fit_with_report,
     result_header,
-    validate_source_request,
+    serve_source_request,
 )
-from marklab_worker_support.nuts_contract import fit_summary
-from marklab_worker_support.protocol import (
-    MIB,
-    read_request,
-    require_versions,
-    run_worker,
-    seeder,
-    sha256_hex,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_worker_request"
 RESULT_FORMAT = "marklab.numpyro_beta_binomial_group_gender_slide_hierarchy_worker_result"
@@ -69,16 +55,6 @@ def model(
     patient_sd_prior: float,
     concentration_sd: float,
 ) -> None:
-    """Slide beta-binomial counts nested in patients with group and gender effects.
-
-    Likelihood: slide successes ``y_j ~ BetaBinomial(n_j, p_i * kappa, (1 - p_i) * kappa)`` for
-    the slide's patient ``i``, with ``p_i = sigmoid(alpha + g_i * beta_group + s_i * beta_gender
-    + u_i)``. Patient effects are non-centered, ``u_i = sigma * z_i`` with ``z_i ~ Normal(0, 1)``.
-    Priors: ``alpha ~ Normal(intercept_mean, intercept_sd)``, ``beta_group ~ Normal(0,
-    group_sd)``, ``beta_gender ~ Normal(0, gender_sd)``, ``sigma ~ HalfNormal(patient_sd_prior)``,
-    and slide concentration ``kappa ~ HalfNormal(concentration_sd)``.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
-    """
     intercept = numpyro.sample("intercept_log_odds", dist.Normal(intercept_mean, intercept_sd))
     group_effect = numpyro.sample("group_log_odds_effect", dist.Normal(0.0, group_sd))
     gender_effect = numpyro.sample("gender_log_odds_effect", dist.Normal(0.0, gender_sd))
@@ -110,7 +86,6 @@ def model(
 
 
 def model_arguments(config: dict[str, Any]) -> dict[str, Any]:
-    """Keyword arguments of ``model`` other than the observations."""
     return {
         "trials": jnp.asarray(config["trials"]),
         "patient_index": jnp.asarray(config["patient_index"]),
@@ -129,42 +104,30 @@ def model_arguments(config: dict[str, Any]) -> dict[str, Any]:
 def fit(
     config: dict[str, Any], request_sha: str, source_sha: str, lock_sha: str, worker_sha: str
 ) -> dict[str, Any]:
-    prior, sampler, samples, replicated = fit_with_predictive(
-        model,
-        config,
-        seed_for,
-        "observed_successes",
-        jnp.asarray(config["successes"]),
-        model_arguments(config),
-        "successes",
-    )
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    diagnostics = nuts_diagnostics(
-        samples, MONITORED, extra, config["maximum_tree_depth"], mcse=True
-    )
-    report, constraints = slide_hierarchy_report(config, samples, replicated)
     return {
         **result_header(RESULT_FORMAT, lock_sha, worker_sha, request_sha, source_sha),
-        **fit_summary(
-            diagnostics,
+        **fit_with_report(
+            model,
             config,
-            prior_is_finite(prior),
-            posterior_is_finite(samples, replicated),
-            constraints,
+            seed_for,
+            MONITORED,
+            "successes",
+            model_arguments(config),
+            partial(slide_hierarchy_report, config),
         ),
-        **report,
     }
 
 
 def main() -> None:
-    require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
-    lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(2 * MIB)
-    _, config, source_sha = validate_source_request(
-        json.loads(raw), REQUEST_FORMAT, lock_sha, worker_sha, source_contract
+    serve_source_request(
+        __file__,
+        REQUEST_FORMAT,
+        source_contract,
+        fit,
+        input_limit=source_contract.INPUT_LIMIT,
+        output_limit="maximum_output_bytes",
+        newline=False,
     )
-    result = fit(config, sha256_hex(raw), source_sha, lock_sha, worker_sha)
-    write_result(result, max_bytes=config["maximum_output_bytes"], newline=False)
 
 
 if __name__ == "__main__":

@@ -6,12 +6,8 @@ fixed radius::
     logit P(type_i = k | neighbours) = intercept[k] + sum_l counts[i, l] * potential[k, l]
 
 Type 0 is the reference (``intercept[0] = 0`` and ``potential[0, 0] = 0``) and ``potential`` is
-symmetric, so the free parameters are ``types - 1`` intercepts and ``types * (types + 1) / 2 - 1``
-pair potentials. The replicated model adds a two-group shift and non-centred patient and
-pattern-within-patient random effects on both free vectors.
-
-This module holds the request contracts (owned by the PyMC workers and reused by the NumPyro
-agreement and SBC workers) and the numpy post-processing shared by all of them.
+symmetric. The replicated model adds a two-group shift and non-centred patient and
+pattern-within-patient random effects on the free intercepts and pair potentials.
 """
 
 from __future__ import annotations
@@ -20,22 +16,28 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .nuts_contract import CONVERGENCE_LIMITS, nuts_sampling, policy_thresholds
 from .posterior import softmax, summary
 from .protocol import (
+    MIB,
     ContractError,
+    envelope,
     exact,
+    identities,
     integer,
     is_identifier,
     number,
     obj,
     sha256_digest,
-    validate_backend,
 )
 from .sbc import rank_and_coverage, rank_summary
 from .versions import PYMC
 
 SINGLE_REQUEST_FORMAT = "marklab.pymc_conditional_multitype_mark_request"
 REPLICATED_REQUEST_FORMAT = "marklab.pymc_replicated_conditional_multitype_mark_request"
+# The size at which Rust refuses to send the PyMC request, plus 1 MiB for the NumPyro wrapper.
+SINGLE_INPUT_LIMIT = 17 * MIB
+REPLICATED_INPUT_LIMIT = 65 * MIB
 HIERARCHY_PARAMETERS = [
     "baseline_intercept",
     "group_intercept",
@@ -54,7 +56,6 @@ SUMMARY_CHUNK_DRAWS = 128
 
 
 def free_pairs(types: int) -> list[tuple[int, int]]:
-    """Upper-triangle type pairs that carry a free potential (all except ``(0, 0)``)."""
     return [
         (left, right)
         for left in range(types)
@@ -64,7 +65,6 @@ def free_pairs(types: int) -> list[tuple[int, int]]:
 
 
 def distinct_pairs(types: int) -> list[tuple[int, int]]:
-    """Type pairs ``left < right`` that have an affinity contrast."""
     return [(left, right) for left in range(types) for right in range(left + 1, types)]
 
 
@@ -81,7 +81,6 @@ def potential_design(types: int) -> np.ndarray:
 def free_matrices(
     intercept_free: np.ndarray, potential_free: np.ndarray, types: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Expand free draws (any leading shape) into full intercept vectors and potentials."""
     intercept = np.zeros((*intercept_free.shape[:-1], types), dtype=np.float64)
     intercept[..., 1:] = intercept_free
     potential = np.zeros((*potential_free.shape[:-1], types, types), dtype=np.float64)
@@ -92,13 +91,12 @@ def free_matrices(
 
 
 def affinity_contrast(potential: np.ndarray, left: int, right: int) -> np.ndarray:
-    """Cross-type potential minus the mean of the two same-type potentials."""
     same_type = potential[..., left, left] + potential[..., right, right]
     return potential[..., left, right] - 0.5 * same_type
 
 
 def affinity_rows(values: np.ndarray, type_ids: list[str], chains: int) -> list[dict[str, Any]]:
-    """Summaries of every affinity contrast of chain-major ``(draw, type, type)`` potentials."""
+    """``values`` holds chain-major ``(draw, type, type)`` potentials."""
     return [
         {
             "type_a": type_ids[left],
@@ -109,23 +107,9 @@ def affinity_rows(values: np.ndarray, type_ids: list[str], chains: int) -> list[
     ]
 
 
-def policy_met(config: dict[str, Any], diagnostics: dict[str, Any]) -> bool:
-    """Whether NUTS diagnostics satisfy the request's diagnostic policy."""
-    return (
-        diagnostics["r_hat"] <= config["maximum_r_hat"]
-        and diagnostics["ess_bulk"] >= config["minimum_bulk_ess"]
-        and diagnostics["ess_tail"] >= config["minimum_tail_ess"]
-        and diagnostics["minimum_ebfmi"] >= config["minimum_ebfmi"]
-        and diagnostics["divergences"] <= config["maximum_divergences"]
-        and diagnostics["max_tree_depth_hits"] <= config["maximum_tree_depth_hits"]
-    )
-
-
 def sbc_parameter_ranks(
     names: list[str], draws: dict[str, np.ndarray], truth: dict[str, float]
 ) -> list[dict[str, Any]]:
-    """The ``parameters`` rows of one SBC replicate: each parameter's truth, the rank of the
-    truth among its posterior draws, and whether the central 90% interval covers it."""
     rows = []
     for name in names:
         rank, covered = rank_and_coverage(draws[name], truth[name])
@@ -136,7 +120,6 @@ def sbc_parameter_ranks(
 def sbc_parameter_summaries(
     completed: list[dict[str, Any]], names: list[str], draws: int, bins: int
 ) -> list[dict[str, Any]]:
-    """Per-parameter SBC rank summaries from replicates that list ``parameters`` rows."""
     summaries = []
     for name in names:
         rows = [
@@ -153,72 +136,14 @@ def _summary(values: np.ndarray, chains: int) -> dict[str, float]:
     return summary(values, dtype=np.float64, chains=chains)
 
 
-def _identities(value: Any, path: str, low: int, high: int) -> list[str]:
-    if (
-        not isinstance(value, list)
-        or not low <= len(value) <= high
-        or not all(is_identifier(item) for item in value)
-        or len(set(value)) != len(value)
-    ):
-        raise ContractError(f"{path} identities are invalid")
-    return value
-
-
-def _sampling(request: dict[str, Any]) -> dict[str, Any]:
-    sampling = obj(
-        request["sampling"],
-        {"chains", "tune_per_chain", "draws_per_chain", "target_accept", "seed"},
-        "sampling",
-    )
-    chains = integer(sampling["chains"], "sampling.chains", 2, 8)
-    tune = integer(sampling["tune_per_chain"], "sampling.tune", 100, 100_000)
-    draws = integer(sampling["draws_per_chain"], "sampling.draws", 100, 100_000)
-    target_accept = number(sampling["target_accept"], "sampling.target_accept")
-    if not 0.5 <= target_accept < 1.0:
-        raise ContractError("target_accept is invalid")
-    seed = integer(sampling["seed"], "sampling.seed", 0, 2**64 - 1)
-    return {
-        "chains": chains,
-        "tune": tune,
-        "draws": draws,
-        "target_accept": target_accept,
-        "seed": seed,
-    }
-
-
 def _policy(request: dict[str, Any]) -> dict[str, Any]:
-    return obj(
-        request["diagnostic_policy"],
-        {
-            "maximum_r_hat",
-            "minimum_bulk_ess",
-            "minimum_tail_ess",
-            "minimum_ebfmi",
-            "maximum_divergences",
-            "maximum_tree_depth_hits",
-        },
-        "diagnostic_policy",
-    )
-
-
-def _policy_thresholds(policy: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "maximum_r_hat": number(policy["maximum_r_hat"], "policy.rhat"),
-        "minimum_bulk_ess": number(policy["minimum_bulk_ess"], "policy.bulk"),
-        "minimum_tail_ess": number(policy["minimum_tail_ess"], "policy.tail"),
-        "minimum_ebfmi": number(policy["minimum_ebfmi"], "policy.ebfmi"),
-        "maximum_divergences": integer(
-            policy["maximum_divergences"], "policy.divergences", 0, 2**63 - 1
-        ),
-        "maximum_tree_depth_hits": integer(
-            policy["maximum_tree_depth_hits"], "policy.depth_hits", 0, 2**63 - 1
-        ),
-    }
+    policy = obj(request["diagnostic_policy"], CONVERGENCE_LIMITS, "diagnostic_policy")
+    return policy_thresholds(policy, "diagnostic_policy")
 
 
 def validate_single_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     """Validate a single-pattern PyMC request; ``worker_digest`` is the PyMC worker's."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -235,17 +160,8 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
             "diagnostic_policy",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], SINGLE_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        SINGLE_REQUEST_FORMAT,
+        ("pymc", PYMC, lock_digest, worker_digest),
     )
     input_sha = sha256_digest(request["input_sha256"], "input_sha256")
     type_ids = request["type_ids"]
@@ -310,7 +226,7 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
     interaction_sd = number(priors["interaction_sd"], "priors.interaction_sd")
     if min(intercept_sd, interaction_sd) <= 0.0:
         raise ContractError("prior scales must be positive")
-    sampling = _sampling(request)
+    sampling = nuts_sampling(request["sampling"], "sampling")
     policy = _policy(request)
     resources = obj(
         request["resources"],
@@ -371,6 +287,7 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
     maximum_output_bytes = integer(
         resources["maximum_output_bytes"], "resources.maximum_output_bytes", 1, 2 * 1_048_576
     )
+    integer(resources["timeout_seconds"], "resources.timeout_seconds", 1, 3_600)
     maximum_tree_depth = integer(
         resources["maximum_tree_depth"], "resources.maximum_tree_depth", 10, 14
     )
@@ -385,7 +302,7 @@ def validate_single_request(request: Any, lock_digest: str, worker_digest: str) 
         "interaction_sd": interaction_sd,
         **sampling,
         "maximum_tree_depth": maximum_tree_depth,
-        **_policy_thresholds(policy),
+        **policy,
         "maximum_output_bytes": maximum_output_bytes,
     }
 
@@ -394,7 +311,7 @@ def validate_replicated_request(
     request: Any, lock_digest: str, worker_digest: str
 ) -> dict[str, Any]:
     """Validate a replicated PyMC request; ``worker_digest`` is the PyMC worker's."""
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -415,21 +332,12 @@ def validate_replicated_request(
             "diagnostic_policy",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], REPLICATED_REQUEST_FORMAT, "request.format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="pymc",
-        version=PYMC,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        REPLICATED_REQUEST_FORMAT,
+        ("pymc", PYMC, lock_digest, worker_digest),
     )
     input_sha = sha256_digest(request["input_sha256"], "input_sha256")
-    groups = _identities(request["group_ids"], "group_ids", 2, 2)
-    types = _identities(request["type_ids"], "type_ids", 3, 8)
+    groups = identities(request["group_ids"], "group_ids", 2, 2)
+    types = identities(request["type_ids"], "type_ids", 3, 8)
     exact(request["reference_group"], groups[0], "reference_group")
     exact(request["reference_type"], types[0], "reference_type")
     radius = number(request["radius_um"], "radius_um")
@@ -575,7 +483,7 @@ def validate_replicated_request(
     prior_values = {name: number(value, f"priors.{name}") for name, value in priors.items()}
     if min(prior_values.values()) <= 0.0:
         raise ContractError("prior scales must be positive")
-    sampling = _sampling(request)
+    sampling = nuts_sampling(request["sampling"], "sampling")
     policy = _policy(request)
     resources = obj(
         request["resources"],
@@ -646,6 +554,7 @@ def validate_replicated_request(
     maximum_output_bytes = integer(
         resources["maximum_output_bytes"], "resources.maximum_output_bytes", 1, 8 * 1_048_576
     )
+    integer(resources["timeout_seconds"], "resources.timeout_seconds", 1, 3_600)
     return {
         "request": request,
         "input_sha": input_sha,
@@ -665,11 +574,11 @@ def validate_replicated_request(
         **sampling,
         "maximum_tree_depth": maximum_tree_depth,
         "maximum_output_bytes": maximum_output_bytes,
-        **_policy_thresholds(policy),
+        **policy,
     }
 
 
-class SinglePatternPosterior(NamedTuple):
+class PosteriorSummary(NamedTuple):
     sections: dict[str, Any]
     completed_draws: int
     finite: bool
@@ -678,10 +587,8 @@ class SinglePatternPosterior(NamedTuple):
 
 def single_pattern_posterior(
     config: dict[str, Any], intercept: np.ndarray, potential: np.ndarray
-) -> SinglePatternPosterior:
-    """Summarize single-pattern draws of full intercepts and potentials.
-
-    The predictive check scores each observed type under its one-step conditional given the
+) -> PosteriorSummary:
+    """The predictive check scores each observed type under its one-step conditional given the
     observed neighbours, and compares it with an independent-label model that uses the
     observed type proportions.
     """
@@ -749,24 +656,11 @@ def single_pattern_posterior(
         and np.isfinite(expected_same).all()
     )
     identifiable = bool(np.all(intercept[..., 0] == 0.0) and np.all(potential[..., 0, 0] == 0.0))
-    return SinglePatternPosterior(sections, draws, finite, identifiable)
+    return PosteriorSummary(sections, draws, finite, identifiable)
 
 
-class ReplicatedPosterior(NamedTuple):
-    sections: dict[str, Any]
-    completed_draws: int
-    finite: bool
-    identifiable: bool
-
-
-def replicated_posterior(
-    config: dict[str, Any], draws: dict[str, np.ndarray]
-) -> ReplicatedPosterior:
-    """Summarize replicated-model draws, flattened over chains, keyed by parameter name.
-
-    Reports baseline affinities, two-group affinity shifts, per-patient affinities, the four
-    hierarchy scales, and per-pattern one-step conditional predictive checks.
-    """
+def replicated_posterior(config: dict[str, Any], draws: dict[str, np.ndarray]) -> PosteriorSummary:
+    """``draws`` are flattened over chains."""
     chains = config["chains"]
     types = len(config["types"])
     patterns = len(config["pattern_ids"])
@@ -889,4 +783,4 @@ def replicated_posterior(
     identifiable = bool(
         np.all(pattern_intercept[..., 0] == 0.0) and np.all(pattern_potential[..., 0, 0] == 0.0)
     )
-    return ReplicatedPosterior(sections, completed, finite, identifiable)
+    return PosteriorSummary(sections, completed, finite, identifiable)

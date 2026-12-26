@@ -1,7 +1,17 @@
 #[path = "../support"]
 mod support {
+    #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod command;
     #[allow(dead_code)]
     pub mod declared_scalar;
+    #[allow(dead_code)]
+    pub mod durable_node;
+    #[allow(dead_code)]
+    pub mod mark_columns;
+    #[cfg(feature = "cli")]
+    #[allow(dead_code)]
+    pub mod project_cli;
 
     pub(crate) use declared_scalar::pattern_fixture as pattern;
 }
@@ -11,6 +21,7 @@ mod classical_spatial_cli;
 mod classical_spatial_domain;
 mod classical_spatial_workflow;
 mod engine_spectrum;
+mod fixtures;
 mod inhomogeneous_categorical_cross_g_cross_fit_project_cli;
 mod inhomogeneous_categorical_cross_pair_correlation_project_cli;
 mod inhomogeneous_categorical_cross_pair_correlation_typed_workflow;

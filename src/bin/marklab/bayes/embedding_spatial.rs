@@ -15,7 +15,7 @@ use super::cli_schema::EmbeddingCovarianceArgs;
 use super::cli_schema::ProjectedEmbeddingVariogramsArgs;
 use super::cli_schema::VectorSemivariogramArgs;
 use super::worker_identity;
-use super::{read_input, run_worker};
+use super::{call_worker, read_input};
 
 const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
@@ -159,10 +159,9 @@ pub(crate) fn prepare_projected_variograms(
 pub(crate) fn execute_projected_variograms(
     prepared: &PreparedProjectedVariograms,
 ) -> Result<marklab_embeddings::analysis::ProjectedEmbeddingVariogramResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
     let request_bytes = serde_json::to_vec(&prepared.request)?;
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, prepared.timeout_seconds)?;
-    let result: ProjectedEmbeddingVariogramWorkerResult = serde_json::from_slice(&result_bytes)?;
+    let result: ProjectedEmbeddingVariogramWorkerResult =
+        call_worker(WORKER, &request_bytes, prepared.timeout_seconds)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     Ok(result.into_result(
         prepared.request.clone(),

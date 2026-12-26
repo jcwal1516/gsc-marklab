@@ -4,6 +4,8 @@ use std::{fmt::Write, fs};
 
 use assert_cmd::Command;
 
+use crate::sbc_diagnostics::assert_calibrated;
+
 #[test]
 fn dirichlet_multinomial_group_sbc_calibrates_every_free_and_composition_parameter() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -107,17 +109,7 @@ fn dirichlet_multinomial_group_sbc_calibrates_every_free_and_composition_paramet
         )
         .chain(std::iter::once(&result["diagnostics"]["concentration"]))
     {
-        assert_eq!(
-            diagnostic["rank_histogram"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_u64().unwrap())
-                .sum::<u64>(),
-            20
-        );
-        assert!(diagnostic["rank_uniformity_p_value"].as_f64().unwrap() >= 0.001);
-        assert!((0.55..=1.0).contains(&diagnostic["coverage_90"].as_f64().unwrap()));
+        assert_calibrated(diagnostic, 0.55);
     }
     assert_eq!(
         result["claim_status"],

@@ -9,13 +9,12 @@ use serde::{Deserialize, Serialize};
 use statrs::function::gamma::digamma;
 
 use super::surrogates::VariogramSurrogates;
+use super::{invalid, parse_request, require_cell_ids, valid_bin_edges};
 use crate::common::seeds::{derive_seed, SeedEndpoint};
-use crate::errors::{MarklabError, Result};
+use crate::errors::Result;
 use crate::permutation::labels::deterministic_shuffle;
 
-/// Result format of [`mutual_information_from_json`].
 pub const MUTUAL_INFORMATION_FORMAT: &str = "marklab.mutual_information";
-const MAXIMUM_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +42,6 @@ struct Cell {
     second: f64,
 }
 
-/// Declared null model for the second mark.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum NullModel {
@@ -65,7 +63,6 @@ struct Limits {
     maximum_variogram_pairs: usize,
 }
 
-/// Mutual information under block permutation or variogram matching.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MutualInformationResult {
@@ -102,16 +99,8 @@ pub struct MutualInformationResult {
     pub claim_scope: String,
 }
 
-fn invalid(message: impl Into<String>) -> MarklabError {
-    MarklabError::Validation(message.into())
-}
-
-/// Parse a `marklab.mutual_information_request` version 1, estimate and test it.
 pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationResult> {
-    if input.len() > MAXIMUM_INPUT_BYTES {
-        return Err(invalid("mutual-information input exceeds 16 MiB"));
-    }
-    let request: Request = serde_json::from_slice(input)?;
+    let request: Request = parse_request(input, "mutual-information")?;
     let n = request.cells.len();
     let k = request.neighbors_k;
     let draws = request.permutations as u64;
@@ -142,10 +131,7 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
                 && smoothing_neighbors[0] >= 1
                 && smoothing_neighbors.windows(2).all(|pair| pair[0] < pair[1])
                 && largest < n.min(1025)
-                && (2..=65).contains(&lag_edges_um.len())
-                && lag_edges_um.iter().all(|edge| edge.is_finite())
-                && lag_edges_um[0] >= 0.0
-                && lag_edges_um.windows(2).all(|pair| pair[0] < pair[1])
+                && valid_bin_edges(lag_edges_um, 65)
         }
     };
     if request.format != "marklab.mutual_information_request"
@@ -167,12 +153,7 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
         ("first_name", request.first_name.as_str()),
         ("second_name", request.second_name.as_str()),
     ])?;
-    super::require_identifiers(
-        request
-            .cells
-            .iter()
-            .map(|cell| ("cell id", cell.id.as_str())),
-    )?;
+    require_cell_ids(request.cells.iter().map(|cell| cell.id.as_str()))?;
     let mut ids = std::collections::HashSet::new();
     if !request.cells.iter().all(|cell| {
         ids.insert(cell.id.as_str())
@@ -230,16 +211,11 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
             smoothing_neighbors,
             lag_edges_um,
         } => {
-            let xs = request
+            let (xs, ys): (Vec<_>, Vec<_>) = request
                 .cells
                 .iter()
-                .map(|cell| cell.x_um)
-                .collect::<Vec<_>>();
-            let ys = request
-                .cells
-                .iter()
-                .map(|cell| cell.y_um)
-                .collect::<Vec<_>>();
+                .map(|cell| (cell.x_um, cell.y_um))
+                .unzip();
             let surrogates = VariogramSurrogates::new(
                 &xs,
                 &ys,

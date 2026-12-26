@@ -25,11 +25,8 @@ use serde::{Deserialize, Serialize};
 use super::AdvancedClusterResult;
 use crate::sbc::rank_uniformity;
 
-/// Request envelope read by the Bayesian Thomas worker.
 pub const THOMAS_REQUEST_FORMAT: &str = "marklab.bayesian_thomas_request";
-/// Published posterior format of `bayes advanced-cluster`.
 pub const THOMAS_RESULT_FORMAT: &str = "marklab.bayesian_thomas_cluster_model";
-/// Published calibration format of `bayes advanced-cluster-sbc`.
 pub const THOMAS_SBC_RESULT_FORMAT: &str = "marklab.bayesian_thomas_cluster_sbc";
 /// Worker script, relative to `workers/python`.
 pub const THOMAS_WORKER: &str = "marklab_scipy_bayesian_thomas_worker.py";
@@ -65,7 +62,6 @@ impl RectangleUm {
         self.xmin_um <= x && x <= self.xmax_um && self.ymin_um <= y && y <= self.ymax_um
     }
 
-    /// Area in square micrometres.
     pub fn area(&self) -> f64 {
         (self.xmax_um - self.xmin_um) * (self.ymax_um - self.ymin_um)
     }
@@ -208,7 +204,6 @@ impl ThomasResources {
     }
 }
 
-/// One patient's observed pattern.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThomasPattern {
@@ -249,7 +244,6 @@ impl FiniteGibbsInput {
     }
 }
 
-/// `bayes advanced-cluster` input document.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThomasClusterInput {
@@ -265,7 +259,6 @@ pub struct ThomasClusterInput {
     pub timeout_seconds: u64,
 }
 
-/// `bayes advanced-cluster-sbc` input document.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThomasClusterSbcInput {
@@ -348,7 +341,6 @@ pub struct ThomasSbcPayload {
     pub sbc: ThomasSbcSpec,
 }
 
-/// Worker request; `P` is the mode-specific payload.
 #[derive(Clone, Debug, Serialize)]
 pub struct ThomasClusterRequest<P> {
     pub format: &'static str,
@@ -361,7 +353,6 @@ pub struct ThomasClusterRequest<P> {
     pub resources: ThomasRequestResources,
     #[serde(flatten)]
     pub payload: P,
-    /// Work units and kernel bytes checked against the declared resources.
     #[serde(skip)]
     pub checked_budget: (u64, u64),
 }
@@ -406,7 +397,6 @@ fn request_resources(resources: &ThomasResources, timeout_seconds: u64) -> Thoma
 }
 
 impl ThomasClusterRequest<ThomasFitPayload> {
-    /// Validate a fit input and bound its work and kernel memory before any worker runs.
     pub fn fit(
         input: ThomasClusterInput,
         environment_lock_sha256: String,
@@ -497,7 +487,6 @@ impl ThomasClusterRequest<ThomasFitPayload> {
 }
 
 impl ThomasClusterRequest<ThomasSbcPayload> {
-    /// Validate an SBC input and bound the work of every replicate before any worker runs.
     pub fn sbc(
         input: ThomasClusterSbcInput,
         environment_lock_sha256: String,
@@ -715,7 +704,6 @@ pub struct ThomasResourceReport {
     pub maximum_parents_per_pattern: u32,
 }
 
-/// Published `bayes advanced-cluster` result.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThomasClusterResult {
@@ -759,8 +747,6 @@ fn probability(value: f64) -> bool {
 }
 
 impl ThomasClusterResult {
-    /// Check identity, per-pattern structure and that the reported fit state, reasons and
-    /// claim follow from the diagnostics and the request's policy.
     pub fn validate(
         &self,
         request: &ThomasClusterRequest<ThomasFitPayload>,
@@ -982,7 +968,6 @@ pub struct ThomasSbcResources {
     pub kernel_bytes: u64,
 }
 
-/// Published `bayes advanced-cluster-sbc` result.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThomasClusterSbcResult {
@@ -1018,8 +1003,6 @@ pub const THOMAS_SBC_QUANTITIES: [&str; 9] = [
 ];
 
 impl ThomasClusterSbcResult {
-    /// Check identity, recompute each rank-uniformity p-value from its histogram, and check
-    /// that the calibration state and claim follow from the declared policy.
     pub fn validate(
         &self,
         request: &ThomasClusterRequest<ThomasSbcPayload>,
@@ -1107,15 +1090,11 @@ impl ThomasClusterSbcResult {
 /// A `bayes advanced-cluster` output of either published format.
 #[derive(Debug)]
 pub enum ClusterModelDocument {
-    /// `marklab.bayesian_thomas_cluster_model` version 1.
     BayesianThomas(Box<ThomasClusterResult>),
-    /// `marklab.advanced_cluster_and_gibbs_models` version 2: k-means heuristic, finite
-    /// binary Gibbs exchange fit and fixed shrinkage. It is read, no longer produced.
     LegacyHeuristic(Box<AdvancedClusterResult>),
 }
 
 impl ClusterModelDocument {
-    /// Decode by the document's `format` and `version` fields.
     pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         #[derive(Deserialize)]
         struct Identity {

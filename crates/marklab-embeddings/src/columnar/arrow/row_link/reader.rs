@@ -7,6 +7,7 @@ use crate::{
     columnar::{
         admission::validate_identity, arrow::columns::decode_stock_batches,
         driver::validate_row_link_record, enforce_file_budget, logical::validate_stock_columns,
+        stock::typed_column,
     },
     multiscale::physical::SpatialPhysicalEncoding,
     CellEmbeddingRowLink, ExpectedCellSet, VerifiedCellEmbeddingRowLinkArtifact,
@@ -26,7 +27,6 @@ use super::{
     profile::row_link_schema,
 };
 
-/// Fully decode and validate borrowed canonical Arrow row-link bytes.
 pub fn validate_cell_embedding_row_link_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -47,7 +47,6 @@ pub fn validate_cell_embedding_row_link_arrow_bytes(
     decode_row_link_arrow(Cursor::new(bytes), row_link, preflight, budgets)
 }
 
-/// Fully decode a managed row link through one pre/post-verified store descriptor.
 pub fn validate_cell_embedding_row_link_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -86,7 +85,6 @@ pub(crate) fn validate_cell_embedding_row_link_arrow_reader<R: Read + Seek + ?Si
     decode_row_link_arrow(reader, row_link, preflight, budgets)
 }
 
-/// Fully verify borrowed Arrow row-link bytes and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_row_link_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -102,7 +100,6 @@ pub fn verify_cell_embedding_row_link_arrow_bytes(
     )
 }
 
-/// Fully verify a managed Arrow row link and return an exact artifact-bound receipt.
 pub fn verify_cell_embedding_row_link_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -135,21 +132,9 @@ fn decode_row_link_arrow<R: Read + Seek>(
         budgets,
         |batch, global_row| {
             validate_stock_columns(batch, 3, stock_decode())?;
-            let cells = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(stock_decode)?;
-            let source_cells = batch
-                .column(1)
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(stock_decode)?;
-            let source_embeddings = batch
-                .column(2)
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(stock_decode)?;
+            let cells = typed_column::<StringArray>(batch, 0, stock_decode())?;
+            let source_cells = typed_column::<UInt64Array>(batch, 1, stock_decode())?;
+            let source_embeddings = typed_column::<UInt64Array>(batch, 2, stock_decode())?;
             if cells.null_count() != 0 || source_cells.null_count() != 0 {
                 return Err(stock_decode());
             }

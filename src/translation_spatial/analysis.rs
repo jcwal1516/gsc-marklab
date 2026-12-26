@@ -1,25 +1,21 @@
 use crate::edge_corrected::{
-    estimate_curve,
-    inference::{conditional_csr_envelope, CsrError, CsrResult, CurveEvaluation},
-    prepare_geometry, CurveWork,
+    evaluate_curve, inference::conditional_csr_envelope, prepare_geometry, retained_bytes,
+    unavailable_curve, CorrectedRadius,
 };
 use crate::result_vocabulary::{
     DuplicatePointPolicy, EdgeCorrection, OverlapMeasureOwner, PairTraversal, SpatialExecutionMode,
 };
 use marklab_project::ContentDigest;
 
-use crate::common::finite::canonical_zero;
-
 use crate::{
     classical::{window_summary, ClassicalNullDesign},
-    common::seeds::SeedEndpoint,
+    common::{digest::DigestFields, seeds::SeedEndpoint},
     data::Pattern,
     geom::window::ObservationWindow2D,
 };
 
 use super::{edge::TranslationOverlapBudget, types::*};
 
-/// Compute exact homogeneous translation-corrected K/L with conditional-CSR inference.
 pub fn analyze_translation_spatial_pattern(
     pattern: &Pattern,
     window: &ObservationWindow2D,
@@ -27,7 +23,13 @@ pub fn analyze_translation_spatial_pattern(
 ) -> Result<TranslationSpatialResult, TranslationSpatialError> {
     let prepared =
         prepare_geometry::<TranslationOverlapBudget>(pattern, window, config.limits, || {
-            retained_byte_estimate(pattern.len(), window, config)
+            retained_bytes::<TranslationOverlapBudget, TranslationKlPoint>(
+                pattern.len(),
+                window,
+                config.limits,
+                config.radii_um.len(),
+                config.simulations,
+            )
         })?;
     let maximum_radius_um = *config.radii_um.last().expect("validated radii");
     let null_design = ClassicalNullDesign::conditional_csr(
@@ -57,228 +59,91 @@ pub fn analyze_translation_spatial_pattern(
         overlap_owner: OverlapMeasureOwner::ObservationWindow2dExactBooleanIntersection,
         pair_traversal: PairTraversal::ExactStreamingUnorderedPairsWithBothOrderedWeights,
     };
-    if pattern.len() < 2 {
-        return Ok(TranslationSpatialResult {
-            case_id: pattern.meta.case_id.clone(),
-            timepoint: pattern.meta.timepoint.clone(),
-            correction: EdgeCorrection::Translation,
-            status: TranslationSpatialStatus::InsufficientPoints,
-            window: window_summary(window.descriptor()),
-            geometry,
-            configuration,
-            null_design,
-            curve: unavailable_curve(&config.radii_um),
-            inference: None,
-            csr_candidate_draws: 0,
-        });
-    }
-
-    let mut budget = TranslationOverlapBudget::new(config.limits, window)?;
-    let evaluate = |x: &[f64], y: &[f64], budget: &mut TranslationOverlapBudget| {
-        let work = translation_curve(x, y, window, &config.radii_um, budget)?;
-        let points = make_curve(window.area_um2(), pattern.len(), &config.radii_um, &work)?;
-        let values = points
-            .iter()
-            .map(|point| point.l.expect("two-point translation curve is available"))
-            .collect();
-        Ok(CurveEvaluation {
-            points,
-            values,
-            eligible: vec![true; config.radii_um.len()],
-        })
+    let (status, curve, inference, csr_candidate_draws) = if pattern.len() < 2 {
+        (
+            TranslationSpatialStatus::InsufficientPoints,
+            unavailable_curve(&config.radii_um, kl_point),
+            None,
+            0,
+        )
+    } else {
+        let mut budget = TranslationOverlapBudget::new(config.limits, window)?;
+        let evaluate = |x: &[f64], y: &[f64], budget: &mut TranslationOverlapBudget| {
+            evaluate_curve(x, y, window, &config.radii_um, None, budget, kl_point)
+        };
+        let observed = evaluate(&pattern.x_um, &pattern.y_um, &mut budget)?;
+        geometry.observed_pair_visits = budget.pair_visits;
+        geometry.observed_overlap_evaluations = budget.overlap_evaluations;
+        let result = conditional_csr_envelope(
+            window,
+            &null_design,
+            prepared.limits,
+            SeedEndpoint::TranslationSpatialCsr,
+            observed,
+            |x, y| evaluate(x, y, &mut budget),
+            |point, lower, upper| {
+                point.lower_l = Some(lower);
+                point.upper_l = Some(upper);
+            },
+        )?;
+        geometry.total_pair_visits = budget.pair_visits;
+        geometry.total_overlap_evaluations = budget.overlap_evaluations;
+        geometry.total_overlap_candidate_work = budget.overlap_candidate_work;
+        geometry.maximum_overlap_output_vertices_observed = budget.maximum_output_vertices;
+        (
+            TranslationSpatialStatus::Available,
+            result.curve,
+            result.inference,
+            result.candidate_draws,
+        )
     };
-    let observed = evaluate(&pattern.x_um, &pattern.y_um, &mut budget)?;
-    geometry.observed_pair_visits = budget.pair_visits;
-    geometry.observed_overlap_evaluations = budget.overlap_evaluations;
-    let CsrResult {
-        curve,
-        inference,
-        candidate_draws: csr_draws,
-    } = conditional_csr_envelope(
-        window,
-        &null_design,
-        prepared.limits,
-        SeedEndpoint::TranslationSpatialCsr,
-        observed,
-        |x, y| evaluate(x, y, &mut budget),
-        |point, lower, upper| {
-            point.lower_l = Some(lower);
-            point.upper_l = Some(upper);
-        },
-    )
-    .map_err(|error| match error {
-        CsrError::Allocation => TranslationSpatialError::AllocationFailed,
-        CsrError::Simulation(reason) => TranslationSpatialError::Csr { reason },
-        CsrError::Evaluation(error) => error,
-        CsrError::Inference(reason) => TranslationSpatialError::Inference { reason },
-    })?;
-    geometry.total_pair_visits = budget.pair_visits;
-    geometry.total_overlap_evaluations = budget.overlap_evaluations;
-    geometry.total_overlap_candidate_work = budget.overlap_candidate_work;
-    geometry.maximum_overlap_output_vertices_observed = budget.maximum_output_vertices;
     Ok(TranslationSpatialResult {
         case_id: pattern.meta.case_id.clone(),
         timepoint: pattern.meta.timepoint.clone(),
         correction: EdgeCorrection::Translation,
-        status: TranslationSpatialStatus::Available,
+        status,
         window: window_summary(window.descriptor()),
         geometry,
         configuration,
         null_design,
         curve,
         inference,
-        csr_candidate_draws: csr_draws,
+        csr_candidate_draws,
     })
 }
 
-fn translation_curve(
-    x: &[f64],
-    y: &[f64],
-    window: &ObservationWindow2D,
-    radii_um: &[f64],
-    budget: &mut TranslationOverlapBudget,
-) -> Result<CurveWork, TranslationSpatialError> {
-    estimate_curve(x, y, window, radii_um, None, budget)
-}
-
-fn make_curve(
-    area_um2: f64,
-    point_count: usize,
-    radii_um: &[f64],
-    work: &CurveWork,
-) -> Result<Vec<TranslationKlPoint>, TranslationSpatialError> {
-    let denominator = point_count
-        .checked_mul(point_count - 1)
-        .ok_or(TranslationSpatialError::SizeOverflow)? as f64;
-    radii_um
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(index, radius_um)| {
-            let k = area_um2 * work.weighted_sums[index] / denominator;
-            let l = (k / std::f64::consts::PI).sqrt();
-            if !k.is_finite() || !l.is_finite() {
-                return Err(TranslationSpatialError::InvalidPattern {
-                    reason: "translation-corrected K/L is non-finite".into(),
-                });
-            }
-            Ok(TranslationKlPoint {
-                radius_um,
-                ordered_pairs: work.pair_counts[index]
-                    .checked_mul(2)
-                    .ok_or(TranslationSpatialError::SizeOverflow)?,
-                overlap_evaluations: work.evaluations[index],
-                translation_overlap_area_sum_um2: canonical_zero(work.measure_sums[index]),
-                translation_weight_sum: canonical_zero(work.weighted_sums[index]),
-                k: Some(canonical_zero(k)),
-                l: Some(canonical_zero(l)),
-                theoretical_k: std::f64::consts::PI * radius_um * radius_um,
-                theoretical_l: radius_um,
-                lower_l: None,
-                upper_l: None,
-            })
-        })
-        .collect()
-}
-
-fn unavailable_curve(radii_um: &[f64]) -> Vec<TranslationKlPoint> {
-    radii_um
-        .iter()
-        .copied()
-        .map(|radius_um| TranslationKlPoint {
-            radius_um,
-            ordered_pairs: 0,
-            overlap_evaluations: 0,
-            translation_overlap_area_sum_um2: 0.0,
-            translation_weight_sum: 0.0,
-            k: None,
-            l: None,
-            theoretical_k: std::f64::consts::PI * radius_um * radius_um,
-            theoretical_l: radius_um,
-            lower_l: None,
-            upper_l: None,
-        })
-        .collect()
-}
-
-fn retained_byte_estimate(
-    point_count: usize,
-    window: &ObservationWindow2D,
-    config: &TranslationSpatialConfig,
-) -> Result<usize, TranslationSpatialError> {
-    let point_bytes = point_count
-        .checked_mul(std::mem::size_of::<[f64; 2]>())
-        .and_then(|value| value.checked_mul(5))
-        .ok_or(TranslationSpatialError::SizeOverflow)?;
-    let window_bytes = window
-        .descriptor()
-        .vertex_count
-        .checked_mul(std::mem::size_of::<[f64; 2]>())
-        .and_then(|value| value.checked_mul(3))
-        .and_then(|value| value.checked_add(window.boundary_storage_bytes()))
-        .ok_or(TranslationSpatialError::SizeOverflow)?;
-    let curve_bytes = config
-        .radii_um
-        .len()
-        .checked_mul(std::mem::size_of::<TranslationKlPoint>())
-        .and_then(|value| value.checked_mul(5))
-        .ok_or(TranslationSpatialError::SizeOverflow)?;
-    let matrix_bytes = config
-        .simulations
-        .checked_mul(config.radii_um.len())
-        .and_then(|value| value.checked_mul(std::mem::size_of::<f64>()))
-        .ok_or(TranslationSpatialError::SizeOverflow)?;
-    let overlap_bytes = config
-        .limits
-        .maximum_overlap_output_vertices
-        .checked_mul(std::mem::size_of::<[f64; 2]>())
-        .and_then(|value| value.checked_mul(3))
-        .ok_or(TranslationSpatialError::SizeOverflow)?;
-    point_bytes
-        .checked_add(window_bytes)
-        .and_then(|value| value.checked_add(curve_bytes))
-        .and_then(|value| value.checked_add(matrix_bytes))
-        .and_then(|value| value.checked_add(overlap_bytes))
-        .ok_or(TranslationSpatialError::SizeOverflow)
+fn kl_point(estimate: CorrectedRadius) -> TranslationKlPoint {
+    TranslationKlPoint {
+        radius_um: estimate.radius_um,
+        ordered_pairs: estimate.ordered_pairs,
+        overlap_evaluations: estimate.evaluations,
+        translation_overlap_area_sum_um2: estimate.measure_sum,
+        translation_weight_sum: estimate.weighted_sum,
+        k: estimate.statistic,
+        l: estimate.tested,
+        theoretical_k: std::f64::consts::PI * estimate.radius_um * estimate.radius_um,
+        theoretical_l: estimate.radius_um,
+        lower_l: None,
+        upper_l: None,
+    }
 }
 
 pub(super) fn translation_configuration_digest(config: &TranslationSpatialConfig) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-translation-spatial-configuration-v1".to_vec(),
-        (config.radii_um.len() as u128).to_be_bytes().to_vec(),
-    ];
-    fields.extend(
-        config
-            .radii_um
-            .iter()
-            .map(|radius| radius.to_bits().to_be_bytes().to_vec()),
-    );
-    fields.extend([
-        (config.simulations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_pair_visits as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_overlap_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_overlap_candidate_work as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_overlap_output_vertices as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_csr_draws as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-translation-spatial-configuration-v1")
+        .count(config.radii_um.len())
+        .floats(&config.radii_um)
+        .count(config.simulations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_pair_visits,
+            config.limits.maximum_overlap_evaluations,
+            config.limits.maximum_overlap_candidate_work,
+            config.limits.maximum_overlap_output_vertices,
+            config.limits.maximum_csr_draws,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }

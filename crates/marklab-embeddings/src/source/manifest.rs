@@ -1,12 +1,10 @@
-use std::io::SeekFrom;
-
 use marklab_core::backend::is_sha256;
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 use serde::Deserialize;
 
 use super::{
-    io_error, ManifestFailure, SourceBundleBudgets, SourceBundleError, SourceFileKind,
-    SourceIoFailure, SourceIoOperation,
+    bounded_length, enforce_retained, read_exact, rewind, ManifestFailure, SourceBundleBudgets,
+    SourceBundleError, SourceFileKind,
 };
 
 const MAX_MANIFEST_FILE_BYTES: u64 = 64 * 1024;
@@ -52,34 +50,21 @@ pub(super) fn parse_reader(
     expected_rows: u64,
     budgets: SourceBundleBudgets,
 ) -> Result<ManifestSummary, SourceBundleError> {
-    let file_bytes = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|error| io_error(SourceIoOperation::InspectLength, &error))?;
-    let maximum = budgets
-        .maximum_manifest_file_bytes()
-        .min(MAX_MANIFEST_FILE_BYTES);
-    if file_bytes > maximum {
-        return Err(SourceBundleError::FileByteBudgetExceeded {
-            file: SourceFileKind::Manifest,
-            observed: file_bytes,
-            maximum,
-        });
-    }
+    let file_bytes = bounded_length(
+        reader,
+        SourceFileKind::Manifest,
+        budgets
+            .maximum_manifest_file_bytes()
+            .min(MAX_MANIFEST_FILE_BYTES),
+    )?;
     let file_bytes_usize =
         usize::try_from(file_bytes).map_err(|_| SourceBundleError::SizeOverflow)?;
     let retained = file_bytes_usize
         .checked_mul(MANIFEST_DECODE_MULTIPLIER)
         .and_then(|value| value.checked_add(MANIFEST_DECODE_OVERHEAD))
         .ok_or(SourceBundleError::SizeOverflow)?;
-    if retained > budgets.maximum_retained_bytes() {
-        return Err(SourceBundleError::RetainedByteBudgetExceeded {
-            required: retained,
-            maximum: budgets.maximum_retained_bytes(),
-        });
-    }
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| io_error(SourceIoOperation::Seek, &error))?;
+    enforce_retained(retained, budgets)?;
+    rewind(reader)?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(file_bytes_usize)
@@ -136,25 +121,6 @@ fn validate(wire: ManifestWire, expected_rows: u64) -> Result<(), SourceBundleEr
     ] {
         if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
             return Err(manifest_error(ManifestFailure::InvalidSensitiveString));
-        }
-    }
-    Ok(())
-}
-
-fn read_exact(
-    reader: &mut dyn ArtifactReadSeek,
-    mut bytes: &mut [u8],
-) -> Result<(), SourceBundleError> {
-    while !bytes.is_empty() {
-        match reader.read(bytes) {
-            Ok(0) => {
-                return Err(SourceBundleError::Io {
-                    operation: SourceIoOperation::Read,
-                    reason: SourceIoFailure::UnexpectedEnd,
-                });
-            }
-            Ok(read) => bytes = &mut bytes[read..],
-            Err(error) => return Err(io_error(SourceIoOperation::Read, &error)),
         }
     }
     Ok(())

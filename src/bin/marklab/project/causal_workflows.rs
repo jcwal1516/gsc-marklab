@@ -6,7 +6,7 @@ use marklab_causal::{
 };
 use marklab_workflow::NodeError;
 
-use super::cli_schema::{CausalRandomizedInterferenceProjectArgs, GaussianEigProjectArgs};
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_spec, Codec, NativeSpecCommand},
     CliError,
@@ -40,19 +40,10 @@ const GAUSSIAN_EIG: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::Json,
 };
 
-pub(super) fn run_randomized_interference(
-    args: CausalRandomizedInterferenceProjectArgs,
-) -> Result<(), CliError> {
-    let CausalRandomizedInterferenceProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_randomized_interference(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &RANDOMIZED_INTERFERENCE,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |analysis: &RandomizedInterferenceSpec| {
             randomized_binary_interference(analysis.clone()).map_err(NodeError::execution)
         },
@@ -63,17 +54,10 @@ pub(super) fn run_randomized_interference(
     )
 }
 
-pub(super) fn run_gaussian_eig(args: GaussianEigProjectArgs) -> Result<(), CliError> {
-    let GaussianEigProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run_gaussian_eig(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &GAUSSIAN_EIG,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |analysis: &GaussianEigSpec| {
             estimate_gaussian_expected_information_gain(analysis.clone())
                 .map_err(NodeError::execution)

@@ -3,7 +3,7 @@ use std::{fmt, mem::size_of};
 use marklab_data::PatchId;
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
     ser::SerializeSeq,
     Deserialize, Deserializer, Serialize, Serializer,
 };
@@ -14,8 +14,8 @@ use crate::{
         error::MultiscaleEmbeddingError,
         json::deserialize_canonical_json,
         records::codec::{
-            checked_slots, expect_header, expect_key, parse_artifact, parse_digest, require_hex,
-            serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
+            checked_slots, expect_end, expect_header, expect_key, parse_artifact, parse_digest,
+            require_hex, serialize_artifact, serialize_digest, try_vec_capacity, MAX_SOURCE_ROWS,
         },
     },
     EmbeddingStatus,
@@ -93,9 +93,7 @@ impl<'de> Visitor<'de> for PreflightVisitor {
         }
         expect_key(&mut map, "entries")?;
         let (entry_count, patch_bytes) = map.next_value_seed(EntryPreflightSeed)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Preflight {
             entry_count,
             patch_bytes,
@@ -126,7 +124,9 @@ impl<'de> Visitor<'de> for EntryPreflightVisitor {
         let mut count = 0_usize;
         let mut patch_bytes = 0_usize;
         while let Some(entry) = sequence.next_element::<OwnedEntry>()? {
-            if entry.patch_id.len() > 255 || parse_status(&entry.embedding_status).is_none() {
+            if entry.patch_id.len() > 255
+                || EmbeddingStatus::from_wire_name(&entry.embedding_status).is_none()
+            {
                 return Err(A::Error::custom("invalid entry"));
             }
             count = count
@@ -212,9 +212,7 @@ impl<'de> Visitor<'de> for CollectVisitor {
             expected_count: entry_count,
             entries,
         })?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(Parsed {
             source_entities_artifact_id,
             source_entities_logical_digest,
@@ -261,7 +259,7 @@ impl<'de> Visitor<'de> for EntryCollectVisitor {
         while let Some(entry) = sequence.next_element::<OwnedEntry>()? {
             let patch_id =
                 PatchId::new(entry.patch_id).map_err(|_| A::Error::custom("invalid patch ID"))?;
-            let status = parse_status(&entry.embedding_status)
+            let status = EmbeddingStatus::from_wire_name(&entry.embedding_status)
                 .ok_or_else(|| A::Error::custom("invalid status"))?;
             self.entries.push(
                 PatchEmbeddingSourceRowLinkEntry::new(
@@ -277,16 +275,6 @@ impl<'de> Visitor<'de> for EntryCollectVisitor {
             return Err(A::Error::custom("preflight count drift"));
         }
         Ok(self.entries)
-    }
-}
-
-fn parse_status(value: &str) -> Option<EmbeddingStatus> {
-    match value {
-        "present" => Some(EmbeddingStatus::Present),
-        "missing_vector" => Some(EmbeddingStatus::MissingVector),
-        "extraction_failed" => Some(EmbeddingStatus::ExtractionFailed),
-        "qc_rejected" => Some(EmbeddingStatus::QcRejected),
-        _ => None,
     }
 }
 

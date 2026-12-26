@@ -1,7 +1,7 @@
 use marklab_spatial3d::{homogeneous_k3d, HomogeneousK3dResult, HomogeneousK3dSpec};
 use marklab_workflow::NodeError;
 
-use super::cli_schema::Spatial3dKFunctionProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_spec, Codec, NativeSpecCommand},
     CliError,
@@ -21,17 +21,10 @@ const COMMAND: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::PrettyJson,
 };
 
-pub(super) fn run(args: Spatial3dKFunctionProjectArgs) -> Result<(), CliError> {
-    let Spatial3dKFunctionProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &COMMAND,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |analysis: &HomogeneousK3dSpec| {
             homogeneous_k3d(analysis.clone()).map_err(NodeError::execution)
         },

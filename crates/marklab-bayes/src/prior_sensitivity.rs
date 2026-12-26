@@ -458,11 +458,6 @@ fn compare_priors(
     (changed, shifted)
 }
 
-/// Exact native analysis of a caller-supplied Normal prior grid for a known observation SD.
-///
-/// All priors are retained in name order. Inputs are limited to 2–100,000 observations and 2–32
-/// priors; the timeout is checked between prior calculations and before returning a result.
-/// No sampling, external runtime, or outcome-based prior selection is performed.
 pub fn evaluate_normal_mean_prior_sensitivity(
     mut spec: NormalMeanPriorSensitivitySpec,
     timeout_seconds: u64,

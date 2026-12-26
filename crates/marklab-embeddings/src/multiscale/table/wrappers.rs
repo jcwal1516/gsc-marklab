@@ -45,7 +45,6 @@ macro_rules! define_typed_table {
         }
 
         impl $row {
-            /// Construct a present row; table construction checks dimension and finiteness.
             pub fn present(id: $id, vector: Vec<f32>) -> Self {
                 Self {
                     id,
@@ -98,12 +97,10 @@ macro_rules! define_typed_table {
         }
 
         impl<'a> $view<'a> {
-            /// Typed canonical identity for this row.
             pub fn $id_method(self) -> &'a $id {
                 self.0.id
             }
 
-            /// Closed extraction-validity state.
             pub fn status(self) -> EmbeddingStatus {
                 self.0.status
             }
@@ -114,7 +111,6 @@ macro_rules! define_typed_table {
             }
         }
 
-        /// Borrowed contiguous typed row block with status-aware vector access.
         #[derive(Clone, Copy)]
         pub struct $block<'a>(MatrixBlock<'a, $id>);
 
@@ -129,22 +125,18 @@ macro_rules! define_typed_table {
         }
 
         impl<'a> $block<'a> {
-            /// Number of rows in this block.
             pub fn row_count(self) -> usize {
                 self.0.row_count()
             }
 
-            /// Fixed vector dimension shared by every row.
             pub fn dimension(self) -> u32 {
                 self.0.dimension
             }
 
-            /// Return one status-aware row relative to this block.
             pub fn row(self, index: usize) -> Result<$view<'a>, MultiscaleEmbeddingError> {
                 self.0.row(index).map($view)
             }
 
-            /// Iterate every status-aware row in canonical order.
             pub fn rows(self) -> impl ExactSizeIterator<Item = $view<'a>> + 'a {
                 self.0.rows().map($view)
             }
@@ -206,7 +198,6 @@ macro_rules! define_typed_table {
                 .map(Self)
             }
 
-            /// Validate exact expected rows and materialize one checked contiguous matrix.
             #[allow(clippy::too_many_arguments)]
             pub fn from_rows(
                 dimension: u32,
@@ -235,22 +226,18 @@ macro_rules! define_typed_table {
                 .map(Self)
             }
 
-            /// Typed entity family for this table.
             pub fn entity_kind(&self) -> EmbeddingEntityKind {
                 <$id as EntitySpec>::KIND
             }
 
-            /// Owning slide shared by every row.
             pub fn owning_slide_id(&self) -> &SlideId {
                 &self.0.owning_slide_id
             }
 
-            /// Number of canonical rows.
             pub fn row_count(&self) -> usize {
                 self.0.ids.len()
             }
 
-            /// Fixed vector dimension.
             pub fn dimension(&self) -> u32 {
                 self.0.dimension
             }
@@ -269,7 +256,6 @@ macro_rules! define_typed_table {
                 self.0.block(start, row_count).map($block)
             }
 
-            /// Recompute factual QC and logical identity across bounded borrowed blocks.
             pub fn scan_qc(
                 &self,
                 maximum_block_rows: usize,
@@ -277,42 +263,34 @@ macro_rules! define_typed_table {
                 self.0.scan_qc(maximum_block_rows)
             }
 
-            /// Factual counts, shape, entity kind, zero-vector count, and logical identity.
             pub fn qc_summary(&self) -> MultiscaleEmbeddingQcSummary {
                 self.0.qc_summary
             }
 
-            /// Format-independent logical identity.
             pub fn logical_digest(&self) -> ContentDigest {
                 self.0.qc_summary.logical_digest
             }
 
-            /// Exact expected-set artifact identity bound by this table.
             pub fn expected_entities_artifact_id(&self) -> ArtifactId {
                 self.0.expected_entities_artifact_id
             }
 
-            /// Exact expected-set logical identity bound by this table.
             pub fn expected_entities_logical_digest(&self) -> ContentDigest {
                 self.0.expected_entities_logical_digest
             }
 
-            /// Exact support artifact identity bound by this table.
             pub fn support_artifact_id(&self) -> ArtifactId {
                 self.0.support_artifact_id
             }
 
-            /// Exact support logical identity bound by this table.
             pub fn support_logical_digest(&self) -> ContentDigest {
                 self.0.support_logical_digest
             }
 
-            /// Exact provenance artifact identity bound by this table.
             pub fn provenance_artifact_id(&self) -> ArtifactId {
                 self.0.provenance_artifact_id
             }
 
-            /// Exact provenance logical identity bound by this table.
             pub fn provenance_logical_digest(&self) -> ContentDigest {
                 self.0.provenance_logical_digest
             }

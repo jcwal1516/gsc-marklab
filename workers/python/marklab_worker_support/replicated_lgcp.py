@@ -1,16 +1,12 @@
-"""Replicated exact-window patient LGCP shared by the PyMC, NumPyro, and SBC workers.
-
-Each pattern is one exact observation window of one patient, discretized into quadrature nodes
+"""Each pattern is one exact observation window of one patient, discretized into quadrature nodes
 with area weights. The node count is Poisson with mean ``weight * exp(eta)``, where
 
     eta = intercept + group_effect * group[patient] + covariate_effect * covariate
           + patient_effect[patient] + pattern_effect[pattern] + latent[node].
 
-Patient effects are ``patient_sd * N(0, 1)``; pattern effects are ``pattern_sd`` times standard
-normals centred within each patient; the latent field is a Gaussian field over each pattern's
-nodes, centred within the pattern. The fixed-kernel model takes the field's block Cholesky
-factor from the request; the inferred-kernel model gives each pattern an independent Matérn-3/2
-field whose amplitude and length scale have half-normal priors.
+Pattern effects are centred within each patient and the latent field within each pattern. The
+fixed-kernel model takes the field's block Cholesky factor from the request; the inferred-kernel
+model gives each pattern an independent Matérn-3/2 field.
 
 This module is NumPy-only so that the NumPyro workers validate requests and run prior checks
 without importing PyMC.
@@ -18,25 +14,28 @@ without importing PyMC.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
 from . import versions
-from .nuts_contract import convergence_passes
-from .posterior import summary, two_sided_tail
+from .arbitrary_window import distance_blocks, matern32, node_count_check
+from .nuts_contract import convergence_passes, nuts_sampling
+from .posterior import summary
 from .protocol import (
     BACKEND_KEYS,
     ContractError,
     derive_seed,
     envelope,
     exact,
+    integer,
     number,
+    numpyro_envelope,
     obj,
     sha256_digest,
 )
+from .pymc_request import validate_policy
 
 FIXED_KERNEL_REQUEST_FORMAT = "marklab.pymc_replicated_arbitrary_window_lgcp_request"
 INFERRED_KERNEL_REQUEST_FORMAT = (
@@ -55,22 +54,13 @@ def _validate_numpyro_envelope(
     worker_digest: str,
     validate_source: Callable[[Any], dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate the common NumPyro agreement envelope and delegate its source request."""
-    request = envelope(
+    request = numpyro_envelope(
         request,
-        {
-            "format",
-            "version",
-            "backend",
-            "jax_version",
-            "source_request_sha256",
-            "source_request",
-            "maximum_tree_depth",
-        },
+        {"source_request_sha256", "source_request", "maximum_tree_depth"},
         request_format,
-        ("numpyro", versions.NUMPYRO, lock_digest, worker_digest),
+        lock_digest,
+        worker_digest,
     )
-    exact(request["jax_version"], versions.JAX, "request.jax_version")
     sha256_digest(request["source_request_sha256"], "source request digest")
     maximum_tree_depth = request["maximum_tree_depth"]
     if (
@@ -90,12 +80,10 @@ def _fit_is_complete(
     policy: dict[str, Any],
     diagnostics: dict[str, Any],
 ) -> bool:
-    """Apply the source request's convergence policy after the shared finiteness gates."""
     return prior_finite and posterior_finite and convergence_passes(policy, diagnostics)
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    """Validate the fixed-kernel PyMC request and return the fit configuration."""
     request = envelope(
         request,
         {
@@ -163,25 +151,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         },
         "priors",
     )
-    sampling = obj(
-        request["sampling"],
-        {"chains", "tune_per_chain", "draws_per_chain", "target_accept", "seed"},
-        "sampling",
-    )
-    policy = obj(
-        request["diagnostic_policy"],
-        {
-            "prior_predictive_draws",
-            "maximum_r_hat",
-            "minimum_bulk_ess",
-            "minimum_tail_ess",
-            "minimum_ebfmi",
-            "maximum_divergences",
-            "maximum_tree_depth_hits",
-            "maximum_tree_depth",
-        },
-        "diagnostic_policy",
-    )
+    sampling = nuts_sampling(request["sampling"], "sampling")
+    policy = validate_policy(request["diagnostic_policy"])
     resources = obj(
         request["resources"],
         {
@@ -196,19 +167,21 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         },
         "resources",
     )
-    chains = int(sampling["chains"])
-    tune = int(sampling["tune_per_chain"])
-    draws = int(sampling["draws_per_chain"])
-    actual_work = chains * draws * dimension
+    maximum_nodes_per_pattern = integer(
+        resources["maximum_nodes_per_pattern"], "resources.nodes_per_pattern", 4, 36
+    )
+    actual_work = sampling["chains"] * sampling["draws"] * dimension
     if (
         len(patients) > int(resources["maximum_patients"])
         or len(patterns) > int(resources["maximum_patterns"])
+        or np.bincount(pattern_index).max() > maximum_nodes_per_pattern
         or dimension > int(resources["maximum_total_nodes"])
         or int(counts.sum()) > int(resources["maximum_total_events"])
         or actual_work != int(resources["draw_node_work"])
         or actual_work > int(resources["maximum_draw_node_work"])
     ):
         raise ContractError("replicated LGCP resource identity or ceiling differs")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
         "request": request,
         "patient_ids": patient_ids,
@@ -224,11 +197,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         "counts": counts,
         "cholesky": cholesky,
         "priors": {name: number(value, f"priors.{name}") for name, value in priors.items()},
-        "chains": chains,
-        "tune": tune,
-        "draws": draws,
-        "target_accept": number(sampling["target_accept"], "sampling.target_accept"),
-        "seed": int(sampling["seed"]),
+        **sampling,
         "policy": policy,
     }
 
@@ -236,10 +205,8 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
 def validate_inferred_kernel_request(
     request: Any, lock_digest: str, worker_digest: str, source_worker_digest: str
 ) -> dict[str, Any]:
-    """Validate the inferred-kernel PyMC request, which wraps a fixed-kernel source request.
-
-    ``source_worker_digest`` is the digest of the fixed-kernel PyMC worker that the source
-    request names; the kernel prior scales must equal the source request's fixed kernel.
+    """``source_worker_digest`` is the digest of the fixed-kernel PyMC worker that the source
+    request names.
     """
     request = envelope(
         request,
@@ -300,6 +267,7 @@ def validate_inferred_kernel_request(
         or not 10 <= maximum_tree_depth <= 14
     ):
         raise ContractError("maximum tree depth is outside [10, 14]")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     config.update(
         {
             "outer_request": request,
@@ -314,7 +282,6 @@ def validate_inferred_kernel_request(
 
 
 def center_within_groups(values: np.ndarray, group_index: np.ndarray, groups: int) -> np.ndarray:
-    """Subtract each group's mean over the last axis from ``values`` in place; return it."""
     for group in range(groups):
         selected = group_index == group
         values[..., selected] -= values[..., selected].mean(axis=-1, keepdims=True)
@@ -330,7 +297,6 @@ def expected_counts(
     pattern_effect: np.ndarray,
     latent: np.ndarray,
 ) -> np.ndarray:
-    """Node Poisson means ``weight * exp(eta)``; leading axes of the arguments broadcast."""
     return config["weight"] * np.exp(
         intercept
         + group_effect * config["group"][config["patient_index"]]
@@ -342,31 +308,14 @@ def expected_counts(
 
 
 def fixed_kernel_latent(config: dict[str, Any], field_raw: np.ndarray) -> np.ndarray:
-    """Pattern-centred latent field ``L @ z`` for ``(chain, draw, node)`` standard normals."""
     latent = np.einsum("ij,cdj->cdi", config["cholesky"], field_raw)
     return center_within_groups(latent, config["pattern_index"], len(config["pattern_ids"]))
 
 
 def pattern_distances(config: dict[str, Any]) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Return each pattern's node indices and pairwise node distances in micrometres."""
-    blocks = []
-    for pattern in range(len(config["pattern_ids"])):
-        selected = np.flatnonzero(config["pattern_index"] == pattern)
-        nodes = [config["request"]["nodes"][index] for index in selected]
-        coordinates = np.asarray([[row["x_um"], row["y_um"]] for row in nodes])
-        distance = np.linalg.norm(coordinates[:, None, :] - coordinates[None, :, :], axis=2)
-        blocks.append((selected, distance))
-    return blocks
-
-
-def matern32(distance: Any, amplitude: Any, length: Any, exp: Callable[[Any], Any]) -> Any:
-    """Matérn-3/2 covariance ``a^2 (1 + sqrt(3) d / l) exp(-sqrt(3) d / l)``.
-
-    ``exp`` is the array library's exponential so that NumPy, PyTensor, and JAX share one
-    expression.
-    """
-    scaled = math.sqrt(3.0) * distance / length
-    return amplitude**2 * (1.0 + scaled) * exp(-scaled)
+    return distance_blocks(
+        config["request"]["nodes"], config["pattern_index"], len(config["pattern_ids"])
+    )
 
 
 def matern32_latent_draw(
@@ -376,7 +325,6 @@ def matern32_latent_draw(
     length: float,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Draw one pattern-centred Matérn-3/2 latent field, one pattern block at a time."""
     latent = np.empty(len(config["counts"]), dtype=np.float64)
     for selected, distance in blocks:
         covariance = matern32(distance, amplitude, length, np.exp)
@@ -387,11 +335,10 @@ def matern32_latent_draw(
 
 
 def prior_is_finite(config: dict[str, Any]) -> bool:
-    """Prior predictive check of the fixed-kernel model: every expected count finite and > 0."""
     rng = np.random.default_rng(
         derive_seed("marklab-replicated-lgcp-prior-v1", config["seed"], width=8)
     )
-    draws = int(config["policy"]["prior_predictive_draws"])
+    draws = config["policy"]["prior_draws"]
     priors = config["priors"]
     intercept = rng.normal(priors["intercept_mean"], priors["intercept_sd"], draws)
     group_effect = rng.normal(0.0, priors["group_effect_sd"], draws)
@@ -419,10 +366,9 @@ def prior_is_finite(config: dict[str, Any]) -> bool:
 
 
 def inferred_kernel_prior_is_finite(config: dict[str, Any]) -> bool:
-    """Prior check of the inferred-kernel model: positive kernel draws and a finite field."""
     rng = np.random.default_rng(derive_seed(INFERRED_KERNEL_SEED_DOMAIN, config["seed"], "prior"))
     blocks = pattern_distances(config)
-    for _ in range(int(config["policy"]["prior_predictive_draws"])):
+    for _ in range(config["policy"]["prior_draws"]):
         amplitude = abs(rng.normal(0.0, config["field_amplitude_scale"]))
         length = abs(rng.normal(0.0, config["field_length_scale_scale_um"]))
         if amplitude <= 0.0 or length <= 0.0:
@@ -433,45 +379,24 @@ def inferred_kernel_prior_is_finite(config: dict[str, Any]) -> bool:
     return True
 
 
+def draws_are_valid(posterior: Any, names: list[str]) -> bool:
+    """Whether the named posterior draws and the node effects are finite and every expected count
+    is finite and positive."""
+    effects = ("patient_effect", "pattern_effect", "latent_effect", "expected_count")
+    return bool(
+        all(np.isfinite(np.asarray(posterior[name])).all() for name in (*names, *effects))
+        and np.all(np.asarray(posterior["expected_count"]) > 0.0)
+    )
+
+
 def pattern_posterior_predictive(
     config: dict[str, Any], replicated_counts: np.ndarray
 ) -> list[dict[str, Any]]:
-    """Per-pattern posterior predictive checks of the total count and the node-count variance.
-
-    ``replicated_counts`` has one row of replicated node counts per posterior draw.
-    """
     checks = []
     for index, pattern_id in enumerate(config["pattern_ids"]):
         selected = config["pattern_index"] == index
-        observed_nodes = config["counts"][selected]
-        replicated_nodes = replicated_counts[:, selected]
-        observed_total = int(observed_nodes.sum())
-        replicated_totals = replicated_nodes.sum(axis=1)
-        observed_variance = float(np.var(observed_nodes))
-        replicated_variances = np.var(replicated_nodes, axis=1)
-        checks.append(
-            {
-                "pattern_id": pattern_id,
-                "observed_total_count": observed_total,
-                "replicate_count": int(replicated_totals.size),
-                "replicated_total_count_mean": float(replicated_totals.mean()),
-                "replicated_total_count_sd": float(replicated_totals.std(ddof=1)),
-                "replicated_total_count_interval_lower": float(
-                    np.quantile(replicated_totals, 0.025)
-                ),
-                "replicated_total_count_interval_upper": float(
-                    np.quantile(replicated_totals, 0.975)
-                ),
-                "total_count_two_sided_tail_probability": two_sided_tail(
-                    replicated_totals, observed_total
-                ),
-                "observed_node_count_variance": observed_variance,
-                "replicated_node_count_variance_mean": float(replicated_variances.mean()),
-                "node_variance_two_sided_tail_probability": two_sided_tail(
-                    replicated_variances, observed_variance
-                ),
-            }
-        )
+        check = node_count_check(config["counts"][selected], replicated_counts[:, selected])
+        checks.append({"pattern_id": pattern_id, **check})
     return checks
 
 
@@ -482,7 +407,6 @@ def effect_summaries(
     latent: np.ndarray,
     expected: np.ndarray,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Summaries of patient, pattern, and node quantities; the last axis indexes the unit."""
     nodes = config["request"]["nodes"]
     chains = config["chains"]
     return {

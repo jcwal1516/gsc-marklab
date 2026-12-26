@@ -2,16 +2,16 @@ use marklab_bayes::{
     BayesError, GriddedLgcpFitSpec, GriddedLgcpFitWorkerRequest, GriddedLgcpSpec,
     InhomogeneousPoissonEvent, MidpointQuadratureValue, NumpyroGriddedLgcpSbcWorkerRequest,
     NumpyroGriddedLgcpSbcWorkerResult, NumpyroHierarchySbcWorkerRequest,
-    NumpyroHierarchySbcWorkerResult, NutsSamplingSpec, RectangularWindow,
+    NumpyroHierarchySbcWorkerResult, NutsSamplingSpec, RectangularWindow, SbcControls,
 };
 use serde_json::{json, Value};
 
 #[test]
 fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
-    use marklab_bayes::protocol::{
-        conditional_multitype_mark_sbc as single,
-        replicated_conditional_multitype_mark_sbc as replicated,
+    use marklab_bayes::protocol::conditional_multitype_mark_sbc::{
+        Design, WorkerRequest, WorkerResult, ONE_PATTERN,
     };
+    use marklab_bayes::protocol::replicated_conditional_multitype_mark_sbc::REPLICATED;
     use marklab_bayes::BackendContract;
     use marklab_core::backend::versions::{JAX_VERSION, NUMPYRO_VERSION};
 
@@ -23,19 +23,8 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
         target_accept: 0.95,
         seed: 17,
     };
-    let types = vec!["A".to_owned(), "B".to_owned()];
-    let single_calibration = single::Calibration {
+    let controls = SbcControls {
         replicates: 1,
-        rank_bins: 2,
-        interval_probability: 0.9,
-        minimum_rank_uniformity_p_value: 0.001,
-        minimum_coverage: 0.0,
-        maximum_coverage: 1.0,
-    };
-    let replicated_calibration = replicated::Calibration {
-        replicates: 1,
-        rank_bins: 2,
-        interval_probability: 0.9,
         minimum_rank_uniformity_p_value: 0.001,
         minimum_coverage: 0.0,
         maximum_coverage: 1.0,
@@ -68,6 +57,27 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
                 "zero_parameter_log_normalizer",
             )
         };
+        let request = WorkerRequest::new(
+            Design {
+                model: if is_replicated {
+                    &REPLICATED
+                } else {
+                    &ONE_PATTERN
+                },
+                input_sha256: "input".into(),
+                types: 2,
+                patterns: is_replicated.then_some(2),
+                points_per_pattern: 3,
+                parameters: names.iter().map(|name| (*name).to_owned()).collect(),
+                sampling: sampling.clone(),
+            },
+            b"{}",
+            "source",
+            controls,
+            (),
+            backend.clone(),
+        )
+        .unwrap();
         let baseline = json!({
             "format": format, "version": 1, "backend": backend, "jax_version": JAX_VERSION,
             "input_sha256": "input", "request_sha256": "request", "source_request_sha256": "source",
@@ -75,40 +85,13 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
             "failures": [{"replicate": 0, "reason": "diagnostics_failed"}],
             "enumeration_oracle": {states_field: 8, normalizer_field: 3.0 * 2.0_f64.ln()},
             "diagnostics": names.iter().map(|name| json!({
-                "parameter": name, "rank_histogram": [0, 0], "rank_uniformity_p_value": 0.0,
+                "parameter": name, "rank_histogram": vec![0; 10], "rank_uniformity_p_value": 0.0,
                 "coverage_90": 0.0, "mean_normalized_rank": 0.0,
             })).collect::<Vec<_>>(),
         });
         let validate = |value: Value| {
-            if is_replicated {
-                replicated::validate_result(
-                    &serde_json::from_value(value).unwrap(),
-                    replicated::ValidationContext {
-                        backend: &backend,
-                        request_sha256: "request",
-                        source_request_sha256: "source",
-                        input_sha256: "input",
-                        types: &types,
-                        points_per_pattern: 3,
-                        pattern_count: 2,
-                        sampling: &sampling,
-                        calibration: &replicated_calibration,
-                    },
-                )
-            } else {
-                single::validate_result(
-                    &serde_json::from_value(value).unwrap(),
-                    single::ValidationContext {
-                        backend: &backend,
-                        request_sha256: "request",
-                        source_request_sha256: "source",
-                        type_ids: &types,
-                        point_count: 3,
-                        sampling: &sampling,
-                        calibration: &single_calibration,
-                    },
-                )
-            }
+            let reply: WorkerResult = serde_json::from_value(value).unwrap();
+            reply.validate(&request, "request")
         };
         validate(baseline.clone()).unwrap();
         for (field, value) in [(states_field, json!(7)), (normalizer_field, json!(0.0))] {
@@ -123,11 +106,174 @@ fn conditional_mark_sbc_requires_the_exact_enumeration_oracle() {
         invalid["failures"][0]["replicate"] = json!(1);
         assert!(validate(invalid).is_err());
         let mut invalid = baseline.clone();
-        invalid["diagnostics"][0]["rank_histogram"] = json!([1, 0]);
+        invalid["diagnostics"][0]["rank_histogram"][0] = json!(1);
         assert!(validate(invalid).is_err());
-        let mut invalid = baseline;
+        let mut invalid = baseline.clone();
         invalid["fit_state"] = json!("complete");
         assert!(validate(invalid).is_err());
+
+        let (counts_field, counts) = if is_replicated {
+            ("simulated_pattern_type_counts", json!([[1, 2], [3, 0]]))
+        } else {
+            ("simulated_type_counts", json!([1, 2]))
+        };
+        let mut completed = baseline;
+        completed["fit_state"] = json!("complete");
+        completed["failures"] = json!([]);
+        completed["replicates"] = json!([{
+            "replicate": 0, counts_field: counts, "r_hat": 1.0, "ess_bulk": 1000.0,
+            "ess_tail": 1000.0, "minimum_ebfmi": 0.8, "divergences": 0, "max_tree_depth_hits": 0,
+            "parameters": names.iter().map(|name| json!({
+                "parameter": name, "truth": 0.5, "rank": 200, "covered": true,
+            })).collect::<Vec<_>>(),
+        }]);
+        for diagnostic in completed["diagnostics"].as_array_mut().unwrap() {
+            diagnostic["rank_histogram"][0] = json!(1);
+            diagnostic["rank_uniformity_p_value"] = json!(1.0);
+            diagnostic["coverage_90"] = json!(1.0);
+            diagnostic["mean_normalized_rank"] = json!(0.1);
+        }
+        validate(completed.clone()).unwrap();
+        let other_counts = if is_replicated {
+            json!([[1, 2], [3, 1]])
+        } else {
+            json!([1, 1])
+        };
+        for (pointer, value) in [
+            ("/diagnostics/0/rank_histogram/0", json!(2)),
+            ("/diagnostics/0/rank_uniformity_p_value", json!(0.5)),
+            ("/diagnostics/0/coverage_90", json!(0.5)),
+            ("/diagnostics/0/mean_normalized_rank", json!(0.2)),
+            ("/diagnostics/0/parameter", json!("other")),
+            ("/replicates/0/parameters/0/rank", json!(2001)),
+            ("/replicates/0/parameters/0/covered", json!(false)),
+            ("/replicates/0/parameters/0/parameter", json!("other")),
+            ("/replicates/0/r_hat", json!(1.02)),
+            ("/input_sha256", json!("other")),
+            ("/source_request_sha256", json!("other")),
+            (
+                &format!("/replicates/0/{counts_field}"),
+                other_counts.clone(),
+            ),
+        ] {
+            let mut invalid = completed.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(validate(invalid).is_err(), "{format}: accepted {pointer}");
+        }
+    }
+}
+
+#[test]
+fn exact_window_ipp_sbc_requires_summaries_that_follow_from_the_replicates() {
+    use marklab_bayes::protocol::arbitrary_window_ipp_sbc::{SbcRequest, SbcResult};
+    use marklab_bayes::{
+        BackendContract, InhomogeneousPoissonFitSpec, InhomogeneousPoissonFitWorkerRequest,
+    };
+    use marklab_core::backend::versions::{JAX_VERSION, NUMPYRO_VERSION};
+
+    let source = InhomogeneousPoissonFitWorkerRequest::new(
+        InhomogeneousPoissonFitSpec {
+            window: RectangularWindow {
+                xmin_um: 0.0,
+                ymin_um: 0.0,
+                xmax_um: 4.0,
+                ymax_um: 1.0,
+            },
+            grid_x: 4,
+            grid_y: 1,
+            events: (0..20)
+                .map(|index| InhomogeneousPoissonEvent {
+                    event_id: format!("e{index}"),
+                    x_um: 0.5,
+                    y_um: 0.5,
+                    covariate: -1.5,
+                    offset: 0.0,
+                })
+                .collect(),
+            quadrature: (0..4)
+                .map(|ix| MidpointQuadratureValue {
+                    ix,
+                    iy: 0,
+                    covariate: f64::from(ix) - 1.5,
+                    offset: 0.0,
+                })
+                .collect(),
+            intercept_prior_mean: 0.0,
+            intercept_prior_sd: 1.0,
+            coefficient_prior_mean: 0.0,
+            coefficient_prior_sd: 1.0,
+        },
+        NutsSamplingSpec {
+            chains: 2,
+            tune_per_chain: 500,
+            draws_per_chain: 1000,
+            target_accept: 0.95,
+            seed: 17,
+        },
+        "a".repeat(64),
+        "b".repeat(64),
+        300,
+    )
+    .unwrap();
+    let request = SbcRequest {
+        format: "marklab.numpyro_arbitrary_window_ipp_sbc_request",
+        version: 1,
+        backend: BackendContract::new("numpyro", NUMPYRO_VERSION, "lock".into(), "worker".into()),
+        jax_version: JAX_VERSION,
+        source_request_sha256: "source",
+        source_request: &source,
+        replicates: 20,
+        maximum_generated_count: 100,
+        maximum_total_work: 240_000,
+    };
+    let quantities = ["intercept", "coefficient", "total_expected_count"];
+    let rows = (0..20)
+        .map(|replicate| {
+            let mut row = json!({
+                "replicate": replicate, "realized_total_count": 3, "r_hat": 1.0, "divergences": 0,
+            });
+            for name in quantities {
+                row[format!("true_{name}")] = json!(0.5);
+                row[format!("{name}_rank")] = json!(100 + (replicate % 10) * 200);
+                row[format!("{name}_covered_90")] = json!(replicate != 0);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    let calibration = quantities.map(|name| {
+        let summary = json!({
+            "replicates": 20, "posterior_draws_per_replicate": 2000, "normalized_mean_rank": 0.5,
+            "coverage_90": 0.95, "accepted": true,
+        });
+        (name.to_owned(), summary)
+    });
+    let genuine = json!({
+        "format": "marklab.arbitrary_window_ipp_sbc", "version": 1, "backend": request.backend,
+        "jax_version": JAX_VERSION, "request_sha256": "request", "source_request_sha256": "source",
+        "requested_replicates": 20, "completed_replicates": 20, "failed_replicates": 0,
+        "replicates": rows, "failures": [],
+        "calibration": serde_json::Map::from_iter(calibration), "calibration_status": "accepted",
+        "total_work": 240_000, "maximum_generated_count": 100,
+        "claim_status": "synthetic_prior_generative_calibration_only",
+    });
+    let validate = |value: Value| {
+        let reply: SbcResult = serde_json::from_value(value).unwrap();
+        reply.validate(&request, "request")
+    };
+    validate(genuine.clone()).unwrap();
+    for (pointer, value) in [
+        ("/calibration/intercept/normalized_mean_rank", json!(0.6)),
+        ("/calibration/coefficient/coverage_90", json!(0.9)),
+        ("/calibration/coefficient/accepted", json!(false)),
+        ("/replicates/3/total_expected_count_rank", json!(701)),
+        ("/replicates/3/intercept_rank", json!(2001)),
+        ("/replicates/3/intercept_covered_90", json!(false)),
+        ("/replicates/3/replicate", json!(4)),
+        ("/calibration_status", json!("not_accepted")),
+    ] {
+        let mut invalid = genuine.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert!(validate(invalid).is_err(), "accepted {pointer}");
     }
 }
 
@@ -140,6 +286,12 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
         target_accept: 0.95,
         seed: 17,
     };
+    let controls = SbcControls {
+        replicates: 20,
+        minimum_rank_uniformity_p_value: 0.001,
+        minimum_coverage: 0.7,
+        maximum_coverage: 1.0,
+    };
     let hierarchy = NumpyroHierarchySbcWorkerRequest::new(
         0.0,
         1.0,
@@ -147,11 +299,8 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
         1.0,
         6,
         4,
-        20,
+        controls,
         sampling.clone(),
-        0.001,
-        0.7,
-        1.0,
         "a".repeat(64),
         "b".repeat(64),
         300,
@@ -202,10 +351,7 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
     .unwrap();
     let gridded = NumpyroGriddedLgcpSbcWorkerRequest::new(
         source,
-        20,
-        0.001,
-        0.7,
-        1.0,
+        controls,
         "a".repeat(64),
         "b".repeat(64),
         300,
@@ -331,6 +477,12 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
         ));
         failed["fit_state"] = json!("nonconverged");
         validate(failed.clone()).unwrap();
+        // Workers cut an error message to 400 characters, not bytes.
+        failed["failures"][1]["reason"] = json!("\u{2500}".repeat(512));
+        validate(failed.clone()).unwrap();
+        failed["failures"][1]["reason"] = json!("\u{2500}".repeat(513));
+        assert!(validate(failed.clone()).is_err());
+        failed["failures"][1]["reason"] = json!("diagnostics_failed:r_hat=1.02");
         failed["failures"][1]["replicate"] = json!(0);
         assert!(
             matches!(validate(failed), Err(BayesError::WorkerContract(message))

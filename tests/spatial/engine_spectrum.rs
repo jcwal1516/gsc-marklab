@@ -3,9 +3,9 @@ use pattern_fixture::pattern_meta;
 
 use marklab::{
     AnalysisConfig, AnalysisEngine, AnalysisSection, AnalysisStatus, ComponentMode,
-    InterpretationClass, OutputWriter, Pattern, PatternMeta, PermutationStratum,
-    ResolvedComponentMode, ResultDocument, SpectrumConfoundingConclusion, SpectrumNullModel,
-    StatusFlag,
+    InterpretationClass, MarkedPatternResult, OutputWriter, Pattern, PatternMeta,
+    PermutationStratum, ResolvedComponentMode, ResultDocument, SpectrumConfoundingConclusion,
+    SpectrumNullModel, StatusFlag,
 };
 
 fn meta() -> PatternMeta {
@@ -29,21 +29,74 @@ fn permissive_config() -> AnalysisConfig {
     config
 }
 
-#[test]
-fn engine_reports_permutation_whitened_low_k_excess_for_clustered_marks() {
+/// Forty cells 1 um apart, marked where `marked` holds for the cell index.
+fn line_pattern(marked: impl Fn(usize) -> bool) -> Pattern {
     let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
+        (0..40).map(f64::from).collect(),
         vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
+        (0..40).map(|index| u8::from(marked(index))).collect(),
         meta(),
     )
     .expect("pattern");
     pattern.window.analysis_effective_length_um = 40.0;
     pattern.window.d_nn_mean_um = 1.0;
     pattern.window.area_um2 = 40.0;
+    pattern
+}
 
-    let engine = AnalysisEngine::new(permissive_config()).expect("engine");
-    let result = engine.analyze_pattern(&pattern).expect("analysis");
+fn analyze(config: AnalysisConfig, pattern: &Pattern) -> MarkedPatternResult {
+    AnalysisEngine::new(config)
+        .expect("engine")
+        .analyze_pattern(pattern)
+        .expect("analysis")
+}
+
+/// Two rows of twelve cells, each with its first four marked, 100 um apart.
+fn two_components(mode: ComponentMode) -> (AnalysisConfig, Pattern) {
+    let mut config = permissive_config();
+    config.analysis.analyze_components = mode;
+    config.validation.n_min = 6;
+    config.validation.n_marked_min = 1;
+    config.validation.n_unmarked_min = 1;
+    config.validation.k_shell_min = 1;
+    config.spectrum.k_shells = 8;
+    config.permutation.b = 19;
+    config.inference.family_wise_alpha = 0.25;
+
+    let mut pattern = Pattern::from_arrays(
+        (0..24)
+            .map(|index| {
+                if index < 12 {
+                    index as f64
+                } else {
+                    100.0 + index as f64
+                }
+            })
+            .collect(),
+        vec![0.0; 24],
+        (0..24)
+            .map(|index| u8::from(index < 4 || (12..16).contains(&index)))
+            .collect(),
+        meta(),
+    )
+    .expect("pattern");
+    pattern.window.analysis_effective_length_um = 124.0;
+    pattern.window.d_nn_mean_um = 1.0;
+    pattern.window.area_um2 = 124.0;
+    pattern.component_id = Some(
+        (0..24)
+            .map(|index| if index < 12 { 10_u32 } else { 20_u32 })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    (config, pattern)
+}
+
+#[test]
+fn engine_reports_permutation_whitened_low_k_excess_for_clustered_marks() {
+    let pattern = line_pattern(|index| index < 8);
+
+    let result = analyze(permissive_config(), &pattern);
     let spectrum = result.spectrum.value().expect("spectrum");
     let mark_pair_covariance = result
         .mark_pair_covariance
@@ -149,21 +202,9 @@ fn engine_records_the_configured_mark_label_in_results_and_reports() {
     config.output.write_figures = false;
     config.output.write_run_manifest = false;
     let output = config.output.clone();
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert_eq!(result.mark_label, "MMR loss");
     let result_value = serde_json::to_value(ResultDocument::marked(result.clone()))
@@ -193,21 +234,9 @@ fn engine_records_the_configured_mark_label_in_results_and_reports() {
 
 #[test]
 fn engine_uses_fixed_one_sided_high_test_for_low_k_excess() {
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(permissive_config())
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(permissive_config(), &pattern);
 
     let spectrum = result.spectrum.value().expect("spectrum");
     assert!(spectrum.low_k_excess > 1.5);
@@ -224,19 +253,9 @@ fn engine_uses_fixed_one_sided_high_test_for_low_k_excess() {
 
 #[test]
 fn engine_marks_low_k_suppression_when_low_frequency_power_is_below_permutations() {
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index % 5 == 0)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index % 5 == 0);
 
-    let engine = AnalysisEngine::new(permissive_config()).expect("engine");
-    let result = engine.analyze_pattern(&pattern).expect("analysis");
+    let result = analyze(permissive_config(), &pattern);
 
     assert!(result.spectrum.value().expect("spectrum").low_k_excess < 1.0);
     assert_eq!(
@@ -249,21 +268,9 @@ fn engine_marks_low_k_suppression_when_low_frequency_power_is_below_permutations
 fn engine_omits_alpha_when_low_k_alpha_fit_is_disabled() {
     let mut config = permissive_config();
     config.spectrum.fit_low_k_alpha = false;
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     let spectrum = result.spectrum.value().expect("spectrum");
     assert!(spectrum.alpha.is_none());
@@ -275,21 +282,9 @@ fn engine_omits_multiscale_residual_outputs_when_multiscale_residual_is_disabled
     let mut config = permissive_config();
     config.multiscale_residual.enabled = false;
     config.multiscale_residual.territory_detection = true;
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert!(matches!(
         result.multiscale_residual,
@@ -311,21 +306,9 @@ fn engine_omits_territories_when_territory_detection_is_disabled() {
     let mut config = permissive_config();
     config.multiscale_residual.enabled = true;
     config.multiscale_residual.territory_detection = false;
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert_eq!(
         result
@@ -356,21 +339,9 @@ fn engine_marks_out_of_range_multiscale_residual_endpoints_insufficient() {
     config.permutation.b = 19;
     config.inference.family_wise_alpha = 0.25;
     config.validation.largest_interpretable_scale_fraction = 0.05;
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
     let multiscale_residual = result
         .multiscale_residual
         .value()
@@ -393,16 +364,7 @@ fn homogeneous_strata_report_degenerate_null() {
     config.permutation.stratified = true;
     config.permutation.strata_fields = vec![PermutationStratum::QcBin];
 
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let mut pattern = line_pattern(|index| index < 8);
     pattern.qc_bin = Some(
         (0..40)
             .map(|index| if index < 8 { 1_u16 } else { 2_u16 })
@@ -410,8 +372,7 @@ fn homogeneous_strata_report_degenerate_null() {
             .into_boxed_slice(),
     );
 
-    let engine = AnalysisEngine::new(config).expect("engine");
-    let result = engine.analyze_pattern(&pattern).expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert!(
         matches!(
@@ -537,16 +498,7 @@ fn component_spectra_preserve_strata_after_subsetting() {
 
 #[test]
 fn distinct_nulls_are_actually_executed() {
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|index| index as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let mut pattern = line_pattern(|index| index < 8);
     pattern.qc_bin = Some(
         (0..40)
             .map(|index| if index < 9 { 10_u16 } else { 20_u16 })
@@ -642,16 +594,7 @@ fn missing_strata_report_validation_error() {
     let mut config = permissive_config();
     config.permutation.stratified = true;
     config.permutation.strata_fields = vec![PermutationStratum::QcBin];
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|index| index as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let pattern = line_pattern(|index| index < 8);
 
     let error = AnalysisEngine::new(config)
         .expect("engine")
@@ -670,16 +613,7 @@ fn engine_can_stratify_by_component_id_when_qc_bin_is_absent() {
     config.permutation.stratified = true;
     config.permutation.strata_fields = vec![PermutationStratum::ComponentId];
 
-    let mut pattern = Pattern::from_arrays(
-        (0..40).map(|value| value as f64).collect(),
-        vec![0.0; 40],
-        (0..40).map(|index| u8::from(index < 8)).collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 40.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 40.0;
+    let mut pattern = line_pattern(|index| index < 8);
     pattern.component_id = Some(
         (0..40)
             .map(|index| if index < 8 { 100_u32 } else { 200_u32 })
@@ -687,8 +621,7 @@ fn engine_can_stratify_by_component_id_when_qc_bin_is_absent() {
             .into_boxed_slice(),
     );
 
-    let engine = AnalysisEngine::new(config).expect("engine");
-    let result = engine.analyze_pattern(&pattern).expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert!(
         result
@@ -702,47 +635,8 @@ fn engine_can_stratify_by_component_id_when_qc_bin_is_absent() {
 
 #[test]
 fn engine_reports_separate_component_summaries_when_component_mode_is_both() {
-    let mut config = permissive_config();
-    config.analysis.analyze_components = ComponentMode::Both;
-    config.validation.n_min = 6;
-    config.validation.n_marked_min = 1;
-    config.validation.n_unmarked_min = 1;
-    config.validation.k_shell_min = 1;
-    config.spectrum.k_shells = 8;
-    config.permutation.b = 19;
-    config.inference.family_wise_alpha = 0.25;
-
-    let mut pattern = Pattern::from_arrays(
-        (0..24)
-            .map(|index| {
-                if index < 12 {
-                    index as f64
-                } else {
-                    100.0 + index as f64
-                }
-            })
-            .collect(),
-        vec![0.0; 24],
-        (0..24)
-            .map(|index| u8::from(index < 4 || (12..16).contains(&index)))
-            .collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 124.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 124.0;
-    pattern.component_id = Some(
-        (0..24)
-            .map(|index| if index < 12 { 10_u32 } else { 20_u32 })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-    );
-
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let (config, pattern) = two_components(ComponentMode::Both);
+    let result = analyze(config, &pattern);
 
     assert_eq!(result.n_cells, 24);
     assert_eq!(
@@ -843,46 +737,8 @@ fn engine_reports_separate_component_summaries_when_component_mode_is_both() {
 
 #[test]
 fn remediation_separate_component_mode_does_not_behave_like_both() {
-    let mut config = permissive_config();
-    config.analysis.analyze_components = ComponentMode::Separate;
-    config.validation.n_min = 6;
-    config.validation.n_marked_min = 1;
-    config.validation.n_unmarked_min = 1;
-    config.validation.k_shell_min = 1;
-    config.spectrum.k_shells = 8;
-    config.permutation.b = 19;
-    config.inference.family_wise_alpha = 0.25;
-    let mut pattern = Pattern::from_arrays(
-        (0..24)
-            .map(|index| {
-                if index < 12 {
-                    index as f64
-                } else {
-                    100.0 + index as f64
-                }
-            })
-            .collect(),
-        vec![0.0; 24],
-        (0..24)
-            .map(|index| u8::from(index < 4 || (12..16).contains(&index)))
-            .collect(),
-        meta(),
-    )
-    .expect("pattern");
-    pattern.window.analysis_effective_length_um = 124.0;
-    pattern.window.d_nn_mean_um = 1.0;
-    pattern.window.area_um2 = 124.0;
-    pattern.component_id = Some(
-        (0..24)
-            .map(|index| if index < 12 { 10_u32 } else { 20_u32 })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-    );
-
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let (config, pattern) = two_components(ComponentMode::Separate);
+    let result = analyze(config, &pattern);
 
     assert!(result
         .component_results
@@ -954,10 +810,7 @@ fn component_summaries_use_the_configured_interpretable_scale() {
     pattern.window.area_um2 = 128.0;
     pattern.component_id = Some(component_ids.into_boxed_slice());
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
     let components = result.component_results.value().expect("components");
 
     assert_eq!(components.len(), 2);
@@ -994,10 +847,7 @@ fn engine_reports_permutation_whitened_anisotropy_for_oriented_pattern() {
     pattern.window.d_nn_mean_um = 1.0;
     pattern.window.area_um2 = 200.0;
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     let anisotropy = result.anisotropy.value().expect("anisotropy");
     assert!(anisotropy.index > 1.2);
@@ -1124,10 +974,7 @@ fn engine_records_permutation_stage_when_probabilistic_marks_are_missing() {
     config.permutation.b = 9;
     config.inference.family_wise_alpha = 0.25;
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert!(result
         .timings
@@ -1168,10 +1015,7 @@ fn engine_marks_spectrum_insufficient_when_all_scales_are_out_of_range() {
     pattern.window.d_nn_mean_um = 8.0;
     pattern.window.area_um2 = 64.0;
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     assert!(matches!(
         result.spectrum,
@@ -1215,10 +1059,7 @@ fn engine_detects_multiple_residual_territory_maxima() {
     pattern.window.d_nn_mean_um = 1.0;
     pattern.window.area_um2 = 100.0;
 
-    let result = AnalysisEngine::new(config)
-        .expect("engine")
-        .analyze_pattern(&pattern)
-        .expect("analysis");
+    let result = analyze(config, &pattern);
 
     let territories = result
         .residual_territories

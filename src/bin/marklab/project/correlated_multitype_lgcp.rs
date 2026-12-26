@@ -9,7 +9,7 @@ use super::super::bayes::correlated_replicated_arbitrary_window_multitype_lgcp::
 use super::{
     cli_schema::InProject,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 
 const INPUT_KIND: &str =
@@ -54,16 +54,11 @@ pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
         },
         |prepared, output: &Output| prepared.validate_result(output).map_err(NodeError::decode),
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "correlated-replicated-arbitrary-window-multitype-lgcp",
         &project_path,
         &node,
         ("marklab.correlated_multitype_lgcp", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "correlated-replicated-arbitrary-window-multitype-lgcp",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }

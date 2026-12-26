@@ -1,13 +1,13 @@
 use std::{fmt, mem::size_of};
 
-use marklab_data::{CohortHierarchy, HierarchyId, HierarchyKind, PatchId};
+use marklab_data::{CohortHierarchy, HierarchyId, PatchId};
 use marklab_project::{ArtifactId, ContentDigest};
 
 use crate::PatchBoundaryPolicy;
 
 use super::{
-    context::PatchEmbeddingContext, digest::LogicalDigest, error::MultiscaleEmbeddingError,
-    expected::ExpectedPatchSet,
+    context::PatchEmbeddingContext, digest::LogicalDigest, entity::belongs_to_slide,
+    error::MultiscaleEmbeddingError, expected::ExpectedPatchSet, records::codec::require_retained,
 };
 
 const FOOTPRINT_DOMAIN: &[u8] = b"marklab-patch-footprint-set-logical-v1";
@@ -28,7 +28,6 @@ impl fmt::Debug for PatchFootprint {
 }
 
 impl PatchFootprint {
-    /// Declare one patch origin; set construction validates context and boundary semantics.
     pub fn new(patch_id: PatchId, origin_px: [i64; 2]) -> Self {
         Self {
             patch_id,
@@ -36,7 +35,6 @@ impl PatchFootprint {
         }
     }
 
-    /// Typed patch identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
@@ -47,7 +45,6 @@ impl PatchFootprint {
     }
 }
 
-/// Canonical once-per-patch sampled-support footprint set.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PatchFootprintSet {
     footprints: Box<[PatchFootprint]>,
@@ -93,12 +90,7 @@ impl PatchFootprintSet {
             validate_boundary(context, footprint.origin_px)?;
         }
         let required = retained_bytes(&footprints)?;
-        if required > maximum_retained_bytes {
-            return Err(MultiscaleEmbeddingError::RetainedByteBudgetExceeded {
-                required,
-                maximum: maximum_retained_bytes,
-            });
-        }
+        require_retained(required, maximum_retained_bytes)?;
         let expected_patches_logical_digest = expected.logical_digest();
         let patch_context_logical_digest = context.logical_digest();
         let logical_digest = footprint_digest(
@@ -118,7 +110,6 @@ impl PatchFootprintSet {
         })
     }
 
-    /// Number of exact expected patch footprints.
     pub fn row_count(&self) -> usize {
         self.footprints.len()
     }
@@ -128,29 +119,38 @@ impl PatchFootprintSet {
         &self.footprints
     }
 
-    /// Domain-separated format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Expected-patch artifact identity bound by this set.
     pub fn expected_patches_artifact_id(&self) -> ArtifactId {
         self.expected_patches_artifact_id
     }
 
-    /// Expected-patch logical identity bound by this set.
     pub fn expected_patches_logical_digest(&self) -> ContentDigest {
         self.expected_patches_logical_digest
     }
 
-    /// Exact patch-context artifact identity bound by this set.
     pub fn patch_context_artifact_id(&self) -> ArtifactId {
         self.patch_context_artifact_id
     }
 
-    /// Exact patch-context logical identity bound by this set.
     pub fn patch_context_logical_digest(&self) -> ContentDigest {
         self.patch_context_logical_digest
+    }
+
+    pub(in crate::multiscale) fn describe(
+        &self,
+        expected: &ExpectedPatchSet,
+        context: &PatchEmbeddingContext,
+    ) -> bool {
+        expected.owning_slide_id() == context.owning_slide_id()
+            && expected.logical_digest() == self.expected_patches_logical_digest
+            && context.logical_digest() == self.patch_context_logical_digest
+            && expected
+                .ids()
+                .iter()
+                .eq(self.footprints.iter().map(PatchFootprint::patch_id))
     }
 }
 
@@ -161,21 +161,9 @@ fn validate_hierarchy(
 ) -> Result<(), MultiscaleEmbeddingError> {
     let owning = HierarchyId::from(expected.owning_slide_id().clone());
     for footprint in footprints {
-        let mut current = HierarchyId::from(footprint.patch_id.clone());
-        if !hierarchy.contains(&current) {
+        let patch = HierarchyId::from(footprint.patch_id.clone());
+        if !belongs_to_slide(hierarchy, patch, &owning) {
             return Err(MultiscaleEmbeddingError::HierarchyOwnershipMismatch);
-        }
-        loop {
-            if current.kind() == HierarchyKind::Slide {
-                if current != owning {
-                    return Err(MultiscaleEmbeddingError::HierarchyOwnershipMismatch);
-                }
-                break;
-            }
-            current = hierarchy
-                .parent(&current)
-                .cloned()
-                .ok_or(MultiscaleEmbeddingError::HierarchyOwnershipMismatch)?;
         }
     }
     Ok(())

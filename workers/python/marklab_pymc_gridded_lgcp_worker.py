@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for an exact dense gridded log-Gaussian Cox process."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
@@ -19,11 +17,7 @@ import pytensor.tensor as pt
 
 from marklab_worker_support import pymc_nuts
 from marklab_worker_support.gridded_lgcp import validate_request as validate
-from marklab_worker_support.nuts_contract import (
-    convergence_passes,
-    pymc_nuts_diagnostics,
-    sampling_record,
-)
+from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
     MIB,
@@ -181,14 +175,9 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     )
     diagnostics = pymc_nuts_diagnostics(posterior, MONITORED)
     constraints_valid = bool(np.all(intensity_draws > 0.0) and np.all(expected_draws > 0.0))
-    complete = (
-        prior_finite
-        and posterior_finite
-        and constraints_valid
-        and convergence_passes(config, diagnostics)
-    )
+    summaries = fit_summary(diagnostics, config, prior_finite, posterior_finite, constraints_valid)
     patterns = []
-    if complete:
+    if summaries["fit_state"] == "complete":
         patterns = predictive_patterns(
             config,
             intercept_draws,
@@ -216,20 +205,12 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         "version": 1,
         "backend": backend_identity("pymc", pm.__version__, lock_sha, worker_sha),
         "request_sha256": request_sha,
-        "fit_state": "complete" if complete else "nonconverged",
-        "sampling": sampling_record(config),
+        **summaries,
         "posterior": {
             "intercept": summary(intercept_draws, chains=config["chains"]),
             "coefficient": summary(coefficient_draws, chains=config["chains"]),
         },
         "cells": cells,
-        "diagnostics": {
-            "prior_predictive_finite": prior_finite,
-            "posterior_finite": posterior_finite,
-            **diagnostics,
-            "constraints_valid": constraints_valid,
-            "identifiability_checks_passed": True,
-        },
         "posterior_predictive": {
             "observed_total_count": int(config["counts"].sum()),
             "observed_zero_cells": int((config["counts"] == 0).sum()),

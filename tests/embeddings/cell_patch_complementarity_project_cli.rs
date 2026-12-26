@@ -6,6 +6,11 @@ use assert_cmd::Command;
 use marklab_project::ContentDigest;
 use marklab_workflow::{NodeId, NodeSpec};
 
+use crate::support::{
+    command::command,
+    project_cli::{assert_rejected, assert_replays, executions, stable_binary},
+};
+
 fn fixture(path: &Path) {
     let mut csv = String::from(
         "patient_id,outer_fold,inner_fold,target,technical_0,clinical_0,compartment_0,acquisition_0,cell_0,patch_0,neighbor_0,measured_0\n",
@@ -30,64 +35,44 @@ fn fixture(path: &Path) {
     fs::write(path, csv).expect("fixture");
 }
 
-fn project_command(
-    binary: &Path,
-    project: &Path,
-    input: &Path,
-    output: &Path,
-    permutations: &str,
-) -> Command {
-    let mut command = Command::new(binary);
+const REQUEST: &str = "--outer-folds 4 --inner-folds 3 --ridge-alphas 0,0.01,0.1,1,10 \
+    --seed 1409 --timeout-seconds 120";
+
+fn worker_command(binary: &Path, line: &str, files: &[(&str, &Path)]) -> Command {
+    let mut command = command(binary, line, files);
     command.env("MARKLAB_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"));
-    command.args([
-        "project",
-        "test-cell-patch-complementarity",
-        "--project",
-        project.to_str().expect("project path"),
-        "--input",
-        input.to_str().expect("input path"),
-        "--outer-folds",
-        "4",
-        "--inner-folds",
-        "3",
-        "--ridge-alphas",
-        "0,0.01,0.1,1,10",
-        "--permutations",
-        permutations,
-        "--seed",
-        "1409",
-        "--timeout-seconds",
-        "120",
-        "--memory-budget-mib",
-        "8",
-        "--out",
-        output.to_str().expect("output path"),
-    ]);
     command
 }
 
 #[test]
 fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
     let directory = tempfile::tempdir().expect("tempdir");
-    let binary = directory.path().join("marklab");
-    fs::copy(env!("CARGO_BIN_EXE_marklab"), &binary).expect("stable executable");
+    let binary = stable_binary(directory.path());
     let input = directory.path().join("patients.csv");
     fixture(&input);
+    let project_command = |permutations: &str, project: &Path, input: &Path, output: &Path| {
+        worker_command(
+            &binary,
+            &format!(
+                "project test-cell-patch-complementarity {REQUEST} \
+                 --permutations {permutations} --memory-budget-mib 8"
+            ),
+            &[
+                ("--project", project),
+                ("--input", input),
+                ("--out", output),
+            ],
+        )
+    };
+
+    assert_rejected(
+        directory.path(),
+        |project, output| project_command("0", project, &input, output),
+        "complementarity permutations exceed the paired-patient resource bound",
+    );
 
     let invalid_project = directory.path().join("invalid-project");
     let invalid_output = directory.path().join("invalid.json");
-    project_command(&binary, &invalid_project, &input, &invalid_output, "0")
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "complementarity permutations exceed the paired-patient resource bound",
-        ));
-    assert!(
-        !invalid_project.exists(),
-        "admission precedes project creation"
-    );
-    assert!(!invalid_output.exists(), "admission precedes publication");
-
     let short = directory.path().join("short.csv");
     let rows = fs::read_to_string(&input).expect("fixture rows");
     fs::write(
@@ -95,7 +80,7 @@ fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
         rows.lines().take(24).collect::<Vec<_>>().join("\n") + "\n",
     )
     .expect("23-patient fixture");
-    let rejected = project_command(&binary, &invalid_project, &short, &invalid_output, "99")
+    let rejected = project_command("99", &invalid_project, &short, &invalid_output)
         .assert()
         .failure()
         .get_output()
@@ -113,47 +98,19 @@ fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
     );
 
     let direct = directory.path().join("direct.json");
-    Command::new(&binary)
-        .env("MARKLAB_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "bayes",
-            "test-cell-patch-complementarity",
-            "--input",
-            input.to_str().expect("input path"),
-            "--outer-folds",
-            "4",
-            "--inner-folds",
-            "3",
-            "--ridge-alphas",
-            "0,0.01,0.1,1,10",
-            "--permutations",
-            "99",
-            "--seed",
-            "1409",
-            "--timeout-seconds",
-            "120",
-            "--out",
-            direct.to_str().expect("direct output"),
-        ])
-        .assert()
-        .success();
+    worker_command(
+        &binary,
+        &format!("bayes test-cell-patch-complementarity {REQUEST} --permutations 99"),
+        &[("--input", &input), ("--out", &direct)],
+    )
+    .assert()
+    .success();
 
     let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let replay = directory.path().join("replay.json");
-    project_command(&binary, &project, &input, &first, "99")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&binary, &project, &input, &replay, "99")
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    let direct_bytes = fs::read(&direct).expect("direct result");
-    assert_eq!(direct_bytes, fs::read(&first).expect("project result"));
-    assert_eq!(direct_bytes, fs::read(&replay).expect("replayed result"));
+    let direct_bytes = assert_replays(directory.path(), &project, |output| {
+        project_command("99", &project, &input, output)
+    });
+    assert_eq!(direct_bytes, fs::read(&direct).expect("direct result"));
     let result: serde_json::Value = serde_json::from_slice(&direct_bytes).expect("result JSON");
     assert_eq!(result["backend"]["name"], "scipy");
     assert_eq!(result["backend"]["version"], "1.18.1");
@@ -161,11 +118,9 @@ fn complementarity_is_admitted_then_replays_without_a_second_scipy_process() {
     assert_eq!(result["patient_count"], 24);
     assert_eq!(result["models"].as_array().expect("models").len(), 6);
 
-    let ledger = fs::read_to_string(project.join("executions.jsonl")).expect("ledger");
-    let records = ledger.lines().collect::<Vec<_>>();
+    let records = executions(&project);
     assert_eq!(records.len(), 1, "a replay must not append an execution");
-    let record: serde_json::Value = serde_json::from_str(records[0]).expect("ledger JSON");
-    let identity = &record["identity"];
+    let identity = &records[0]["identity"];
     assert_eq!(identity["node"]["id"], "scipy-cell-patch-complementarity");
     let node = NodeSpec::new(
         NodeId::new("scipy-cell-patch-complementarity").expect("node ID"),

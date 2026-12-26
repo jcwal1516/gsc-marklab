@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use marklab_bayes::{
     json_sha256, OrdinalGroupInputIdentity, OrdinalGroupPatientData, OrdinalGroupSpec,
     OrdinalGroupWorkerRequest, OrdinalGroupWorkerResult,
@@ -9,7 +7,7 @@ use serde::Deserialize;
 use super::cli_schema::{Fit, GroupContrast, OrdinalGroupArgs};
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError};
+use super::{ordinal_group_site_hierarchy::level_codes, publish_json, CliError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,11 +47,7 @@ pub(crate) fn prepare(model: OrdinalGroupArgs) -> Result<PreparedOrdinalGroup, C
     let sampling = nuts.spec();
 
     let input_bytes = super::read_input(&input_path, "ordinal-group input exceeds 16 MiB")?;
-    let level_codes = ordered_levels
-        .iter()
-        .enumerate()
-        .map(|(index, level)| (level.as_str(), index as u32))
-        .collect::<BTreeMap<_, _>>();
+    let level_codes = level_codes(&ordered_levels);
     let rows = super::labelled_csv_rows(
         &input_bytes,
         "invalid ordinal-group CSV",

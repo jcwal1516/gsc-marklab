@@ -2,16 +2,18 @@ pub(super) use std::{mem::size_of, str::FromStr};
 
 pub(super) use marklab::{
     embeddings::{
-        EffectiveReceptiveField, ExpectedPatchSet, ExpectedRegionSet, MultiscaleEmbeddingError,
-        PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
-        PatchRegionAssessment, PatchRegionAssessmentBindings, PatchRegionDeclaration,
-        PatchRegionLink, PatchRegionRelation, PositiveRational,
+        ExpectedPatchSet, ExpectedRegionSet, MultiscaleEmbeddingError, PatchBoundaryPolicy,
+        PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchRegionAssessment,
+        PatchRegionAssessmentBindings, PatchRegionDeclaration, PatchRegionLink,
+        PatchRegionRelation,
     },
     workflow::{ArtifactId, ContentDigest},
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, RegionId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    CohortHierarchy, PatchId, RegionId, SlideId,
 };
+
+use marklab::HierarchyId;
+
+use crate::slide_domain::{half_micron_registry, patch_context, slide_hierarchy};
 
 pub(super) const BUDGET: usize = 1 << 20;
 
@@ -37,36 +39,19 @@ pub(super) struct Fixture {
 }
 
 pub(super) fn fixture() -> Fixture {
-    let patient = HierarchyId::from(PatientId::new("region-link-patient").expect("patient"));
-    let slide = SlideId::new("region-link-slide").expect("slide");
-    let slide_node = HierarchyId::from(slide.clone());
+    fixture_with_prefix("region-link")
+}
+
+pub(super) fn fixture_with_prefix(prefix: &str) -> Fixture {
+    let slide = SlideId::new(format!("{prefix}-slide")).expect("slide");
     let patch_ids = ["patch-a", "patch-b"].map(patch);
     let region_ids = ["region-a", "region-b"].map(region);
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide_node.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(patch_ids.iter().cloned().map(|id| {
-        HierarchyNode::new(
-            HierarchyId::from(id),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(region_ids.iter().cloned().map(|id| {
-        HierarchyNode::new(
-            HierarchyId::from(id),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("link hierarchy");
+    let leaves = patch_ids.iter().cloned().map(HierarchyId::from);
+    let hierarchy = slide_hierarchy(
+        &format!("{prefix}-patient"),
+        &slide,
+        leaves.chain(region_ids.iter().cloned().map(HierarchyId::from)),
+    );
     let expected_patches = ExpectedPatchSet::new(
         &hierarchy,
         slide.clone(),
@@ -83,55 +68,18 @@ pub(super) fn fixture() -> Fixture {
         BUDGET,
     )
     .expect("expected regions");
-    let image_id = CoordinateFrameId::new("region-link-image").expect("image frame");
-    let physical_id = CoordinateFrameId::new("region-link-physical").expect("physical frame");
-    let transform_id = TransformId::new("region-link-transform").expect("transform");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("registry");
-    let context = PatchEmbeddingContext::new(
+    let context = patch_context(
         &hierarchy,
-        &registry,
         slide,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
+        half_micron_registry(
+            &format!("{prefix}-image"),
+            &format!("{prefix}-physical"),
+            &format!("{prefix}-transform"),
+        ),
         [1_024, 768],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
         PatchBoundaryPolicy::FullyContainedOnly,
         BUDGET,
-    )
-    .expect("context");
+    );
     let footprints = PatchFootprintSet::new(
         &hierarchy,
         &expected_patches,
@@ -169,4 +117,32 @@ pub(super) fn declarations() -> Vec<PatchRegionDeclaration> {
         PatchRegionDeclaration::partial_overlap(patch("patch-b"), region("region-a"), 1, 2)
             .expect("half overlap"),
     ]
+}
+
+#[cfg(feature = "parquet")]
+pub(super) fn exhaustive_link(
+    declarations: Vec<PatchRegionDeclaration>,
+    assessment_label: &[u8],
+) -> PatchRegionLink {
+    let fixture = fixture();
+    let assessment = PatchRegionAssessment::new(
+        &fixture.expected_patches,
+        &fixture.expected_regions,
+        &fixture.context,
+        &fixture.footprints,
+        &fixture.bindings,
+        declarations,
+        BUDGET,
+        BUDGET,
+    )
+    .expect("assessment");
+    let assessment_bytes = assessment.to_canonical_json().expect("assessment bytes");
+    PatchRegionLink::from_exhaustive_assessment(
+        &assessment,
+        artifact(assessment_label),
+        ContentDigest::from_bytes(&assessment_bytes),
+        BUDGET,
+        BUDGET,
+    )
+    .expect("patch-region link")
 }

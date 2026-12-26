@@ -1,17 +1,16 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
-use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
-    model::{PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
+    model::{pymc_contract, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     ordinal_group::{
         OrdinalChecks, OrdinalCutpointPosterior, OrdinalLevelPosterior, OrdinalLevelPredictive,
     },
-    ordinal_group_site_hierarchy::OrdinalGroupSitePatientData,
-    validation::{diagnostics_satisfy_policy, is_sha256, SummarySupport},
+    ordinal_group_site_hierarchy::{validate_site_design, OrdinalGroupSitePatientData},
+    validation::{claim_if_complete, is_sha256, validate_fit_state, SummarySupport},
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -116,64 +115,23 @@ impl NonproportionalOrdinalGroupSiteWorkerRequest {
                 "nonproportional ordinal controls or identities are invalid".into(),
             ));
         }
-        for level in &spec.ordered_levels {
-            require_identifier("nonproportional ordinal level", level)?;
-        }
-        if spec.ordered_levels.iter().collect::<BTreeSet<_>>().len() != spec.ordered_levels.len() {
-            return Err(BayesError::InvalidSpec(
-                "nonproportional ordinal levels are invalid".into(),
-            ));
-        }
-        let mut patients = spec.patients;
-        patients.sort_by(|a, b| a.patient_id.cmp(&b.patient_id));
-        let mut patient_ids = BTreeSet::new();
-        let mut site_groups = BTreeMap::<String, [usize; 2]>::new();
-        let mut level_counts = vec![0_usize; spec.ordered_levels.len()];
-        for patient in &patients {
-            require_identifier("nonproportional ordinal patient_id", &patient.patient_id)?;
-            require_identifier("nonproportional ordinal site_id", &patient.site_id)?;
-            if !patient_ids.insert(patient.patient_id.as_str())
-                || (patient.group != spec.reference_group && patient.group != spec.comparison_group)
-                || patient.outcome_code as usize >= spec.ordered_levels.len()
-            {
-                return Err(BayesError::InvalidSpec(
-                    "nonproportional ordinal patient rows are invalid".into(),
-                ));
-            }
-            site_groups.entry(patient.site_id.clone()).or_default()
-                [usize::from(patient.group == spec.comparison_group)] += 1;
-            level_counts[patient.outcome_code as usize] += 1;
-        }
-        if !(8..=64).contains(&site_groups.len())
-            || site_groups
-                .values()
-                .any(|counts| counts[0] < 2 || counts[1] < 2)
-            || level_counts.contains(&0)
-        {
-            return Err(BayesError::InvalidSpec(
-                "nonproportional ordinal requires 8-64 sites, both groups per site, and every level"
-                    .into(),
-            ));
-        }
+        let (patients, site_ids) = validate_site_design(
+            "nonproportional ordinal",
+            "nonproportional ordinal requires 8-64 sites, both groups per site, and every level",
+            [&spec.reference_group, &spec.comparison_group],
+            &spec.ordered_levels,
+            spec.patients,
+        )?;
         let maximum_total_iterations = 400_000;
-        if u64::from(sampling.chains)
-            * (u64::from(sampling.tune_per_chain) + u64::from(sampling.draws_per_chain))
-            > maximum_total_iterations
-        {
+        if sampling.total_iterations() > maximum_total_iterations {
             return Err(BayesError::InvalidSpec(
                 "nonproportional ordinal iteration limit exceeded".into(),
             ));
         }
-        let site_ids = site_groups.into_keys().collect();
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: NonproportionalOrdinalGroupSiteModelIr {
                 format: "marklab.bayesian_model_ir",
                 version: 1,
@@ -305,12 +263,7 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
             }
             CHECKS.summary(&effect.summary, SummarySupport::Real)?;
         }
-        CHECKS.summary(
-            &self.posterior.site_intercept_sd,
-            SummarySupport::Nonnegative {
-                maximum: f64::INFINITY,
-            },
-        )?;
+        CHECKS.summary(&self.posterior.site_intercept_sd, SummarySupport::Positive)?;
         for (site, id) in self.posterior.sites.iter().zip(&request.site_ids) {
             if site.site_id != *id {
                 return Err(BayesError::WorkerContract("site order mismatch".into()));
@@ -335,13 +288,12 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
             &self.posterior.reference_expected_code,
             &self.posterior.comparison_expected_code,
         )?;
-        let pass = diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy);
-        if (self.fit_state == FitState::Complete) != pass {
-            return Err(BayesError::WorkerContract(
-                "fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "fit state disagrees with diagnostics",
+        )
     }
     pub fn into_result(
         self,
@@ -360,11 +312,10 @@ impl NonproportionalOrdinalGroupSiteWorkerResult {
             diagnostics: self.diagnostics,
             posterior_predictive: self.posterior_predictive,
             seed: request.sampling.seed,
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalPatientNonproportionalOrdinalGroupAssociation
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalPatientNonproportionalOrdinalGroupAssociation,
+            ),
             request_sha256: self.request_sha256,
         }
     }

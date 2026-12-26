@@ -1,13 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn vascular_density_interface_and_agent_modules_exchange_declared_state() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("input.json");
     let density = vec![0.25; 9];
     let phi = (0..3)
         .flat_map(|_| (0..3).map(|x| f64::from(x) - 1.0))
@@ -68,22 +64,7 @@ fn vascular_density_interface_and_agent_modules_exchange_declared_state() {
             "maximum_reinitialization_distance_visits_per_interval": 1000
         }
     });
-    fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "simulate",
-            "mechanistic-tissue",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    let result = run("simulate mechanistic-tissue", specification.to_string());
     assert_eq!(result["format"], "marklab.mechanistic_tissue");
     assert!((result["intervals"][0]["mean_oxygen"].as_f64().unwrap() - 1.0).abs() < 1e-12);
     assert!(
@@ -120,22 +101,7 @@ fn vascular_density_interface_and_agent_modules_exchange_declared_state() {
     );
 
     specification["numerics"]["coupled_intervals"] = serde_json::json!(2);
-    fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
-    let second_output = directory.path().join("second-result.json");
-    Command::cargo_bin("marklab")
-        .unwrap()
-        .args([
-            "simulate",
-            "mechanistic-tissue",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            second_output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let second: serde_json::Value =
-        serde_json::from_slice(&fs::read(second_output).unwrap()).unwrap();
+    let second = run("simulate mechanistic-tissue", specification.to_string());
     assert_eq!(second["intervals"].as_array().unwrap().len(), 2);
     assert_eq!(second["intervals"][1]["agent_count"], 0);
     assert_eq!(second["intervals"][1]["agent_events"], 0);

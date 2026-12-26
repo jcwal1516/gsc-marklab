@@ -75,7 +75,6 @@ pub struct CategoricalEnrichmentPairResult {
     pub monte_carlo: NeighborhoodEnrichmentResult,
 }
 
-/// Version-1 single-stratum categorical neighborhood enrichment result.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CategoricalEnrichmentResult {
@@ -95,11 +94,6 @@ pub struct CategoricalEnrichmentResult {
     pub pairs: Vec<CategoricalEnrichmentPairResult>,
 }
 
-/// Analyze a strict version-1 categorical-enrichment JSON request.
-///
-/// The input has an unconditional 16 MiB cap and narrower caller-declared input,
-/// memory and work limits. It supplies physical coordinates and a fixed-count
-/// categorical channel; no label, coordinate or patient group is inferred.
 pub fn categorical_enrichment_from_json(input: &[u8]) -> Result<CategoricalEnrichmentResult> {
     if input.len() > MAXIMUM_INPUT_BYTES {
         return Err(invalid("categorical enrichment input exceeds 16 MiB"));

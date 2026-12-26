@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-//! Linear, nonlinear and particle-based longitudinal inference and phylogenetic association.
 
 mod matrix;
 mod nonlinear;
@@ -22,7 +21,7 @@ pub use phylogenetic_association::{
 
 use marklab_core::backend::ClaimStatus;
 use matrix::Matrix;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,11 +48,13 @@ pub struct StateEstimate {
     pub covariance: Vec<Vec<f64>>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// `remote = "Self"` derives inherent functions, which the trait impls below call.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, remote = "Self")]
 pub struct LinearGaussianStateSpaceResult {
-    pub format: &'static str,
+    pub format: String,
     pub version: u32,
-    pub algorithm: &'static str,
+    pub algorithm: String,
     pub state_dimension: usize,
     pub time_steps: usize,
     pub observed_components_per_step: Vec<usize>,
@@ -67,55 +68,24 @@ pub struct LinearGaussianStateSpaceResult {
     pub claim_status: ClaimStatus,
 }
 
-impl<'de> Deserialize<'de> for LinearGaussianStateSpaceResult {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct OwnedResult {
-            format: String,
-            version: u32,
-            algorithm: String,
-            state_dimension: usize,
-            time_steps: usize,
-            observed_components_per_step: Vec<usize>,
-            observed_updates: usize,
-            log_likelihood: f64,
-            predicted_states: Vec<StateEstimate>,
-            filtered_states: Vec<StateEstimate>,
-            smoothed_states: Vec<StateEstimate>,
-            planned_matrix_operations_upper_bound: u64,
-            maximum_matrix_operations: u64,
-            claim_status: String,
-        }
+impl Serialize for LinearGaussianStateSpaceResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
 
-        let owned = OwnedResult::deserialize(deserializer)?;
-        if owned.format != "marklab.linear_gaussian_state_space"
-            || owned.algorithm != "kalman_joseph_rts_cholesky"
-            || owned.claim_status != ClaimStatus::LinearGaussianModelOnly.as_str()
+impl<'de> Deserialize<'de> for LinearGaussianStateSpaceResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let result = Self::deserialize(deserializer)?;
+        if result.format != "marklab.linear_gaussian_state_space"
+            || result.algorithm != "kalman_joseph_rts_cholesky"
+            || result.claim_status != ClaimStatus::LinearGaussianModelOnly
         {
             return Err(serde::de::Error::custom(
                 "unexpected linear-Gaussian state-space result identity",
             ));
         }
-        Ok(Self {
-            format: "marklab.linear_gaussian_state_space",
-            version: owned.version,
-            algorithm: "kalman_joseph_rts_cholesky",
-            state_dimension: owned.state_dimension,
-            time_steps: owned.time_steps,
-            observed_components_per_step: owned.observed_components_per_step,
-            observed_updates: owned.observed_updates,
-            log_likelihood: owned.log_likelihood,
-            predicted_states: owned.predicted_states,
-            filtered_states: owned.filtered_states,
-            smoothed_states: owned.smoothed_states,
-            planned_matrix_operations_upper_bound: owned.planned_matrix_operations_upper_bound,
-            maximum_matrix_operations: owned.maximum_matrix_operations,
-            claim_status: ClaimStatus::LinearGaussianModelOnly,
-        })
+        Ok(result)
     }
 }
 
@@ -218,9 +188,9 @@ pub fn kalman_filter_and_smooth(
     }
     let observed_updates = observed_counts.iter().filter(|&&count| count > 0).count();
     Ok(LinearGaussianStateSpaceResult {
-        format: "marklab.linear_gaussian_state_space",
+        format: "marklab.linear_gaussian_state_space".into(),
         version: 1,
-        algorithm: "kalman_joseph_rts_cholesky",
+        algorithm: "kalman_joseph_rts_cholesky".into(),
         state_dimension,
         time_steps: model.steps.len(),
         observed_components_per_step: observed_counts,

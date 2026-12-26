@@ -1,5 +1,3 @@
-//! Closed result vocabularies with fixed wire spellings.
-
 /// Define a closed vocabulary whose variants serialize as the given wire spellings.
 ///
 /// Every variant names its spelling explicitly, so renaming a Rust variant can never change

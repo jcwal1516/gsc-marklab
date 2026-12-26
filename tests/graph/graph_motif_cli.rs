@@ -1,18 +1,14 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 use marklab_graph::{
     typed_triangle_motif_workflow, MotifEdgeInput, MotifNodeInput, TypedTriangleMotifSpec,
 };
 
 #[test]
 fn typed_triangle_count_adjacency_and_complete_tie_null_match_oracle() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("motif.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph motif-triangle",
         r#"{
   "nodes":[
     {"id":"a","label":"cell","stratum":"all"},
@@ -30,25 +26,7 @@ fn typed_triangle_count_adjacency_and_complete_tie_null_match_oracle() {
   "seed":77,
   "maximum_triples":100
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "motif-triangle",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.typed_triangle_motif");
     assert_eq!(result["observed_count"], 1);
     assert_eq!(result["instances"], serde_json::json!([["a", "b", "c"]]));
@@ -65,10 +43,8 @@ fn typed_triangle_count_adjacency_and_complete_tie_null_match_oracle() {
 
 #[test]
 fn compact_triangle_summary_preserves_the_exact_statistic_without_dense_details() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("motif.json");
-    fs::write(
-        &input,
+    let result = run(
+        "graph motif-triangle-summary",
         r#"{
   "nodes":[
     {"id":"a","label":"cell","stratum":"all"},
@@ -86,25 +62,7 @@ fn compact_triangle_summary_preserves_the_exact_statistic_without_dense_details(
   "seed":77,
   "maximum_triples":100
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("summary.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "graph",
-            "motif-triangle-summary",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.typed_triangle_motif_summary");
     assert_eq!(result["node_count"], 3);
     assert_eq!(result["edge_count"], 3);

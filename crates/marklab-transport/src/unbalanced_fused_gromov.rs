@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fgw_common::{
     approximately_equal, audit_plan, require_support_ids, same_values, valid_structure,
-    valid_support,
+    valid_support, INITIALIZATIONS,
 };
 use crate::{FgwPlanEntry, FgwSupport};
 
@@ -30,7 +30,6 @@ const MAXIMUM_FEATURE_DIMENSION: usize = 128;
 /// Upper bound on structure-tensor evaluations: three starts, each BCD iteration contracting
 /// the `n^2 m^2` square-loss tensor with both couplings.
 const MAXIMUM_TENSOR_WORK: u64 = 2_000_000_000;
-const INITIALIZATIONS: [&str; 3] = ["independent_mass", "feature_emd", "structure_profile_emd"];
 
 #[derive(Clone, Debug)]
 pub struct UnbalancedFusedGromovWassersteinSpec {

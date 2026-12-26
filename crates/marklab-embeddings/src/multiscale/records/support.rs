@@ -9,16 +9,17 @@ use wire::{parse, Parsed, SupportWireRef};
 use super::{
     binding::MultiscaleArtifactBinding,
     codec::{
-        preflight_json_strings, require_decoded, require_retained, MAX_RAW_SMALL_JSON_STRING_BYTES,
-        MAX_SMALL_RECORD_BYTES,
+        preflight_json_strings, require_decoded, require_encoded, require_retained,
+        MAX_RAW_SMALL_JSON_STRING_BYTES, MAX_SMALL_RECORD_BYTES,
     },
 };
+use crate::digest::sort_distinct;
 use crate::multiscale::{
     digest::LogicalDigest,
     entity::EmbeddingEntityKind,
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
 };
@@ -27,16 +28,11 @@ const FORMAT: &str = "marklab.multiscale_embedding_support";
 const VERSION: u32 = 1;
 const DOMAIN: &[u8] = b"marklab-multiscale-embedding-support-logical-v1";
 
-/// Closed lineage/support evidence variants accepted by multiscale records version one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MultiscaleEmbeddingSupportVariant {
-    /// Exact patch context, footprints, and overlap graph.
     Patch,
-    /// Region support declared through patch support plus a patch-region link.
     RegionFromPatches,
-    /// Slide support inherited from patch support and a source patch table.
     SlideFromPatches,
-    /// Slide support inherited from region support and a source region table.
     SlideFromRegions,
 }
 
@@ -87,7 +83,6 @@ impl SupportEvidence {
     }
 }
 
-/// Strict canonical lineage/support descriptor for one patch, region, or slide embedding table.
 #[derive(Clone, Eq, PartialEq)]
 pub struct MultiscaleEmbeddingSupport {
     owning_slide_id: SlideId,
@@ -131,7 +126,6 @@ impl fmt::Debug for MultiscaleEmbeddingSupport {
 }
 
 impl MultiscaleEmbeddingSupport {
-    /// Bind patch context, footprints, and positive-area overlap evidence.
     pub fn patch(
         owning_slide_id: SlideId,
         patch_context: MultiscaleArtifactBinding,
@@ -146,7 +140,6 @@ impl MultiscaleEmbeddingSupport {
         )
     }
 
-    /// Bind region support to exact patch support and one declared patch-region link.
     pub fn region_from_patches(
         owning_slide_id: SlideId,
         patch_support: MultiscaleArtifactBinding,
@@ -160,7 +153,6 @@ impl MultiscaleEmbeddingSupport {
         )
     }
 
-    /// Bind slide support to exact patch support and its source patch table.
     pub fn slide_from_patches(
         owning_slide_id: SlideId,
         patch_support: MultiscaleArtifactBinding,
@@ -174,7 +166,6 @@ impl MultiscaleEmbeddingSupport {
         )
     }
 
-    /// Bind slide support to exact region support and its source region table.
     pub fn slide_from_regions(
         owning_slide_id: SlideId,
         region_support: MultiscaleArtifactBinding,
@@ -188,20 +179,16 @@ impl MultiscaleEmbeddingSupport {
         )
     }
 
-    /// Decode and revalidate one exact canonical support fixed point under caller budgets.
     pub fn from_canonical_json(
         bytes: &[u8],
         maximum_encoded_bytes: usize,
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
+        require_encoded(
+            bytes.len(),
+            maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES),
+        )?;
         preflight_json_strings(bytes, MAX_RAW_SMALL_JSON_STRING_BYTES)?;
         let decoded_required = size_of::<Parsed<'_>>()
             .checked_add(bytes.len())
@@ -230,7 +217,6 @@ impl MultiscaleEmbeddingSupport {
         Ok(support)
     }
 
-    /// Encode the exact canonical JSON document with one final newline.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
         encode_canonical_json(&self.wire(), self.encoded_len, MAX_SMALL_RECORD_BYTES)
     }
@@ -247,22 +233,18 @@ impl MultiscaleEmbeddingSupport {
         )
     }
 
-    /// Closed support variant.
     pub fn variant(&self) -> MultiscaleEmbeddingSupportVariant {
         self.evidence.variant()
     }
 
-    /// Entity kind implied by the closed variant.
     pub fn entity_kind(&self) -> EmbeddingEntityKind {
         self.variant().entity_kind()
     }
 
-    /// Owning slide shared by all bound support evidence.
     pub fn owning_slide_id(&self) -> &SlideId {
         &self.owning_slide_id
     }
 
-    /// Sorted distinct artifact dependency IDs for the provenance record boundary.
     pub fn direct_dependencies(&self) -> impl ExactSizeIterator<Item = ArtifactId> {
         let bindings = self.evidence.bindings();
         let mut dependencies = [bindings[0].artifact_id(); 3];
@@ -273,7 +255,6 @@ impl MultiscaleEmbeddingSupport {
         dependencies.into_iter().take(bindings.len())
     }
 
-    /// Format-independent logical identity.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
@@ -349,13 +330,7 @@ impl MultiscaleEmbeddingSupport {
             logical_digest,
             encoded_len: 0,
         };
-        let encoded_len = canonical_json_len(&support.wire())?;
-        if encoded_len > MAX_SMALL_RECORD_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_SMALL_RECORD_BYTES,
-            });
-        }
+        let encoded_len = bounded_canonical_json_len(&support.wire(), MAX_SMALL_RECORD_BYTES)?;
         support.encoded_len = encoded_len;
         Ok(support)
     }
@@ -379,8 +354,7 @@ fn validate_distinct(
         *target = binding.artifact_id();
     }
     let active = &mut dependencies[..bindings.len()];
-    active.sort_unstable();
-    if active.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(active) {
         return Err(MultiscaleEmbeddingError::DuplicateMultiscaleSupportArtifactDependency);
     }
     Ok(())

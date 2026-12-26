@@ -1,6 +1,6 @@
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{require_identifier, CausalError};
 use marklab_core::backend::ClaimStatus;
@@ -33,14 +33,16 @@ pub struct GaussianEigOuterValue {
     pub information_value: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// `remote = "Self"` derives inherent functions, which the trait impls below call.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, remote = "Self")]
 pub struct GaussianEigResult {
-    pub format: &'static str,
+    pub format: String,
     pub version: u32,
     pub candidate_id: String,
-    pub prior: &'static str,
-    pub simulator: &'static str,
-    pub likelihood: &'static str,
+    pub prior: String,
+    pub simulator: String,
+    pub likelihood: String,
     pub outer_samples: usize,
     pub inner_samples: usize,
     pub outer_values: Vec<GaussianEigOuterValue>,
@@ -50,67 +52,31 @@ pub struct GaussianEigResult {
     pub signed_bias_against_analytic: f64,
     pub absolute_bias_against_analytic: f64,
     pub likelihood_evaluations: u64,
-    pub random_seed_namespace: &'static str,
+    pub random_seed_namespace: String,
     pub claim_status: ClaimStatus,
 }
 
+impl Serialize for GaussianEigResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for GaussianEigResult {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Owned {
-            format: String,
-            version: u32,
-            candidate_id: String,
-            prior: String,
-            simulator: String,
-            likelihood: String,
-            outer_samples: usize,
-            inner_samples: usize,
-            outer_values: Vec<GaussianEigOuterValue>,
-            estimate: f64,
-            monte_carlo_se: f64,
-            analytic_eig: f64,
-            signed_bias_against_analytic: f64,
-            absolute_bias_against_analytic: f64,
-            likelihood_evaluations: u64,
-            random_seed_namespace: String,
-            claim_status: String,
-        }
-        let owned = Owned::deserialize(deserializer)?;
-        if owned.format != "marklab.gaussian_expected_information_gain"
-            || owned.prior != "scalar_normal"
-            || owned.simulator != "linear_gaussian_design"
-            || owned.likelihood != "known_noise_normal"
-            || owned.random_seed_namespace != "gaussian_eig_v1_chacha20_box_muller"
-            || owned.claim_status != ClaimStatus::AnalyticScalarDesignUtilityOnly.as_str()
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let result = Self::deserialize(deserializer)?;
+        if result.format != "marklab.gaussian_expected_information_gain"
+            || result.prior != "scalar_normal"
+            || result.simulator != "linear_gaussian_design"
+            || result.likelihood != "known_noise_normal"
+            || result.random_seed_namespace != "gaussian_eig_v1_chacha20_box_muller"
+            || result.claim_status != ClaimStatus::AnalyticScalarDesignUtilityOnly
         {
             return Err(serde::de::Error::custom(
                 "unexpected Gaussian EIG result identity",
             ));
         }
-        Ok(Self {
-            format: "marklab.gaussian_expected_information_gain",
-            version: owned.version,
-            candidate_id: owned.candidate_id,
-            prior: "scalar_normal",
-            simulator: "linear_gaussian_design",
-            likelihood: "known_noise_normal",
-            outer_samples: owned.outer_samples,
-            inner_samples: owned.inner_samples,
-            outer_values: owned.outer_values,
-            estimate: owned.estimate,
-            monte_carlo_se: owned.monte_carlo_se,
-            analytic_eig: owned.analytic_eig,
-            signed_bias_against_analytic: owned.signed_bias_against_analytic,
-            absolute_bias_against_analytic: owned.absolute_bias_against_analytic,
-            likelihood_evaluations: owned.likelihood_evaluations,
-            random_seed_namespace: "gaussian_eig_v1_chacha20_box_muller",
-            claim_status: ClaimStatus::AnalyticScalarDesignUtilityOnly,
-        })
+        Ok(result)
     }
 }
 
@@ -186,12 +152,12 @@ pub fn estimate_gaussian_expected_information_gain(
         ));
     }
     Ok(GaussianEigResult {
-        format: "marklab.gaussian_expected_information_gain",
+        format: "marklab.gaussian_expected_information_gain".into(),
         version: 1,
         candidate_id: spec.candidate_id,
-        prior: "scalar_normal",
-        simulator: "linear_gaussian_design",
-        likelihood: "known_noise_normal",
+        prior: "scalar_normal".into(),
+        simulator: "linear_gaussian_design".into(),
+        likelihood: "known_noise_normal".into(),
         outer_samples: spec.outer_samples,
         inner_samples: spec.inner_samples,
         outer_values,
@@ -201,7 +167,7 @@ pub fn estimate_gaussian_expected_information_gain(
         signed_bias_against_analytic: signed_bias,
         absolute_bias_against_analytic: signed_bias.abs(),
         likelihood_evaluations: work,
-        random_seed_namespace: "gaussian_eig_v1_chacha20_box_muller",
+        random_seed_namespace: "gaussian_eig_v1_chacha20_box_muller".into(),
         claim_status: ClaimStatus::AnalyticScalarDesignUtilityOnly,
     })
 }

@@ -16,6 +16,7 @@ from .diagnostics import mean_mcse
 from .nuts_contract import nuts_policy, nuts_resources, nuts_sampling
 from .posterior import summary
 from .protocol import (
+    MIB,
     ContractError,
     envelope,
     exact,
@@ -39,6 +40,8 @@ NORMAL_MEAN_MODEL_KEYS = {
     "backend_capability",
     "maturity",
 }
+HIERARCHY_INPUT_LIMIT = 20 * MIB
+"""Holds 100,000 observations from a 16 MiB CSV, whose IDs may double in length as JSON."""
 HIERARCHY_MODEL_KEYS = {
     "format",
     "version",
@@ -211,6 +214,7 @@ def validate_hierarchy_request(
         "request.resources",
         observations=sum(len(values) for values in patient_values),
         iterations=sampling["chains"] * (sampling["tune"] + sampling["draws"]),
+        output_ceiling=16 * MIB,
     )
     config.update(
         nuts_policy(

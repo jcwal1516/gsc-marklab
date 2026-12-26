@@ -1,53 +1,13 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command() -> Command {
-    Command::cargo_bin("marklab").expect("binary")
-}
-
-fn project_command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = command();
-    command.args([
-        "project",
-        "negative-binomial-hierarchy",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn negative_binomial_patient_slopes_fit_and_replay_with_real_backend() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let input = directory.path().join("counts.json");
-    fs::write(
-        &input,
-        include_bytes!("../fixtures/negative_binomial_hierarchy.json"),
-    )
-    .unwrap();
-    let direct = directory.path().join("direct.json");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-    let project = directory.path().join("project");
-    command()
-        .args([
-            "bayes",
-            "negative-binomial-hierarchy",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            direct.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(&direct).unwrap()).unwrap();
+    let request = include_str!("../fixtures/negative_binomial_hierarchy.json");
+    let mut inputs = InputFiles::new(&[("--input", request)]);
+    let direct = inputs.run_bytes("bayes negative-binomial-hierarchy");
+    let result: serde_json::Value = serde_json::from_slice(&direct).unwrap();
     assert_eq!(result["format"], "marklab.negative_binomial_hierarchy");
     assert_eq!(result["fit_state"], "complete", "{}", result["diagnostics"]);
     assert_eq!(result["patients"].as_array().unwrap().len(), 16);
@@ -78,51 +38,18 @@ fn negative_binomial_patient_slopes_fit_and_replay_with_real_backend() {
         16
     );
 
-    project_command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
     assert_eq!(
-        fs::read(&direct).unwrap(),
-        fs::read(&first).unwrap(),
+        direct,
+        inputs.replay_bytes("negative-binomial-hierarchy"),
         "deterministic backend rerun"
     );
-    assert_eq!(
-        fs::read(&first).unwrap(),
-        fs::read(&second).unwrap(),
-        "exact durable replay"
-    );
-    let mut changed: serde_json::Value =
-        serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+
+    let mut changed: serde_json::Value = serde_json::from_str(request).unwrap();
     changed["sampling"]["seed"] = serde_json::json!(20260914);
-    fs::write(&input, serde_json::to_vec(&changed).unwrap()).unwrap();
-    project_command(&project, &input, &directory.path().join("changed.json"))
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "external backend execution is disabled",
-        ));
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    inputs.write("--input", changed.to_string());
+    inputs.assert_needs_backend("negative-binomial-hierarchy");
 
     changed["maximum_draw_observation_products"] = serde_json::json!(1);
-    fs::write(&input, serde_json::to_vec(&changed).unwrap()).unwrap();
-    let rejected_project = directory.path().join("rejected");
-    let rejected_output = directory.path().join("rejected.json");
-    project_command(&rejected_project, &input, &rejected_output)
-        .assert()
-        .failure();
-    assert!(!rejected_project.exists());
-    assert!(!rejected_output.exists());
+    InputFiles::new(&[("--input", &changed.to_string())])
+        .assert_project_rejected("negative-binomial-hierarchy");
 }

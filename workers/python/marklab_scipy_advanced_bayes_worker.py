@@ -53,9 +53,6 @@ from marklab_worker_support.protocol import (
 REQUEST_FORMAT = "marklab.scipy_advanced_bayes_request"
 
 
-# Fixed-step HMC
-
-
 def hmc_normal(spec):
     """Sample a normal-mean posterior with fixed-step Hamiltonian Monte Carlo.
 
@@ -150,9 +147,6 @@ def hmc_normal(spec):
     }
 
 
-# Rectangular SPDE suite
-
-
 def fit_lgcp(mesh, points, prior_sd, maximum_iterations):
     """Laplace-mode (MAP) fit of a log-Gaussian Cox process with an SPDE latent field.
 
@@ -220,6 +214,20 @@ def fit_lgcp(mesh, points, prior_sd, maximum_iterations):
         "event_projection": event_projection,
         "quadrature_projection": quadrature_projection,
         "quadrature_weights": weights,
+    }
+
+
+def factor_record(factor):
+    """The fields every ``spatial_factor`` report takes from a fitted one-factor SPDE model."""
+    return {
+        "feature_means": factor["means"].tolist(),
+        "mesh_field_weights": factor["field"].tolist(),
+        "projected_region_factor": factor["projected"].tolist(),
+        "loadings": factor["loadings"].tolist(),
+        "reconstruction_rmse": factor["rmse"],
+        "objective": factor["objective"],
+        "iterations": factor["iterations"],
+        "projection": sparse_triplets(factor["projection"]),
     }
 
 
@@ -315,15 +323,8 @@ def spde_suite(spec):
         "spatial_factor": {
             "inference": "fixed_hyperparameter_laplace_map",
             "factor_count": 1,
-            "feature_means": factor["means"].tolist(),
-            "mesh_field_weights": factor["field"].tolist(),
-            "projected_region_factor": factor["projected"].tolist(),
-            "loadings": factor["loadings"].tolist(),
-            "reconstruction_rmse": factor["rmse"],
+            **factor_record(factor),
             "factor_x_correlation": factor["x_correlation"],
-            "objective": factor["objective"],
-            "iterations": factor["iterations"],
-            "projection": sparse_triplets(factor["projection"]),
         },
         "mesh_sensitivity": sensitivity,
         "limitations": [
@@ -334,9 +335,6 @@ def spde_suite(spec):
         ],
         "claim_status": "experimental_synthetic_rectangular_spde_lgcp_and_factor_models",
     }
-
-
-# Polygonal windows
 
 
 def signed_ring_area(ring):
@@ -488,9 +486,6 @@ def segment_within_window(window, first, second):
         window_contains(window, first + fraction * (second - first))
         for fraction in np.linspace(0.0, 1.0, 17)
     )
-
-
-# Window-adapted meshes
 
 
 def grid_spacing(window, base_resolution):
@@ -907,16 +902,9 @@ def adaptive_window_spde(spec):
             "factor_count": 1,
             "region_ids": identities,
             "feature_count": values.shape[1],
-            "feature_means": factor["means"].tolist(),
-            "mesh_field_weights": factor["field"].tolist(),
-            "projected_region_factor": factor["projected"].tolist(),
-            "loadings": factor["loadings"].tolist(),
-            "reconstruction_rmse": factor["rmse"],
+            **factor_record(factor),
             "factor_x_correlation": factor["x_correlation"],
-            "objective": factor["objective"],
             "gradient_maximum": factor["gradient_max"],
-            "iterations": factor["iterations"],
-            "projection": sparse_triplets(factor["projection"]),
             "projection_triangle_visits": factor["projection_visits"],
         },
         "mesh_sensitivity": sensitivity,
@@ -945,9 +933,6 @@ def adaptive_window_spde(spec):
     }
     require_result_size(result, maximum_result_bytes, "adaptive SPDE")
     return result
-
-
-# Nonstationary window-adapted SPDE
 
 
 def anisotropy_tensor(ratio, major_axis_degrees):
@@ -1247,15 +1232,8 @@ def nonstationary_adaptive_window_spde(spec):
             "factor_count": 1,
             "region_ids": identities,
             "feature_count": values.shape[1],
-            "feature_means": factor["means"].tolist(),
-            "mesh_field_weights": factor["field"].tolist(),
-            "projected_region_factor": factor["projected"].tolist(),
-            "loadings": factor["loadings"].tolist(),
-            "reconstruction_rmse": factor["rmse"],
-            "objective": factor["objective"],
+            **factor_record(factor),
             "gradient_maximum": factor["gradient_max"],
-            "iterations": factor["iterations"],
-            "projection": sparse_triplets(factor["projection"]),
             "projection_triangle_visits": factor["projection_visits"],
         },
         "limits": {
@@ -1286,8 +1264,6 @@ def nonstationary_adaptive_window_spde(spec):
     require_result_size(result, maximum_result_bytes, "nonstationary SPDE")
     return result
 
-
-# Entry point
 
 MODES = {
     "hmc_normal": hmc_normal,

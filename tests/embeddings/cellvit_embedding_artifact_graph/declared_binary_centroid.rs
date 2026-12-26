@@ -47,15 +47,7 @@ fn declared_input<'a>(
 }
 
 fn available_rows() -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
-    vec![
-        (
-            EmbeddingStatus::Present,
-            Some(vec![0.0; DIMENSION as usize]),
-        ),
-        (EmbeddingStatus::Present, Some(alternating(2.0, 4.0))),
-        (EmbeddingStatus::Present, Some(alternating(4.0, 8.0))),
-        (EmbeddingStatus::Present, Some(alternating(2.0, 0.0))),
-    ]
+    embedding_support::centroid_rows(DIMENSION)
 }
 
 fn alternating(even: f32, odd: f32) -> Vec<f32> {

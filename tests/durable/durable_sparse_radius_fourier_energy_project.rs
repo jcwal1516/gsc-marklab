@@ -1,31 +1,9 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "sparse-radius-fourier-energy",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn sparse_radius_fourier_energy_replays_without_repeating_projection_or_basis_execution() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("fourier.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let spec = serde_json::json!({
         "basis": {
             "nodes": (0..5).map(|index| serde_json::json!({
@@ -50,31 +28,12 @@ fn sparse_radius_fourier_energy_replays_without_repeating_projection_or_basis_ex
         "maximum_projection_work": 15,
         "maximum_fourier_retained_bytes": 8_192
     });
-    fs::write(&input, serde_json::to_vec(&spec).unwrap()).expect("fixture");
-
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    let result: serde_json::Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let inputs = InputFiles::new(&[("--input", &spec.to_string())]);
+    let result = inputs.assert_replays("sparse-radius-fourier-energy");
     assert_eq!(
         result["format"],
         "marklab.graph_sparse_radius_fourier_energy"
     );
     assert_eq!(result["version"], 2);
     assert_eq!(result["returned_mode_count"], 3);
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
 }

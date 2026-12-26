@@ -6,20 +6,20 @@ use crate::support::columnar_adversarial as adversarial_support;
 use std::{collections::BTreeMap, io::Cursor};
 
 use adversarial_support::{
-    arrow_buffer_location, arrow_footer_bounds, arrow_node_location, first_arrow_block_descriptor,
+    arrow_buffer_location, arrow_metadata_pairs, arrow_node_location, first_arrow_block_descriptor,
     one_byte_validity,
     parquet_format::{CompressionCodec, Encoding, Statistics},
-    rewrite_parquet_footer, swapped_arrow_columns, trusted_parquet_metadata,
+    rewrite_parquet_footer, swapped_arrow_columns,
 };
 use arrow::ipc::reader::FileReader;
-use marklab::{
-    embeddings::{
-        preflight_patch_region_link_arrow_bytes, preflight_patch_region_link_parquet_bytes,
-        write_patch_region_link_arrow, write_patch_region_link_parquet, ArrowIpcFailure,
-        ColumnarError, EmbeddingColumnarBudgets, ParquetFailure, PatchRegionAssessment,
-        PatchRegionLink,
-    },
-    workflow::ContentDigest,
+use marklab::embeddings::{
+    preflight_patch_region_link_arrow_bytes, preflight_patch_region_link_parquet_bytes,
+    write_patch_region_link_arrow, write_patch_region_link_parquet, ArrowIpcFailure, ColumnarError,
+    EmbeddingColumnarBudgets, ParquetFailure, PatchRegionLink,
+};
+
+use crate::support::parquet_file::{
+    flat_page_v2_layout, parquet_column_start, parquet_metadata_pairs,
 };
 
 fn budgets() -> EmbeddingColumnarBudgets {
@@ -32,27 +32,7 @@ fn budgets() -> EmbeddingColumnarBudgets {
 }
 
 fn link() -> PatchRegionLink {
-    let fixture = support::fixture();
-    let assessment = PatchRegionAssessment::new(
-        &fixture.expected_patches,
-        &fixture.expected_regions,
-        &fixture.context,
-        &fixture.footprints,
-        &fixture.bindings,
-        support::declarations(),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("assessment");
-    let assessment_bytes = assessment.to_canonical_json().expect("assessment bytes");
-    PatchRegionLink::from_exhaustive_assessment(
-        &assessment,
-        support::artifact(b"patch-region-hostile-assessment"),
-        ContentDigest::from_bytes(&assessment_bytes),
-        support::BUDGET,
-        support::BUDGET,
-    )
-    .expect("patch-region link")
+    support::exhaustive_link(support::declarations(), b"patch-region-hostile-assessment")
 }
 
 fn expected_metadata(link: &PatchRegionLink, encoding: &str) -> BTreeMap<String, String> {
@@ -106,69 +86,6 @@ fn expected_metadata(link: &PatchRegionLink, encoding: &str) -> BTreeMap<String,
     ])
 }
 
-fn read_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
-    let mut value = 0_u64;
-    for shift in (0..35).step_by(7) {
-        let byte = bytes[*cursor];
-        *cursor += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return value;
-        }
-    }
-    panic!("oversized fixture varint")
-}
-
-fn read_compact_i32(bytes: &[u8], cursor: &mut usize) -> i32 {
-    let encoded = read_varint(bytes, cursor);
-    ((encoded >> 1) as i64 ^ -((encoded & 1) as i64)) as i32
-}
-
-fn expect_field(bytes: &[u8], cursor: &mut usize, delta: u8, compact_type: u8) {
-    let header = bytes[*cursor];
-    *cursor += 1;
-    assert_eq!(header >> 4, delta);
-    assert_eq!(header & 0x0f, compact_type);
-}
-
-fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize) {
-    let mut cursor = start;
-    for _ in 0..3 {
-        expect_field(bytes, &mut cursor, 1, 5);
-        read_compact_i32(bytes, &mut cursor);
-    }
-    expect_field(bytes, &mut cursor, 5, 12);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let null_count_at = cursor;
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    read_compact_i32(bytes, &mut cursor);
-    expect_field(bytes, &mut cursor, 1, 5);
-    let definition_length =
-        usize::try_from(read_compact_i32(bytes, &mut cursor)).expect("definition length");
-    expect_field(bytes, &mut cursor, 1, 5);
-    assert_eq!(read_compact_i32(bytes, &mut cursor), 0);
-    expect_field(bytes, &mut cursor, 1, 2);
-    assert_eq!(bytes[cursor], 0, "nested stop");
-    cursor += 1;
-    assert_eq!(bytes[cursor], 0, "page-header stop");
-    cursor += 1;
-    (null_count_at, cursor, definition_length)
-}
-
-fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
-    usize::try_from(
-        trusted_parquet_metadata(bytes).row_groups()[0]
-            .column(column)
-            .data_page_offset(),
-    )
-    .expect("column offset")
-}
-
 #[test]
 fn patch_region_application_metadata_is_exact_in_both_formats() {
     let link = link();
@@ -179,24 +96,8 @@ fn patch_region_application_metadata_is_exact_in_both_formats() {
         BTreeMap::from_iter(reader.schema().metadata().clone()),
         expected_metadata(&link, "marklab.arrow-ipc.patch-region-link.v1")
     );
-    let (footer_start, footer_length) = arrow_footer_bounds(&arrow);
-    let footer = arrow::ipc::root_as_footer(&arrow[footer_start..footer_start + footer_length])
-        .expect("Arrow footer");
-    let arrow_pairs = footer
-        .schema()
-        .expect("Arrow schema")
-        .custom_metadata()
-        .expect("Arrow application metadata")
-        .iter()
-        .map(|entry| {
-            (
-                entry.key().expect("metadata key").to_owned(),
-                entry.value().expect("metadata value").to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        arrow_pairs,
+        arrow_metadata_pairs(&arrow),
         expected_metadata(&link, "marklab.arrow-ipc.patch-region-link.v1")
             .into_iter()
             .collect::<Vec<_>>()
@@ -204,20 +105,8 @@ fn patch_region_application_metadata_is_exact_in_both_formats() {
 
     let mut parquet = Vec::new();
     write_patch_region_link_parquet(&mut parquet, &link, budgets()).expect("Parquet");
-    let metadata = trusted_parquet_metadata(&parquet);
-    let raw_entries = metadata
-        .key_value_metadata()
-        .expect("application metadata")
-        .iter()
-        .map(|entry| {
-            (
-                entry.key.clone(),
-                entry.value.clone().expect("metadata value"),
-            )
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        raw_entries,
+        parquet_metadata_pairs(&parquet),
         expected_metadata(&link, "marklab.parquet.patch-region-link.v1")
             .into_iter()
             .collect::<Vec<_>>()
@@ -363,7 +252,7 @@ fn patch_region_parquet_preflight_rejects_pages_rows_schema_and_forbidden_featur
 
     for column in 0..5 {
         let start = parquet_column_start(&canonical, column);
-        let (null_count, _, definitions) = page_v2_layout(&canonical, start);
+        let (null_count, _, definitions) = flat_page_v2_layout(&canonical, start);
         assert_eq!(definitions, 0);
         let mut wrong_nulls = canonical.clone();
         wrong_nulls[null_count] = 2;
@@ -396,7 +285,7 @@ fn patch_region_parquet_preflight_rejects_pages_rows_schema_and_forbidden_featur
 
     for column in [3, 4] {
         let start = parquet_column_start(&canonical, column);
-        let (_, body, definitions) = page_v2_layout(&canonical, start);
+        let (_, body, definitions) = flat_page_v2_layout(&canonical, start);
         assert_eq!(definitions, 0);
         let mut wrong_fraction = canonical.clone();
         wrong_fraction[body] ^= 1;

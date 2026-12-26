@@ -1,3 +1,5 @@
+use marklab_cohort::InferenceDesign;
+
 use crate::{
     geom::window::ObservationWindow2D,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
@@ -5,12 +7,11 @@ use crate::{
 
 use super::{
     preparation::{prepare, PreparedSpatialAutocorrelation},
-    GlobalGearyAlternative, GlobalGearyDesign, GlobalGearyError, GlobalGearyLimits,
-    GlobalGearyResult, GlobalMoranAlternative, GlobalMoranDesign, GlobalMoranError,
-    GlobalMoranLimits, GlobalMoranResult, GlobalMoranWeightPolicy,
+    GlobalGearyDesign, GlobalGearyError, GlobalGearyLimits, GlobalGearyResult,
+    GlobalMoranAlternative, GlobalMoranDesign, GlobalMoranError, GlobalMoranLimits,
+    GlobalMoranResult, GlobalMoranWeightPolicy,
 };
 
-/// Compute global Moran's I and a deterministic whole-value random-labeling test.
 pub fn global_moran_permutation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -39,29 +40,14 @@ pub fn global_moran_permutation(
         design,
         limits,
     )?;
-    let statistic = weights.evaluate(&values)?;
     let null_expectation = null_expectations.0;
-    let mut extreme = 0_usize;
-    for replicate in 0..design.permutations {
-        let permuted = inference_design
-            .permuted_indices(replicate)
-            .map_err(|error| GlobalMoranError::InvalidDesign(error.to_string()))?
-            .iter()
-            .map(|source| values[*source])
-            .collect::<Vec<_>>();
-        let candidate = weights.evaluate(&permuted)?;
-        extreme += usize::from(match design.alternative {
-            GlobalMoranAlternative::Less => candidate <= statistic,
-            GlobalMoranAlternative::Greater => candidate >= statistic,
-            GlobalMoranAlternative::TwoSided => {
-                (candidate - null_expectation).abs() >= (statistic - null_expectation).abs()
-            }
-        });
-    }
-    let p_value = (extreme as f64 + 1.0) / (design.permutations as f64 + 1.0);
-    if !p_value.is_finite() || !(0.0..=1.0).contains(&p_value) {
-        return Err(GlobalMoranError::NumericalFailure);
-    }
+    let (statistic, p_value) = random_labeling_test(
+        &values,
+        &inference_design,
+        design,
+        null_expectation,
+        |values| weights.evaluate(values),
+    )?;
 
     Ok(GlobalMoranResult {
         mark_id: mark_id.clone(),
@@ -85,7 +71,6 @@ pub fn global_moran_permutation(
     })
 }
 
-/// Compute global Geary's C and a deterministic whole-value random-labeling test.
 pub fn global_geary_permutation(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -114,29 +99,14 @@ pub fn global_geary_permutation(
         design,
         limits,
     )?;
-    let statistic = weights.evaluate_geary(&values)?;
     let null_expectation = null_expectations.1;
-    let mut extreme = 0_usize;
-    for replicate in 0..design.permutations {
-        let permuted = inference_design
-            .permuted_indices(replicate)
-            .map_err(|error| GlobalMoranError::InvalidDesign(error.to_string()))?
-            .iter()
-            .map(|source| values[*source])
-            .collect::<Vec<_>>();
-        let candidate = weights.evaluate_geary(&permuted)?;
-        extreme += usize::from(match design.alternative {
-            GlobalGearyAlternative::Less => candidate <= statistic,
-            GlobalGearyAlternative::Greater => candidate >= statistic,
-            GlobalGearyAlternative::TwoSided => {
-                (candidate - null_expectation).abs() >= (statistic - null_expectation).abs()
-            }
-        });
-    }
-    let p_value = (extreme as f64 + 1.0) / (design.permutations as f64 + 1.0);
-    if !p_value.is_finite() || !(0.0..=1.0).contains(&p_value) {
-        return Err(GlobalMoranError::NumericalFailure);
-    }
+    let (statistic, p_value) = random_labeling_test(
+        &values,
+        &inference_design,
+        design,
+        null_expectation,
+        |values| weights.evaluate_geary(values),
+    )?;
 
     Ok(GlobalGearyResult {
         mark_id: mark_id.clone(),
@@ -158,4 +128,37 @@ pub fn global_geary_permutation(
         alternative: design.alternative,
         conditioning: design.conditioning,
     })
+}
+
+/// Return the observed statistic and its add-one random-labeling p-value.
+fn random_labeling_test(
+    values: &[f64],
+    inference_design: &InferenceDesign,
+    design: &GlobalMoranDesign,
+    null_expectation: f64,
+    evaluate: impl Fn(&[f64]) -> Result<f64, GlobalMoranError>,
+) -> Result<(f64, f64), GlobalMoranError> {
+    let statistic = evaluate(values)?;
+    let mut extreme = 0_usize;
+    for replicate in 0..design.permutations {
+        let permuted = inference_design
+            .permuted_indices(replicate)
+            .map_err(|error| GlobalMoranError::InvalidDesign(error.to_string()))?
+            .iter()
+            .map(|source| values[*source])
+            .collect::<Vec<_>>();
+        let candidate = evaluate(&permuted)?;
+        extreme += usize::from(match design.alternative {
+            GlobalMoranAlternative::Less => candidate <= statistic,
+            GlobalMoranAlternative::Greater => candidate >= statistic,
+            GlobalMoranAlternative::TwoSided => {
+                (candidate - null_expectation).abs() >= (statistic - null_expectation).abs()
+            }
+        });
+    }
+    let p_value = (extreme as f64 + 1.0) / (design.permutations as f64 + 1.0);
+    if !p_value.is_finite() || !(0.0..=1.0).contains(&p_value) {
+        return Err(GlobalMoranError::NumericalFailure);
+    }
+    Ok((statistic, p_value))
 }

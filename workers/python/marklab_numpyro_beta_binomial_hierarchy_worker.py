@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""NumPyro agreement worker for the patient beta-binomial hierarchy."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
+import numpy as np
 import numpyro
 import numpyro.distributions as dist
 
@@ -20,14 +20,10 @@ sys.path.append(str(Path(__file__).resolve().parent))
 from marklab_worker_support import beta_binomial_hierarchy as source_contract
 from marklab_worker_support.count_summaries import hierarchy_report
 from marklab_worker_support.numpyro_nuts import (
-    fit_with_predictive,
-    nuts_diagnostics,
-    posterior_is_finite,
-    prior_is_finite,
+    fit_with_report,
     result_header,
     serve_source_request,
 )
-from marklab_worker_support.nuts_contract import fit_summary
 from marklab_worker_support.protocol import run_worker, seeder
 
 REQUEST_FORMAT = "marklab.numpyro_beta_binomial_hierarchy_worker_request"
@@ -46,14 +42,6 @@ def model(
     population_beta: float,
     concentration_sd: float,
 ) -> None:
-    """Patient beta-binomial hierarchy with explicit patient probabilities.
-
-    Likelihood: ``y_i ~ Binomial(n_i, p_i)``. Patient probabilities are
-    ``p_i ~ Beta(mu * phi, (1 - mu) * phi)`` around the population probability
-    ``mu ~ Beta(population_alpha, population_beta)`` with concentration
-    ``phi ~ HalfNormal(concentration_sd)``.
-    Normal scales are SDs; half-normal scales are the SDs of their underlying normal distributions.
-    """
     population = numpyro.sample(
         "population_probability", dist.Beta(population_alpha, population_beta)
     )
@@ -81,36 +69,19 @@ def fit(
         "population_beta": config["population_beta"],
         "concentration_sd": config["concentration_sd"],
     }
-    prior, sampler, samples, replicated = fit_with_predictive(
-        model,
-        config,
-        seed_for,
-        "observed_successes",
-        jnp.asarray(config["successes"]),
-        arguments,
-        "successes",
-    )
-    extra = sampler.get_extra_fields(group_by_chain=True)
-    diagnostics = nuts_diagnostics(
-        samples, MONITORED, extra, config["maximum_tree_depth"], mcse=True
-    )
-    report, constraints = hierarchy_report(
-        config,
-        samples["population_probability"],
-        samples["concentration"],
-        samples["patient_probability"],
-        replicated,
-    )
+
+    def report(samples: dict[str, np.ndarray], replicated: np.ndarray) -> tuple[dict, bool]:
+        return hierarchy_report(
+            config,
+            samples["population_probability"],
+            samples["concentration"],
+            samples["patient_probability"],
+            replicated,
+        )
+
     return {
         **result_header(RESULT_FORMAT, lock_sha, worker_sha, request_sha, source_sha),
-        **fit_summary(
-            diagnostics,
-            config,
-            prior_is_finite(prior),
-            posterior_is_finite(samples, replicated),
-            constraints,
-        ),
-        **report,
+        **fit_with_report(model, config, seed_for, MONITORED, "successes", arguments, report),
     }
 
 

@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::GraphError;
+use crate::{json_digest, GraphError};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -191,16 +190,15 @@ pub fn heterogeneous_graph_message_workflow(
         }
         updated_features.insert(node.id.clone(), updated);
     }
-    let digest = serde_json::to_vec(&serde_json::json!({
+    let graph_digest = json_digest(&serde_json::json!({
         "nodes": &spec.nodes,
         "relations": &spec.relations,
         "edges": &edges,
-    }))
-    .map_err(|error| GraphError::Numerical(error.to_string()))?;
+    }))?;
     Ok(HeterogeneousMessageResult {
         format: "marklab.heterogeneous_graph_message",
         version: 1,
-        graph_digest: format!("{:x}", Sha256::digest(digest)),
+        graph_digest,
         nodes: spec.nodes,
         relations: spec.relations,
         edges,

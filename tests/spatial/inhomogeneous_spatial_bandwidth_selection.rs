@@ -1,36 +1,19 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
         analyze_selected_inhomogeneous_spatial_pattern, GaussianBandwidthSelectionConfig,
         GaussianBandwidthSelectionLimits, InhomogeneousSpatialLimits,
     },
-    ObservationWindow2D, ObservationWindowLimits, Pattern,
+    Pattern,
 };
 
 fn pattern() -> Pattern {
-    Pattern::from_arrays(
-        vec![2.0, 3.0, 7.0, 9.0],
-        vec![2.0, 2.0, 7.0, 7.0],
-        vec![0; 4],
-        pattern_meta(
-            "bandwidth-selection-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("bandwidth-selection-slide".into()),
-        ),
+    unmarked_pattern(
+        "bandwidth-selection-case",
+        &[2.0, 3.0, 7.0, 9.0],
+        &[2.0, 2.0, 7.0, 7.0],
     )
-    .expect("pattern")
-}
-
-fn window() -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
 }
 
 fn config(selection_evaluations: usize) -> GaussianBandwidthSelectionConfig {
@@ -84,12 +67,18 @@ fn direct_mean_log_leave_one_out_intensity(pattern: &Pattern, bandwidth: f64) ->
 #[test]
 fn prespecified_leave_one_out_likelihood_selects_bandwidth_before_kl() {
     let pattern = pattern();
-    let result =
-        analyze_selected_inhomogeneous_spatial_pattern(&pattern, &window(), &config(1_000_000))
-            .expect("selected result");
-    let replay =
-        analyze_selected_inhomogeneous_spatial_pattern(&pattern, &window(), &config(1_000_000))
-            .expect("deterministic replay");
+    let result = analyze_selected_inhomogeneous_spatial_pattern(
+        &pattern,
+        &window(SQUARE),
+        &config(1_000_000),
+    )
+    .expect("selected result");
+    let replay = analyze_selected_inhomogeneous_spatial_pattern(
+        &pattern,
+        &window(SQUARE),
+        &config(1_000_000),
+    )
+    .expect("deterministic replay");
     assert_eq!(result, replay);
     assert_eq!(
         result.selection.method,
@@ -117,13 +106,16 @@ fn prespecified_leave_one_out_likelihood_selects_bandwidth_before_kl() {
 
 #[test]
 fn selection_intensity_work_ceiling_is_hard() {
-    let baseline =
-        analyze_selected_inhomogeneous_spatial_pattern(&pattern(), &window(), &config(1_000_000))
-            .expect("baseline");
+    let baseline = analyze_selected_inhomogeneous_spatial_pattern(
+        &pattern(),
+        &window(SQUARE),
+        &config(1_000_000),
+    )
+    .expect("baseline");
     assert!(matches!(
         analyze_selected_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config(baseline.selection.intensity_evaluations - 1),
         ),
         Err(marklab::spatial::InhomogeneousSpatialError::IntensityEvaluationLimitExceeded { .. })

@@ -1,12 +1,8 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 fn run_tensor_case(decomposition: &str, ranks: serde_json::Value) -> serde_json::Value {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("tensor.json");
     let left = [-1.0, 0.5, 1.5];
     let middle = [0.75, -1.25, 1.0];
     let right = [1.0, 0.4, -0.8];
@@ -37,21 +33,7 @@ fn run_tensor_case(decomposition: &str, ranks: serde_json::Value) -> serde_json:
         "seed":31,
         "timeout_seconds":60
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).expect("fixture");
-    let output = directory.path().join("result.json");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "multimodal",
-            "tensor-factor",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON")
+    run("multimodal tensor-factor", fixture.to_string())
 }
 
 #[test]

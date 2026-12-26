@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""PyMC worker for a patient ordinal group model with site-varying effects."""
 
 from __future__ import annotations
 
@@ -9,14 +8,13 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-# Configure PyTensor before PyMC is imported.
 from marklab_worker_support import pytensor_config  # noqa: F401
 
 # isort: split
 import numpy as np
 import pymc as pm
 
-from marklab_worker_support import ordinal, pymc_nuts, pymc_request
+from marklab_worker_support import ordinal, ordinal_sites, pymc_nuts, pymc_request
 from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
@@ -24,10 +22,8 @@ from marklab_worker_support.protocol import (
     ContractError,
     backend_identity,
     exact,
-    integer,
     is_identifier,
     number,
-    obj,
     require_versions,
     run_worker,
     seeder,
@@ -126,62 +122,25 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
     patients = request["patients"]
     if not isinstance(patients, list) or not 32 <= len(patients) <= 1024:
         raise ContractError("patient count is invalid")
-    site_lookup = {site: index for index, site in enumerate(site_ids)}
-    patient_ids: list[str] = []
-    groups: list[str] = []
-    outcomes: list[int] = []
-    site_index: list[int] = []
-    group_counts = np.zeros((len(site_ids), 2), dtype=np.int64)
-    for index, raw in enumerate(patients):
-        row = obj(raw, {"patient_id", "site_id", "group", "outcome_code"}, f"patients[{index}]")
-        if (
-            not is_identifier(row["patient_id"])
-            or row["site_id"] not in site_lookup
-            or row["group"] not in {reference_group, comparison_group}
-        ):
-            raise ContractError("patient identity is invalid")
-        patient_ids.append(row["patient_id"])
-        groups.append(row["group"])
-        outcomes.append(integer(row["outcome_code"], "patient.outcome", 0, len(levels) - 1))
-        site_index.append(site_lookup[row["site_id"]])
-        group_counts[site_index[-1], int(row["group"] == comparison_group)] += 1
-    if (
-        patient_ids != sorted(patient_ids)
-        or len(set(patient_ids)) != len(patient_ids)
-        or np.any(group_counts < 2)
-        or set(outcomes) != set(range(len(levels)))
-    ):
+    rows = ordinal_sites.patient_rows(
+        patients, site_ids, (reference_group, comparison_group), len(levels)
+    )
+    if not rows.supported:
         raise ContractError("patient order, site support, or level support is invalid")
     sampling = pymc_request.validate_sampling(request["sampling"])
-    resources = obj(
+    output_limit = ordinal_sites.output_limit(
         request["resources"],
-        {
-            "maximum_patients",
-            "maximum_sites",
-            "maximum_levels",
-            "maximum_total_iterations",
-            "maximum_output_bytes",
-            "timeout_seconds",
-        },
-        "resources",
+        patients=rows.count,
+        sites=len(site_ids),
+        levels=len(levels),
+        sampling=sampling,
     )
-    iterations = sampling["chains"] * (sampling["tune"] + sampling["draws"])
-    if (
-        len(patients) > integer(resources["maximum_patients"], "resources.patients", 32, 1024)
-        or len(site_ids) > integer(resources["maximum_sites"], "resources.sites", 8, 64)
-        or len(levels) > integer(resources["maximum_levels"], "resources.levels", 2, 8)
-        or iterations
-        > integer(resources["maximum_total_iterations"], "resources.iterations", 1, 400_000)
-    ):
-        raise ContractError("resource limit exceeded")
-    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 2 * MIB)
-    integer(resources["timeout_seconds"], "resources.timeout", 1, 3600)
     return {
         "levels": levels,
         "site_ids": site_ids,
-        "indicator": np.asarray([group == comparison_group for group in groups], dtype=np.float64),
-        "outcomes": np.asarray(outcomes, dtype=np.int64),
-        "site_index": np.asarray(site_index, dtype=np.int64),
+        "indicator": rows.comparison.astype(np.float64),
+        "outcomes": rows.outcomes,
+        "site_index": rows.site_index,
         "cutpoint_sd": scales[0],
         "group_sd": scales[1],
         "site_intercept_sd_prior": scales[2],
@@ -193,6 +152,25 @@ def validate(request: Any, lock_sha: str, worker_sha: str) -> dict[str, Any]:
 
 
 seed_for = seeder("marklab-pymc-ordinal-site-v1", indexed=True)
+
+
+def prior_predictive_is_finite(config: dict[str, Any], initial: np.ndarray) -> bool:
+    rng = np.random.default_rng(seed_for(config["seed"], "prior"))
+    draws, sites = config["prior_draws"], len(config["site_ids"])
+    cutpoints = ordinal.prior_cutpoints(rng, initial, config["cutpoint_sd"], draws)
+    effect = rng.normal(0.0, config["group_sd"], size=draws)
+    intercept = ordinal_sites.prior_site_effects(
+        rng, config["site_intercept_sd_prior"], draws, sites
+    )
+    slope = ordinal_sites.prior_site_effects(rng, config["site_slope_sd_prior"], draws, sites)
+    # One site at a time: draws, sites and levels together can need hundreds of megabytes.
+    return all(
+        ordinal.probabilities_are_valid(
+            ordinal.category_probabilities(cutpoints, intercept[:, site]),
+            ordinal.category_probabilities(cutpoints, intercept[:, site] + effect + slope[:, site]),
+        )
+        for site in range(sites)
+    )
 
 
 def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str) -> dict[str, Any]:
@@ -246,9 +224,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     comparison_marginal = comparison_probabilities.mean(axis=2)
     codes = np.arange(len(config["levels"]), dtype=np.float64)
     replicated = np.asarray(predictive["posterior_predictive"]["outcome"].values, dtype=np.int64)
-    # The prior check is a fixed-size finite draw; the model prior itself is not simulated.
-    prior_rng = np.random.default_rng(seed_for(config["seed"], "prior"))
-    prior_finite = bool(np.isfinite(prior_rng.normal(size=(config["prior_draws"], 4))).all())
+    prior_finite = prior_predictive_is_finite(config, initial)
     posterior_finite = bool(
         all(np.isfinite(value).all() for value in draws.values()) and np.isfinite(replicated).all()
     )

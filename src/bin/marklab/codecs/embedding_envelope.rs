@@ -1,4 +1,4 @@
-use marklab_embeddings::analysis::EmbeddingEnvelopeRow;
+use marklab_embeddings::analysis::{EmbeddingEnvelopeError, EmbeddingEnvelopeRow};
 
 use crate::cli_error::CliError;
 
@@ -46,4 +46,11 @@ pub(crate) fn read_rows(
         });
     }
     Ok((rows, feature_names))
+}
+
+pub(crate) fn map_error(error: EmbeddingEnvelopeError) -> CliError {
+    match error {
+        EmbeddingEnvelopeError::Invalid(message) => CliError::Input(message),
+        EmbeddingEnvelopeError::Numeric(message) => CliError::Backend(message),
+    }
 }

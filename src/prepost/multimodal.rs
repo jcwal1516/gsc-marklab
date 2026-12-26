@@ -7,11 +7,6 @@ use super::{
     context::ComparisonContext, curves::append_cross_interaction_curve_comparisons, territories,
 };
 
-/// Compare two multimodal results without a descriptive cross-curve margin.
-///
-/// Cross-interaction and territory changes use the same typed availability and
-/// axis-alignment policy as the CLI. With no prespecified margin,
-/// `within_margin` remains unavailable.
 pub fn compare_multimodal_prepost(
     pre: &MultimodalResult,
     post: &MultimodalResult,
@@ -19,8 +14,6 @@ pub fn compare_multimodal_prepost(
     compare_multimodal_prepost_with_margin(pre, post, None)
 }
 
-/// Compare two multimodal results with an optional descriptive cross-curve margin.
-///
 /// The margin checks a maximum standardized curve distance. It is not an
 /// inferential equivalence test. Invalid or incomparable curves produce typed
 /// insufficient-data rows rather than numeric sentinels.
@@ -32,14 +25,8 @@ pub fn compare_multimodal_prepost_with_margin(
     compare(pre, post, cross_interaction_margin, None)
 }
 
-/// Compare two multimodal results that the caller declares sample the same lesion of
-/// `patient_id`, before and after treatment.
-///
-/// The declaration replaces the case-ID match, so a biopsy and a resection filed under
-/// different case numbers can be compared; the protein and the `pre`/`post` timepoint labels
-/// must still match. It is the caller's statement, recorded in `declared_patient_id`, and
-/// makes no paired-cell, causal or equivalence claim. Otherwise this is
-/// [`compare_multimodal_prepost_with_margin`].
+/// `patient_id` is a declaration with the meaning given at
+/// [`compare_marked_prepost_for_patient`](super::compare_marked_prepost_for_patient).
 pub fn compare_multimodal_prepost_for_patient(
     pre: &MultimodalResult,
     post: &MultimodalResult,

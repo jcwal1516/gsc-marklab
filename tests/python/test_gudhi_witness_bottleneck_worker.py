@@ -50,6 +50,8 @@ class GudhiWitnessBottleneckWorkerTests(unittest.TestCase):
         request_bytes = json.dumps(
             request, sort_keys=True, separators=(",", ":")
         ).encode()
+        # Dense inputs exceed 16 MiB; JSON allows the padding.
+        request_bytes += b" " * (17 * 1024 * 1024)
         completed = subprocess.run(
             [sys.executable, "-I", str(WORKER)],
             input=request_bytes,

@@ -1,4 +1,4 @@
-use marklab_embeddings::analysis::KernelEmbeddingRow;
+use marklab_embeddings::analysis::{EmbeddingKernelError, KernelEmbeddingRow};
 
 use crate::cli_error::CliError;
 
@@ -45,4 +45,11 @@ pub(crate) fn read_rows(bytes: &[u8]) -> Result<(Vec<KernelEmbeddingRow>, Vec<St
         });
     }
     Ok((rows, feature_names))
+}
+
+pub(crate) fn map_error(error: EmbeddingKernelError) -> CliError {
+    match error {
+        EmbeddingKernelError::Invalid(message) => CliError::Input(message),
+        EmbeddingKernelError::Numeric(message) => CliError::Backend(message),
+    }
 }

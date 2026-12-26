@@ -19,18 +19,15 @@ pub const MAXIMUM_LOGISTIC_DIMENSION: usize = 4096;
 pub const MAXIMUM_LOGISTIC_VALUES: usize = 100_000_000;
 const MAXIMUM_NEWTON_ITERATIONS: usize = 200;
 
-/// Weight of each training row in the loss.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassWeight {
-    /// Every row has weight one.
     Uniform,
     /// Rows of a class with `n_c` of the `n` rows have weight `n / (2 n_c)`, scikit-learn's
     /// `class_weight = "balanced"`.
     Balanced,
 }
 
-/// Failure of a logistic regression fit or cross-validation.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LogisticError {
     #[error("invalid logistic regression: {0}")]
@@ -41,7 +38,6 @@ pub enum LogisticError {
     Numerical(String),
 }
 
-/// Standardised training data, prepared once and fitted for any number of `C` values.
 pub struct LogisticProblem {
     columns: usize,
     mean: Vec<f64>,
@@ -162,7 +158,6 @@ impl LogisticProblem {
         })
     }
 
-    /// Fit with inverse penalty strength `c`.
     pub fn fit(&self, c: f64) -> Result<LogisticModel, LogisticError> {
         Ok(self.fit_path(&[c])?.remove(0))
     }
@@ -419,7 +414,6 @@ impl LogisticModel {
                 .sum::<f64>())
     }
 
-    /// Number of features the model was fitted on.
     pub fn columns(&self) -> usize {
         self.coefficients.len()
     }
@@ -453,7 +447,6 @@ impl LogisticModel {
         Ok(())
     }
 
-    /// Newton iterations the fit took.
     pub fn newton_iterations(&self) -> usize {
         self.newton_iterations
     }

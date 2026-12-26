@@ -54,22 +54,18 @@ macro_rules! preflight_summary {
                 }
             }
 
-            /// Exact canonical row count.
             pub fn row_count(self) -> u64 {
                 self.row_count
             }
 
-            /// Number of canonical record batches.
             pub fn record_batch_count(self) -> u32 {
                 self.record_batch_count
             }
 
-            /// Exact encoded Arrow file length.
             pub fn encoded_byte_len(self) -> u64 {
                 self.encoded_byte_len
             }
 
-            /// SHA-256 of the exact preflighted bytes.
             pub fn content_digest(self) -> ContentDigest {
                 self.content_digest
             }
@@ -98,7 +94,6 @@ pub(crate) struct CommonArrowPreflight {
     pub(super) maximum_batch_decoded_bytes: usize,
 }
 
-/// Validate borrowed footprint Arrow bytes through raw bounded preflight only.
 pub fn preflight_patch_footprint_set_arrow_bytes(
     bytes: &[u8],
     expected: &ExpectedPatchSet,
@@ -121,7 +116,6 @@ pub fn preflight_patch_footprint_set_arrow_bytes(
     .map(PatchFootprintArrowPreflight::from_common)
 }
 
-/// Validate borrowed overlap Arrow bytes through raw bounded preflight only.
 pub fn preflight_patch_overlap_graph_arrow_bytes(
     bytes: &[u8],
     expected: &ExpectedPatchSet,
@@ -269,9 +263,9 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
 #[cfg(test)]
 mod tests {
     use arrow_ipc::{
-        root_as_footer_with_opts, root_as_message_with_opts, Block, BodyCompression,
-        BodyCompressionArgs, Footer, FooterArgs, KeyValue, KeyValueArgs, Message, MessageArgs,
-        MessageHeader, MetadataVersion, RecordBatch, RecordBatchArgs,
+        root_as_footer_with_opts, root_as_message_with_opts, BodyCompression, BodyCompressionArgs,
+        KeyValue, KeyValueArgs, Message, MessageArgs, MessageHeader, MetadataVersion, RecordBatch,
+        RecordBatchArgs,
     };
     use flatbuffers::FlatBufferBuilder;
 
@@ -281,38 +275,7 @@ mod tests {
         footer_verifier_options, message_verifier_options, ARROW_MAGIC, HEADER_BYTES,
         MAXIMUM_FOOTER_BYTES, TRAILER_BYTES,
     };
-
-    fn footer_bytes(dictionary: bool, metadata_tables: usize) -> Vec<u8> {
-        let mut builder = FlatBufferBuilder::new();
-        let dictionaries = dictionary.then(|| builder.create_vector(&[Block::new(64, 64, 0)]));
-        let empty_blocks: [Block; 0] = [];
-        let record_batches = builder.create_vector(&empty_blocks);
-        let mut entries = Vec::with_capacity(metadata_tables);
-        for index in 0..metadata_tables {
-            let key = builder.create_string(&format!("key-{index}"));
-            let value = builder.create_string("value");
-            entries.push(KeyValue::create(
-                &mut builder,
-                &KeyValueArgs {
-                    key: Some(key),
-                    value: Some(value),
-                },
-            ));
-        }
-        let custom_metadata = (!entries.is_empty()).then(|| builder.create_vector(&entries));
-        let footer = Footer::create(
-            &mut builder,
-            &FooterArgs {
-                version: MetadataVersion::V5,
-                schema: None,
-                dictionaries,
-                recordBatches: Some(record_batches),
-                custom_metadata,
-            },
-        );
-        builder.finish(footer, None);
-        builder.finished_data().to_vec()
-    }
+    use crate::columnar::arrow::test_footer::footer_bytes;
 
     fn record_message(compression: bool, variadic: bool, metadata_tables: usize) -> Vec<u8> {
         let mut builder = FlatBufferBuilder::new();

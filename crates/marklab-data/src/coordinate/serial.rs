@@ -4,10 +4,8 @@ use marklab_core::{CoordinateFrameId, SectionId, UncertaintyId};
 
 use super::CoordinateError;
 
-/// Observation state for one retained serial-section entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SerialSectionStatus {
-    /// Tissue was observed and has an explicit placement.
     Observed,
     /// The ordinal is retained as an explicit gap with no placement.
     Missing,
@@ -46,12 +44,10 @@ impl SerialSectionPlacement {
         })
     }
 
-    /// Intrinsic physical 2-D source frame.
     pub fn source_frame(&self) -> &CoordinateFrameId {
         &self.source_frame
     }
 
-    /// Row-major 2-by-3 placement coefficients.
     pub fn coefficients(&self) -> &[f64; 6] {
         &self.coefficients
     }
@@ -73,7 +69,6 @@ impl SerialSectionPlacement {
     }
 }
 
-/// One ordered serial-section observation or explicit gap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerialSection {
     id: SectionId,
@@ -85,7 +80,6 @@ pub struct SerialSection {
 }
 
 impl SerialSection {
-    /// Validate finite section geometry and its status/placement combination.
     pub fn new(
         id: SectionId,
         ordinal: u32,
@@ -123,12 +117,10 @@ impl SerialSection {
         })
     }
 
-    /// Section identity from the cohort hierarchy.
     pub fn id(&self) -> &SectionId {
         &self.id
     }
 
-    /// Input-ordered section ordinal.
     pub fn ordinal(&self) -> u32 {
         self.ordinal
     }
@@ -143,12 +135,10 @@ impl SerialSection {
         self.thickness
     }
 
-    /// Observation state.
     pub fn status(&self) -> SerialSectionStatus {
         self.status
     }
 
-    /// Explicit placement when tissue is present.
     pub fn placement(&self) -> Option<&SerialSectionPlacement> {
         self.placement.as_ref()
     }
@@ -162,7 +152,6 @@ pub struct SerialSectionSeries {
 }
 
 impl SerialSectionSeries {
-    /// Validate local identity, ordinal, and Z ordering in declaration order.
     pub fn new(
         volume_frame: CoordinateFrameId,
         sections: Vec<SerialSection>,
@@ -211,12 +200,10 @@ impl SerialSectionSeries {
         })
     }
 
-    /// Physical 3-D volume-frame identity.
     pub fn volume_frame(&self) -> &CoordinateFrameId {
         &self.volume_frame
     }
 
-    /// Sections and explicit gaps in declaration order.
     pub fn sections(&self) -> &[SerialSection] {
         &self.sections
     }

@@ -4,73 +4,50 @@ use statrs::distribution::{ContinuousCDF, StudentsT};
 
 use super::{numeric::mean_standard_error, CohortInferenceError, MAXIMUM_PATIENTS};
 
-/// One prespecified paired or otherwise design-valid patient-level effect.
 #[derive(Clone, Debug)]
 pub struct PatientEffect {
-    /// Stable patient identifier.
     pub patient_id: String,
     /// Finite effect using the caller-declared sign convention.
     pub effect: f64,
 }
 
-/// Frozen two-one-sided-tests equivalence design.
 #[derive(Clone, Debug)]
 pub struct TostEquivalenceSpec {
-    /// Strict lower equivalence margin.
     pub lower_margin: f64,
-    /// Strict upper equivalence margin.
     pub upper_margin: f64,
     /// One-sided alpha, finite and below one half.
     pub alpha: f64,
-    /// Non-empty prespecified margin rationale reference.
     pub margin_rationale: String,
 }
 
 /// Matching two-sided `1-2*alpha` confidence interval.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EquivalenceInterval {
-    /// Lower confidence bound.
     pub lower: f64,
-    /// Upper confidence bound.
     pub upper: f64,
-    /// Confidence level `1-2*alpha`.
     pub level: f64,
 }
 
-/// Patient-level Student-t TOST result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TostEquivalenceResult {
-    /// Independent patient count.
     pub patient_count: usize,
-    /// Stable mean patient effect.
     pub estimate: f64,
-    /// Sample standard error of the mean.
     pub standard_error: f64,
-    /// Student-t degrees of freedom.
     pub degrees_of_freedom: f64,
-    /// Prespecified lower margin.
     pub lower_margin: f64,
-    /// Prespecified upper margin.
     pub upper_margin: f64,
-    /// One-sided alpha.
     pub alpha: f64,
-    /// Margin rationale reference.
     pub margin_rationale: String,
-    /// Lower-margin test statistic.
     pub t_lower: f64,
-    /// Upper-margin test statistic.
     pub t_upper: f64,
     /// Upper-tail p-value rejecting effects at or below the lower margin.
     pub p_lower: f64,
     /// Lower-tail p-value rejecting effects at or above the upper margin.
     pub p_upper: f64,
-    /// Matching confidence interval.
     pub confidence_interval: EquivalenceInterval,
-    /// True only when both one-sided nulls are rejected.
     pub equivalent: bool,
 }
 
-/// Test whether a prespecified mean patient effect lies strictly inside fixed margins.
 pub fn tost_equivalence(
     effects: &[PatientEffect],
     spec: &TostEquivalenceSpec,

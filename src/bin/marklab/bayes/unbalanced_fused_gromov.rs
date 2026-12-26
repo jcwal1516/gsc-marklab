@@ -1,24 +1,14 @@
 use marklab_transport::{
-    FgwPlanEntry, FgwSupport, UnbalancedFgwFit, UnbalancedFgwObjective,
-    UnbalancedFusedGromovWassersteinSpec, UnbalancedFusedGromovWassersteinWorkerRequest,
-    UnbalancedFusedGromovWassersteinWorkerResult,
+    FgwPlanEntry, UnbalancedFgwFit, UnbalancedFgwObjective, UnbalancedFusedGromovWassersteinSpec,
+    UnbalancedFusedGromovWassersteinWorkerRequest, UnbalancedFusedGromovWassersteinWorkerResult,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::cli_schema::UnbalancedFgwArgs;
 use super::worker_identity;
-use super::{embedding_spatial, publish_json, run_worker, CliError};
+use super::{embedding_spatial, fused_gromov::Input, CliError, Prepared};
 
 const WORKER: &str = "marklab_pot_unbalanced_fgw_worker.py";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    source: Vec<FgwSupport>,
-    target: Vec<FgwSupport>,
-    source_structure_row_major: Vec<f64>,
-    target_structure_row_major: Vec<f64>,
-}
 
 pub(super) fn run(args: UnbalancedFgwArgs) -> Result<(), CliError> {
     let UnbalancedFgwArgs {
@@ -59,49 +49,48 @@ pub(super) fn run(args: UnbalancedFgwArgs) -> Result<(), CliError> {
         identity.environment_lock_sha256,
         identity.worker_sha256,
     )?;
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = marklab_bayes::sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: UnbalancedFusedGromovWassersteinWorkerResult =
-        serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    let best = result.best().clone();
-    publish_json(
+    Prepared::new(request, (), timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
         &out,
-        &Output {
-            format: "marklab.unbalanced_fused_gromov_wasserstein",
-            version: 1,
-            input_sha256: marklab_bayes::sha256_hex(&input_bytes),
-            objective: "pot_fused_unbalanced_gromov_wasserstein_lower_bound_kl_marginals",
-            solver: if epsilon == 0.0 {
-                "kl_majorization_minimization"
-            } else {
-                "log_domain_sinkhorn"
-            },
-            backend: result.backend,
-            request_sha256: result.request_sha256,
-            fit_state: result.fit_state,
-            linear_weight,
-            marginal_relaxation,
-            epsilon,
-            feature_scale,
-            structure_scale,
-            tolerance,
-            maximum_iterations,
-            inner_tolerance,
-            maximum_inner_iterations,
-            best_initialization: result.best_initialization,
-            best_plan: best.plan,
-            source_marginals: best.source_marginals,
-            target_marginals: best.target_marginals,
-            transported_mass: best.transported_mass,
-            source_marginal_minus_mass: best.source_marginal_minus_mass,
-            target_marginal_minus_mass: best.target_marginal_minus_mass,
-            coupling_difference_maximum: best.coupling_difference_maximum,
-            best_objective: best.objective,
-            objective_spread_across_starts: result.objective_spread,
-            initialization_sensitivity: result.initialization_sensitivity,
-            claim_status: "ensemble_descriptive_alignment_not_correspondence",
+        UnbalancedFusedGromovWassersteinWorkerResult::validate,
+        |result, _, ()| {
+            let best = result.best().clone();
+            Output {
+                format: "marklab.unbalanced_fused_gromov_wasserstein",
+                version: 1,
+                input_sha256: marklab_bayes::sha256_hex(&input_bytes),
+                objective: "pot_fused_unbalanced_gromov_wasserstein_lower_bound_kl_marginals",
+                solver: if epsilon == 0.0 {
+                    "kl_majorization_minimization"
+                } else {
+                    "log_domain_sinkhorn"
+                },
+                backend: result.backend,
+                request_sha256: result.request_sha256,
+                fit_state: result.fit_state,
+                linear_weight,
+                marginal_relaxation,
+                epsilon,
+                feature_scale,
+                structure_scale,
+                tolerance,
+                maximum_iterations,
+                inner_tolerance,
+                maximum_inner_iterations,
+                best_initialization: result.best_initialization,
+                best_plan: best.plan,
+                source_marginals: best.source_marginals,
+                target_marginals: best.target_marginals,
+                transported_mass: best.transported_mass,
+                source_marginal_minus_mass: best.source_marginal_minus_mass,
+                target_marginal_minus_mass: best.target_marginal_minus_mass,
+                coupling_difference_maximum: best.coupling_difference_maximum,
+                best_objective: best.objective,
+                objective_spread_across_starts: result.objective_spread,
+                initialization_sensitivity: result.initialization_sensitivity,
+                claim_status: "ensemble_descriptive_alignment_not_correspondence",
+            }
         },
     )
 }

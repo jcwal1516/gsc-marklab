@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "csv")]
+use crate::cellvit_source_support::{bundle_csv, bundle_npy};
 
 #[test]
 #[ignore = "requires the preserved public STHELAR subset and a new external output directory"]
@@ -286,14 +288,7 @@ fn verified_graph_rejects_embedding_dimension_drift_from_provenance() {
         1_024,
     )
     .expect("one-dimensional table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("one-dimensional bindings");
+    let bindings = physical_bindings(&fixture, &table);
     let mut bytes = Vec::new();
     write_cell_embedding_table_arrow(&mut bytes, &table, bindings, embedding_budgets())
         .expect("one-dimensional Arrow table");
@@ -675,8 +670,8 @@ fn all_present_npy_csv_domain_arrow_and_parquet_paths_share_exact_semantics() {
         .flatten()
         .map(|value| if *value == 0.0 { 0.0 } else { *value })
         .collect::<Vec<_>>();
-    let csv_bytes = all_present_source_csv(2);
-    let npy_bytes = all_present_source_npy(&source_rows);
+    let csv_bytes = bundle_csv(["source-00000000", "source-00000001"]);
+    let npy_bytes = bundle_npy(&source_rows);
     let fixture = build_fixture_with_rows_and_sources(
         "marklab.model_checkpoint",
         LicenseAvailability::Managed,
@@ -697,7 +692,7 @@ fn all_present_npy_csv_domain_arrow_and_parquet_paths_share_exact_semantics() {
         record_with_schema(&fixture, "marklab.converter_manifest").clone(),
     )
     .expect("source artifact bindings");
-    let hierarchy = hierarchy(&fixture.expected);
+    let hierarchy = cell_hierarchy(&fixture.expected);
     let source_budgets = SourceBundleBudgets::new(
         u64::try_from(npy_bytes.len()).expect("NPY length"),
         u64::try_from(csv_bytes.len()).expect("CSV length"),
@@ -725,16 +720,7 @@ fn all_present_npy_csv_domain_arrow_and_parquet_paths_share_exact_semantics() {
         table.qc_summary()
     );
 
-    let expected_record = record_with_schema(&fixture, "marklab.cell_embedding_expected_cells");
-    let row_link_record = record_with_schema(&fixture, "marklab.cell_embedding_row_link");
-    let physical_bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        fixture.provenance_artifact_id,
-        row_link_record.id(),
-        fixture.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("physical table bindings");
+    let physical_bindings = physical_bindings(&fixture, table);
     let mut arrow_bytes = Vec::new();
     write_cell_embedding_table_arrow(
         &mut arrow_bytes,

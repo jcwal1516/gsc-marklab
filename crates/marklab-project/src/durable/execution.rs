@@ -152,7 +152,7 @@ pub(super) fn commit_success(
         },
         terminal_disposition: "success".to_owned(),
     };
-    validate_execution(&entry, durable.limits)?;
+    validate_execution(&entry)?;
     let pending = PendingWire {
         format: PENDING_FORMAT.to_owned(),
         version: FORMAT_VERSION,

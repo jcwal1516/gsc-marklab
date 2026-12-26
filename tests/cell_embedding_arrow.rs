@@ -1,6 +1,13 @@
 #![cfg(feature = "parquet")]
 
-use std::{fs, process::Command, str::FromStr};
+#[path = "support/arrow_ipc.rs"]
+mod arrow_ipc;
+#[path = "support/columnar_writers.rs"]
+mod columnar_writers;
+#[path = "support/cell_embedding_table.rs"]
+mod support;
+
+use std::fs;
 
 use marklab::{
     embeddings::{
@@ -9,20 +16,16 @@ use marklab::{
         CellEmbeddingTablePhysicalBindings, ColumnarError, EmbeddingColumnarBudgets,
         EmbeddingStatus, ExpectedCellSet,
     },
-    workflow::{
-        ArtifactId, ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat,
-    },
-    CellId,
+    workflow::{ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat},
 };
 use tempfile::TempDir;
 
-fn artifact_id(label: &[u8]) -> ArtifactId {
-    ArtifactId::from_str(&ContentDigest::from_bytes(label).to_string()).expect("artifact ID")
-}
-
-fn cell(value: &str) -> CellId {
-    CellId::new(value).expect("cell ID")
-}
+use arrow_ipc::{
+    clear_footer_record_batches, footer_block_location, initial_schema_message_range,
+    replace_all_same_length, unique_message_buffer_location, unique_message_node_location,
+};
+use columnar_writers::fresh_process_output;
+use support::{bound_table, cell, TableLabels};
 
 fn fixture() -> (
     ExpectedCellSet,
@@ -31,32 +34,22 @@ fn fixture() -> (
 ) {
     let expected = ExpectedCellSet::new("all.v1", vec![cell("cell-a"), cell("cell-b")])
         .expect("expected cells");
-    let expected_id = artifact_id(b"expected");
-    let provenance_id = artifact_id(b"provenance");
-    let row_link_id = artifact_id(b"row-link");
-    let row_link_digest = ContentDigest::from_bytes(b"row-link-logical");
-    let table = CellEmbeddingTable::from_rows(
+    let (table, bindings) = bound_table(
         3,
         &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
+        TableLabels {
+            expected: b"expected",
+            provenance: b"provenance",
+            row_link: b"row-link",
+            row_link_logical: b"row-link-logical",
+        },
         vec![
             CellEmbeddingRow::present(cell("cell-a"), vec![1.0, -0.0, 3.5]),
             CellEmbeddingRow::non_present(cell("cell-b"), EmbeddingStatus::MissingVector)
                 .expect("missing row"),
         ],
         1024 * 1024,
-    )
-    .expect("table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_id,
-        provenance_id,
-        row_link_id,
-        row_link_digest,
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    );
     (expected, table, bindings)
 }
 
@@ -71,10 +64,6 @@ fn fixture_with_rows(
         .map(|index| cell(&format!("cell-{index:08}")))
         .collect::<Vec<_>>();
     let expected = ExpectedCellSet::new("all.v1", cells.clone()).expect("expected cells");
-    let expected_id = artifact_id(b"expected-boundary");
-    let provenance_id = artifact_id(b"provenance-boundary");
-    let row_link_id = artifact_id(b"row-link-boundary");
-    let row_link_digest = ContentDigest::from_bytes(b"row-link-logical-boundary");
     let rows = cells
         .into_iter()
         .enumerate()
@@ -88,24 +77,18 @@ fn fixture_with_rows(
                 .expect("rejected row"),
         })
         .collect();
-    let table = CellEmbeddingTable::from_rows(
+    let (table, bindings) = bound_table(
         3,
         &expected,
-        expected_id,
-        provenance_id,
-        row_link_digest,
+        TableLabels {
+            expected: b"expected-boundary",
+            provenance: b"provenance-boundary",
+            row_link: b"row-link-boundary",
+            row_link_logical: b"row-link-logical-boundary",
+        },
         rows,
         16 * 1024 * 1024,
-    )
-    .expect("table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_id,
-        provenance_id,
-        row_link_id,
-        row_link_digest,
-        table.qc_summary().logical_digest(),
-    )
-    .expect("bindings");
+    );
     (expected, table, bindings)
 }
 
@@ -116,102 +99,6 @@ fn budgets(file_bytes: u64) -> EmbeddingColumnarBudgets {
         8 * 1024 * 1024,
         8 * 1024 * 1024,
     )
-}
-
-fn footer_bounds(bytes: &[u8]) -> (usize, usize) {
-    let length_offset = bytes.len() - 10;
-    let length = i32::from_le_bytes(
-        bytes[length_offset..length_offset + 4]
-            .try_into()
-            .expect("footer length"),
-    );
-    assert!(length > 0);
-    let length = length as usize;
-    (bytes.len() - 10 - length, length)
-}
-
-fn clear_footer_record_batches(bytes: &mut [u8]) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer = &mut bytes[footer_start..footer_start + footer_length];
-    let root_offset = u32::from_le_bytes(footer[..4].try_into().expect("root offset")) as usize;
-    let vtable_distance = i32::from_le_bytes(
-        footer[root_offset..root_offset + 4]
-            .try_into()
-            .expect("vtable distance"),
-    );
-    assert!(vtable_distance > 0);
-    let vtable = root_offset - vtable_distance as usize;
-    let record_batches_slot = vtable + 4 + 3 * size_of::<u16>();
-    footer[record_batches_slot..record_batches_slot + 2].copy_from_slice(&0_u16.to_le_bytes());
-}
-
-fn find_unique(haystack: &[u8], needle: &[u8]) -> usize {
-    let matches = haystack
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == needle).then_some(index))
-        .collect::<Vec<_>>();
-    assert_eq!(matches.len(), 1, "expected one physical declaration");
-    matches[0]
-}
-
-fn first_record_block(bytes: &[u8]) -> (usize, usize, usize) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer_bytes = &bytes[footer_start..footer_start + footer_length];
-    let footer = arrow::ipc::root_as_footer(footer_bytes).expect("canonical footer");
-    let block = footer.recordBatches().expect("record batches").get(0);
-    (
-        block.offset() as usize,
-        block.metaDataLength() as usize,
-        block.bodyLength() as usize,
-    )
-}
-
-fn first_footer_block_bytes(bytes: &[u8]) -> (usize, [u8; 24]) {
-    let (footer_start, footer_length) = footer_bounds(bytes);
-    let footer_bytes = &bytes[footer_start..footer_start + footer_length];
-    let footer = arrow::ipc::root_as_footer(footer_bytes).expect("canonical footer");
-    let raw = footer.recordBatches().expect("record batches").get(0).0;
-    (footer_start + find_unique(footer_bytes, &raw), raw)
-}
-
-fn first_message_declarations(bytes: &[u8]) -> (usize, [u8; 16], usize, [u8; 16]) {
-    let (offset, metadata_length, _) = first_record_block(bytes);
-    let message_bytes = &bytes[offset + 8..offset + metadata_length];
-    let message = arrow::ipc::root_as_message(message_bytes).expect("canonical message");
-    let batch = message.header_as_record_batch().expect("record batch");
-    let node = batch.nodes().expect("nodes").get(2).0;
-    let buffer = batch.buffers().expect("buffers").get(5).0;
-    (
-        offset + 8 + find_unique(message_bytes, &node),
-        node,
-        offset + 8 + find_unique(message_bytes, &buffer),
-        buffer,
-    )
-}
-
-fn replace_all_same_length(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
-    assert_eq!(from.len(), to.len());
-    let offsets = bytes
-        .windows(from.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == from).then_some(index))
-        .collect::<Vec<_>>();
-    for offset in &offsets {
-        bytes[*offset..*offset + to.len()].copy_from_slice(to);
-    }
-    offsets.len()
-}
-
-fn initial_schema_message_range(bytes: &[u8]) -> std::ops::Range<usize> {
-    let start = 64;
-    let declared = i32::from_le_bytes(
-        bytes[start + 4..start + 8]
-            .try_into()
-            .expect("schema message length"),
-    );
-    assert!(declared > 0);
-    start..start + 8 + declared as usize
 }
 
 #[test]
@@ -357,7 +244,7 @@ fn arrow_preflight_rejects_block_node_buffer_and_metadata_drift() {
     write_cell_embedding_table_arrow(&mut canonical, &table, bindings, limits)
         .expect("write Arrow");
 
-    let (block_offset, block_raw) = first_footer_block_bytes(&canonical);
+    let (block_offset, block_raw) = footer_block_location(&canonical, 0);
     let mut negative_block = canonical.clone();
     negative_block[block_offset..block_offset + 8].copy_from_slice(&(-1_i64).to_le_bytes());
     assert!(matches!(
@@ -378,7 +265,8 @@ fn arrow_preflight_rejects_block_node_buffer_and_metadata_drift() {
         })
     ));
 
-    let (node_offset, _, buffer_offset, buffer_raw) = first_message_declarations(&canonical);
+    let (node_offset, _) = unique_message_node_location(&canonical, 0, 2);
+    let (buffer_offset, buffer_raw) = unique_message_buffer_location(&canonical, 0, 5);
     let mut wrong_node = canonical.clone();
     wrong_node[node_offset..node_offset + 8].copy_from_slice(&0_i64.to_le_bytes());
     assert!(matches!(
@@ -746,22 +634,7 @@ fn arrow_preflight_rejects_noncanonical_header_padding_and_eos() {
 
 #[test]
 fn canonical_arrow_writer_is_deterministic_across_fresh_processes() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let executable = std::env::current_exe().expect("current test executable");
-    let first_path = temporary.path().join("first.arrow");
-    let second_path = temporary.path().join("second.arrow");
-    for path in [&first_path, &second_path] {
-        let status = Command::new(&executable)
-            .arg("--exact")
-            .arg("canonical_arrow_writer_child")
-            .env("MARKLAB_ARROW_CHILD_OUTPUT", path)
-            .status()
-            .expect("run fresh writer process");
-        assert!(status.success());
-    }
-    let first = fs::read(first_path).expect("first child output");
-    let second = fs::read(second_path).expect("second child output");
-    assert_eq!(first, second);
+    let first = fresh_process_output("canonical_arrow_writer_child", "MARKLAB_ARROW_CHILD_OUTPUT");
     assert_eq!(
         ContentDigest::from_bytes(&first).to_string(),
         "b7117391e688268f35a46501e1886a9d6e1e393bec647cb9f8e1adc93c9787a9"

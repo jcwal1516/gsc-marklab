@@ -2,23 +2,21 @@ use std::{fmt, io::Read, mem::size_of};
 
 use super::{
     digest::LogicalDigest,
-    entity::{EmbeddingEntityKind, EntitySpec},
+    entity::{belongs_to_slide, EmbeddingEntityKind, EntitySpec},
     error::MultiscaleEmbeddingError,
     json::{
-        canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
+        bounded_canonical_json_len, compare_canonical_json_reader, encode_canonical_json,
         matches_canonical_json, CanonicalJsonReaderError,
     },
-    records::codec::require_retained,
+    records::codec::{preflight_json_strings, require_decoded, require_encoded, require_retained},
 };
-use marklab_data::{CohortHierarchy, HierarchyKind, PatchId, RegionId, SlideId};
+use marklab_data::{CohortHierarchy, PatchId, RegionId, SlideId};
 use marklab_project::ContentDigest;
 
 use crate::canonical_token::valid_token;
 
 mod wire;
-use wire::{
-    parse_expected, parse_preflight, preflight_json_string_lengths, ExpectedWireRef, IdSlice,
-};
+use wire::{parse_expected, parse_preflight, ExpectedWireRef, IdSlice};
 
 const EXPECTED_VERSION: u32 = 1;
 const MAX_EXPECTED_BYTES: usize = 1024 * 1024 * 1024;
@@ -68,13 +66,7 @@ impl<I: EntitySpec> ExpectedEntitySet<I> {
             selection_rule: &selection_rule,
             ids: IdSlice(&ids),
         };
-        let encoded_len = canonical_json_len(&wire)?;
-        if encoded_len > MAX_EXPECTED_BYTES {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: encoded_len,
-                maximum: MAX_EXPECTED_BYTES,
-            });
-        }
+        let encoded_len = bounded_canonical_json_len(&wire, MAX_EXPECTED_BYTES)?;
         let required = retained_bytes::<I>(
             &owning_slide_id,
             &selection_rule,
@@ -110,23 +102,12 @@ impl<I: EntitySpec> ExpectedEntitySet<I> {
         maximum_decoded_bytes: usize,
         maximum_retained_bytes: usize,
     ) -> Result<Self, MultiscaleEmbeddingError> {
-        let effective_maximum = maximum_encoded_bytes.min(MAX_EXPECTED_BYTES);
-        if bytes.len() > effective_maximum {
-            return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-                observed: bytes.len(),
-                maximum: effective_maximum,
-            });
-        }
-        preflight_json_string_lengths(bytes)?;
+        require_encoded(bytes.len(), maximum_encoded_bytes.min(MAX_EXPECTED_BYTES))?;
+        preflight_json_strings(bytes, MAX_RAW_JSON_STRING_BYTES)?;
         let preflight = parse_preflight::<I>(bytes)?;
         validate_count(preflight.id_count)?;
         let decoded_required = preflight.decoded_bytes::<I>()?;
-        if decoded_required > maximum_decoded_bytes {
-            return Err(MultiscaleEmbeddingError::DecodedByteBudgetExceeded {
-                required: decoded_required,
-                maximum: maximum_decoded_bytes,
-            });
-        }
+        require_decoded(decoded_required, maximum_decoded_bytes)?;
         let required = preflight.retained_bytes::<I>()?;
         require_retained(required, maximum_retained_bytes)?;
         let parsed = parse_expected::<I>(bytes, preflight.id_count)?;
@@ -218,21 +199,8 @@ fn validate_hierarchy<I: EntitySpec>(
         return Err(MultiscaleEmbeddingError::HierarchyOwnershipMismatch);
     }
     for id in ids {
-        let mut current = id.hierarchy_id();
-        if !hierarchy.contains(&current) {
+        if !belongs_to_slide(hierarchy, id.hierarchy_id(), &owning) {
             return Err(MultiscaleEmbeddingError::HierarchyOwnershipMismatch);
-        }
-        loop {
-            if current.kind() == HierarchyKind::Slide {
-                if current != owning {
-                    return Err(MultiscaleEmbeddingError::HierarchyOwnershipMismatch);
-                }
-                break;
-            }
-            current = hierarchy
-                .parent(&current)
-                .cloned()
-                .ok_or(MultiscaleEmbeddingError::HierarchyOwnershipMismatch)?;
         }
     }
     Ok(())
@@ -262,7 +230,6 @@ macro_rules! define_expected_set {
         pub struct $name(ExpectedEntitySet<$id>);
 
         impl $name {
-            /// Validate one owning slide, bounded selection rule, canonical IDs, hierarchy, and budget.
             pub fn new(
                 hierarchy: &CohortHierarchy,
                 owning_slide_id: SlideId,
@@ -280,7 +247,6 @@ macro_rules! define_expected_set {
                 .map(Self)
             }
 
-            /// Decode the exact canonical JSON after encoded and retained preflight.
             pub fn from_canonical_json(
                 bytes: &[u8],
                 hierarchy: &CohortHierarchy,
@@ -298,17 +264,14 @@ macro_rules! define_expected_set {
                 .map(Self)
             }
 
-            /// Encode the exact version-one canonical JSON with one final newline.
             pub fn to_canonical_json(&self) -> Result<Vec<u8>, MultiscaleEmbeddingError> {
                 self.0.to_canonical_json()
             }
 
-            /// Owning slide for every expected entity.
             pub fn owning_slide_id(&self) -> &SlideId {
                 &self.0.owning_slide_id
             }
 
-            /// Explicit bounded selection-rule token.
             pub fn selection_rule(&self) -> &str {
                 &self.0.selection_rule
             }
@@ -318,7 +281,6 @@ macro_rules! define_expected_set {
                 &self.0.ids
             }
 
-            /// Format-independent domain-separated logical identity.
             pub fn logical_digest(&self) -> ContentDigest {
                 self.0.logical_digest
             }
@@ -379,11 +341,12 @@ impl ExpectedSlideSet {
 
 #[cfg(test)]
 mod tests {
-    use super::preflight_json_string_lengths;
+    use super::{preflight_json_strings, MAX_RAW_JSON_STRING_BYTES};
 
     #[test]
     fn raw_string_preflight_handles_escapes_and_unterminated_values() {
-        assert!(preflight_json_string_lengths(br#"{"a":"b\\\"c"}"#).is_ok());
-        assert!(preflight_json_string_lengths(br#"{"a":"unterminated}"#).is_err());
+        let preflight = |bytes: &[u8]| preflight_json_strings(bytes, MAX_RAW_JSON_STRING_BYTES);
+        assert!(preflight(br#"{"a":"b\\\"c"}"#).is_ok());
+        assert!(preflight(br#"{"a":"unterminated}"#).is_err());
     }
 }

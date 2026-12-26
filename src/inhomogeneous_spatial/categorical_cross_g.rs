@@ -6,8 +6,8 @@ use marklab_numerics::summation::NeumaierSum;
 use crate::common::finite::canonical_zero;
 
 use crate::{
-    classical::{window_summary, SpatialGeometryPlan2D},
-    common::seeds::SeedEndpoint,
+    classical::{has_complete_rows, window_summary, SpatialGeometryPlan2D},
+    common::{level_code, seeds::SeedEndpoint},
     isotropic_spatial::edge::IsotropicArcBudget,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     pair_correlation::epanechnikov_weight,
@@ -24,8 +24,9 @@ use super::{
         configuration_digest as intensity_configuration_digest, into_intensity_summary,
         retained_bytes,
     },
-    intensity::{evaluate_fixed_intensities, fit_intensity, sample_fixed_grid_pattern},
+    intensity::{fit_intensity, sample_fixed_grid_pattern},
     pair::geometry_limits,
+    study_fit::{simulated_intensities, StudyFitPolicy},
 };
 
 type Evaluation = super::analysis::Evaluation<InhomogeneousCategoricalCrossPairCorrelationPoint>;
@@ -74,7 +75,7 @@ pub fn inhomogeneous_categorical_cross_pair_correlation(
         table
             .measurement_status(&mark_id)
             .ok_or(InhomogeneousCategoricalCrossPairCorrelationError::MissingCategoricalMark)?,
-        &super::study_fit::StudyFitPolicy::default(),
+        &StudyFitPolicy::default(),
         None,
     )
 }
@@ -88,7 +89,7 @@ pub(crate) fn analyze_category_rows(
     target_rows: Vec<usize>,
     mark_id: &str,
     measurement_status: marklab_data::MeasurementStatus,
-    policy: &super::study_fit::StudyFitPolicy,
+    policy: &StudyFitPolicy,
     capture: Option<&mut super::NullCurveCapture>,
 ) -> Result<
     InhomogeneousCategoricalCrossPairCorrelationResult,
@@ -100,12 +101,7 @@ pub(crate) fn analyze_category_rows(
     require_two(config.source_level(), source_rows.len())?;
     require_two(config.target_level(), target_rows.len())?;
     let base = config.intensity_config();
-    if pattern.len() > base.limits().maximum_points
-        || pattern.x_um.len() != pattern.len()
-        || pattern.y_um.len() != pattern.len()
-        || pattern.valid.len() != pattern.len()
-        || pattern.valid.iter().any(|value| *value != 1)
-    {
+    if pattern.len() > base.limits().maximum_points || !has_complete_rows(pattern) {
         return Err(
             InhomogeneousCategoricalCrossPairCorrelationError::Dependency(
                 "pattern shape, validity, or point limit is invalid".into(),
@@ -130,11 +126,7 @@ pub(crate) fn analyze_category_rows(
             },
         );
     }
-    let mut counters = Counters {
-        intensity_evaluations: 0,
-        pair_visits: 0,
-        null_draws: 0,
-    };
+    let mut counters = Counters::default();
     let source_fitted = fit_intensity(&source_pattern, window, base, &mut counters)?;
     let target_fitted = fit_intensity(&target_pattern, window, base, &mut counters)?;
     let geometry_limits = geometry_limits(base.limits)?;
@@ -203,9 +195,7 @@ pub(crate) fn analyze_category_rows(
             let (source_x, source_y) = sample_fixed_grid_pattern(
                 window,
                 source_rows.len(),
-                &source_fitted.grid,
-                &source_fitted.probe_cdf,
-                source_fitted.fixed_grid_total_mass,
+                &source_fitted,
                 source_seed,
                 base,
                 &mut counters,
@@ -213,53 +203,29 @@ pub(crate) fn analyze_category_rows(
             let (target_x, target_y) = sample_fixed_grid_pattern(
                 window,
                 target_rows.len(),
-                &target_fitted.grid,
-                &target_fitted.probe_cdf,
-                target_fitted.fixed_grid_total_mass,
+                &target_fitted,
                 target_seed,
                 base,
                 &mut counters,
             )?;
-            let simulated_source_intensity = if policy.refit {
-                super::study_fit::refit_intensities(
-                    &source_x,
-                    &source_y,
-                    &source_pattern,
-                    &source_fitted.grid,
-                    base,
-                    policy,
-                    &mut counters,
-                )?
-            } else {
-                evaluate_fixed_intensities(
-                    &source_x,
-                    &source_y,
-                    &source_pattern,
-                    &source_fitted,
-                    base,
-                    &mut counters,
-                )?
-            };
-            let simulated_target_intensity = if policy.refit {
-                super::study_fit::refit_intensities(
-                    &target_x,
-                    &target_y,
-                    &target_pattern,
-                    &target_fitted.grid,
-                    base,
-                    policy,
-                    &mut counters,
-                )?
-            } else {
-                evaluate_fixed_intensities(
-                    &target_x,
-                    &target_y,
-                    &target_pattern,
-                    &target_fitted,
-                    base,
-                    &mut counters,
-                )?
-            };
+            let simulated_source_intensity = simulated_intensities(
+                &source_x,
+                &source_y,
+                &source_pattern,
+                &source_fitted,
+                base,
+                policy,
+                &mut counters,
+            )?;
+            let simulated_target_intensity = simulated_intensities(
+                &target_x,
+                &target_y,
+                &target_pattern,
+                &target_fitted,
+                base,
+                policy,
+                &mut counters,
+            )?;
             let source_count = source_x.len();
             let mut x = source_x;
             let mut y = source_y;
@@ -785,7 +751,7 @@ fn edge_summary(
     }
 }
 
-fn matching_rows(
+pub(super) fn matching_rows(
     codes: &[u32],
     requested: u32,
 ) -> Result<Vec<usize>, InhomogeneousCategoricalCrossPairCorrelationError> {
@@ -801,7 +767,7 @@ fn matching_rows(
     Ok(rows)
 }
 
-fn subset_pattern(
+pub(super) fn subset_pattern(
     pattern: &Pattern,
     rows: &[usize],
 ) -> Result<Pattern, InhomogeneousCategoricalCrossPairCorrelationError> {
@@ -854,13 +820,9 @@ fn resolve(
     levels: &[String],
     requested: &str,
 ) -> Result<u32, InhomogeneousCategoricalCrossPairCorrelationError> {
-    levels
-        .iter()
-        .position(|level| level == requested)
-        .and_then(|index| u32::try_from(index).ok())
-        .ok_or_else(|| {
-            InhomogeneousCategoricalCrossPairCorrelationError::MissingLevel(requested.into())
-        })
+    level_code(levels, requested).ok_or_else(|| {
+        InhomogeneousCategoricalCrossPairCorrelationError::MissingLevel(requested.into())
+    })
 }
 
 pub(crate) fn configuration_digest(

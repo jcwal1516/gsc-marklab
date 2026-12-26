@@ -6,11 +6,14 @@ use marklab::{AnalysisConfig, AnalysisEngine, PatternLoader, ResultDocument, Tum
 use predicates::prelude::PredicateBooleanExt;
 use serde_json::Value;
 
+use super::analyze_inputs::{
+    analyze, edit_config, inputs, marklab, read_json, write_config, CELLS,
+};
+
 #[cfg(not(feature = "wsi"))]
 #[test]
 fn slide_commands_are_absent_without_wsi_feature() {
-    Command::cargo_bin("marklab")
-        .expect("binary")
+    marklab()
         .arg("--help")
         .assert()
         .success()
@@ -18,112 +21,17 @@ fn slide_commands_are_absent_without_wsi_feature() {
         .stdout(predicates::str::contains("extract-region").not());
 }
 
-fn write_config(path: &Path) {
-    fs::write(
-        path,
-        r#"
-[analysis]
-mark_label = "marked"
-use_probabilistic_marks = false
-analyze_components = "auto"
-
-[validation]
-n_min = 4
-n_marked_min = 1
-n_unmarked_min = 1
-p_min = 0.01
-p_max = 0.99
-area_min_um2 = 1.0
-k_shell_min = 1
-largest_interpretable_scale_fraction = 0.33
-valid_mask_fraction_min = 0.5
-
-[spectrum]
-k_shells = 8
-low_k_shells = 2
-fit_low_k_alpha = true
-anisotropy_low_k_shells = 3
-
-[periodogram]
-enabled = false
-
-[multiscale_residual]
-enabled = false
-territory_detection = false
-min_territory_z = 2.5
-
-[permutation]
-b = 9
-seed = 123
-stratified = false
-strata_fields = []
-
-[inference]
-family_wise_alpha = 0.25
-
-[performance]
-threads = 1
-memory_budget_mib = 512
-k_chunk_modes = 16
-strict_repro = false
-save_intermediates = false
-
-[output]
-write_parquet_curves = false
-write_geojson_territories = true
-write_figures = false
-write_run_manifest = true
-"#,
-    )
-    .expect("write config");
-}
-
 #[test]
 fn analyze_cli_writes_result_json_from_csv_and_geojson_mask() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let out = dir.path().join("out");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
-
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
+    analyze(&cells, &mask, &config, &out, "1")
         .assert()
         .success();
 
     let result_path = out.join("result.json");
-    let document: Value =
-        serde_json::from_str(&fs::read_to_string(result_path).expect("result json"))
-            .expect("valid json");
+    let document = read_json(&result_path);
     let result = &document["analysis"]["result"];
 
     assert_eq!(document["format_version"], "0.5");
@@ -135,9 +43,7 @@ fn analyze_cli_writes_result_json_from_csv_and_geojson_mask() {
     assert_eq!(result["n_marked"], 2);
     assert!(out.join("qc.json").exists());
     assert!(out.join("timings.json").exists());
-    let manifest: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("run_manifest.json")).expect("manifest"))
-            .expect("manifest json");
+    let manifest = read_json(&out.join("run_manifest.json"));
     assert_eq!(manifest["command"], "analyze");
     assert_eq!(
         manifest["inputs"]["cells"].as_str(),
@@ -215,34 +121,18 @@ fn analyze_cli_writes_beta_posterior_groups_diagnostic_when_enabled() {
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[13,-1],[13,1],[-1,1],[-1,-1]]]]}"#,
     )
     .expect("write mask");
-    write_config(&config);
-    let config_text = fs::read_to_string(&config).expect("config").replace(
+    write_config(&config, 512);
+    edit_config(
+        &config,
         "[performance]",
         "[diagnostics]\nbeta_posterior_groups = true\ngraph_smoothing = false\n\n[performance]",
     );
-    fs::write(&config, config_text).expect("rewrite config");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
+    analyze(&cells, &mask, &config, &out, "1")
         .assert()
         .success();
 
-    let document: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("result.json")).expect("result json"))
-            .expect("json");
+    let document = read_json(&out.join("result.json"));
     let beta_posterior_groups =
         &document["analysis"]["result"]["diagnostics"]["value"]["beta_posterior_groups"];
     assert_eq!(
@@ -266,48 +156,16 @@ fn analyze_cli_writes_beta_posterior_groups_diagnostic_when_enabled() {
 
 #[test]
 fn analyze_cli_rejects_graph_smoothing_without_multimodal_graph() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let out = dir.path().join("out");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
-    let config_text = fs::read_to_string(&config).expect("config").replace(
+    edit_config(
+        &config,
         "[performance]",
         "[diagnostics]\nbeta_posterior_groups = false\ngraph_smoothing = true\n\n[performance]",
     );
-    fs::write(&config, config_text).expect("rewrite config");
 
-    let output = Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
+    let output = analyze(&cells, &mask, &config, &out, "1")
         .assert()
         .failure()
         .get_output()
@@ -319,54 +177,20 @@ fn analyze_cli_rejects_graph_smoothing_without_multimodal_graph() {
 
 #[test]
 fn analyze_cli_strict_repro_records_effective_single_thread_execution() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let out = dir.path().join("out");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
-    let config_text = fs::read_to_string(&config).expect("config text").replace(
+    edit_config(
+        &config,
         "strict_repro = false\nsave_intermediates = false",
         "strict_repro = true\nsave_intermediates = false",
     );
-    fs::write(&config, config_text).expect("rewrite config");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "4",
-        ])
+    analyze(&cells, &mask, &config, &out, "4")
         .assert()
         .success();
 
-    let manifest: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("run_manifest.json")).expect("manifest"))
-            .expect("manifest json");
+    let manifest = read_json(&out.join("run_manifest.json"));
     assert_eq!(manifest["execution"]["requested_threads"], 4);
     assert_eq!(manifest["execution"]["thread_count"], 1);
     assert_eq!(manifest["execution"]["strict_repro"], true);
@@ -374,44 +198,13 @@ fn analyze_cli_strict_repro_records_effective_single_thread_execution() {
 
 #[test]
 fn analyze_cli_writes_requested_trace_and_timings_files() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let out = dir.path().join("out");
     let trace_json = dir.path().join("trace.jsonl");
     let timings = dir.path().join("timings-copy.json");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
-
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    analyze(&cells, &mask, &config, &out, "1")
         .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
             "--log",
             "debug",
             "--trace-json",
@@ -431,12 +224,8 @@ fn analyze_cli_writes_requested_trace_and_timings_files() {
         .iter()
         .any(|event| event["log_level"] == "debug"));
 
-    let copied_timings: Value =
-        serde_json::from_str(&fs::read_to_string(&timings).expect("timings copy"))
-            .expect("timings json");
-    let out_timings: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("timings.json")).expect("out timings"))
-            .expect("out timings json");
+    let copied_timings = read_json(&timings);
+    let out_timings = read_json(&out.join("timings.json"));
     assert_eq!(copied_timings, out_timings);
 
     let expected_stages = [
@@ -476,8 +265,7 @@ fn analyze_cli_accepts_parquet_cell_input() {
     let mask = dir.path().join("mask.geojson");
     let config = dir.path().join("config.toml");
     let out = dir.path().join("out");
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    marklab()
         .args([
             "simulate",
             "random-labeling",
@@ -492,34 +280,14 @@ fn analyze_cli_accepts_parquet_cell_input() {
         ])
         .assert()
         .success();
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
+    fs::write(&mask, super::analyze_inputs::MASK).expect("mask");
+    write_config(&config, 512);
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
+    analyze(&cells, &mask, &config, &out, "1")
         .assert()
         .success();
 
-    let document: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("result.json")).expect("result json"))
-            .expect("json");
+    let document = read_json(&out.join("result.json"));
     let result = &document["analysis"]["result"];
     assert_eq!(result["n_cells"], 4);
     assert_eq!(result["n_marked"], 2);
@@ -528,46 +296,16 @@ fn analyze_cli_accepts_parquet_cell_input() {
 #[cfg(feature = "parquet")]
 #[test]
 fn analyze_cli_writes_requested_intermediate_artifacts() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let out = dir.path().join("out");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
-    let mut config_text = fs::read_to_string(&config).expect("config");
-    config_text = config_text.replace("save_intermediates = false", "save_intermediates = true");
-    fs::write(&config, config_text).expect("rewrite config");
+    edit_config(
+        &config,
+        "save_intermediates = false",
+        "save_intermediates = true",
+    );
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "analyze",
-            "--cells",
-            cells.to_str().unwrap(),
-            "--mask",
-            mask.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
+    analyze(&cells, &mask, &config, &out, "1")
         .assert()
         .success();
 
@@ -594,8 +332,7 @@ fn profile_plan_cli_writes_external_profiler_commands() {
     let dir = tempfile::tempdir().expect("temp dir");
     let out = dir.path().join("profiling_plan.md");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    marklab()
         .args([
             "profile-plan",
             "--workload",
@@ -621,8 +358,7 @@ fn profile_plan_cli_writes_external_profiler_commands() {
 
 #[test]
 fn analyze_cli_help_exposes_documented_heap_profile_flag() {
-    let output = Command::cargo_bin("marklab")
-        .expect("bin")
+    let output = marklab()
         .args(["analyze", "--help"])
         .output()
         .expect("help output");
@@ -637,8 +373,7 @@ fn simulate_random_labeling_writes_reproducible_cell_table() {
     let dir = tempfile::tempdir().expect("temp dir");
     let out = dir.path().join("random.csv");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    marklab()
         .args([
             "simulate",
             "random-labeling",
@@ -672,8 +407,7 @@ fn simulate_random_labeling_writes_parquet_when_requested() {
     let out = dir.path().join("random.parquet");
     let mask = dir.path().join("mask.geojson");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    marklab()
         .args([
             "simulate",
             "random-labeling",
@@ -710,8 +444,7 @@ fn smoke_synthetic_writes_machine_readable_summary() {
     let dir = tempfile::tempdir().expect("temp dir");
     let out = dir.path().join("smoke_run");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
+    marklab()
         .args([
             "smoke",
             "--suite",
@@ -724,9 +457,7 @@ fn smoke_synthetic_writes_machine_readable_summary() {
         .assert()
         .success();
 
-    let result: Value =
-        serde_json::from_str(&fs::read_to_string(out.join("smoke.json")).expect("smoke summary"))
-            .expect("json");
+    let result = read_json(&out.join("smoke.json"));
 
     assert_eq!(result["suite"], "synthetic_generator_smoke");
     assert_eq!(result["suite_kind"], "smoke");
@@ -781,30 +512,20 @@ fn smoke_synthetic_writes_machine_readable_summary() {
         .any(|flag| flag == "MaskFragmentationSuspect"));
 }
 
+fn batch(manifest: &Path, config: &Path, out: &Path, threads: &str) -> Command {
+    let mut command = marklab();
+    command.arg("batch").arg("--manifest").arg(manifest);
+    command.arg("--config").arg(config).arg("--out").arg(out);
+    command.args(["--threads", threads]);
+    command
+}
+
 #[test]
 fn batch_cli_runs_manifest_rows_into_named_output_dirs() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let manifest = dir.path().join("manifest.csv");
     let out = dir.path().join("batch");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
     fs::write(
         &manifest,
         format!(
@@ -815,50 +536,18 @@ fn batch_cli_runs_manifest_rows_into_named_output_dirs() {
     )
     .expect("manifest");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "batch",
-            "--manifest",
-            manifest.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "1",
-        ])
-        .assert()
-        .success();
+    batch(&manifest, &config, &out, "1").assert().success();
 
     assert!(out.join("case_001_post").join("result.json").exists());
 }
 
 #[test]
 fn batch_id_cannot_escape_output_root() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let manifest = dir.path().join("manifest.csv");
     let out = dir.path().join("batch");
     let escaped = dir.path().join("escaped");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
     fs::write(
         &manifest,
         format!(
@@ -869,21 +558,7 @@ fn batch_id_cannot_escape_output_root() {
     )
     .expect("manifest");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "batch",
-            "--manifest",
-            manifest.to_str().expect("manifest path"),
-            "--config",
-            config.to_str().expect("config path"),
-            "--out",
-            out.to_str().expect("output path"),
-            "--threads",
-            "1",
-        ])
-        .assert()
-        .failure();
+    batch(&manifest, &config, &out, "1").assert().failure();
 
     assert!(
         !escaped.exists(),
@@ -894,28 +569,10 @@ fn batch_id_cannot_escape_output_root() {
 
 #[test]
 fn batch_rejects_a_repeated_id_before_running_any_row() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cells = dir.path().join("cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    let (dir, cells, mask, config) = inputs();
     let manifest = dir.path().join("manifest.csv");
     let out = dir.path().join("batch");
 
-    fs::write(
-        &cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
     let row = |id: &str| format!("{id},{},{}\n", cells.display(), mask.display());
     fs::write(
         &manifest,
@@ -928,19 +585,7 @@ fn batch_rejects_a_repeated_id_before_running_any_row() {
     )
     .expect("manifest");
 
-    let output = Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "batch",
-            "--manifest",
-            manifest.to_str().expect("manifest path"),
-            "--config",
-            config.to_str().expect("config path"),
-            "--out",
-            out.to_str().expect("output path"),
-            "--threads",
-            "1",
-        ])
+    let output = batch(&manifest, &config, &out, "1")
         .assert()
         .failure()
         .get_output()
@@ -958,38 +603,11 @@ fn batch_rejects_a_repeated_id_before_running_any_row() {
 #[cfg(feature = "parallel")]
 #[test]
 fn batch_cli_prefers_batch_level_parallelism_for_multiple_rows() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let first_cells = dir.path().join("case_001.csv");
+    let (dir, first_cells, mask, config) = inputs();
     let second_cells = dir.path().join("case_002.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
+    fs::write(&second_cells, CELLS.replace("case_001", "case_002")).expect("second cells");
     let manifest = dir.path().join("manifest.csv");
     let out = dir.path().join("batch");
-
-    fs::write(
-        &first_cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write first cells");
-    fs::write(
-        &second_cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_002,post,MSH6,true,true\n\
-1.0,0.0,0,case_002,post,MSH6,true,true\n\
-2.0,0.0,1,case_002,post,MSH6,true,true\n\
-3.0,0.0,0,case_002,post,MSH6,true,true\n",
-    )
-    .expect("write second cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
     fs::write(
         &manifest,
         format!(
@@ -1002,27 +620,10 @@ fn batch_cli_prefers_batch_level_parallelism_for_multiple_rows() {
     )
     .expect("manifest");
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "batch",
-            "--manifest",
-            manifest.to_str().unwrap(),
-            "--config",
-            config.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-            "--threads",
-            "2",
-        ])
-        .assert()
-        .success();
+    batch(&manifest, &config, &out, "2").assert().success();
 
     for id in ["case_001_post", "case_002_post"] {
-        let manifest: Value = serde_json::from_str(
-            &fs::read_to_string(out.join(id).join("run_manifest.json")).expect("manifest"),
-        )
-        .expect("manifest json");
+        let manifest = read_json(&out.join(id).join("run_manifest.json"));
         assert_eq!(manifest["execution"]["requested_threads"], 1);
         assert_eq!(manifest["execution"]["thread_count"], 1);
     }
@@ -1030,11 +631,8 @@ fn batch_cli_prefers_batch_level_parallelism_for_multiple_rows() {
 
 #[test]
 fn prepost_cli_writes_delta_result_with_safe_language() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let (dir, post_cells, mask, config) = inputs();
     let pre_cells = dir.path().join("pre_cells.csv");
-    let post_cells = dir.path().join("post_cells.csv");
-    let mask = dir.path().join("mask.geojson");
-    let config = dir.path().join("config.toml");
     let pre_out = dir.path().join("pre");
     let post_out = dir.path().join("post");
     let delta_out = dir.path().join("delta");
@@ -1042,76 +640,27 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
     let resection_cells = dir.path().join("resection_cells.csv");
     let resection_out = dir.path().join("resection");
     let declared_out = dir.path().join("declared");
-
-    fs::write(
-        &pre_cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,pre,MSH6,true,true\n\
-1.0,0.0,0,case_001,pre,MSH6,true,true\n\
-2.0,0.0,0,case_001,pre,MSH6,true,true\n\
-3.0,0.0,0,case_001,pre,MSH6,true,true\n",
-    )
-    .expect("write pre cells");
-    fs::write(
-        &post_cells,
-        "x_um,y_um,mark,case_id,timepoint,protein,valid_tumor,valid_ihc\n\
-0.0,0.0,1,case_001,post,MSH6,true,true\n\
-1.0,0.0,0,case_001,post,MSH6,true,true\n\
-2.0,0.0,1,case_001,post,MSH6,true,true\n\
-3.0,0.0,0,case_001,post,MSH6,true,true\n",
-    )
-    .expect("write post cells");
-    fs::write(
-        &resection_cells,
-        fs::read_to_string(&post_cells)
-            .expect("post cells")
-            .replace("case_001", "case_002"),
-    )
-    .expect("write resection cells");
-    fs::write(
-        &mask,
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
-    )
-    .expect("write mask");
-    write_config(&config);
+    let pre_table = CELLS
+        .replace(",post,", ",pre,")
+        .replace("2.0,0.0,1", "2.0,0.0,0");
+    fs::write(&pre_cells, pre_table).expect("pre cells");
+    fs::write(&resection_cells, CELLS.replace("case_001", "case_002")).expect("resection cells");
 
     for (cells, out) in [
         (&pre_cells, &pre_out),
         (&post_cells, &post_out),
         (&resection_cells, &resection_out),
     ] {
-        Command::cargo_bin("marklab")
-            .expect("bin")
-            .args([
-                "analyze",
-                "--cells",
-                cells.to_str().unwrap(),
-                "--mask",
-                mask.to_str().unwrap(),
-                "--config",
-                config.to_str().unwrap(),
-                "--out",
-                out.to_str().unwrap(),
-                "--threads",
-                "1",
-            ])
-            .assert()
-            .success();
+        analyze(cells, &mask, &config, out, "1").assert().success();
     }
 
-    Command::cargo_bin("marklab")
-        .expect("bin")
-        .args([
-            "prepost",
-            "--pre",
-            pre_out.to_str().unwrap(),
-            "--post",
-            post_out.to_str().unwrap(),
-            "--out",
-            delta_out.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
+    let prepost = |post: &Path, out: &Path| {
+        let mut command = marklab();
+        command.arg("prepost").arg("--pre").arg(&pre_out);
+        command.arg("--post").arg(post).arg("--out").arg(out);
+        command
+    };
+    prepost(&post_out, &delta_out).assert().success();
 
     let text = fs::read_to_string(delta_out.join("prepost.json")).expect("delta");
     let document: Value = serde_json::from_str(&text).expect("versioned delta");
@@ -1122,18 +671,8 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
     assert!(!lower.contains("same cells"));
 
     let declared_prepost = |patient_id: &str| {
-        let mut command = Command::cargo_bin("marklab").expect("bin");
-        command.args([
-            "prepost",
-            "--pre",
-            pre_out.to_str().unwrap(),
-            "--post",
-            resection_out.to_str().unwrap(),
-            "--out",
-            declared_out.to_str().unwrap(),
-            "--patient-id",
-            patient_id,
-        ]);
+        let mut command = prepost(&resection_out, &declared_out);
+        command.args(["--patient-id", patient_id]);
         command
     };
     declared_prepost(" patient_001")
@@ -1142,10 +681,7 @@ fn prepost_cli_writes_delta_result_with_safe_language() {
         .stderr(predicates::str::contains("--patient-id must be"));
     assert!(!declared_out.exists());
     declared_prepost("patient_001").assert().success();
-    let declared: Value = serde_json::from_str(
-        &fs::read_to_string(declared_out.join("prepost.json")).expect("declared delta"),
-    )
-    .expect("declared delta JSON");
+    let declared = read_json(&declared_out.join("prepost.json"));
     let result = &declared["analysis"]["result"];
     assert!(result.get("status_flags").is_none(), "{result}");
     assert_eq!(result["declared_patient_id"], "patient_001");
@@ -1157,7 +693,7 @@ fn smoke_cli_writes_multimodal_smoke_json() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out = dir.path().join("smoke-multimodal");
 
-    Command::new(env!("CARGO_BIN_EXE_marklab"))
+    marklab()
         .args([
             "smoke",
             "--suite",
@@ -1170,9 +706,7 @@ fn smoke_cli_writes_multimodal_smoke_json() {
         .assert()
         .success();
 
-    let summary: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out.join("smoke.json")).expect("smoke json"))
-            .expect("json");
+    let summary = read_json(&out.join("smoke.json"));
     assert_eq!(summary["suite"], "multimodal_production_pipeline_smoke");
     assert_eq!(summary["suite_kind"], "smoke");
     assert_eq!(

@@ -1,6 +1,10 @@
 use serde::Serialize;
 
-use super::{time_grid::TimeGrid, SimulationError};
+use super::{
+    maximum, minimum,
+    time_grid::{admit_work, planned_steps, TimeGrid},
+    SimulationError,
+};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug)]
@@ -187,18 +191,12 @@ fn validate(spec: &LevelSetSpec) -> Result<(usize, u32, f64, f64), SimulationErr
             "level-set grid, fields, or controls are invalid".into(),
         ));
     }
-    let steps = (spec.final_time / spec.time_step).ceil();
-    if !steps.is_finite() || steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "level-set step count is invalid".into(),
-        ));
-    }
-    let work = steps as u64 * cells as u64;
-    if work > spec.maximum_cell_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{work} cell-steps exceed the declared resource bound"
-        )));
-    }
+    let steps = planned_steps(spec.final_time, spec.time_step, "level-set")?;
+    admit_work(
+        u64::from(steps) * cells as u64,
+        spec.maximum_cell_steps,
+        "cell-steps",
+    )?;
     let maximum_speed = spec
         .normal_speed_um_per_time_row_major
         .iter()
@@ -220,7 +218,7 @@ fn validate(spec: &LevelSetSpec) -> Result<(usize, u32, f64, f64), SimulationErr
             advective_cfl + curvature_cfl
         )));
     }
-    Ok((cells, steps as u32, advective_cfl, curvature_cfl))
+    Ok((cells, steps, advective_cfl, curvature_cfl))
 }
 
 fn advance(phi: &mut [f64], spec: &LevelSetSpec, dt: f64) -> Result<(), SimulationError> {
@@ -426,8 +424,8 @@ fn state(phi: &[f64], spec: &LevelSetSpec) -> Vec<LevelSetStateCell> {
 fn snapshot(time: f64, phi: &[f64], spec: &LevelSetSpec) -> LevelSetSnapshot {
     LevelSetSnapshot {
         time,
-        minimum_phi: phi.iter().copied().fold(f64::INFINITY, f64::min),
-        maximum_phi: phi.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        minimum_phi: minimum(phi),
+        maximum_phi: maximum(phi),
         interface: interface_diagnostics(phi, spec),
     }
 }

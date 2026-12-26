@@ -1,31 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
-
-fn command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "witness-persistence-bottleneck-stability",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
+use crate::{
+    durable_gudhi_witness_stability_project::dense_stability_spec, support::input_files::InputFiles,
+};
 
 #[test]
 fn witness_bottleneck_stability_replays_without_more_gudhi_executions() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("bottleneck.json");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let request = serde_json::json!({
         "stability": {
             "points": [
@@ -62,24 +42,22 @@ fn witness_bottleneck_stability_replays_without_more_gudhi_executions() {
         "bottleneck_timeout_seconds":60,
         "maximum_total_backend_executions":3
     });
-    fs::write(&input, serde_json::to_vec(&request).unwrap()).expect("fixture");
+    let inputs = InputFiles::new(&[("--input", &request.to_string())]);
+    inputs.assert_replays("witness-persistence-bottleneck-stability");
+}
 
-    command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+#[test]
+fn dense_witness_bottleneck_stability_above_one_mib_replays_without_more_gudhi_executions() {
+    let request = serde_json::json!({
+        "stability": dense_stability_spec(),
+        "maximum_bottleneck_distance_um_squared":1000000000.0,
+        "maximum_bottleneck_comparisons":3,
+        "maximum_bottleneck_interval_budget":3_000_000,
+        "maximum_bottleneck_backend_executions":1,
+        "bottleneck_timeout_seconds":180,
+        "maximum_total_backend_executions":3
+    });
+    let inputs = InputFiles::new(&[("--input", &request.to_string())]);
+    let result = inputs.replay_bytes("witness-persistence-bottleneck-stability");
+    assert!(result.len() > 1024 * 1024);
 }

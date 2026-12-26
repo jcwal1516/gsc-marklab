@@ -6,12 +6,10 @@ use marklab_project::{ArtifactId, ContentDigest};
 
 use super::super::error::MultiscaleEmbeddingError;
 
-/// Closed table-wide cell-to-patch assignment mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CellPatchAssignmentMode {
     /// Assign every anchor to every containing half-open patch footprint.
     ContainedShared,
-    /// Preserve one explicit canonical interpolation group per expected cell.
     DeclaredWeightedInterpolation,
 }
 
@@ -24,14 +22,11 @@ impl CellPatchAssignmentMode {
     }
 }
 
-/// Closed per-cell assignment state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CellPatchAssignmentStatus {
-    /// One or more canonical patch edges are assigned.
     Assigned,
     /// No sampled half-open patch footprint contains the anchor.
     OutsideSampledSupport,
-    /// The declared interpolation producer supplied no contributors.
     InterpolationUnavailable,
 }
 
@@ -45,7 +40,6 @@ impl CellPatchAssignmentStatus {
     }
 }
 
-/// One finite cell anchor in the exact patch image frame.
 #[derive(Clone, PartialEq)]
 pub struct CellPatchAnchor {
     pub(super) cell_id: CellId,
@@ -72,7 +66,6 @@ impl CellPatchAnchor {
         })
     }
 
-    /// Canonical cell identity.
     pub fn cell_id(&self) -> &CellId {
         &self.cell_id
     }
@@ -83,7 +76,6 @@ impl CellPatchAnchor {
     }
 }
 
-/// One positive contributor in a declared interpolation group.
 #[derive(Clone, Eq, PartialEq)]
 pub struct CellPatchContributor {
     pub(super) patch_id: PatchId,
@@ -100,7 +92,6 @@ impl fmt::Debug for CellPatchContributor {
 }
 
 impl CellPatchContributor {
-    /// Declare one positive numerator and denominator for a typed patch.
     pub fn new(
         patch_id: PatchId,
         numerator: u64,
@@ -116,23 +107,19 @@ impl CellPatchContributor {
         })
     }
 
-    /// Referenced patch identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
 
-    /// Positive interpolation numerator.
     pub fn numerator(&self) -> u64 {
         self.numerator
     }
 
-    /// Positive common group denominator.
     pub fn denominator(&self) -> u64 {
         self.denominator
     }
 }
 
-/// One expected cell anchor plus its producer-declared interpolation contributors.
 #[derive(Clone, PartialEq)]
 pub struct DeclaredCellPatchAssignment {
     pub(super) anchor: CellPatchAnchor,
@@ -149,7 +136,6 @@ impl fmt::Debug for DeclaredCellPatchAssignment {
 }
 
 impl DeclaredCellPatchAssignment {
-    /// Preserve one anchor and its declared contributors for link validation.
     pub fn new(anchor: CellPatchAnchor, contributors: Vec<CellPatchContributor>) -> Self {
         Self {
             anchor,
@@ -157,18 +143,15 @@ impl DeclaredCellPatchAssignment {
         }
     }
 
-    /// Declared cell anchor.
     pub fn anchor(&self) -> &CellPatchAnchor {
         &self.anchor
     }
 
-    /// Declared contributors in required canonical patch order.
     pub fn contributors(&self) -> &[CellPatchContributor] {
         &self.contributors
     }
 }
 
-/// Exact artifact and coordinate-frame bindings supplied to cell-link construction.
 #[derive(Clone, Eq, PartialEq)]
 pub struct CellPatchLinkBindings {
     pub(super) expected_cells_artifact_id: ArtifactId,
@@ -187,7 +170,6 @@ impl fmt::Debug for CellPatchLinkBindings {
 }
 
 impl CellPatchLinkBindings {
-    /// Bind expected cells, exact footprints, producer content, and anchor frame.
     pub fn new(
         expected_cells_artifact_id: ArtifactId,
         patch_footprints_artifact_id: ArtifactId,
@@ -204,33 +186,27 @@ impl CellPatchLinkBindings {
         }
     }
 
-    /// Expected-cell artifact identity.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Exact patch-footprint artifact identity.
     pub fn patch_footprints_artifact_id(&self) -> ArtifactId {
         self.patch_footprints_artifact_id
     }
 
-    /// Cell-link producer artifact identity.
     pub fn producer_artifact_id(&self) -> ArtifactId {
         self.producer_artifact_id
     }
 
-    /// Cell-link producer exact content digest.
     pub fn producer_content_digest(&self) -> ContentDigest {
         self.producer_content_digest
     }
 
-    /// Exact image frame in which anchors are declared.
     pub fn anchor_frame_id(&self) -> &CoordinateFrameId {
         &self.anchor_frame_id
     }
 }
 
-/// One positive exact interpolation weight.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct CellPatchWeight {
     numerator: u64,
@@ -253,18 +229,15 @@ impl CellPatchWeight {
         }
     }
 
-    /// Positive numerator.
     pub fn numerator(self) -> u64 {
         self.numerator
     }
 
-    /// Positive common group denominator.
     pub fn denominator(self) -> u64 {
         self.denominator
     }
 }
 
-/// One canonical expected-cell assignment row.
 #[derive(Clone, PartialEq)]
 pub struct CellPatchAssignment {
     pub(super) cell_id: CellId,
@@ -286,17 +259,14 @@ impl fmt::Debug for CellPatchAssignment {
 }
 
 impl CellPatchAssignment {
-    /// Canonical cell identity.
     pub fn cell_id(&self) -> &CellId {
         &self.cell_id
     }
 
-    /// Closed mode-compatible assignment status.
     pub fn status(&self) -> CellPatchAssignmentStatus {
         self.status
     }
 
-    /// Finite anchor coordinates in the bound image frame.
     pub fn anchor_px(&self) -> [f64; 2] {
         self.anchor_px
     }
@@ -306,13 +276,11 @@ impl CellPatchAssignment {
         self.edge_start
     }
 
-    /// Number of contiguous edge rows for this assignment.
     pub fn edge_count(&self) -> u64 {
         self.edge_count
     }
 }
 
-/// One vector-free canonical cell-to-patch edge.
 #[derive(Clone, PartialEq)]
 pub struct CellPatchEdge {
     pub(super) assignment_row: u64,
@@ -336,12 +304,10 @@ impl CellPatchEdge {
         self.assignment_row
     }
 
-    /// Referenced shared patch row identity.
     pub fn patch_id(&self) -> &PatchId {
         &self.patch_id
     }
 
-    /// Exact interpolation weight, absent in contained-shared mode.
     pub fn weight(&self) -> Option<CellPatchWeight> {
         self.weight
     }

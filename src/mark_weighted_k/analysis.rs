@@ -6,6 +6,7 @@ use marklab_project::ContentDigest;
 
 use crate::{
     classical::window_summary,
+    common::digest::DigestFields,
     continuous_mark_correlation::mark_statistics,
     mark_pair_plan::{build_mark_pair_plan, MarkPairPlan, PermutationBudget},
     marks::DeclaredScalarPatternInput,
@@ -15,7 +16,6 @@ use crate::{
 
 use super::types::*;
 
-/// Estimate cumulative product-weighted K with an explicit unweighted K baseline.
 pub fn continuous_mark_weighted_k(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
@@ -229,34 +229,22 @@ fn evaluate(
 }
 
 pub(crate) fn configuration_digest(config: &MarkWeightedKConfig) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-continuous-mark-weighted-k-config-v1".to_vec(),
-        config.mark_id.as_str().as_bytes().to_vec(),
-    ];
-    for radius in &config.radii_um {
-        fields.push(radius.to_bits().to_be_bytes().to_vec());
-    }
-    fields.extend([
-        b"product_over_global_arithmetic_mean_squared".to_vec(),
-        b"standard_border_reduced_sample".to_vec(),
-        (config.permutations as u128).to_be_bytes().to_vec(),
-        config.seed.to_be_bytes().to_vec(),
-        config.alpha.to_bits().to_be_bytes().to_vec(),
-        (config.limits.maximum_points as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_radii as u128).to_be_bytes().to_vec(),
-        (config.limits.maximum_directed_pairs as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_permutation_pair_evaluations as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (config.limits.maximum_retained_bytes as u128)
-            .to_be_bytes()
-            .to_vec(),
-    ]);
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    DigestFields::new(b"marklab-continuous-mark-weighted-k-config-v1")
+        .bytes(config.mark_id.as_str().as_bytes())
+        .floats(&config.radii_um)
+        .bytes(b"product_over_global_arithmetic_mean_squared")
+        .bytes(b"standard_border_reduced_sample")
+        .count(config.permutations)
+        .seed(config.seed)
+        .float(config.alpha)
+        .counts([
+            config.limits.maximum_points,
+            config.limits.maximum_radii,
+            config.limits.maximum_directed_pairs,
+            config.limits.maximum_permutation_pair_evaluations,
+            config.limits.maximum_retained_bytes,
+        ])
+        .finish()
 }
 
 fn mark_statistics_error(

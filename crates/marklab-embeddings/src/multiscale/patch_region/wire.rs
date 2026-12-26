@@ -5,7 +5,7 @@ use std::io::Read;
 
 use marklab_project::{ArtifactId, ContentDigest};
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+    de::{DeserializeSeed, MapAccess, Visitor},
     Deserializer, Serialize,
 };
 
@@ -21,9 +21,9 @@ use crate::multiscale::{
         matches_canonical_json,
     },
     records::codec::{
-        expect_header, expect_key, parse_artifact, parse_digest, preflight_json_strings,
-        require_decoded, require_hex, serialize_artifact, serialize_digest,
-        MAX_RAW_SMALL_JSON_STRING_BYTES, MAX_SMALL_RECORD_BYTES,
+        expect_end, expect_header, expect_key, parse_artifact, parse_digest,
+        preflight_json_strings, require_decoded, require_encoded, serialize_artifact,
+        serialize_digest, MAX_RAW_SMALL_JSON_STRING_BYTES, MAX_SMALL_RECORD_BYTES,
     },
 };
 
@@ -45,13 +45,10 @@ pub(super) fn validate_canonical_json(
     maximum_encoded_bytes: usize,
     maximum_decoded_bytes: usize,
 ) -> Result<(), MultiscaleEmbeddingError> {
-    let effective_maximum = maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES);
-    if bytes.len() > effective_maximum {
-        return Err(MultiscaleEmbeddingError::EncodedByteBudgetExceeded {
-            observed: bytes.len(),
-            maximum: effective_maximum,
-        });
-    }
+    require_encoded(
+        bytes.len(),
+        maximum_encoded_bytes.min(MAX_SMALL_RECORD_BYTES),
+    )?;
     preflight_json_strings(bytes, MAX_RAW_SMALL_JSON_STRING_BYTES)?;
     let decoded_required = size_of::<Parsed<'_>>()
         .checked_add(bytes.len())
@@ -145,32 +142,30 @@ impl<'de> Visitor<'de> for ParsedVisitor {
         expect_key(&mut map, "owning_slide_id")?;
         let owning_slide_id = map.next_value()?;
         expect_key(&mut map, "expected_patches_artifact_id")?;
-        let expected_patches_artifact_id = parse_id(map.next_value()?)?;
+        let expected_patches_artifact_id = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "expected_patches_logical_digest")?;
-        let expected_patches_logical_digest = parse_content_digest(map.next_value()?)?;
+        let expected_patches_logical_digest = parse_digest(map.next_value()?)?;
         expect_key(&mut map, "expected_regions_artifact_id")?;
-        let expected_regions_artifact_id = parse_id(map.next_value()?)?;
+        let expected_regions_artifact_id = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "expected_regions_logical_digest")?;
-        let expected_regions_logical_digest = parse_content_digest(map.next_value()?)?;
+        let expected_regions_logical_digest = parse_digest(map.next_value()?)?;
         expect_key(&mut map, "patch_context_artifact_id")?;
-        let patch_context_artifact_id = parse_id(map.next_value()?)?;
+        let patch_context_artifact_id = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "patch_context_logical_digest")?;
-        let patch_context_logical_digest = parse_content_digest(map.next_value()?)?;
+        let patch_context_logical_digest = parse_digest(map.next_value()?)?;
         expect_key(&mut map, "footprint_artifact_id")?;
-        let footprint_artifact_id = parse_id(map.next_value()?)?;
+        let footprint_artifact_id = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "footprint_logical_digest")?;
-        let footprint_logical_digest = parse_content_digest(map.next_value()?)?;
+        let footprint_logical_digest = parse_digest(map.next_value()?)?;
         expect_key(&mut map, "converter_artifact_id")?;
-        let converter_artifact_id = parse_id(map.next_value()?)?;
+        let converter_artifact_id = parse_artifact(map.next_value()?)?;
         expect_key(&mut map, "assessed_pair_count")?;
         let assessed_pair_count = map.next_value()?;
         expect_key(&mut map, "nonzero_relation_count")?;
         let nonzero_relation_count = map.next_value()?;
         expect_key(&mut map, "nonzero_relations_digest")?;
-        let nonzero_relations_digest = parse_content_digest(map.next_value()?)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        let nonzero_relations_digest = parse_digest(map.next_value()?)?;
+        expect_end(&mut map)?;
         Ok(Parsed {
             format: FORMAT,
             version: VERSION,
@@ -190,16 +185,6 @@ impl<'de> Visitor<'de> for ParsedVisitor {
             nonzero_relations_digest,
         })
     }
-}
-
-fn parse_id<E: serde::de::Error>(value: &str) -> Result<ArtifactId, E> {
-    require_hex::<E>(value)?;
-    parse_artifact::<E>(value)
-}
-
-fn parse_content_digest<E: serde::de::Error>(value: &str) -> Result<ContentDigest, E> {
-    require_hex::<E>(value)?;
-    parse_digest::<E>(value)
 }
 
 #[derive(Serialize)]

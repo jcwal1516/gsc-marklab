@@ -1,114 +1,31 @@
+use std::path::Path;
+
 use approx::assert_abs_diff_eq;
 use marklab::{
-    marks::{
-        BinaryMarkDeclaration, CategoricalPairLimits, DeclaredScalarPatternInput,
-        HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
-    },
+    marks::{CategoricalPairLimits, DeclaredScalarPatternInput},
     spatial::{
         categorical_cross_pair_correlation, isotropic_categorical_cross_pair_correlation,
         translation_categorical_cross_pair_correlation,
         CategoricalCrossPairCorrelationAnalysisNode, CategoricalCrossPairCorrelationConfig,
+        CategoricalCrossPairCorrelationResult,
         IsotropicCategoricalCrossPairCorrelationAnalysisNode,
         IsotropicCategoricalCrossPairCorrelationConfig, IsotropicSpatialLimits,
         PairCorrelationKernel, PairCorrelationPointStatus,
         TranslationCategoricalCrossPairCorrelationAnalysisNode,
         TranslationCategoricalCrossPairCorrelationConfig, TranslationSpatialLimits,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    workflow::{NodeId, WorkflowNode},
+    ObservationWindow2D, ObservationWindowLimits,
 };
 
-use crate::support::declared_scalar as support;
-use support::*;
+use super::pair_fixtures::compartment_fixture;
+use crate::support::{
+    durable_node::{assert_reopens, open_and_execute, DurableRun},
+    mark_columns::{declared_input, framed_window},
+};
 
 const PYTHON_ORACLE: &str =
     include_str!("../fixtures/categorical_cross_pair_correlation/python_line_oracle.json");
-
-fn input_fixture(codes: [u32; 4]) -> (Fixture, marklab::Pattern, MarkTable, ObservationWindow2D) {
-    let mut fixture = fixture();
-    let mut pattern = fixture.pattern.clone();
-    pattern.categorical_strata.insert(
-        "histologic_compartment".into(),
-        Vec::from(codes).into_boxed_slice(),
-    );
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"cross-g-binary-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let category_provenance = publish_record(
-        &mut fixture,
-        b"cross-g-category-provenance",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        histologic_compartment_metadata(
-            MeasurementStatus::ImportedPrediction,
-            &["tumor", "stroma"],
-        ),
-    );
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary mark ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::histologic_compartment(
-                HistologicCompartmentMarkDeclaration::new(
-                    vec!["tumor".into(), "stroma".into()],
-                    MeasurementStatus::ImportedPrediction,
-                    category_provenance,
-                )
-                .expect("category declaration"),
-                ScalarMarkModality::Histology,
-                ScalarMarkUnit::Categorical,
-                MissingnessPolicy::NotPermitted,
-                pattern.categorical_strata["histologic_compartment"].clone(),
-            )
-            .expect("category column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table");
-    let window = ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-2,-2],[5,-2],[5,2],[-2,2],[-2,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    (fixture, pattern, table, window)
-}
 
 fn config(seed: u64) -> CategoricalCrossPairCorrelationConfig {
     config_with_bytes(seed, 1 << 20)
@@ -133,7 +50,7 @@ fn config_with_bytes(
 
 #[test]
 fn empty_cross_kernel_is_zero_for_each_edge_correction() {
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
     let input = DeclaredScalarPatternInput::from_mark_table(
         &fixture.project,
         &pattern,
@@ -199,15 +116,8 @@ fn empty_cross_kernel_is_zero_for_each_edge_correction() {
 
 #[test]
 fn border_inference_requires_centers_in_every_labeling() {
-    let (fixture, pattern, table, _) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, _) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
     // The two inner cells are exactly 1.5 µm from the boundary. The observed
     // labels have one eligible source, but a shuffle can put both sources outside it.
     let window = ObservationWindow2D::from_geojson_str(
@@ -228,15 +138,8 @@ fn border_inference_requires_centers_in_every_labeling() {
 
 #[test]
 fn directed_epanechnikov_cross_g_matches_the_hand_oracle() {
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
 
     let result = categorical_cross_pair_correlation(&input, &window, &config(20260827))
         .expect("cross-g result");
@@ -272,15 +175,8 @@ fn directed_epanechnikov_cross_g_matches_the_hand_oracle() {
 fn direct_python_pair_loop_and_directional_control_agree() {
     let oracle: serde_json::Value = serde_json::from_str(PYTHON_ORACLE).expect("oracle JSON");
     let run = |codes| {
-        let (fixture, pattern, table, window) = input_fixture(codes);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("declared input");
+        let (fixture, pattern, table, window) = compartment_fixture(codes);
+        let input = declared_input(&fixture, &pattern, &table);
         categorical_cross_pair_correlation(&input, &window, &config(59)).expect("cross-g result")
     };
     let segregated = run([0, 0, 1, 1]);
@@ -338,15 +234,8 @@ fn invalid_support_unknown_levels_and_one_short_memory_fail() {
     )
     .is_err());
 
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
     let unknown = CategoricalCrossPairCorrelationConfig::new(
         vec![1.0],
         0.5,
@@ -376,29 +265,9 @@ fn invalid_support_unknown_levels_and_one_short_memory_fail() {
     ));
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes("application/vnd.marklab.executable", b"cross-g-test")
-            .expect("executable"),
-    )
-    .expect("runtime")
-}
-
-fn durable_run(path: &std::path::Path, seed: u64) -> (CacheStatus, usize) {
-    let (mut fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+fn durable_run(path: &Path, seed: u64) -> DurableRun<CategoricalCrossPairCorrelationResult> {
+    let (mut fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
     let config = config(seed);
     let node = CategoricalCrossPairCorrelationAnalysisNode::new(
         &mut fixture.project,
@@ -408,48 +277,24 @@ fn durable_run(path: &std::path::Path, seed: u64) -> (CacheStatus, usize) {
         &config,
     )
     .expect("node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
-    let mut durable = DurableProject::open_or_create(path, limits).expect("durable project");
-    let run = execute_algorithm_with_store(
-        &mut durable,
+    open_and_execute(
+        path,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.categorical_cross_pair_correlation", 1).expect("schema"),
-        runtime(),
-        &fixture.store,
+        ("marklab.categorical_cross_pair_correlation", 1),
+        Some(&fixture.store),
     )
-    .expect("run");
-    (run.cache_status, durable.execution_count())
 }
 
 #[test]
 fn categorical_cross_g_reopens_as_a_store_verified_hit() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    assert_eq!(durable_run(&path, 20260827), (CacheStatus::Miss, 1));
-    assert_eq!(durable_run(&path, 20260827), (CacheStatus::Hit, 1));
-    assert_eq!(durable_run(&path, 20260828), (CacheStatus::Miss, 2));
+    assert_reopens(durable_run, 20260827, [20260828]);
 }
 
 #[test]
 fn translation_corrected_directed_cross_g_matches_the_rectangle_overlap_oracle() {
-    let (fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    let (fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
     let config = TranslationCategoricalCrossPairCorrelationConfig::new(
         config(20260829),
         TranslationSpatialLimits::new(16, 16, 64, 64, 2_048, 64, 1, 1 << 20)
@@ -494,18 +339,9 @@ fn translation_config(seed: u64) -> TranslationCategoricalCrossPairCorrelationCo
 
 #[test]
 fn translation_cross_g_reopens_as_a_store_verified_hit() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    let run_once = |seed| {
-        let (mut fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("input");
+    let run_once = |path: &Path, seed| {
+        let (mut fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+        let input = declared_input(&fixture, &pattern, &table);
         let config = translation_config(seed);
         let node = TranslationCategoricalCrossPairCorrelationAnalysisNode::new(
             &mut fixture.project,
@@ -515,55 +351,25 @@ fn translation_cross_g_reopens_as_a_store_verified_hit() {
             &config,
         )
         .expect("node");
-        let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-        let scheduler = LocalScheduler::new(SchedulerLimits {
-            max_inline_output_bytes: 1 << 20,
-        })
-        .expect("scheduler");
-        let mut durable = DurableProject::open_or_create(
-            &path,
-            DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20).expect("limits"),
-        )
-        .expect("durable");
-        let result = execute_algorithm_with_store(
-            &mut durable,
+        open_and_execute(
+            path,
             &mut fixture.project,
-            &graph,
             &node,
-            &scheduler,
-            ArtifactSchema::new("marklab.translation_categorical_cross_g", 1).expect("schema"),
-            runtime(),
-            &fixture.store,
+            ("marklab.translation_categorical_cross_g", 1),
+            Some(&fixture.store),
         )
-        .expect("run");
-        (result.cache_status, durable.execution_count())
     };
-    assert_eq!(run_once(20260829), (CacheStatus::Miss, 1));
-    assert_eq!(run_once(20260829), (CacheStatus::Hit, 1));
-    assert_eq!(run_once(20260830), (CacheStatus::Miss, 2));
+    assert_reopens(run_once, 20260829, [20260830]);
 }
 
 #[test]
 fn isotropic_directed_cross_g_uses_the_source_centered_visible_fraction() {
-    let (fixture, pattern, table, _) = input_fixture([0, 1, 1, 0]);
-    let window = ObservationWindow2D::from_geojson_str(
+    let (fixture, pattern, table, _) = compartment_fixture([0, 1, 1, 0]);
+    let window = framed_window(
+        &fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[0,-2],[4,-2],[4,2],[0,2],[0,-2]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
+    );
+    let input = declared_input(&fixture, &pattern, &table);
     let config = IsotropicCategoricalCrossPairCorrelationConfig::new(
         config(20260829),
         IsotropicSpatialLimits::new(16, 16, 64, 128, 512, 1_024, 1, 1 << 20)
@@ -604,18 +410,9 @@ fn isotropic_config(seed: u64) -> IsotropicCategoricalCrossPairCorrelationConfig
 
 #[test]
 fn isotropic_cross_g_reopens_as_a_store_verified_hit() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    let run_once = |seed| {
-        let (mut fixture, pattern, table, window) = input_fixture([0, 0, 1, 1]);
-        let input = DeclaredScalarPatternInput::from_mark_table(
-            &fixture.project,
-            &pattern,
-            &table,
-            fixture.slide_id.clone(),
-            fixture.frame_id.clone(),
-        )
-        .expect("input");
+    let run_once = |path: &Path, seed| {
+        let (mut fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+        let input = declared_input(&fixture, &pattern, &table);
         let config = isotropic_config(seed);
         let node = IsotropicCategoricalCrossPairCorrelationAnalysisNode::new(
             &mut fixture.project,
@@ -625,30 +422,87 @@ fn isotropic_cross_g_reopens_as_a_store_verified_hit() {
             &config,
         )
         .expect("node");
-        let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-        let scheduler = LocalScheduler::new(SchedulerLimits {
-            max_inline_output_bytes: 1 << 20,
-        })
-        .expect("scheduler");
-        let mut durable = DurableProject::open_or_create(
-            &path,
-            DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20).expect("limits"),
-        )
-        .expect("durable");
-        let result = execute_algorithm_with_store(
-            &mut durable,
+        open_and_execute(
+            path,
             &mut fixture.project,
-            &graph,
             &node,
-            &scheduler,
-            ArtifactSchema::new("marklab.isotropic_categorical_cross_g", 1).expect("schema"),
-            runtime(),
-            &fixture.store,
+            ("marklab.isotropic_categorical_cross_g", 1),
+            Some(&fixture.store),
         )
-        .expect("run");
-        (result.cache_status, durable.execution_count())
     };
-    assert_eq!(run_once(20260829), (CacheStatus::Miss, 1));
-    assert_eq!(run_once(20260829), (CacheStatus::Hit, 1));
-    assert_eq!(run_once(20260830), (CacheStatus::Miss, 2));
+    assert_reopens(run_once, 20260829, [20260830]);
+}
+
+/// Every edge correction must refuse a stored result whose shared fields do not fit the request.
+#[track_caller]
+fn assert_altered_results_are_refused<N: WorkflowNode<Output: std::fmt::Debug + PartialEq>>(
+    node: &N,
+) {
+    let output = node.execute().expect("cross-g");
+    let encoded = node.encode_output(&output).expect("encoded result");
+    assert_eq!(node.decode_output(&encoded).expect("own result"), output);
+    let stored: serde_json::Value = serde_json::from_slice(&encoded).expect("result JSON");
+    for (field, value) in [
+        ("/mark_id", serde_json::json!("mmr_loss")),
+        ("/measurement_status", serde_json::json!("measured")),
+        ("/coordinate_frame_id", serde_json::json!("other-frame")),
+        ("/window/logical_digest", serde_json::json!("0".repeat(64))),
+        ("/source_count", serde_json::json!(1)),
+        ("/target_count", serde_json::json!(3)),
+        ("/curve/0/lower_cross_g", serde_json::Value::Null),
+        ("/inference/p_global", serde_json::Value::Null),
+        ("/inference/eligible_radius_count", serde_json::json!(0)),
+        (
+            "/inference/permutation_pair_evaluations",
+            serde_json::json!(1),
+        ),
+    ] {
+        let mut altered = stored.clone();
+        *altered.pointer_mut(field).expect(field) = value;
+        let altered = serde_json::to_vec(&altered).expect("altered JSON");
+        assert!(node.decode_output(&altered).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn altered_results_are_refused_for_each_edge_correction() {
+    let (mut fixture, pattern, table, window) = compartment_fixture([0, 0, 1, 1]);
+    let input = declared_input(&fixture, &pattern, &table);
+    let id = |id| NodeId::new(id).expect("node ID");
+    let border = config(7);
+    let node = CategoricalCrossPairCorrelationAnalysisNode::new(
+        &mut fixture.project,
+        id("border"),
+        &input,
+        &window,
+        &border,
+    )
+    .expect("border node");
+    assert_altered_results_are_refused(&node);
+    let translation = translation_config(7);
+    let node = TranslationCategoricalCrossPairCorrelationAnalysisNode::new(
+        &mut fixture.project,
+        id("translation"),
+        &input,
+        &window,
+        &translation,
+    )
+    .expect("translation node");
+    assert_altered_results_are_refused(&node);
+    let mut unbounded = node.execute().expect("translation cross-g");
+    unbounded.curve[0].upper_cross_g = Some(f64::INFINITY);
+    assert!(node.encode_output(&unbounded).is_err());
+    let isotropic = isotropic_config(7);
+    let node = IsotropicCategoricalCrossPairCorrelationAnalysisNode::new(
+        &mut fixture.project,
+        id("isotropic"),
+        &input,
+        &window,
+        &isotropic,
+    )
+    .expect("isotropic node");
+    assert_altered_results_are_refused(&node);
+    let mut unbounded = node.execute().expect("isotropic cross-g");
+    unbounded.curve[0].upper_cross_g = Some(f64::INFINITY);
+    assert!(node.encode_output(&unbounded).is_err());
 }

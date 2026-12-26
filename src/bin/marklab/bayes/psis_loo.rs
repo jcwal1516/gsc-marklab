@@ -1,12 +1,12 @@
 use marklab_bayes::{
-    json_sha256, sha256_hex, PointwiseLogLikelihoodDraw, PsisLooInputIdentity, PsisLooSpec,
+    json_sha256, PointwiseLogLikelihoodDraw, PsisLooInputIdentity, PsisLooSpec,
     PsisLooWorkerRequest, PsisLooWorkerResult,
 };
 use serde::Deserialize;
 
 use super::cli_schema::PsisLooArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{CliError, Prepared};
 
 const WORKER: &str = "marklab_arviz_psis_loo_worker.py";
 
@@ -55,12 +55,13 @@ pub(super) fn run(args: PsisLooArgs) -> Result<(), CliError> {
         log_likelihood_value_count: request.log_likelihood.len(),
         log_likelihood_sha256: json_sha256(&request.log_likelihood)?,
     };
-    let request_bytes = serde_json::to_vec(&request)?;
-    let request_sha256 = sha256_hex(&request_bytes);
-    let result_bytes = run_worker(repository, WORKER, &request_bytes, timeout_seconds)?;
-    let result: PsisLooWorkerResult = serde_json::from_slice(&result_bytes)?;
-    result.validate(&request, &request_sha256)?;
-    publish_json(&output_path, &result.into_result(request, input))
+    Prepared::new(request, input, timeout_seconds)?.publish_fit(
+        repository,
+        WORKER,
+        &output_path,
+        PsisLooWorkerResult::validate,
+        PsisLooWorkerResult::into_result,
+    )
 }
 
 fn read_log_likelihood(

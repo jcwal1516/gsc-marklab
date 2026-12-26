@@ -1,4 +1,5 @@
 use marklab_data::{MeasurementStatus, PatchId};
+use marklab_numerics::canonical_zero;
 use marklab_project::{ArtifactId, ContentDigest};
 use thiserror::Error;
 
@@ -8,19 +9,15 @@ use super::{
         MultiscaleEmbeddingProvenance, MultiscaleEmbeddingProvenanceVariant,
         MultiscaleEmbeddingSupport, MultiscaleEmbeddingSupportVariant,
     },
-    table::{PatchEmbeddingTable, PatchEmbeddingView},
+    table::{squared_distance, PatchEmbeddingTable, PatchEmbeddingView},
 };
 
-/// Availability of the descriptive patch-overlap embedding dispersion value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchOverlapEmbeddingDispersionStatus {
-    /// At least one overlap edge had two present embedding vectors.
     Available,
-    /// No overlap edge had two present embedding vectors.
     InsufficientPairs,
 }
 
-/// Descriptive mean squared Euclidean embedding distance across overlapping patches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatchOverlapEmbeddingDispersion {
     status: PatchOverlapEmbeddingDispersionStatus,
@@ -40,32 +37,26 @@ pub struct PatchOverlapEmbeddingDispersion {
 }
 
 impl PatchOverlapEmbeddingDispersion {
-    /// Availability of the numeric value.
     pub fn status(self) -> PatchOverlapEmbeddingDispersionStatus {
         self.status
     }
 
-    /// Declared and provenance-validated measurement origin.
     pub fn measurement_status(self) -> MeasurementStatus {
         self.measurement_status
     }
 
-    /// Total canonical positive-area overlap edges.
     pub fn total_edge_count(self) -> u64 {
         self.total_edge_count
     }
 
-    /// Edges whose two embedding rows were present.
     pub fn eligible_edge_count(self) -> u64 {
         self.eligible_edge_count
     }
 
-    /// Edges excluded because at least one embedding row was non-present.
     pub fn excluded_edge_count(self) -> u64 {
         self.excluded_edge_count
     }
 
-    /// Fixed embedding dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
@@ -75,82 +66,58 @@ impl PatchOverlapEmbeddingDispersion {
         self.mean_squared_euclidean_distance
     }
 
-    /// Format-independent patch-table identity.
     pub fn table_logical_digest(self) -> ContentDigest {
         self.table_logical_digest
     }
 
-    /// Exact patch-support artifact identity bound by the table and provenance.
     pub fn support_artifact_id(self) -> ArtifactId {
         self.support_artifact_id
     }
 
-    /// Format-independent patch-support identity.
     pub fn support_logical_digest(self) -> ContentDigest {
         self.support_logical_digest
     }
 
-    /// Exact overlap-graph artifact identity declared by patch support.
     pub fn overlap_artifact_id(self) -> ArtifactId {
         self.overlap_artifact_id
     }
 
-    /// Format-independent overlap-graph identity.
     pub fn overlap_logical_digest(self) -> ContentDigest {
         self.overlap_logical_digest
     }
 
-    /// Exact provenance artifact identity bound by the table.
     pub fn provenance_artifact_id(self) -> ArtifactId {
         self.provenance_artifact_id
     }
 
-    /// Format-independent provenance identity.
     pub fn provenance_logical_digest(self) -> ContentDigest {
         self.provenance_logical_digest
     }
 }
 
-/// Invalid measurement declaration, input binding, or bounded work request.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum PatchOverlapEmbeddingDispersionError {
-    /// The declared status disagrees with the closed provenance variant.
     #[error(
         "patch-overlap measurement status mismatch: expected {expected:?}, observed {observed:?}"
     )]
     MeasurementStatusMismatch {
-        /// Status required by provenance.
         expected: MeasurementStatus,
-        /// Caller-declared status.
         observed: MeasurementStatus,
     },
-    /// This computation accepts direct patch provenance only.
     #[error("patch-overlap dispersion requires direct-patch provenance, observed {observed:?}")]
     UnsupportedProvenanceVariant {
-        /// Supplied closed provenance variant.
         observed: MultiscaleEmbeddingProvenanceVariant,
     },
-    /// Table rows and overlap edges do not bind the same expected patch set.
     #[error("patch-overlap table and graph expected-patch bindings disagree")]
     ExpectedPatchBindingMismatch,
-    /// Table and direct-patch provenance bindings disagree.
     #[error("patch-overlap table and provenance bindings disagree")]
     ProvenanceBindingMismatch,
-    /// The supplied patch-support value does not match the table.
     #[error("patch-overlap support and table bindings disagree")]
     SupportBindingMismatch,
-    /// Patch-support footprint or overlap bindings disagree with the supplied graph.
     #[error("patch-overlap support and graph bindings disagree")]
     OverlapGraphBindingMismatch,
-    /// The checked upper bound exceeds the caller's explicit work limit.
     #[error("patch-overlap component operations {required} exceed caller maximum {maximum}")]
-    ComponentOperationBudgetExceeded {
-        /// Checked `edge_count * dimension` upper bound.
-        required: u64,
-        /// Caller-provided maximum component operations.
-        maximum: u64,
-    },
-    /// A count or work-bound calculation overflowed.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error("patch-overlap dispersion count calculation overflowed")]
     SizeOverflow,
 }
@@ -196,7 +163,7 @@ pub fn patch_overlap_embedding_dispersion(
         let mean = total / eligible_edge_count as f64;
         (
             PatchOverlapEmbeddingDispersionStatus::Available,
-            Some(if mean == 0.0 { 0.0 } else { mean }),
+            Some(canonical_zero(mean)),
         )
     };
     Ok(PatchOverlapEmbeddingDispersion {
@@ -294,12 +261,7 @@ fn accumulate_present_edges(
         let (Some(left), Some(right)) = (left.vector(), right.vector()) else {
             continue;
         };
-        let mut edge_distance = 0.0_f64;
-        for (&left, &right) in left.iter().zip(right) {
-            let difference = f64::from(left) - f64::from(right);
-            edge_distance += difference * difference;
-        }
-        total += edge_distance;
+        total += squared_distance(left, right);
         eligible_edge_count += 1;
     }
     Ok((eligible_edge_count, total))

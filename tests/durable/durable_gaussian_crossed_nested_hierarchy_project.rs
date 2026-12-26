@@ -1,46 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::{fmt::Write, fs, path::Path};
+use std::fmt::Write as _;
 
-use assert_cmd::Command;
-
-fn command(project: &Path, input: &Path, out: &Path, seed: &str) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "gaussian-crossed-nested-hierarchy",
-        "--project",
-        project.to_str().expect("project path"),
-        "--input",
-        input.to_str().expect("input path"),
-        "--intercept-prior-sd",
-        "3",
-        "--slope-prior-sd",
-        "2",
-        "--component-prior-sd",
-        "0.5",
-        "--chains",
-        "2",
-        "--tune",
-        "100",
-        "--draws",
-        "100",
-        "--target-accept",
-        "0.9",
-        "--seed",
-        seed,
-        "--timeout-seconds",
-        "180",
-        "--out",
-        out.to_str().expect("output path"),
-    ]);
-    command
-}
+use crate::support::input_files::InputFiles;
 
 #[test]
 fn crossed_nested_hierarchy_replays_without_starting_pymc() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("hierarchy.csv");
     let mut csv = String::from("patient_id,slide_id,roi_id,batch_id,cohort_id,exposure,outcome\n");
     for cohort in 0..3 {
         for patient_within in 0..4 {
@@ -67,48 +32,19 @@ fn crossed_nested_hierarchy_replays_without_starting_pymc() {
             }
         }
     }
-    fs::write(&input, csv).expect("fixture");
-    let project = directory.path().join("project");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    command(&project, &input, &first, "20260901")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    command(&project, &input, &second, "20260901")
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-    assert_eq!(
-        fs::read(&first).expect("miss"),
-        fs::read(&second).expect("hit")
-    );
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(&first).expect("result")).expect("JSON");
+    let inputs = InputFiles::new(&[("--input", &csv)]);
+    let fit = |seed| {
+        format!(
+            "gaussian-crossed-nested-hierarchy --intercept-prior-sd 3 --slope-prior-sd 2 \
+             --component-prior-sd 0.5 --chains 2 --tune 100 --draws 100 --target-accept 0.9 \
+             --seed {seed} --timeout-seconds 180"
+        )
+    };
+    let result = inputs.assert_replays(&fit(20260901));
     assert_eq!(
         result["format"],
         "marklab.bayesian_gaussian_crossed_nested_hierarchy"
     );
 
-    command(
-        &project,
-        &input,
-        &directory.path().join("changed.json"),
-        "20260902",
-    )
-    .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-    .assert()
-    .failure()
-    .stderr(predicates::str::contains(
-        "external backend execution is disabled",
-    ));
-    assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .expect("ledger")
-            .lines()
-            .count(),
-        1
-    );
+    inputs.assert_needs_backend(&fit(20260902));
 }

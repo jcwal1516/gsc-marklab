@@ -64,6 +64,11 @@ pub(crate) fn require_identifiers<'a>(
     }
 }
 
+pub(crate) fn memory_budget(mib: usize) -> Result<usize, CliError> {
+    mib.checked_mul(1024 * 1024)
+        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))
+}
+
 pub(crate) fn schema_error(context: &str, error: serde_json::Error) -> CliError {
     CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
         "{context} schema mismatch: {error}"

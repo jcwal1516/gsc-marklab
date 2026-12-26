@@ -23,6 +23,7 @@ use marklab::{
     MeasurementStatus, Pattern,
 };
 
+use super::declared_embedding_support as embedding_support;
 use super::*;
 
 const DIMENSION: u32 = 1_280;
@@ -44,30 +45,11 @@ struct WorkflowFixture {
 }
 
 fn alternating(even: f32, odd: f32) -> Vec<f32> {
-    (0..DIMENSION)
-        .map(|index| if index.is_multiple_of(2) { even } else { odd })
-        .collect()
+    embedding_support::alternating(DIMENSION, even, odd)
 }
 
 fn available_rows() -> Vec<(EmbeddingStatus, Option<Vec<f32>>)> {
-    vec![
-        (
-            EmbeddingStatus::Present,
-            Some(vec![0.0; DIMENSION as usize]),
-        ),
-        (EmbeddingStatus::Present, Some(alternating(2.0, 4.0))),
-        (EmbeddingStatus::Present, Some(alternating(4.0, 8.0))),
-        (EmbeddingStatus::Present, Some(alternating(2.0, 0.0))),
-    ]
-}
-
-fn fixture_status(status: EmbeddingStatus) -> FixtureEmbeddingStatus {
-    match status {
-        EmbeddingStatus::Present => FixtureEmbeddingStatus::Present,
-        EmbeddingStatus::MissingVector => FixtureEmbeddingStatus::MissingVector,
-        EmbeddingStatus::ExtractionFailed => FixtureEmbeddingStatus::ExtractionFailed,
-        EmbeddingStatus::QcRejected => FixtureEmbeddingStatus::QcRejected,
-    }
+    embedding_support::centroid_rows(DIMENSION)
 }
 
 fn publish_managed_embedding(
@@ -76,40 +58,12 @@ fn publish_managed_embedding(
     cell_ids: &[CellId],
     rows: Vec<(EmbeddingStatus, Option<Vec<f32>>)>,
 ) -> (CellEmbeddingTable, CellEmbeddingArtifact) {
-    let domain_rows = cell_ids
-        .iter()
-        .cloned()
-        .zip(rows)
-        .map(|(cell_id, (status, vector))| match status {
-            EmbeddingStatus::Present => {
-                CellEmbeddingRow::present(cell_id, vector.expect("present vector"))
-            }
-            status => {
-                assert!(vector.is_none());
-                CellEmbeddingRow::non_present(cell_id, status).expect("non-present row")
-            }
-        })
-        .collect();
-    let expected_record = record_with_schema(embedding, "marklab.cell_embedding_expected_cells");
     let row_link_record = record_with_schema(embedding, "marklab.cell_embedding_row_link");
-    let table = CellEmbeddingTable::from_rows(
-        DIMENSION,
-        &embedding.expected,
-        expected_record.id(),
-        embedding.provenance_artifact_id,
-        embedding.row_link.logical_digest(),
-        domain_rows,
+    let (table, bindings) = bound_embedding_table(
+        embedding,
+        embedding_support::domain_rows(cell_ids, rows),
         embedding_budgets().maximum_retained_bytes(),
-    )
-    .expect("embedding table");
-    let bindings = CellEmbeddingTablePhysicalBindings::new(
-        expected_record.id(),
-        embedding.provenance_artifact_id,
-        row_link_record.id(),
-        embedding.row_link.logical_digest(),
-        table.qc_summary().logical_digest(),
-    )
-    .expect("physical bindings");
+    );
     let embedding_record =
         publish_cell_embedding_table_arrow(&embedding.store, &table, bindings, embedding_budgets())
             .expect("publish managed embedding table")
@@ -212,7 +166,10 @@ fn workflow_fixture(
         cell_ids
             .iter()
             .cloned()
-            .zip(rows.iter().map(|(status, _)| fixture_status(*status)))
+            .zip(
+                rows.iter()
+                    .map(|(status, _)| embedding_support::fixture_status(*status)),
+            )
             .collect(),
     );
     let mut project = MarklabProject::with_inline_artifact_limit(project_inline_limit)
@@ -290,27 +247,9 @@ fn install_structure(
     slide_id: &SlideId,
     frame_id: &CoordinateFrameId,
 ) {
-    let patient = HierarchyId::from(PatientId::new("centroid-patient").expect("patient ID"));
-    let slide = HierarchyId::from(slide_id.clone());
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(cell_ids.iter().cloned().map(|cell_id| {
-        HierarchyNode::new(
-            HierarchyId::from(cell_id),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
+    let hierarchy = slide_hierarchy("centroid-patient", slide_id, cell_ids.iter().cloned());
     project
-        .install_hierarchy(CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy"))
+        .install_hierarchy(hierarchy)
         .expect("install hierarchy");
     let frame = CoordinateFrame::new(
         frame_id.clone(),

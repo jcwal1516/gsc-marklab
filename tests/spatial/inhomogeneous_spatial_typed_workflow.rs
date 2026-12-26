@@ -1,6 +1,4 @@
-use crate::support::pattern as pattern_fixture;
-use pattern_fixture::pattern_meta;
-
+use super::fixtures::{unmarked_pattern, window, SQUARE};
 use approx::assert_abs_diff_eq;
 use marklab::{
     spatial::{
@@ -14,26 +12,11 @@ const PYTHON_ORACLE: &str =
     include_str!("../fixtures/inhomogeneous_spatial/python_rectangle_oracle.json");
 
 fn pattern() -> Pattern {
-    Pattern::from_arrays(
-        vec![2.0, 3.0, 7.0, 9.0],
-        vec![2.0, 2.0, 7.0, 7.0],
-        vec![0; 4],
-        pattern_meta(
-            "inhomogeneous-case".into(),
-            "baseline".into(),
-            "unmarked".into(),
-            Some("inhomogeneous-slide".into()),
-        ),
+    unmarked_pattern(
+        "inhomogeneous-case",
+        &[2.0, 3.0, 7.0, 9.0],
+        &[2.0, 2.0, 7.0, 7.0],
     )
-    .expect("pattern")
-}
-
-fn window() -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]]]}"#,
-        ObservationWindowLimits::new(4_096, 4, 8, 64, 256).expect("window limits"),
-    )
-    .expect("window")
 }
 
 fn config(seed: u64) -> InhomogeneousSpatialConfig {
@@ -65,10 +48,12 @@ fn config_with(
 
 #[test]
 fn gaussian_leave_one_out_intensity_flows_into_border_inhomogeneous_kl() {
-    let result = analyze_inhomogeneous_spatial_pattern(&pattern(), &window(), &config(20260827))
-        .expect("inhomogeneous result");
-    let replay = analyze_inhomogeneous_spatial_pattern(&pattern(), &window(), &config(20260827))
-        .expect("deterministic replay");
+    let result =
+        analyze_inhomogeneous_spatial_pattern(&pattern(), &window(SQUARE), &config(20260827))
+            .expect("inhomogeneous result");
+    let replay =
+        analyze_inhomogeneous_spatial_pattern(&pattern(), &window(SQUARE), &config(20260827))
+            .expect("deterministic replay");
     assert_eq!(result, replay);
 
     assert_eq!(
@@ -161,7 +146,7 @@ fn gaussian_leave_one_out_intensity_flows_into_border_inhomogeneous_kl() {
 
 #[test]
 fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
-    let baseline = analyze_inhomogeneous_spatial_pattern(&pattern(), &window(), &config(17))
+    let baseline = analyze_inhomogeneous_spatial_pattern(&pattern(), &window(SQUARE), &config(17))
         .expect("baseline");
     let make_limits = |intensity, pairs, draws, bytes| {
         InhomogeneousSpatialLimits::new(16, 16, 1_000, intensity, pairs, draws, bytes)
@@ -170,7 +155,7 @@ fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
     assert!(matches!(
         analyze_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config_with(
                 17,
                 1e-12,
@@ -190,7 +175,7 @@ fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
     assert!(matches!(
         analyze_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config_with(
                 17,
                 1e-12,
@@ -207,7 +192,7 @@ fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
     assert!(matches!(
         analyze_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config_with(
                 17,
                 1e-12,
@@ -224,7 +209,7 @@ fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
     assert!(matches!(
         analyze_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config_with(
                 17,
                 1e-12,
@@ -241,7 +226,7 @@ fn near_zero_and_each_actual_work_ceiling_fail_explicitly() {
     assert!(matches!(
         analyze_inhomogeneous_spatial_pattern(
             &pattern(),
-            &window(),
+            &window(SQUARE),
             &config_with(
                 17,
                 1.0,
@@ -277,7 +262,7 @@ fn polygon_hole_excludes_quadrature_probes_and_invalid_inputs_fail() {
     let singleton =
         Pattern::from_arrays(vec![1.0], vec![1.0], vec![0], pattern().meta).expect("singleton");
     assert!(matches!(
-        analyze_inhomogeneous_spatial_pattern(&singleton, &window(), &config(23)),
+        analyze_inhomogeneous_spatial_pattern(&singleton, &window(SQUARE), &config(23)),
         Err(marklab::spatial::InhomogeneousSpatialError::InsufficientPoints)
     ));
     let limits =

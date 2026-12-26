@@ -4,7 +4,6 @@ use super::{
     VectorSemivariogramRow, VectorSemivariogramSpec,
 };
 
-/// Compute the weighted, rotation-invariant vector semivariogram within the pair-work limit.
 pub fn vector_semivariogram(
     mut spec: VectorSemivariogramSpec,
 ) -> Result<VectorSemivariogramResult, EmbeddingSpatialError> {

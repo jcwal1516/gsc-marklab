@@ -1,11 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::Serialize;
 
 use crate::{AgreementStatus, SensitivityStatus};
 use crate::{BayesError, ClaimStatus, FitState, McseScalarSummary};
 
-/// Agreement of one posterior mean between the PyMC and NumPyro backends.
 #[derive(Debug, Serialize)]
 pub struct ParameterAgreement {
     pub pymc_mean: f64,
@@ -18,7 +17,6 @@ pub struct ParameterAgreement {
     pub passes: bool,
 }
 
-/// Agreement of paired element-wise posterior means, such as a latent field's nodes.
 #[derive(Debug, Serialize)]
 pub struct ElementwiseAgreement {
     pub root_mean_square_difference: f64,
@@ -28,7 +26,6 @@ pub struct ElementwiseAgreement {
     pub passes: bool,
 }
 
-/// Agreement of per-patient posterior means.
 #[derive(Debug, Serialize)]
 pub struct PatientAgreement {
     pub patient_count: usize,
@@ -110,9 +107,6 @@ pub fn intervals_overlap(left: &McseScalarSummary, right: &McseScalarSummary) ->
     left.interval_lower <= right.interval_upper && right.interval_lower <= left.interval_upper
 }
 
-/// Compares one posterior mean across backends. The means agree when their intervals overlap
-/// and they differ by at most `max(minimum_tolerance, maximum_standardized_difference *
-/// combined_mcse)`, where `combined_mcse` combines the two quantities' own MCSEs.
 pub fn compare_parameter(
     pymc: &McseScalarSummary,
     numpyro: &McseScalarSummary,
@@ -136,7 +130,6 @@ pub fn compare_parameter(
     }
 }
 
-/// Applies [`compare_parameter`] to every `(pymc, numpyro)` pair; all pairs must pass.
 pub fn compare_elements(
     pairs: impl IntoIterator<Item = (McseScalarSummary, McseScalarSummary)>,
     maximum_standardized_difference: f64,
@@ -171,6 +164,74 @@ pub fn compare_elements(
     }
 }
 
+/// One quantity of a replay report, scaled by the larger of its Monte Carlo error and tolerance.
+#[derive(Debug, Serialize)]
+pub struct ScalarAgreement {
+    pub absolute_mean_difference: f64,
+    pub combined_mcse: f64,
+    pub standardized_difference: f64,
+    pub intervals_overlap: bool,
+    pub passes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VectorAgreement {
+    pub element_count: usize,
+    pub maximum_standardized_difference: f64,
+    pub all_intervals_overlap: bool,
+    pub passes: bool,
+}
+
+pub fn compare_scalar(
+    pymc: &McseScalarSummary,
+    numpyro: &McseScalarSummary,
+    maximum_standardized_difference: f64,
+    minimum_tolerance: f64,
+) -> ScalarAgreement {
+    let agreement = compare_parameter(
+        pymc,
+        numpyro,
+        maximum_standardized_difference,
+        minimum_tolerance,
+    );
+    let scale = agreement.combined_mcse.max(minimum_tolerance);
+    ScalarAgreement {
+        absolute_mean_difference: agreement.absolute_difference,
+        combined_mcse: agreement.combined_mcse,
+        standardized_difference: agreement.absolute_difference / scale,
+        intervals_overlap: agreement.intervals_overlap,
+        passes: agreement.passes,
+    }
+}
+
+pub(crate) fn compare_vector<'a>(
+    pairs: impl Iterator<Item = (&'a McseScalarSummary, &'a McseScalarSummary)>,
+    maximum_standardized_difference: f64,
+    minimum_tolerance: f64,
+) -> VectorAgreement {
+    let mut agreement = VectorAgreement {
+        element_count: 0,
+        maximum_standardized_difference: 0.0,
+        all_intervals_overlap: true,
+        passes: true,
+    };
+    for (pymc, numpyro) in pairs {
+        let element = compare_scalar(
+            pymc,
+            numpyro,
+            maximum_standardized_difference,
+            minimum_tolerance,
+        );
+        agreement.element_count += 1;
+        agreement.maximum_standardized_difference = agreement
+            .maximum_standardized_difference
+            .max(element.standardized_difference);
+        agreement.all_intervals_overlap &= element.intervals_overlap;
+        agreement.passes &= element.passes;
+    }
+    agreement
+}
+
 pub(crate) struct AgreementVerdict {
     pub(crate) fit_state: FitState,
     pub(crate) agreement_status: AgreementStatus,
@@ -178,6 +239,14 @@ pub(crate) struct AgreementVerdict {
 }
 
 impl AgreementVerdict {
+    /// `agreed` if the backends agree, otherwise the diagnostic-only claim.
+    pub(crate) fn claim(&self, agreed: ClaimStatus) -> ClaimStatus {
+        match self.agreement_status {
+            AgreementStatus::AgreeWithinMonteCarloError => agreed,
+            _ => self.claim_status,
+        }
+    }
+
     pub(crate) fn new(pymc: FitState, numpyro: FitState, agrees: bool) -> Self {
         let fits_complete = pymc == FitState::Complete && numpyro == FitState::Complete;
         let available = fits_complete && agrees;
@@ -203,11 +272,11 @@ impl AgreementVerdict {
     }
 }
 
-pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
+pub(crate) fn check_prior_scale_runs<'a>(
     label: &str,
     material_standardized_shift: f64,
     expected: usize,
-    scenarios: impl ExactSizeIterator<Item = (&'a str, [f64; P])> + Clone,
+    scenarios: impl ExactSizeIterator<Item = (&'a str, impl AsRef<[f64]>)> + Clone,
 ) -> Result<(), BayesError> {
     if !material_standardized_shift.is_finite()
         || material_standardized_shift <= 0.0
@@ -223,6 +292,7 @@ pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
         if id.is_empty()
             || !names.insert(id)
             || scales
+                .as_ref()
                 .iter()
                 .any(|value| !value.is_finite() || *value <= 0.0)
         {
@@ -234,57 +304,8 @@ pub(crate) fn check_prior_scale_runs<'a, const P: usize>(
     Ok(())
 }
 
-pub(crate) fn patient_rms_shifts<P, const N: usize>(
-    model: &str,
-    baseline: &[P],
-    current: &[P],
-    same_patient: impl Fn(&P, &P) -> bool,
-    summaries: fn(&P) -> [McseScalarSummary; N],
-) -> Result<[f64; N], BayesError> {
-    debug_assert_eq!(baseline.len(), current.len());
-    let mut squared = [0.0; N];
-    for (base, patient) in baseline.iter().zip(current) {
-        if !same_patient(base, patient) {
-            return Err(BayesError::WorkerContract(format!(
-                "{model} sensitivity patient identities differ"
-            )));
-        }
-        for ((sum, before), after) in squared
-            .iter_mut()
-            .zip(summaries(base))
-            .zip(summaries(patient))
-        {
-            *sum += ((after.mean - before.mean) / before.sd).powi(2);
-        }
-    }
-    Ok(squared.map(|sum| (sum / baseline.len() as f64).sqrt()))
-}
-
-macro_rules! named_parameters {
-    ($posterior:ident, $($field:ident),+ $(,)?) => {
-        std::collections::BTreeMap::from([
-            $((stringify!($field), ($posterior.$field.mean, $posterior.$field.sd))),+
-        ])
-    };
-}
-pub(crate) use named_parameters;
-
-pub(crate) fn parameter_shifts(
-    model: &str,
-    baseline: &BTreeMap<&str, (f64, f64)>,
-    current: &BTreeMap<&str, (f64, f64)>,
-) -> Result<BTreeMap<String, f64>, BayesError> {
-    let mut shifts = BTreeMap::new();
-    for (&name, &(mean, sd)) in baseline {
-        let &(current_mean, _) = current.get(name).ok_or_else(|| {
-            BayesError::WorkerContract(format!("{model} sensitivity parameter identities differ"))
-        })?;
-        shifts.insert(name.to_owned(), (current_mean - mean) / sd);
-    }
-    Ok(shifts)
-}
-
-pub(crate) enum SensitivityKind {
+#[derive(Clone, Copy)]
+pub enum SensitivityKind {
     Prior,
     HierarchicalPrior,
     Kernel,

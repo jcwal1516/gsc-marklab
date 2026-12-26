@@ -18,12 +18,14 @@ use marklab::{
     workflow::{
         ArtifactId, ArtifactRecord, ContentDigest, ContentDigestWriter, LocalArtifactStore, StoreId,
     },
-    CellId, CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry,
-    CoordinateSpace, CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode,
-    ImageCoordinateConvention, PatchId, PatientId, ReplicationRole, SlideId, SpatialAxis,
-    TransformId, TransformMatrix,
+    CellId, CohortHierarchy, HierarchyId, PatchId, SlideId,
 };
 use tempfile::TempDir;
+
+#[path = "../../tests/support/slide_domain.rs"]
+mod slide_domain;
+
+use slide_domain::{pixel_registry, slide_hierarchy};
 
 const DIMENSION: u32 = 1_024;
 const GRID_COLUMNS: usize = 400;
@@ -333,44 +335,13 @@ impl Fixture {
         let cell_ids = (0..profile.assignment_count())
             .map(cell_id)
             .collect::<Vec<_>>();
-        let patient =
-            HierarchyId::from(PatientId::new("patch-benchmark-patient").expect("patient"));
         let slide_id = SlideId::new("patch-benchmark-slide").expect("slide");
-        let slide = HierarchyId::from(slide_id.clone());
-        let mut nodes = Vec::with_capacity(
-            patch_ids
-                .len()
-                .checked_add(cell_ids.len())
-                .and_then(|value| value.checked_add(2))
-                .expect("hierarchy node count"),
+        let leaves = patch_ids.iter().cloned().map(HierarchyId::from);
+        let hierarchy = slide_hierarchy(
+            "patch-benchmark-patient",
+            &slide_id,
+            leaves.chain(cell_ids.iter().cloned().map(HierarchyId::from)),
         );
-        nodes.push(HierarchyNode::new(
-            patient.clone(),
-            None,
-            ReplicationRole::BiologicalUnit,
-        ));
-        nodes.push(HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ));
-        nodes.extend(patch_ids.iter().cloned().map(|patch| {
-            HierarchyNode::new(
-                HierarchyId::from(patch),
-                Some(slide.clone()),
-                ReplicationRole::Structural,
-            )
-        }));
-        nodes.extend(cell_ids.iter().cloned().map(|cell| {
-            HierarchyNode::new(
-                HierarchyId::from(cell),
-                Some(slide.clone()),
-                ReplicationRole::Structural,
-            )
-        }));
-        let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("benchmark hierarchy");
         let expected_patches = ExpectedPatchSet::new(
             &hierarchy,
             slide_id.clone(),
@@ -381,8 +352,7 @@ impl Fixture {
         .expect("benchmark expected patches");
         let expected_cells = ExpectedCellSet::new("patch_benchmark_cells.v1", cell_ids.clone())
             .expect("benchmark expected cells");
-        let (context, image_frame_id) =
-            benchmark_context(&hierarchy, slide_id, profile.patch_count());
+        let context = benchmark_context(&hierarchy, slide_id, profile.patch_count());
         let expected_patches_artifact_id = artifact_id(b"patch-benchmark-expected-patches");
         let context_artifact_id = artifact_id(b"patch-benchmark-context");
         let footprints = PatchFootprintSet::new(
@@ -427,7 +397,7 @@ impl Fixture {
             artifact_id(b"patch-benchmark-footprints"),
             artifact_id(b"patch-benchmark-producer"),
             ContentDigest::from_bytes(b"patch-benchmark-producer-content"),
-            image_frame_id,
+            context.image_frame_id().clone(),
         );
         let anchors = cell_ids
             .iter()
@@ -490,52 +460,25 @@ fn benchmark_context(
     hierarchy: &CohortHierarchy,
     slide_id: SlideId,
     patch_count: usize,
-) -> (PatchEmbeddingContext, CoordinateFrameId) {
-    let image = CoordinateFrameId::new("patch-benchmark-image-pixels").expect("image frame");
-    let physical =
-        CoordinateFrameId::new("patch-benchmark-slide-micrometers").expect("physical frame");
-    let transform = TransformId::new("patch-benchmark-pixel-to-micrometer").expect("transform");
-    let registry = CoordinateRegistry::new(
-        vec![
-            CoordinateFrame::new(
-                image.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Pixel,
-                CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-            )
-            .expect("image frame"),
-            CoordinateFrame::new(
-                physical.clone(),
-                vec![SpatialAxis::X, SpatialAxis::Y],
-                CoordinateUnit::Micrometer,
-                CoordinateSpace::Physical,
-            )
-            .expect("physical frame"),
-        ],
-        Vec::new(),
-        vec![FrameTransform::new(
-            transform.clone(),
-            image.clone(),
-            physical.clone(),
-            TransformMatrix::affine_2d([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-                .expect("benchmark transform"),
-            None,
-        )],
-        Vec::new(),
-    )
-    .expect("benchmark coordinate registry");
+) -> PatchEmbeddingContext {
+    let frames = pixel_registry(
+        "patch-benchmark-image-pixels",
+        "patch-benchmark-slide-micrometers",
+        "patch-benchmark-pixel-to-micrometer",
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    );
     let grid_rows = patch_count.div_ceil(GRID_COLUMNS);
     let source_image_px = [
         u64::try_from(GRID_COLUMNS).expect("grid columns") * PATCH_EXTENT,
         u64::try_from(grid_rows).expect("grid rows") * PATCH_EXTENT,
     ];
-    let context = PatchEmbeddingContext::new(
+    PatchEmbeddingContext::new(
         hierarchy,
-        &registry,
+        &frames.registry,
         slide_id,
-        image.clone(),
-        physical,
-        transform,
+        frames.image,
+        frames.physical,
+        frames.transform,
         PositiveRational::new(1, 1).expect("x scale"),
         PositiveRational::new(1, 1).expect("y scale"),
         source_image_px,
@@ -546,8 +489,7 @@ fn benchmark_context(
         PatchBoundaryPolicy::FullyContainedOnly,
         DOMAIN_BUDGET,
     )
-    .expect("benchmark patch context");
-    (context, image)
+    .expect("benchmark patch context")
 }
 
 fn patch_origin(row: usize) -> [i64; 2] {

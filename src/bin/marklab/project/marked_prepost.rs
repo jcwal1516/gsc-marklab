@@ -4,7 +4,10 @@ use super::{
     NodeId, NodeSpec, Path, PathBuf, ResultDocument, Session, WorkflowGraph, WorkflowNode,
     MARKED_RESULT_KIND, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
 };
-use marklab::PatientId;
+use marklab::{
+    cli::{decode_result_document, encode_result_document},
+    PatientId,
+};
 
 pub(super) fn run_marked_prepost(args: MarkedPrepostProjectArgs) -> Result<(), CliError> {
     let MarkedPrepostProjectArgs {
@@ -149,18 +152,11 @@ impl WorkflowNode for MarkedResultImportNode {
     }
 
     fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        ResultDocument::marked(output.clone())
-            .to_json_pretty()
-            .map(String::into_bytes)
-            .map(Vec::into_boxed_slice)
-            .map_err(NodeError::encoding)
+        encode_result_document(&ResultDocument::marked(output.clone()))
     }
 
     fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let json = std::str::from_utf8(bytes).map_err(NodeError::decode)?;
-        ResultDocument::from_json(json)
-            .and_then(ResultDocument::into_marked_pattern)
-            .map_err(NodeError::decode)
+        decode_result_document(bytes, ResultDocument::into_marked_pattern)
     }
 
     fn output_kind(&self) -> &'static str {

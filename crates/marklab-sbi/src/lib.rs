@@ -152,17 +152,7 @@ pub fn rejection_abc_growth_front(
         .iter()
         .map(|row| row.growth_rate_per_time)
         .collect::<Vec<_>>();
-    let mean = rates.iter().sum::<f64>() / rates.len() as f64;
-    let sd = if rates.len() == 1 {
-        0.0
-    } else {
-        (rates
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / (rates.len() - 1) as f64)
-            .sqrt()
-    };
+    let (mean, sd) = mean_and_sample_sd(&rates);
     Ok(RejectionAbcGrowthFrontResult {
         format: "marklab.rejection_abc_growth_front",
         version: 1,
@@ -197,16 +187,11 @@ fn validate(spec: &RejectionAbcGrowthFrontSpec) -> Result<u64, SbiError> {
     ]
     .iter()
     .all(|value| value.is_finite() && *value > 0.0);
-    let prior_valid = spec.growth_rate_prior_min.is_finite()
-        && spec.growth_rate_prior_min >= 0.0
-        && spec.growth_rate_prior_max.is_finite()
-        && spec.growth_rate_prior_max > spec.growth_rate_prior_min;
-    let controls_valid = spec.diffusion_um2_per_time.is_finite()
-        && spec.diffusion_um2_per_time >= 0.0
-        && spec.observed_final_mass.is_finite()
+    let prior_valid =
+        growth_rate_prior_is_valid(spec.growth_rate_prior_min, spec.growth_rate_prior_max);
+    let controls_valid = spec.observed_final_mass.is_finite()
         && spec.observed_final_mass >= 0.0
-        && spec.front_threshold_fraction.is_finite()
-        && (0.0..1.0).contains(&spec.front_threshold_fraction)
+        && front_controls_are_valid(spec.diffusion_um2_per_time, spec.front_threshold_fraction)
         && (1..=10_000).contains(&spec.accepted_draws)
         && spec.maximum_proposals >= spec.accepted_draws
         && spec.maximum_proposals <= 1_000_000
@@ -220,6 +205,42 @@ fn validate(spec: &RejectionAbcGrowthFrontSpec) -> Result<u64, SbiError> {
         ));
     }
     Ok(maximum_total_work)
+}
+
+fn growth_rate_prior_is_valid(minimum: f64, maximum: f64) -> bool {
+    minimum.is_finite() && minimum >= 0.0 && maximum.is_finite() && maximum > minimum
+}
+
+fn front_controls_are_valid(diffusion_um2_per_time: f64, threshold_fraction: f64) -> bool {
+    diffusion_um2_per_time.is_finite()
+        && diffusion_um2_per_time >= 0.0
+        && threshold_fraction.is_finite()
+        && (0.0..1.0).contains(&threshold_fraction)
+}
+
+fn mean_and_sample_sd(values: &[f64]) -> (f64, f64) {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let sd = if values.len() == 1 {
+        0.0
+    } else {
+        (values
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / (values.len() - 1) as f64)
+            .sqrt()
+    };
+    (mean, sd)
+}
+
+fn central_interval(sorted: &[f64], probability: f64) -> (f64, f64) {
+    let tail = (1.0 - probability) / 2.0;
+    let lower_index = (tail * sorted.len() as f64).floor() as usize;
+    let upper_index = ((1.0 - tail) * sorted.len() as f64).ceil() as usize - 1;
+    (
+        sorted[lower_index.min(sorted.len() - 1)],
+        sorted[upper_index.min(sorted.len() - 1)],
+    )
 }
 
 #[cfg(test)]

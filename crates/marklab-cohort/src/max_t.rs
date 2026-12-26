@@ -2,7 +2,7 @@ use std::{collections::HashSet, ops::Range};
 
 use super::{
     inference_design::{
-        compile_blocked_population_independence, validate_permutation_count,
+        compile_population_independence, design_error, is_group_a, validate_permutation_count,
         validate_two_group_labels,
     },
     welch_contrast, CohortInferenceError, InferenceAlternative, InferenceDesign,
@@ -13,53 +13,34 @@ const MAX_T_NAMESPACE: u64 = 0x6d61_785f_745f_7065;
 const HIERARCHICAL_MAX_T_NAMESPACE: u64 = 0x6869_6572_6d61_7874;
 const MAXIMUM_MAX_T_EVALUATIONS: usize = 100_000_000;
 
-/// One complete prespecified endpoint vector for one independent patient.
 #[derive(Clone, Debug)]
 pub struct PatientEndpointVector {
-    /// Stable patient identifier.
     pub patient_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Exact ordered endpoint names shared by all patients.
     pub endpoints: Vec<String>,
-    /// Finite values aligned to `endpoints`.
     pub values: Vec<f64>,
 }
 
-/// Frozen independent-groups Max-T permutation design.
 #[derive(Clone, Debug)]
 pub struct MaxTPermutationSpec {
-    /// First group label; effects are group A minus group B.
     pub group_a: String,
-    /// Second group label.
     pub group_b: String,
-    /// Positive bounded permutation count.
     pub permutations: usize,
-    /// Base deterministic seed.
     pub seed: u64,
-    /// Family-wise error rate used for the critical value.
     pub alpha: f64,
 }
 
-/// One endpoint's observed and family-wise adjusted result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaxTEndpointResult {
-    /// Exact endpoint name.
     pub endpoint: String,
-    /// Signed group-A-minus-group-B mean effect.
     pub effect_group_a_minus_group_b: f64,
-    /// Welch-style observed statistic.
     pub studentized_statistic: f64,
-    /// Inclusive-plus-one Max-T adjusted p-value under the declared correction.
     pub adjusted_p_value: f64,
 }
 
-/// Multiplicity correction applied to the complete endpoint family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaxTCorrection {
-    /// Compare every endpoint with the maximum over the complete family.
     SingleStep,
-    /// Remove more extreme hypotheses successively while preserving monotone adjusted p-values.
     StepDown,
 }
 
@@ -73,46 +54,29 @@ impl MaxTCorrection {
     }
 }
 
-/// Patient-level Max-T family result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaxTPermutationResult {
-    /// Exact whole-patient multiplicity design.
     pub inference_design: InferenceDesign,
-    /// Exact family-wise multiplicity correction.
     pub correction: MaxTCorrection,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Ordered endpoint results.
     pub endpoints: Vec<MaxTEndpointResult>,
-    /// Conservative empirical `(1-alpha)` complete-family null maximum threshold.
     pub critical_value: f64,
-    /// Family-wise alpha.
     pub alpha: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base seed.
     pub seed: u64,
 }
 
-/// One prespecified ordered endpoint family in a serial gatekeeping procedure.
 #[derive(Clone, Debug)]
 pub struct OrderedEndpointFamily {
-    /// Exact unique family name.
     pub family: String,
-    /// Nonempty exact endpoints belonging only to this family.
     pub endpoints: Vec<String>,
 }
 
-/// One endpoint's local Max-T result and gated rejection decision.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierarchicalMaxTEndpointResult {
-    /// Exact endpoint name.
     pub endpoint: String,
-    /// Signed group-A-minus-group-B mean effect.
     pub effect_group_a_minus_group_b: f64,
-    /// Welch-style observed statistic.
     pub studentized_statistic: f64,
     /// Local Max-T adjusted p-value, also reported for closed families.
     pub local_adjusted_p_value: f64,
@@ -120,43 +84,28 @@ pub struct HierarchicalMaxTEndpointResult {
     pub rejected: bool,
 }
 
-/// One ordered local family and its serial gatekeeping state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierarchicalMaxTFamilyResult {
-    /// Zero-based prespecified family position.
     pub order: usize,
-    /// Exact family name.
     pub family: String,
     /// Whether every preceding family rejected every one of its endpoints.
     pub opened: bool,
     /// Whether this family was open and rejected every endpoint, opening any successor.
     pub all_endpoints_rejected: bool,
-    /// Local complete-family Max-T critical value.
     pub critical_value: f64,
-    /// Ordered endpoint results.
     pub endpoints: Vec<HierarchicalMaxTEndpointResult>,
 }
 
-/// Serial gatekeeping result over prespecified ordered endpoint families.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierarchicalMaxTResult {
-    /// Shared whole-patient label-permutation design.
     pub inference_design: InferenceDesign,
-    /// Local Max-T correction used identically within every family.
     pub correction: MaxTCorrection,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Ordered family results, including closed-family local diagnostics.
     pub families: Vec<HierarchicalMaxTFamilyResult>,
-    /// Number of serially opened families.
     pub opened_family_count: usize,
-    /// Family-wise alpha used at every opened local family.
     pub alpha: f64,
-    /// Requested replicate count.
     pub permutations_requested: usize,
-    /// Base deterministic seed.
     pub seed: u64,
 }
 
@@ -169,14 +118,14 @@ pub fn hierarchical_gatekeeping_max_t(
 ) -> Result<HierarchicalMaxTResult, CohortInferenceError> {
     let groups = IndependentGroups::new(patients, spec)?;
     validate_ordered_families(&patients[0].endpoints, families)?;
-    let design = InferenceDesign::population_independence_with_alternative(
+    let design = InferenceDesign::population_independence(
         patients.len(),
         spec.permutations,
         spec.seed,
         HIERARCHICAL_MAX_T_NAMESPACE,
         InferenceAlternative::TwoSided,
     )
-    .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?
+    .map_err(design_error)?
     .declare_ordered_family_gatekeeping_max_t();
     let mut offset = 0usize;
     let mut opened = true;
@@ -251,7 +200,6 @@ fn validate_ordered_families(
     Ok(())
 }
 
-/// Jointly test a complete scalar endpoint family using whole-patient Max-T permutations.
 pub fn max_t_multiple_endpoint_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
@@ -259,7 +207,6 @@ pub fn max_t_multiple_endpoint_permutation(
     complete_family(patients, None, spec, MaxTCorrection::SingleStep)
 }
 
-/// Jointly test a complete scalar endpoint family using step-down whole-patient Max-T.
 pub fn max_t_multiple_endpoint_step_down_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
@@ -267,7 +214,6 @@ pub fn max_t_multiple_endpoint_step_down_permutation(
     complete_family(patients, None, spec, MaxTCorrection::StepDown)
 }
 
-/// Jointly test an endpoint family while moving patient labels only within exact blocks.
 pub fn max_t_multiple_endpoint_blocked_permutation(
     patients: &[PatientEndpointVector],
     assignments: &[PatientExchangeabilityBlock],
@@ -281,7 +227,6 @@ pub fn max_t_multiple_endpoint_blocked_permutation(
     )
 }
 
-/// Apply step-down Max-T while moving patient labels only within exact blocks.
 pub fn max_t_multiple_endpoint_blocked_step_down_permutation(
     patients: &[PatientEndpointVector],
     assignments: &[PatientExchangeabilityBlock],
@@ -297,25 +242,16 @@ fn complete_family(
     correction: MaxTCorrection,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
     let groups = IndependentGroups::new(patients, spec)?;
-    let design = match assignments {
-        Some(assignments) => compile_blocked_population_independence(
-            patients.iter().map(|p| p.patient_id.as_str()),
-            &groups.labels,
-            assignments,
-            spec.permutations,
-            spec.seed,
-            MAX_T_NAMESPACE,
-            InferenceAlternative::TwoSided,
-        )?,
-        None => InferenceDesign::population_independence_with_alternative(
-            patients.len(),
-            spec.permutations,
-            spec.seed,
-            MAX_T_NAMESPACE,
-            InferenceAlternative::TwoSided,
-        )
-        .map_err(|error| CohortInferenceError::InvalidInput(error.to_string()))?,
-    }
+    let design = compile_population_independence(
+        patients.iter().map(|p| p.patient_id.as_str()),
+        &groups.labels,
+        assignments,
+        "endpoint",
+        spec.permutations,
+        spec.seed,
+        MAX_T_NAMESPACE,
+        InferenceAlternative::TwoSided,
+    )?
     .declare_complete_endpoint_family_max_t();
     let (endpoints, critical_value) = groups.test_family(
         0..patients[0].endpoints.len(),
@@ -368,17 +304,14 @@ impl<'a> IndependentGroups<'a> {
                     patient.patient_id
                 )));
             }
-            if patient.group == spec.group_a {
-                labels.push(true);
-                group_a_count += 1;
-            } else if patient.group == spec.group_b {
-                labels.push(false);
-            } else {
-                return Err(CohortInferenceError::InvalidInput(format!(
-                    "patient {} has undeclared group {:?}",
-                    patient.patient_id, patient.group
-                )));
-            }
+            let in_group_a = is_group_a(
+                &patient.patient_id,
+                &patient.group,
+                &spec.group_a,
+                &spec.group_b,
+            )?;
+            group_a_count += usize::from(in_group_a);
+            labels.push(in_group_a);
             if patient.endpoints != *endpoints || patient.values.len() != endpoints.len() {
                 return Err(CohortInferenceError::InvalidInput(format!(
                     "patient {} does not have the exact complete endpoint family",

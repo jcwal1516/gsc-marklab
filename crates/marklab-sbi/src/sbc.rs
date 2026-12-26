@@ -3,7 +3,10 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::Serialize;
 
-use crate::{rejection_abc_growth_front, RejectionAbcGrowthFrontSpec, SbiError};
+use crate::{
+    central_interval, front_controls_are_valid, growth_rate_prior_is_valid,
+    rejection_abc_growth_front, RejectionAbcGrowthFrontSpec, SbiError,
+};
 use marklab_core::backend::ClaimStatus;
 
 #[derive(Clone, Debug)]
@@ -41,7 +44,6 @@ pub struct SbcReplicate {
 }
 
 marklab_core::vocabulary_enum! {
-    /// Whether one calibration replicate produced inference.
     pub enum SbcReplicateStatus {
         Complete => "complete",
         InferenceFailed => "inference_failed",
@@ -151,11 +153,7 @@ pub fn growth_front_rejection_abc_sbc(
         let normalized_rank = f64::from(rank) / f64::from(spec.posterior_draws);
         successful_ranks.push(normalized_rank);
         draws.sort_by(f64::total_cmp);
-        let alpha = (1.0 - spec.coverage_probability) / 2.0;
-        let lower_index = (alpha * draws.len() as f64).floor() as usize;
-        let upper_index = ((1.0 - alpha) * draws.len() as f64).ceil() as usize - 1;
-        let lower = draws[lower_index.min(draws.len() - 1)];
-        let upper = draws[upper_index.min(draws.len() - 1)];
+        let (lower, upper) = central_interval(&draws, spec.coverage_probability);
         let covered = (lower..=upper).contains(&truth);
         covered_count += u32::from(covered);
         rows.push(SbcReplicate {
@@ -224,14 +222,8 @@ fn validate(spec: &GrowthFrontRejectionAbcSbcSpec) -> Result<u64, SbiError> {
     ]
     .iter()
     .all(|value| value.is_finite() && *value > 0.0)
-        && spec.diffusion_um2_per_time.is_finite()
-        && spec.diffusion_um2_per_time >= 0.0
-        && spec.growth_rate_prior_min.is_finite()
-        && spec.growth_rate_prior_min >= 0.0
-        && spec.growth_rate_prior_max.is_finite()
-        && spec.growth_rate_prior_max > spec.growth_rate_prior_min
-        && spec.front_threshold_fraction.is_finite()
-        && (0.0..1.0).contains(&spec.front_threshold_fraction)
+        && front_controls_are_valid(spec.diffusion_um2_per_time, spec.front_threshold_fraction)
+        && growth_rate_prior_is_valid(spec.growth_rate_prior_min, spec.growth_rate_prior_max)
         && (1..=10_000).contains(&spec.posterior_draws)
         && spec.maximum_proposals_per_replicate >= spec.posterior_draws
         && spec.maximum_proposals_per_replicate <= 1_000_000

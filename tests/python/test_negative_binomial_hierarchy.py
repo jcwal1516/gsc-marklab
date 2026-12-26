@@ -1,30 +1,17 @@
-import importlib.util
 import unittest
-from pathlib import Path
 
 import numpy as np
 from numpyro.infer.util import log_density
 from scipy.stats import halfnorm, nbinom, norm
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "workers/python/marklab_numpyro_negative_binomial_hierarchy_worker.py"
-)
+from worker_loading import load_worker
 
-
-def load_worker():
-    specification = importlib.util.spec_from_file_location(
-        "negative_binomial_hierarchy_worker", MODULE_PATH
-    )
-    module = importlib.util.module_from_spec(specification)
-    assert specification.loader is not None
-    specification.loader.exec_module(module)
-    return module
+WORKER = "marklab_numpyro_negative_binomial_hierarchy_worker"
 
 
 class NegativeBinomialHierarchyMathTest(unittest.TestCase):
     def test_model_nb2_likelihood_and_complete_joint_density_match_scipy(self):
-        worker = load_worker()
+        worker = load_worker(WORKER)
         counts = np.asarray([0, 3, 2, 8, 1, 5], dtype=np.int64)
         areas = np.asarray([0.5, 1.2, 0.8, 2.0, 1.5, 0.7])
         within = np.asarray([-1.1, 0.4, 0.7, -0.8, 0.1, 0.7])
@@ -124,7 +111,7 @@ class NegativeBinomialHierarchyMathTest(unittest.TestCase):
         self.assertAlmostEqual(float(model_actual), expected, delta=1e-8)
 
     def test_predictor_compilation_is_stable_to_large_coordinate_origin(self):
-        worker = load_worker()
+        worker = load_worker(WORKER)
 
         def observations(origin):
             rows = []

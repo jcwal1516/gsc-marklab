@@ -1,123 +1,30 @@
 use crate::support::declared_scalar as support;
 
+use super::cell_fixtures::{classify_line, line_window};
+use crate::support::{
+    durable_node::{assert_reopens, open_and_execute},
+    mark_columns::{declared_input, mark_table, mmr_loss_column},
+};
 use marklab::{
     marks::{
-        categorical_neighborhood_mixing, BinaryMarkDeclaration,
-        CategoricalNeighborhoodMixingAnalysisNode, CategoricalNeighborhoodMixingConfig,
-        CategoricalNeighborhoodMixingError, CategoricalNeighborhoodMixingLimits,
-        CategoricalNeighborhoodMixingResult, DeclaredScalarPatternInput,
-        HistologicCompartmentMarkDeclaration, MarkTable, MissingnessPolicy, ScalarMarkColumn,
-        ScalarMarkId, ScalarMarkModality, ScalarMarkUnit,
+        categorical_neighborhood_mixing, CategoricalNeighborhoodMixingAnalysisNode,
+        CategoricalNeighborhoodMixingConfig, CategoricalNeighborhoodMixingError,
+        CategoricalNeighborhoodMixingLimits, CategoricalNeighborhoodMixingResult,
+        DeclaredScalarPatternInput, MarkTable, ScalarMarkId,
     },
-    workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph,
-    },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
+    workflow::{CacheStatus, NodeId},
 };
-use support::{
-    binary_metadata, cell_id_text_bytes, fixture, histologic_compartment_metadata, publish_record,
-    Fixture, MARK_SCHEMA,
-};
+use support::{fixture, Fixture};
 
 const PYTHON_ORACLE: &str =
     include_str!("../fixtures/categorical_neighborhood_mixing/python_oracle.json");
 
 fn table(fixture: &mut Fixture, codes: Vec<u32>) -> MarkTable {
-    fixture.pattern.x_um = vec![0.0, 1.0, 2.5, 4.0].into_boxed_slice();
-    fixture.pattern.y_um = vec![0.0; 4].into_boxed_slice();
-    fixture.pattern.categorical_strata.insert(
-        "histologic_compartment".into(),
-        codes.clone().into_boxed_slice(),
-    );
-    fixture.pattern.categorical_stratum_levels.insert(
-        "histologic_compartment".into(),
-        vec![
-            "neoplastic".into(),
-            "inflammatory".into(),
-            "connective".into(),
-        ]
-        .into_boxed_slice(),
-    );
-    let binary_provenance = publish_record(
-        fixture,
-        b"categorical-mixing-binary",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let categorical_provenance = publish_record(
-        fixture,
-        b"categorical-mixing-cellvit",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        histologic_compartment_metadata(
-            MeasurementStatus::MorphologyPrediction,
-            &["neoplastic", "inflammatory", "connective"],
-        ),
-    );
-    MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::histologic_compartment(
-                HistologicCompartmentMarkDeclaration::new(
-                    vec![
-                        "neoplastic".into(),
-                        "inflammatory".into(),
-                        "connective".into(),
-                    ],
-                    MeasurementStatus::MorphologyPrediction,
-                    categorical_provenance,
-                )
-                .expect("categorical declaration"),
-                ScalarMarkModality::Histology,
-                ScalarMarkUnit::Categorical,
-                MissingnessPolicy::NotPermitted,
-                codes,
-            )
-            .expect("categorical column"),
-        ],
-        fixture.cell_ids.len(),
-        cell_id_text_bytes(&fixture.cell_ids),
-    )
-    .expect("mark table")
-}
-
-fn window(fixture: &Fixture) -> ObservationWindow2D {
-    ObservationWindow2D::from_geojson_str(
-        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[5,-1],[5,1],[-1,1],[-1,-1]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window")
+    let columns = vec![
+        mmr_loss_column(fixture, b"categorical-mixing-binary"),
+        classify_line(fixture, b"categorical-mixing-cellvit", &codes),
+    ];
+    mark_table(fixture, columns)
 }
 
 fn limits(pair_visits: usize, bytes: usize) -> CategoricalNeighborhoodMixingLimits {
@@ -128,37 +35,14 @@ fn config(radius: f64, pair_visits: usize, bytes: usize) -> CategoricalNeighborh
     CategoricalNeighborhoodMixingConfig::new(radius, limits(pair_visits, bytes)).expect("config")
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes(
-            "application/vnd.marklab.executable",
-            b"categorical-neighborhood-mixing-test",
-        )
-        .expect("executable"),
-    )
-    .expect("runtime")
-}
-
 fn run_once(
     path: &std::path::Path,
     radius: f64,
 ) -> (CacheStatus, CategoricalNeighborhoodMixingResult, usize) {
     let mut fixture = fixture();
     let table = table(&mut fixture, vec![0, 1, 1, 2]);
-    let window = window(&fixture);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("input");
+    let window = line_window(&fixture);
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let mark_id = ScalarMarkId::new("histologic_compartment").expect("mark ID");
     let config = config(radius, 64, 1 << 20);
     let node = CategoricalNeighborhoodMixingAnalysisNode::new(
@@ -170,41 +54,21 @@ fn run_once(
         &config,
     )
     .expect("node");
-    let graph = WorkflowGraph::new([node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let durable_limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
-    let mut durable = DurableProject::open_or_create(path, durable_limits).expect("project");
-    let run = execute_algorithm_with_store(
-        &mut durable,
+    open_and_execute(
+        path,
         &mut fixture.project,
-        &graph,
         &node,
-        &scheduler,
-        ArtifactSchema::new("marklab.categorical_neighborhood_mixing", 1).expect("schema"),
-        runtime(),
-        &fixture.store,
+        ("marklab.categorical_neighborhood_mixing", 1),
+        Some(&fixture.store),
     )
-    .expect("run");
-    (run.cache_status, run.output, durable.execution_count())
 }
 
 #[test]
 fn three_class_cellvit_codes_produce_the_exact_mixing_matrix() {
     let mut fixture = fixture();
     let table = table(&mut fixture, vec![0, 1, 1, 2]);
-    let window = window(&fixture);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("input");
+    let window = line_window(&fixture);
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let mark_id = ScalarMarkId::new("histologic_compartment").expect("mark ID");
     let result =
         categorical_neighborhood_mixing(&input, &window, &mark_id, &config(1.6, 64, 1 << 20))
@@ -272,15 +136,8 @@ fn assert_close(actual: f64, expected: f64) {
 fn graph_and_resource_boundaries_fail_explicitly() {
     let mut fixture = fixture();
     let table = table(&mut fixture, vec![0, 1, 1, 2]);
-    let window = window(&fixture);
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("input");
+    let window = line_window(&fixture);
+    let input = declared_input(&fixture, &fixture.pattern, &table);
     let mark_id = ScalarMarkId::new("histologic_compartment").expect("mark ID");
     assert_eq!(
         categorical_neighborhood_mixing(&input, &window, &mark_id, &config(0.9, 64, 1 << 20)),
@@ -339,16 +196,5 @@ fn typed_pattern_codebook_must_match_the_mark_table_declaration() {
 
 #[test]
 fn categorical_mixing_reopens_as_a_hit_without_a_second_execution() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("project");
-    let first = run_once(&path, 1.6);
-    assert_eq!(first.0, CacheStatus::Miss);
-    assert_eq!(first.2, 1);
-    let replay = run_once(&path, 1.6);
-    assert_eq!(replay.0, CacheStatus::Hit);
-    assert_eq!(replay.1, first.1);
-    assert_eq!(replay.2, 1);
-    let changed = run_once(&path, 1.7);
-    assert_eq!(changed.0, CacheStatus::Miss);
-    assert_eq!(changed.2, 2);
+    assert_reopens(run_once, 1.6, [1.7]);
 }

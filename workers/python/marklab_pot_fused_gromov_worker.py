@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pinned POT worker for bounded entropic fused Gromov-Wasserstein alignment."""
 
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ from marklab_worker_support import fused_gromov
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    integer,
     read_request,
     require_versions,
     run_worker,
@@ -141,6 +141,9 @@ def main() -> None:
         lock_sha256=lock_digest,
         worker_sha256=worker_digest,
     )
+    output_limit = integer(
+        request["resources"]["maximum_output_bytes"], "maximum_output_bytes", 1, 16 * MIB
+    )
     fits = fit(request)
     best = min(fits, key=lambda fit: float(fit["regularized_objective"]))
     result = {
@@ -154,7 +157,7 @@ def main() -> None:
         "initialization_sensitivity": fits,
         "claim_status": "descriptive_alignment_not_correspondence",
     }
-    write_result(result, sort_keys=False, newline=False)
+    write_result(result, max_bytes=output_limit, sort_keys=False, newline=False)
 
 
 if __name__ == "__main__":

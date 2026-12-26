@@ -5,15 +5,13 @@ use geo::{
 use marklab_numerics::summation::neumaier_sum;
 
 use crate::{
-    common::stats::percentile_nearest_rank_sorted, geom::window::buffer_chord_error_bound_um,
+    common::stats::percentile_nearest_rank_sorted,
+    geom::window::{buffer_chord_error_bound_um, line_length, polygon_rings, polygon_vertices},
     Result,
 };
 
 use super::{
-    geometry::{
-        bounded, buffered, charge_overlay, line_length, line_vertices, polygon_vertices,
-        sample_lines, Point, RingIndex,
-    },
+    geometry::{bounded, buffered, charge_overlay, line_vertices, sample_lines, Point, RingIndex},
     input::{Design, Limits},
     invalid,
     preparation::SlideGeometry,
@@ -229,13 +227,7 @@ pub(super) fn derive(
     if bulk.0.is_empty() {
         return Ok(Front::unavailable(NO_BULK, bulk));
     }
-    let rings = MultiLineString::new(
-        bulk.0
-            .iter()
-            .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-            .cloned()
-            .collect(),
-    );
+    let rings = MultiLineString::new(bulk.0.iter().flat_map(polygon_rings).cloned().collect());
     let inner = buffered(
         &slide.window,
         -design.tissue_edge_tolerance_um,

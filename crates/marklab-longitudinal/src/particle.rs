@@ -77,7 +77,7 @@ pub fn particle_filter_and_smooth(
     for (time_index, (step, observation)) in spec.steps.iter().zip(&spec.observations).enumerate() {
         let mut proposed = Vec::with_capacity(spec.particles);
         for &particle in &particles {
-            let transition_mean = evaluate(step.transition, particle);
+            let transition_mean = step.transition.evaluate(particle);
             let noise = sample_normal(0.0, step.process_sd, &mut rng)?;
             let value = transition_mean + noise;
             if !value.is_finite() {
@@ -216,16 +216,8 @@ fn validate(spec: &ScalarParticleSmootherSpec) -> Result<u64, LongitudinalError>
             || step.process_sd < 0.0
             || !step.observation_sd.is_finite()
             || step.observation_sd <= 0.0
-            || [
-                step.transition.intercept,
-                step.transition.linear,
-                step.transition.quadratic,
-                step.observation.intercept,
-                step.observation.linear,
-                step.observation.quadratic,
-            ]
-            .iter()
-            .any(|value| !value.is_finite())
+            || !step.transition.is_finite()
+            || !step.observation.is_finite()
         {
             return Err(LongitudinalError::Invalid(
                 "particle step functions/noise scales are invalid".into(),
@@ -233,10 +225,6 @@ fn validate(spec: &ScalarParticleSmootherSpec) -> Result<u64, LongitudinalError>
         }
     }
     Ok(work)
-}
-
-fn evaluate(function: QuadraticFunction, value: f64) -> f64 {
-    function.intercept + value * (function.linear + value * function.quadratic)
 }
 
 fn sample_normal_vector(
@@ -269,7 +257,7 @@ fn normalize_log_weights(
         .iter()
         .zip(prior_weights)
         .map(|(&particle, &weight)| {
-            let residual = (observed - evaluate(observation, particle)) / observation_sd;
+            let residual = (observed - observation.evaluate(particle)) / observation_sd;
             weight.ln() - normalizer - 0.5 * residual * residual
         })
         .collect::<Vec<_>>();

@@ -3,17 +3,19 @@ use std::borrow::Cow;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::MaxTCalibrationProjectArgs;
+use super::cli_schema::InProject;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::cohort::max_t_calibration::{self, MaxTCalibrationOutput};
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.max-t-calibration+csv;version=1";
 
-pub(super) fn run(args: MaxTCalibrationProjectArgs) -> Result<(), CliError> {
-    let MaxTCalibrationProjectArgs { project, command } = args;
+pub(super) fn run(
+    args: InProject<crate::cohort::max_t_calibration::RunArgs>,
+) -> Result<(), CliError> {
+    let InProject { project, command } = args;
     const LABEL: &str = "Max-T calibration source";
     let memory_budget_mib = command.memory_budget_mib;
     let prepared =
@@ -62,16 +64,11 @@ pub(super) fn run(args: MaxTCalibrationProjectArgs) -> Result<(), CliError> {
             }
         },
     )?;
-    let run = durable::execute_node(
+    durable::run_node(
+        "max-t-calibration",
         &project,
         &node,
         ("marklab.cohort_max_t_calibration", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "max-t-calibration",
         &command.out,
-        &run.output,
-        run.cache_status,
     )
 }

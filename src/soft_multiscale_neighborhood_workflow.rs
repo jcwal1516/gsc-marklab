@@ -1,20 +1,19 @@
-use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_codec::{invalid, invalid_owned, unit_interval};
+use crate::workflow_node::{json_artifact, NodeKind, TypedNode};
 use std::io;
 
-use marklab_project::{ArtifactRef, MarklabProject};
+use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{
         DeclaredScalarPatternInput, ScalarMarkId, SoftMultiscaleNeighborhoodConfig,
         SoftMultiscaleNeighborhoodResult,
     },
     soft_multiscale_neighborhood::configuration_digest,
     soft_neighborhood_composition_workflow::valid_probability_vector,
+    soft_simplex_workflow::{SoftSimplexAnalysis, SoftSimplexEstimator},
     ObservationWindow2D,
 };
 
@@ -24,20 +23,11 @@ const CONFIG_KIND: &str =
 const RESULT_KIND: &str = "application/vnd.marklab.soft-multiscale-neighborhood+json;version=2";
 const POLICY: &[u8] = b"serial;one-exact-geometry-plan;strict-increasing-physical-radii;complete-simplex-target-rows;adjacent-scale-tv";
 
-/// Store-aware durable execution node for prespecified multiscale soft neighborhoods.
 pub struct SoftMultiscaleNeighborhoodAnalysisNode<'a> {
-    node: TypedNode<SoftMultiscaleNeighborhoodAnalysis<'a>>,
-}
-
-struct SoftMultiscaleNeighborhoodAnalysis<'a> {
-    input: &'a DeclaredScalarPatternInput<'a>,
-    window: &'a ObservationWindow2D,
-    mark_id: &'a ScalarMarkId,
-    config: &'a SoftMultiscaleNeighborhoodConfig,
+    node: TypedNode<SoftSimplexAnalysis<'a, SoftMultiscaleNeighborhoodConfig>>,
 }
 
 impl<'a> SoftMultiscaleNeighborhoodAnalysisNode<'a> {
-    /// Bind typed input, window, simplex mark, radius schedule, and limits to one node identity.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -46,75 +36,63 @@ impl<'a> SoftMultiscaleNeighborhoodAnalysisNode<'a> {
         mark_id: &'a ScalarMarkId,
         config: &'a SoftMultiscaleNeighborhoodConfig,
     ) -> Result<Self, NodeError> {
-        let declared = input
-            .revalidate_project(project)
-            .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(declared.digest(), window, mark_id, config)?;
-        let configuration_digest = config_ref.digest();
-        let analysis = SoftMultiscaleNeighborhoodAnalysis {
+        let node = SoftSimplexAnalysis {
             input,
             window,
             mark_id,
             config,
-        };
-        let node = TypedNode::register(
-            project,
-            id,
-            NodeKind::fixed(NODE_KIND, 1, POLICY),
-            analysis,
-            [pattern, declared, window_ref, config_ref],
-            configuration_digest,
-            adapter_identity("soft-multiscale-neighborhood-node-v2"),
-        )?;
+        }
+        .register(project, id)?;
         Ok(Self { node })
     }
 
-    /// Return the immutable workflow-node specification.
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
     }
 }
 
-impl NodeAnalysis for SoftMultiscaleNeighborhoodAnalysis<'_> {
+impl SoftSimplexEstimator for SoftMultiscaleNeighborhoodConfig {
     type Output = SoftMultiscaleNeighborhoodResult;
-    type Inputs = [ArtifactRef; 4];
+    const KIND: NodeKind = NodeKind::fixed(NODE_KIND, 1, POLICY);
+    const IMPLEMENTATION: &'static str = "soft-multiscale-neighborhood-node-v2";
+    const RESULT_KIND: &'static str = RESULT_KIND;
 
-    fn semantic_input_artifacts(&self) -> &[marklab_project::ArtifactId] {
-        self.input.semantic_artifact_ids()
-    }
-
-    fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let config = |declared| config_artifact(declared, self.window, self.mark_id, self.config);
-        crate::workflow_node::verify_declared_window_group(inputs, self.input, self.window, config)
-    }
-
-    fn execute(&self) -> Result<Self::Output, NodeError> {
-        crate::marks::soft_multiscale_neighborhood_composition(
-            self.input,
-            self.window,
-            self.mark_id,
-            self.config,
+    fn config_artifact(
+        &self,
+        declared_digest: ContentDigest,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<ArtifactRef, NodeError> {
+        json_artifact(
+            CONFIG_KIND,
+            &ConfigArtifact {
+                mark_id: mark_id.as_str(),
+                radii_um: self.radii_um(),
+                limits: self.limits(),
+                logical_digest: configuration_digest(declared_digest, window, mark_id, self)
+                    .to_string(),
+            },
         )
-        .map_err(NodeError::execution)
     }
 
-    fn encode_output(&self, output: &Self::Output) -> Result<Box<[u8]>, NodeError> {
-        validate(output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::encoding)?;
-        crate::workflow_node::pretty_json(output)
+    fn analyze(
+        &self,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> Result<Self::Output, NodeError> {
+        crate::marks::soft_multiscale_neighborhood_composition(input, window, mark_id, self)
+            .map_err(NodeError::execution)
     }
 
-    fn decode_output(&self, bytes: &[u8]) -> Result<Self::Output, NodeError> {
-        let output = serde_json::from_slice(bytes).map_err(NodeError::decode)?;
-        validate(&output, self.input, self.window, self.mark_id, self.config)
-            .map_err(NodeError::decode)?;
-        Ok(output)
-    }
-
-    fn output_kind(&self) -> &'static str {
-        RESULT_KIND
+    fn validate(
+        &self,
+        result: &Self::Output,
+        input: &DeclaredScalarPatternInput<'_>,
+        window: &ObservationWindow2D,
+        mark_id: &ScalarMarkId,
+    ) -> io::Result<()> {
+        validate(result, input, window, mark_id, self)
     }
 }
 
@@ -126,23 +104,6 @@ struct ConfigArtifact<'a> {
     radii_um: &'a [f64],
     limits: crate::marks::SoftMultiscaleNeighborhoodLimits,
     logical_digest: String,
-}
-
-fn config_artifact(
-    declared_digest: marklab_project::ContentDigest,
-    window: &ObservationWindow2D,
-    mark_id: &ScalarMarkId,
-    config: &SoftMultiscaleNeighborhoodConfig,
-) -> Result<ArtifactRef, NodeError> {
-    let digest = configuration_digest(declared_digest, window, mark_id, config);
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        mark_id: mark_id.as_str(),
-        radii_um: config.radii_um(),
-        limits: config.limits(),
-        logical_digest: digest.to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
 }
 
 fn validate(
@@ -244,9 +205,7 @@ fn validate(
                 };
                 match (observed, expected) {
                     (Some(observed), Some(expected)) => {
-                        !observed.is_finite()
-                            || !(0.0..=1.0).contains(observed)
-                            || observed.to_bits() != expected.to_bits()
+                        !unit_interval(*observed) || observed.to_bits() != expected.to_bits()
                     }
                     (None, None) => false,
                     _ => true,

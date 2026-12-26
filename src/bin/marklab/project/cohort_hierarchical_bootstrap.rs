@@ -17,9 +17,9 @@ use super::cli_schema::{
 };
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
-use crate::cli_error::require_identifier;
+use crate::cli_error::{memory_budget, require_identifier};
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.hierarchical-scalar-specimens-csv;version=1";
@@ -52,9 +52,7 @@ pub(super) fn run(args: CohortHierarchicalBootstrapProjectArgs) -> Result<(), Cl
         maximum_bootstrap_draws,
         memory_budget_mib,
     )?;
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     let input_path_identity = serde_json::to_vec(&input_path).map_err(|error| {
         CliError::Input(format!("input path is not JSON-serializable: {error}"))
     })?;
@@ -72,11 +70,7 @@ pub(super) fn run(args: CohortHierarchicalBootstrapProjectArgs) -> Result<(), Cl
         maximum_bootstrap_draws,
     )?;
     let retained = retained_bytes(input_bytes.len(), &requirements, replicates)?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "hierarchical-bootstrap retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("hierarchical-bootstrap", retained, memory_bytes)?;
     source.ensure_unchanged(LABEL)?;
 
     let analysis = HierarchicalBootstrapSpec {
@@ -101,17 +95,12 @@ pub(super) fn run(args: CohortHierarchicalBootstrapProjectArgs) -> Result<(), Cl
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "cohort-hierarchical-bootstrap",
         &project_path,
         &node,
         ("marklab.cohort_hierarchical_bootstrap", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "cohort-hierarchical-bootstrap",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 

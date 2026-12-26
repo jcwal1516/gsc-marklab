@@ -20,7 +20,6 @@ from marklab_worker_support import pymc_nuts
 from marklab_worker_support.nuts_contract import fit_summary, pymc_nuts_diagnostics
 from marklab_worker_support.posterior import summary
 from marklab_worker_support.protocol import (
-    MIB,
     backend_identity,
     require_versions,
     run_worker,
@@ -28,6 +27,7 @@ from marklab_worker_support.protocol import (
     serve,
 )
 from marklab_worker_support.student_t_hierarchy import (
+    INPUT_LIMIT,
     hierarchy_summaries,
     student_t_scale_from_sd,
     validate_request,
@@ -139,7 +139,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(pymc=pm.__version__)
-    serve(__file__, 2 * MIB, validate, fit)
+    serve(__file__, INPUT_LIMIT, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

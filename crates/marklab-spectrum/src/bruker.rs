@@ -31,20 +31,17 @@ pub enum BrukerTofMode {
     Reflector,
 }
 
-/// One acquisition converted to m/z, with the acquisition facts the conversion relied on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrukerAcquisition {
     /// Intensities at their calibrated m/z values; negative raw counts are set to zero.
     pub spectrum: MassSpectrum,
     /// Number of time points (`TD`).
     pub time_points: usize,
-    /// Byte order of the `fid` file.
     pub byte_order: BrukerByteOrder,
     /// Number of laser shots summed into the spectrum (`NoSHOTS`).
     pub laser_shots: u64,
     /// Time-of-flight mode, when `AQOP_m` is present.
     pub tof_mode: Option<BrukerTofMode>,
-    /// Number of negative raw intensities that were set to zero.
     pub negative_intensities_clipped: usize,
 }
 

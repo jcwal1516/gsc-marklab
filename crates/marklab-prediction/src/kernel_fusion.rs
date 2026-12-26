@@ -87,8 +87,7 @@ pub struct KernelFusionFoldResult {
     pub ridge_penalty: f64,
     pub inner_rmse: f64,
     pub inactive_modalities: Vec<String>,
-    /// `modality.feature` names of the features that are constant on this fold's training
-    /// patients, in declared order. They standardize to zero and are left out of every kernel.
+    /// `modality.feature` names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inactive_features: Vec<String>,
 }

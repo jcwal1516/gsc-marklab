@@ -1,80 +1,60 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
-    multisite_spatial_inference, numeric::stable_mean, ols::OlsContext, CohortInferenceError,
-    MultisiteInferenceResult, MultisiteInferenceSpec, SiteEffect, MAXIMUM_PATIENTS,
+    covariate::{standardize_columns, StandardizedColumns, MAXIMUM_NUISANCE_COVARIATES},
+    inference_design::{is_group_a, validate_label_pair},
+    multisite::at_site,
+    multisite_spatial_inference,
+    ols::{design_rows, OlsContext},
+    CohortInferenceError, MultisiteInferenceResult, MultisiteInferenceSpec, SiteEffect,
+    MAXIMUM_PATIENTS,
 };
 
-const MAXIMUM_NUISANCE_COVARIATES: usize = 32;
 const MAXIMUM_MULTISITE_COVARIATE_WORK: usize = 100_000_000;
 
-/// One independent patient in one site with an exact nuisance-covariate vector.
 #[derive(Clone, Debug)]
 pub struct MultisiteCovariatePatientRecord {
-    /// Globally unique stable patient identifier.
     pub patient_id: String,
-    /// Exact site identifier.
     pub site_id: String,
-    /// Exact declared group label.
     pub group: String,
-    /// Finite scalar endpoint.
     pub endpoint: f64,
-    /// Exact ordered nuisance-column names shared by every patient and site.
     pub covariate_names: Vec<String>,
-    /// Finite nuisance values aligned to `covariate_names`.
     pub covariates: Vec<f64>,
 }
 
-/// One site's adjusted patient-level group contrast.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdjustedSitePatientContrast {
-    /// Exact site identifier.
     pub site_id: String,
-    /// Group A patient count.
     pub group_a_count: usize,
-    /// Group B patient count.
     pub group_b_count: usize,
-    /// Adjusted group-A-minus-group-B coefficient.
     pub effect: f64,
-    /// OLS standard error of the adjusted group coefficient.
     pub standard_error: f64,
-    /// Full-model residual degrees of freedom.
     pub residual_degrees_of_freedom: usize,
-    /// Site-specific deterministic nuisance-column centers.
     pub covariate_centers: Vec<f64>,
-    /// Site-specific positive max-absolute-deviation scales.
     pub covariate_scales: Vec<f64>,
 }
 
-/// Adjusted site effects plus canonical fixed/REML pooling and sensitivity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MultisiteCovariateContrastResult {
-    /// Exact first group label.
     pub group_a: String,
-    /// Exact second group label.
     pub group_b: String,
-    /// Exact ordered nuisance-column names.
     pub covariate_names: Vec<String>,
-    /// Canonical site order and adjusted site effects.
     pub sites: Vec<AdjustedSitePatientContrast>,
-    /// Fixed-effect or REML pooled result.
     pub pooled: MultisiteInferenceResult,
 }
 
-/// Fit common nuisance columns separately by site, then pool adjusted group effects.
 pub fn multisite_covariate_patient_contrast(
     records: &[MultisiteCovariatePatientRecord],
     group_a: &str,
     group_b: &str,
     spec: &MultisiteInferenceSpec,
 ) -> Result<MultisiteCovariateContrastResult, CohortInferenceError> {
-    crate::require_identifier("multisite covariate group", group_a)?;
-    crate::require_identifier("multisite covariate group", group_b)?;
-    if group_a == group_b {
-        return Err(CohortInferenceError::InvalidInput(
-            "multisite covariate groups must be distinct exact non-empty labels".into(),
-        ));
-    }
+    validate_label_pair(
+        "multisite covariate group",
+        group_a,
+        group_b,
+        "must be distinct exact non-empty labels",
+    )?;
     if records.is_empty() || records.len() > MAXIMUM_PATIENTS {
         return Err(CohortInferenceError::InvalidInput(format!(
             "multisite covariate contrast requires 1 to {MAXIMUM_PATIENTS} patient rows"
@@ -113,21 +93,12 @@ pub fn multisite_covariate_patient_contrast(
                 record.patient_id
             )));
         }
-        let is_group_a = if record.group == group_a {
-            true
-        } else if record.group == group_b {
-            false
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                record.patient_id, record.group
-            )));
-        };
+        let in_group_a = is_group_a(&record.patient_id, &record.group, group_a, group_b)?;
         grouped.entry(&record.site_id).or_default().insert(
             &record.patient_id,
             Row {
                 endpoint: record.endpoint,
-                group_a: is_group_a,
+                group_a: in_group_a,
                 covariates: record.covariates.clone(),
             },
         );
@@ -158,53 +129,26 @@ pub fn multisite_covariate_patient_contrast(
                 "site {site_id}: each group must contain at least two patients"
             )));
         }
-        let mut centers = Vec::with_capacity(names.len());
-        let mut scales = Vec::with_capacity(names.len());
-        for (column, name) in names.iter().enumerate() {
-            let values = rows
-                .iter()
-                .map(|row| row.covariates[column])
-                .collect::<Vec<_>>();
-            let center = stable_mean(&values)?;
-            let scale = values
-                .iter()
-                .map(|value| (value - center).abs())
-                .fold(0.0_f64, f64::max);
-            if !scale.is_finite() || scale == 0.0 {
-                return Err(CohortInferenceError::InvalidInput(format!(
+        let StandardizedColumns {
+            centers,
+            scales,
+            mut columns,
+        } = standardize_columns(
+            rows.iter().map(|row| row.covariates.as_slice()),
+            names.len(),
+            |index| {
+                format!(
                     "site {site_id}: nuisance covariate {:?} must vary",
-                    name
-                )));
-            }
-            centers.push(center);
-            scales.push(scale);
-        }
-        let design = rows
-            .iter()
-            .map(|row| {
-                let mut design = Vec::with_capacity(full_columns);
-                design.push(1.0);
-                design.extend(
-                    row.covariates
-                        .iter()
-                        .enumerate()
-                        .map(|(column, value)| (value - centers[column]) / scales[column]),
-                );
-                design.push(f64::from(row.group_a));
-                design
-            })
-            .collect::<Vec<_>>();
+                    names[index]
+                )
+            },
+        )?;
+        columns.insert(0, vec![1.0; rows.len()]);
+        columns.push(rows.iter().map(|row| f64::from(row.group_a)).collect());
         let outcomes = rows.iter().map(|row| row.endpoint).collect::<Vec<_>>();
         let fit = OlsContext::Covariate
-            .fit(&design, &outcomes, Some(full_columns - 1), 0)
-            .map_err(|error| match error {
-                CohortInferenceError::InvalidInput(message) => {
-                    CohortInferenceError::InvalidInput(format!("site {site_id}: {message}"))
-                }
-                CohortInferenceError::NumericalFailure(message) => {
-                    CohortInferenceError::NumericalFailure(format!("site {site_id}: {message}"))
-                }
-            })?;
+            .fit(&design_rows(&columns), &outcomes, Some(full_columns - 1), 0)
+            .map_err(|error| at_site(site_id, error))?;
         sites.push(AdjustedSitePatientContrast {
             site_id: site_id.to_owned(),
             group_a_count,

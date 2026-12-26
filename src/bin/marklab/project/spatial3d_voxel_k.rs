@@ -1,7 +1,7 @@
 use marklab_spatial3d::{voxel_window_k3d, VoxelWindowK3dResult, VoxelWindowK3dSpec};
 use marklab_workflow::NodeError;
 
-use super::cli_schema::Spatial3dVoxelKFunctionProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     durable::{run_native_spec, Codec, NativeSpecCommand},
     CliError,
@@ -21,17 +21,10 @@ const COMMAND: NativeSpecCommand = NativeSpecCommand {
     codec: Codec::PrettyJson,
 };
 
-pub(super) fn run(args: Spatial3dVoxelKFunctionProjectArgs) -> Result<(), CliError> {
-    let Spatial3dVoxelKFunctionProjectArgs {
-        project: project_path,
-        input: input_path,
-        out: output_path,
-    } = args;
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
     run_native_spec(
         &COMMAND,
-        &project_path,
-        input_path,
-        &output_path,
+        args,
         |analysis: &VoxelWindowK3dSpec| {
             voxel_window_k3d(analysis.clone()).map_err(NodeError::execution)
         },

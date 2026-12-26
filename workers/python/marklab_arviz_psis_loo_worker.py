@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""ArviZ worker for PSIS-LOO on a complete pointwise log-likelihood matrix."""
 
 from __future__ import annotations
 
@@ -94,7 +93,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
     )
     if expected_values > maximum_values:
         raise ContractError("log-likelihood matrix exceeds resource limit")
-    integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
+    output_limit = integer(resources["maximum_output_bytes"], "resources.output", 1, 1_048_576)
     integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     return {
         "unit_ids": unit_ids,
@@ -102,6 +101,7 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
         "draws": draws,
         "relative_efficiency": relative_efficiency,
         "log_likelihood": log_likelihood,
+        "output_limit": output_limit,
     }
 
 
@@ -165,7 +165,7 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
 
 def main() -> None:
     require_versions(arviz=az.__version__, arviz_stats=arviz_stats.__version__)
-    serve(__file__, 16 * MIB, validate, fit)
+    serve(__file__, 16 * MIB, validate, fit, output_limit="output_limit")
 
 
 if __name__ == "__main__":

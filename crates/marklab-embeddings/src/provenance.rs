@@ -1,6 +1,9 @@
 use marklab_project::{ArtifactId, ContentDigest};
 
-use crate::{canonical_token::valid_token, EmbeddingError};
+use crate::{
+    canonical_token::{is_canonical_decimal, valid_token},
+    EmbeddingError,
+};
 
 mod validation;
 mod wire;
@@ -15,7 +18,6 @@ const RAW_CELLVIT_DIMENSION: u32 = 1_280;
 const MAX_DIMENSION: u32 = 65_536;
 const MAX_INPUT_CHANNELS: usize = 256;
 
-/// Canonical fixed-point decimal represented as a JSON string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalDecimal(String);
 
@@ -29,7 +31,6 @@ impl CanonicalDecimal {
         Ok(Self(value))
     }
 
-    /// Borrow the exact canonical decimal text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -39,7 +40,6 @@ impl CanonicalDecimal {
     }
 }
 
-/// Model, checkpoint, license, and extraction-layer provenance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingModelProvenance {
     model_family: String,
@@ -56,7 +56,6 @@ pub struct CellEmbeddingModelProvenance {
 }
 
 impl CellEmbeddingModelProvenance {
-    /// Validate the model and license declarations shared by both provenance versions.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         model_family: impl Into<String>,
@@ -107,7 +106,6 @@ impl CellEmbeddingModelProvenance {
     }
 }
 
-/// Declared tensor semantics, with the original CellViT profile retained for compatibility.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingTensorContract {
     version: u32,
@@ -174,7 +172,6 @@ impl CellEmbeddingTensorContract {
         Ok(tensor)
     }
 
-    /// Construct the version-one raw CellViT RGB H&E tensor profile.
     pub fn rgb_he_raw(
         output_dimension: u32,
         input_channel_mean: [CanonicalDecimal; 3],
@@ -201,13 +198,11 @@ impl CellEmbeddingTensorContract {
         })
     }
 
-    /// Fixed output-vector dimension.
     pub fn output_dimension(&self) -> u32 {
         self.output_dimension
     }
 }
 
-/// Execution, converter, and importer provenance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingExecutionProvenance {
     preprocessing_artifact_id: ArtifactId,
@@ -221,7 +216,6 @@ pub struct CellEmbeddingExecutionProvenance {
 }
 
 impl CellEmbeddingExecutionProvenance {
-    /// Validate exact execution dependencies and bounded converter/importer tokens.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         preprocessing_artifact_id: ArtifactId,
@@ -262,7 +256,6 @@ impl CellEmbeddingExecutionProvenance {
     }
 }
 
-/// Exact source, identity, context, and row-link artifact inputs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingInputArtifacts {
     source_cells_artifact_id: ArtifactId,
@@ -274,7 +267,6 @@ pub struct CellEmbeddingInputArtifacts {
 }
 
 impl CellEmbeddingInputArtifacts {
-    /// Bind all six required embedding input artifacts by exact identity.
     pub fn new(
         source_cells_artifact_id: ArtifactId,
         source_vectors_artifact_id: ArtifactId,
@@ -304,7 +296,6 @@ pub struct CellEmbeddingProvenance {
 }
 
 impl CellEmbeddingProvenance {
-    /// Validate a complete provenance value and its exact distinct dependency set.
     pub fn new(
         model: CellEmbeddingModelProvenance,
         tensor: CellEmbeddingTensorContract,
@@ -324,7 +315,6 @@ impl CellEmbeddingProvenance {
         Ok(provenance)
     }
 
-    /// Fixed output-vector dimension.
     pub fn output_dimension(&self) -> u32 {
         self.tensor.output_dimension
     }
@@ -334,7 +324,6 @@ impl CellEmbeddingProvenance {
         self.tensor.version
     }
 
-    /// Sorted exact set of thirteen direct artifact dependencies.
     pub fn direct_dependencies(&self) -> [ArtifactId; 13] {
         let mut dependencies = [
             self.model.checkpoint_artifact_id,
@@ -354,36 +343,4 @@ impl CellEmbeddingProvenance {
         dependencies.sort_unstable();
         dependencies
     }
-}
-
-fn is_canonical_decimal(value: &str) -> bool {
-    if value.is_empty() || value.starts_with('+') {
-        return false;
-    }
-    let (negative, unsigned) = match value.strip_prefix('-') {
-        Some(unsigned) => (true, unsigned),
-        None => (false, value),
-    };
-    if unsigned.is_empty() {
-        return false;
-    }
-    let mut parts = unsigned.split('.');
-    let integer = parts.next().unwrap_or_default();
-    let fraction = parts.next();
-    if parts.next().is_some()
-        || integer.is_empty()
-        || !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || (integer.len() > 1 && integer.starts_with('0'))
-    {
-        return false;
-    }
-    if let Some(fraction) = fraction {
-        if fraction.is_empty()
-            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-            || fraction.ends_with('0')
-        {
-            return false;
-        }
-    }
-    !(negative && unsigned == "0")
 }

@@ -1,15 +1,11 @@
 use super::model::Availability;
-use std::{fmt::Write as _, fs, path::Path};
+use std::{fmt::Write as _, path::Path};
 
 use marklab_policy::Maturity;
 
 use super::model::MultiplexStudyResult;
-use crate::{output::OutputTransaction, workflow::ContentDigest, MarklabError, Result};
+use crate::{output::OutputTransaction, workflow::ContentDigest, Result};
 
-/// Atomically publish the scientific JSON, claim-bounded Markdown report and content manifest.
-///
-/// Uses the output transaction: a nonempty destination is never overwritten. Partial
-/// study invocations have no result to publish. This does not promote the result's evidence.
 pub fn publish_multiplex_study(result: &MultiplexStudyResult, output: &Path) -> Result<()> {
     result.validate_claim_state()?;
     let mut json = serde_json::to_vec_pretty(result)?;
@@ -28,8 +24,7 @@ pub fn publish_multiplex_study(result: &MultiplexStudyResult, output: &Path) -> 
         ("report.md", report.as_bytes()),
         ("manifest.json", manifest.as_slice()),
     ] {
-        let path = transaction.staging_path().join(name);
-        fs::write(&path, bytes).map_err(|error| MarklabError::io(&path, error))?;
+        transaction.write(name, bytes)?;
     }
     transaction.commit()
 }

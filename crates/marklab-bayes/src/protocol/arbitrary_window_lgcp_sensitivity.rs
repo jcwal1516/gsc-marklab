@@ -1,7 +1,6 @@
-//! Kernel sensitivity results and RMS shifts for the arbitrary-window log-Gaussian Cox process.
-
 use super::arbitrary_window_lgcp_fit::InputIdentity;
 use super::arbitrary_window_lgcp_fit::SpatialPpc;
+use super::scenario_shift::GridSummary;
 use crate::FitState;
 use crate::GriddedLgcpPosterior;
 use crate::PosteriorDiagnostics;
@@ -25,6 +24,7 @@ pub struct Scenario {
     pub intercept_standardized_shift: f64,
     pub coefficient_standardized_shift: f64,
     pub latent_field_rms_standardized_shift: f64,
+    /// Not part of `maximum_standardized_shift`.
     pub expected_count_rms_relative_shift: f64,
     pub maximum_standardized_shift: f64,
     pub material_change: bool,
@@ -32,22 +32,12 @@ pub struct Scenario {
 
 #[derive(Debug, Serialize)]
 pub struct SensitivityResult {
-    pub format: String,
+    pub format: &'static str,
     pub version: u32,
     pub scenarios: Vec<Scenario>,
-    pub all_fits_complete: bool,
-    pub maximum_standardized_shift: f64,
-    pub material_standardized_shift: f64,
-    pub material_scenarios: Vec<String>,
+    #[serde(flatten)]
+    pub summary: GridSummary,
     pub total_draw_node_work: u64,
     pub statistical_unit: StatisticalUnit,
     pub claim_status: ClaimStatus,
-}
-
-pub fn rms_difference(left: impl Iterator<Item = f64>, right: impl Iterator<Item = f64>) -> f64 {
-    let differences = left
-        .zip(right)
-        .map(|(left, right)| (left - right).powi(2))
-        .collect::<Vec<_>>();
-    (differences.iter().sum::<f64>() / differences.len() as f64).sqrt()
 }

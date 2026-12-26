@@ -1,9 +1,12 @@
 use std::collections::HashSet;
 
 use super::{
-    inference_design::{validate_permutation_count, validate_two_group_labels, LabelPermutation},
-    neumaier_sum, CohortInferenceError, EnergyMetric, Fingerprint, InferenceDesign, MmdEstimator,
-    MmdKernel, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
+    inference_design::{
+        compile_population_independence, is_group_a, validate_permutation_count,
+        validate_two_group_labels,
+    },
+    neumaier_sum, CohortInferenceError, EnergyMetric, Fingerprint, InferenceAlternative,
+    InferenceDesign, MmdEstimator, MmdKernel, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
 };
 
 const ENERGY_NAMESPACE: u64 = 0x656e_6572_6779_5f70;
@@ -43,12 +46,17 @@ impl PairwiseStatistic {
             }
         }
         validate_permutation_count(permutations)?;
-        let (labels, group_a_count) = fingerprint_labels(fingerprints, group_a, group_b)?;
-        let n = fingerprints.len();
-        let (namespace, matrix_name, work_name) = match self {
-            Self::Energy(_) => (ENERGY_NAMESPACE, "energy distance", "energy matrix"),
-            Self::Mmd(..) => (MMD_NAMESPACE, "MMD kernel", "MMD kernel"),
+        let (namespace, name, matrix_name, work_name) = match self {
+            Self::Energy(_) => (
+                ENERGY_NAMESPACE,
+                "energy distance",
+                "energy distance",
+                "energy matrix",
+            ),
+            Self::Mmd(..) => (MMD_NAMESPACE, "MMD", "MMD kernel", "MMD kernel"),
         };
+        let (labels, group_a_count) = fingerprint_labels(fingerprints, group_a, group_b, name)?;
+        let n = fingerprints.len();
         let elements = n
             .checked_mul(n)
             .filter(|&size| size <= MAXIMUM_ELEMENTS)
@@ -66,13 +74,15 @@ impl PairwiseStatistic {
             )));
         }
 
-        let permutation = LabelPermutation::new(
+        let design = compile_population_independence(
             fingerprints.iter().map(|p| p.patient_id.as_str()),
-            labels,
+            &labels,
             assignments,
+            "fingerprint",
             permutations,
             seed,
             namespace,
+            InferenceAlternative::Greater,
         )?;
         let matrix = self.matrix(fingerprints)?;
         let mut a = Vec::with_capacity(group_a_count);
@@ -89,10 +99,10 @@ impl PairwiseStatistic {
             }
             self.evaluate(&matrix, &a, &b)
         };
-        let observed = evaluate(&permutation.observed)?;
-        let p_value = permutation.upper_tail(observed, evaluate)?;
+        let observed = evaluate(&labels)?;
+        let p_value = design.label_p_value(&labels, observed, evaluate)?;
         Ok(Comparison {
-            design: permutation.design,
+            design,
             group_a_count,
             observed,
             p_value,
@@ -168,7 +178,7 @@ impl PairwiseStatistic {
                 "{name} statistic produced a non-finite value"
             )));
         }
-        Ok(if value == 0.0 { 0.0 } else { value })
+        Ok(marklab_numerics::canonical_zero(value))
     }
 }
 
@@ -176,25 +186,26 @@ fn fingerprint_labels(
     fingerprints: &[Fingerprint],
     group_a: &str,
     group_b: &str,
+    name: &str,
 ) -> Result<(Vec<bool>, usize), CohortInferenceError> {
     if fingerprints.is_empty() || fingerprints.len() > MAXIMUM_PATIENTS {
         return Err(CohortInferenceError::InvalidInput(format!(
-            "MMD requires 1 to {MAXIMUM_PATIENTS} patient fingerprints"
+            "{name} requires 1 to {MAXIMUM_PATIENTS} patient fingerprints"
         )));
     }
     let features = &fingerprints[0].features;
     if features.is_empty() {
-        return Err(CohortInferenceError::InvalidInput(
-            "MMD feature names must be non-empty".into(),
-        ));
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{name} feature names must be non-empty"
+        )));
     }
     for feature in features {
-        crate::require_identifier("MMD feature name", feature)?;
+        crate::require_identifier(&format!("{name} feature name"), feature)?;
     }
     if features.iter().collect::<HashSet<_>>().len() != features.len() {
-        return Err(CohortInferenceError::InvalidInput(
-            "MMD feature names must be unique".into(),
-        ));
+        return Err(CohortInferenceError::InvalidInput(format!(
+            "{name} feature names must be unique"
+        )));
     }
     let mut patient_ids = HashSet::with_capacity(fingerprints.len());
     let mut group_a_count = 0usize;
@@ -207,17 +218,14 @@ fn fingerprint_labels(
                 fingerprint.patient_id
             )));
         }
-        if fingerprint.group == group_a {
-            group_a_count += 1;
-            labels.push(true);
-        } else if fingerprint.group == group_b {
-            labels.push(false);
-        } else {
-            return Err(CohortInferenceError::InvalidInput(format!(
-                "patient {} has undeclared group {:?}",
-                fingerprint.patient_id, fingerprint.group
-            )));
-        }
+        let in_group_a = is_group_a(
+            &fingerprint.patient_id,
+            &fingerprint.group,
+            group_a,
+            group_b,
+        )?;
+        group_a_count += usize::from(in_group_a);
+        labels.push(in_group_a);
         if fingerprint.features != *features || fingerprint.values.len() != features.len() {
             return Err(CohortInferenceError::InvalidInput(format!(
                 "patient {} does not have the exact complete feature set",

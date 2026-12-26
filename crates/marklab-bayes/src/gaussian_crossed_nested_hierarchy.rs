@@ -7,9 +7,12 @@ use serde::{Deserialize, Serialize};
 use crate::ClaimStatus;
 use crate::{
     model::{
-        MODEL_FORMAT, MODEL_VERSION, PYMC_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
+        pymc_contract, MODEL_FORMAT, MODEL_VERSION, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
     },
-    validation::{diagnostics_satisfy_policy, is_sha256, validate_scalar_summary, SummarySupport},
+    validation::{
+        claim_if_complete, differs_from_observed, is_sha256, mean_and_sample_sd,
+        validate_fit_state, validate_scalar_summary, SummarySupport,
+    },
     BackendContract, BayesError, DiagnosticPolicy, FitState, NutsSamplingSpec,
     PosteriorDiagnostics, SamplingSummary, ScalarSummary, WorkerBackend,
 };
@@ -20,7 +23,6 @@ use marklab_core::vocabulary::StatisticalUnit;
 const MAXIMUM_OBSERVATIONS: usize = 4_096;
 const MAXIMUM_TOTAL_ITERATIONS: u64 = 400_000;
 
-/// One scalar measurement in an identified nested/crossed Gaussian hierarchy.
 #[derive(Clone, Debug, Serialize)]
 pub struct GaussianCrossedNestedObservation {
     pub patient_id: String,
@@ -163,12 +165,7 @@ impl GaussianCrossedNestedHierarchyWorkerRequest {
         Ok(Self {
             format: WORKER_REQUEST_FORMAT,
             version: WORKER_REQUEST_VERSION,
-            backend: BackendContract::new(
-                "pymc",
-                PYMC_VERSION,
-                environment_lock_sha256,
-                worker_sha256,
-            ),
+            backend: pymc_contract(environment_lock_sha256, worker_sha256),
             model: GaussianCrossedNestedHierarchyModelIr {
                 format: MODEL_FORMAT,
                 version: MODEL_VERSION,
@@ -514,34 +511,21 @@ impl GaussianCrossedNestedWorkerResult {
                 "crossed/nested posterior predictive summary is invalid".into(),
             ));
         }
-        let observed_mean = request
-            .observations
-            .iter()
-            .map(|row| row.outcome)
-            .sum::<f64>()
-            / request.observations.len() as f64;
-        let observed_sd = (request
-            .observations
-            .iter()
-            .map(|row| (row.outcome - observed_mean).powi(2))
-            .sum::<f64>()
-            / (request.observations.len() - 1) as f64)
-            .sqrt();
-        if (ppc.observed_outcome_mean - observed_mean).abs() > 1e-12 * observed_mean.abs().max(1.0)
-            || (ppc.observed_outcome_sd - observed_sd).abs() > 1e-12 * observed_sd.abs().max(1.0)
+        let (observed_mean, observed_sd) =
+            mean_and_sample_sd(request.observations.iter().map(|row| row.outcome));
+        if differs_from_observed(ppc.observed_outcome_mean, observed_mean)
+            || differs_from_observed(ppc.observed_outcome_sd, observed_sd)
         {
             return Err(BayesError::WorkerContract(
                 "crossed/nested worker changed observed PPC summaries".into(),
             ));
         }
-        if (self.fit_state == FitState::Complete)
-            != diagnostics_satisfy_policy(&self.diagnostics, &request.diagnostic_policy)
-        {
-            return Err(BayesError::WorkerContract(
-                "crossed/nested fit state disagrees with diagnostics".into(),
-            ));
-        }
-        Ok(())
+        validate_fit_state(
+            self.fit_state,
+            &self.diagnostics,
+            &request.diagnostic_policy,
+            "crossed/nested fit state disagrees with diagnostics",
+        )
     }
 
     pub fn into_fit(
@@ -564,11 +548,10 @@ impl GaussianCrossedNestedWorkerResult {
                 "conditional_gaussian_residuals",
                 "random_effects_are_independent_under_the_declared_parameterization",
             ],
-            claim_status: if self.fit_state == FitState::Complete {
-                ClaimStatus::ExperimentalIdentifiedHierarchy
-            } else {
-                ClaimStatus::DiagnosticOnlyNonconverged
-            },
+            claim_status: claim_if_complete(
+                self.fit_state,
+                ClaimStatus::ExperimentalIdentifiedHierarchy,
+            ),
             sampling: self.sampling,
             posterior: self.posterior,
             variance_partition: self.variance_partition,

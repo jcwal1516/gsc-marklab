@@ -1,15 +1,11 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn single_pixel_raster_minkowski_and_disk_curves_match_oracles() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("morphology.json");
-    fs::write(
-        &input,
+    let result = run(
+        "topology raster-morphology",
         r#"{
   "mask":[
     [false,false,false,false,false],
@@ -24,25 +20,7 @@ fn single_pixel_raster_minkowski_and_disk_curves_match_oracles() {
   "radii_um":[0.0,2.0],
   "timeout_seconds":30
 }"#,
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "raster-morphology",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).unwrap()).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.raster_morphology");
     assert_eq!(result["backend"]["name"], "scikit-image");
     assert_eq!(result["backend"]["version"], "0.26.0");

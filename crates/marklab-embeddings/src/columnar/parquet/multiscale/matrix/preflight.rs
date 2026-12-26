@@ -27,7 +27,7 @@ use super::super::super::{
 use super::profile::COLUMN_COUNT;
 use crate::columnar::{
     multiscale::{
-        enforce_decoded_budget, enforce_file_budget, matrix_decoded_bytes, matrix_metadata,
+        enforce_decoded_budget, enforce_file_budget, matrix_metadata, matrix_table_decoded_bytes,
         validate_matrix_domain, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
     },
     parquet::{
@@ -38,7 +38,6 @@ use crate::columnar::{
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
 
-/// Validated structural declaration for one canonical multiscale Parquet matrix table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MultiscaleMatrixParquetPreflight {
     entity_kind: EmbeddingEntityKind,
@@ -65,37 +64,30 @@ impl MultiscaleMatrixParquetPreflight {
         }
     }
 
-    /// Exact typed entity family.
     pub fn entity_kind(self) -> EmbeddingEntityKind {
         self.entity_kind
     }
 
-    /// Recomputed factual QC and logical identity.
     pub fn qc_summary(self) -> MultiscaleEmbeddingQcSummary {
         self.qc_summary
     }
 
-    /// Exact canonical row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Fixed embedding dimension.
     pub fn dimension(self) -> u32 {
         self.dimension
     }
 
-    /// Number of canonical row groups.
     pub fn row_group_count(self) -> u32 {
         self.row_group_count
     }
 
-    /// Exact encoded Parquet file length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// SHA-256 of the exact preflighted bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -166,7 +158,7 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
     enforce_file_budget(encoded_byte_len, budgets)?;
     validate_matrix_domain(table)?;
     let row_count = table.row_count();
-    enforce_decoded_budget(decoded_bytes(table)?, budgets)?;
+    enforce_decoded_budget(matrix_table_decoded_bytes(table, ROW_GROUP_ROWS)?, budgets)?;
     let RawFooter {
         raw,
         footer_start,
@@ -516,25 +508,6 @@ pub(in crate::columnar::parquet) fn column_profile_for(
         2 => Ok((Type::BYTE_ARRAY, &["embedding_status"])),
         _ => Err(parquet_failure(ParquetFailure::InvalidRowGroup)),
     }
-}
-
-fn decoded_bytes(table: &dyn MultiscaleMatrixTable) -> Result<u64, ColumnarError> {
-    let mut total = 0_u64;
-    let mut start = 0_usize;
-    while start < table.row_count() {
-        let end = start
-            .checked_add(ROW_GROUP_ROWS)
-            .map(|value| value.min(table.row_count()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        total = total
-            .checked_add(
-                u64::try_from(matrix_decoded_bytes(table, start, end)?)
-                    .map_err(|_| ColumnarError::SizeOverflow)?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-        start = end;
-    }
-    Ok(total)
 }
 
 pub(in crate::columnar::parquet) fn footer_compact_limits(

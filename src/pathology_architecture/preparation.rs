@@ -1,19 +1,16 @@
 use std::collections::BTreeSet;
 
 use geo::{unary_union, Area, BooleanOps, MultiLineString, MultiPolygon, Polygon};
-use rstar::{
-    primitives::{GeomWithData, Rectangle},
-    RTree, RTreeObject,
-};
+use rstar::{RTree, RTreeObject};
 
 use crate::{
     common::{bounded_label, finite::coordinate_key},
-    geom::window::single_frame_registry,
+    geom::window::{polygon_rings, polygon_vertices, single_frame_registry},
     CoordinateFrameId, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
 use super::{
-    geometry::{bounded, charge_overlay, parse_multilinestring, polygon_vertices, RingIndex},
+    geometry::{bounded, charge_overlay, parse_multilinestring, polygon_boxes, RingIndex},
     host_memory::{admitted_resources, ESTIMATE_BYTES_PER_INPUT_BYTE},
     input::{Recipe, Slide},
     invalid, UNCLASSIFIED,
@@ -353,9 +350,7 @@ fn prepare_slide(
     let regions = RingIndex::from_lines(class_regions.iter().enumerate().flat_map(
         |(class, regions)| {
             regions.0.iter().flat_map(move |polygon| {
-                std::iter::once(polygon.exterior())
-                    .chain(polygon.interiors())
-                    .map(move |ring| (class as u32, ring))
+                polygon_rings(polygon).map(move |ring| (class as u32, ring))
             })
         },
     ));
@@ -443,23 +438,11 @@ fn prepare_slide(
 /// Measure overlap directly. Union-area rounding grows with total boundary length and can
 /// exceed the overlap tolerance even for disjoint regions.
 fn region_overlap_area(polygons: &[Polygon<f64>], remaining: &mut usize) -> Result<f64> {
-    let boxes = polygons
-        .iter()
-        .enumerate()
-        .map(|(index, polygon)| {
-            let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-            for point in &polygon.exterior().0 {
-                low = [low[0].min(point.x), low[1].min(point.y)];
-                high = [high[0].max(point.x), high[1].max(point.y)];
-            }
-            GeomWithData::new(Rectangle::from_corners(low, high), index)
-        })
-        .collect::<Vec<_>>();
+    let boxes = polygon_boxes(polygons);
     let vertices = polygons
         .iter()
         .map(|polygon| {
-            std::iter::once(polygon.exterior())
-                .chain(polygon.interiors())
+            polygon_rings(polygon)
                 .map(|ring| ring.0.len())
                 .sum::<usize>()
         })

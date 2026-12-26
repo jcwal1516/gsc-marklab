@@ -26,7 +26,7 @@ pub(crate) fn read_spec(input_path: &Path) -> Result<(SparseCarSpec, Vec<u8>), C
     Ok((spec, bytes))
 }
 
-fn map_error(error: SparseCarError) -> CliError {
+pub(crate) fn map_error(error: SparseCarError) -> CliError {
     match error {
         SparseCarError::InvalidInput(message) | SparseCarError::ResourceLimit(message) => {
             CliError::Input(message)

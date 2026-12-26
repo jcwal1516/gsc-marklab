@@ -4,6 +4,8 @@ use std::fs;
 
 use assert_cmd::Command;
 
+use crate::sbc_diagnostics::assert_calibrated;
+
 const CHAINS: u64 = 2;
 const DRAWS_PER_CHAIN: u64 = 2000;
 
@@ -81,26 +83,7 @@ fn numpyro_hierarchy_sbc_has_bounded_ranks_coverage_and_failures() {
                     <= CHAINS * DRAWS_PER_CHAIN
         }));
     for parameter in ["global_mean", "between_patient_sd"] {
-        assert_eq!(
-            result["diagnostics"][parameter]["rank_histogram"]
-                .as_array()
-                .expect("histogram")
-                .iter()
-                .map(|value| value.as_u64().expect("count"))
-                .sum::<u64>(),
-            20
-        );
-        assert!(
-            result["diagnostics"][parameter]["rank_uniformity_p_value"]
-                .as_f64()
-                .expect("rank p")
-                >= 0.001
-        );
-        assert!((0.7..=1.0).contains(
-            &result["diagnostics"][parameter]["coverage_90"]
-                .as_f64()
-                .expect("coverage")
-        ));
+        assert_calibrated(&result["diagnostics"][parameter], 0.7);
     }
     assert_eq!(
         result["claim_status"],

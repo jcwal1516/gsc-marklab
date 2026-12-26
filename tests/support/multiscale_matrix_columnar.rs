@@ -7,9 +7,10 @@ use marklab::{
         SlideEmbeddingTable,
     },
     workflow::{ArtifactId, ContentDigest},
-    CohortHierarchy, HierarchyId, HierarchyNode, PatchId, PatientId, RegionId, ReplicationRole,
-    SlideId,
+    HierarchyId, PatchId, RegionId, SlideId,
 };
+
+use crate::slide_domain::slide_hierarchy;
 
 pub const LARGE: usize = 256 * 1024 * 1024;
 
@@ -35,34 +36,11 @@ fn region(value: &str) -> RegionId {
 }
 
 pub fn matrix_fixture() -> MatrixFixture {
-    let patient = HierarchyId::from(PatientId::new("matrix-patient").expect("patient ID"));
     let slide = SlideId::new("matrix-slide").expect("slide ID");
-    let slide_node = HierarchyId::from(slide.clone());
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide_node.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    for id in ["patch-a", "patch-b", "patch-c", "patch-d"] {
-        nodes.push(HierarchyNode::new(
-            HierarchyId::from(patch(id)),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        ));
-    }
-    for id in ["region-a", "region-b"] {
-        nodes.push(HierarchyNode::new(
-            HierarchyId::from(region(id)),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        ));
-    }
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("matrix hierarchy");
+    let patches =
+        ["patch-a", "patch-b", "patch-c", "patch-d"].map(|id| HierarchyId::from(patch(id)));
+    let regions = ["region-a", "region-b"].map(|id| HierarchyId::from(region(id)));
+    let hierarchy = slide_hierarchy("matrix-patient", &slide, patches.into_iter().chain(regions));
     let expected_patches = ExpectedPatchSet::new(
         &hierarchy,
         slide.clone(),
@@ -159,33 +137,11 @@ pub fn patch_fixture_with_rows(
     row_count: usize,
     dimension: u32,
 ) -> (ExpectedPatchSet, PatchEmbeddingTable) {
-    let patient = HierarchyId::from(PatientId::new("scale-patient").expect("patient ID"));
     let slide = SlideId::new("scale-slide").expect("slide ID");
-    let slide_node = HierarchyId::from(slide.clone());
     let patch_ids = (0..row_count)
         .map(|index| patch(&format!("scale-patch-{index:08}")))
         .collect::<Vec<_>>();
-    let mut nodes = Vec::with_capacity(row_count + 2);
-    nodes.push(HierarchyNode::new(
-        patient.clone(),
-        None,
-        ReplicationRole::BiologicalUnit,
-    ));
-    nodes.push(HierarchyNode::new(
-        slide_node.clone(),
-        None,
-        ReplicationRole::TechnicalReplicate {
-            biological_source: patient,
-        },
-    ));
-    nodes.extend(patch_ids.iter().cloned().map(|patch_id| {
-        HierarchyNode::new(
-            HierarchyId::from(patch_id),
-            Some(slide_node.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("scale hierarchy");
+    let hierarchy = slide_hierarchy("scale-patient", &slide, patch_ids.iter().cloned());
     let expected = ExpectedPatchSet::new(
         &hierarchy,
         slide,

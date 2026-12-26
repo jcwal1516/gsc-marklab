@@ -1,6 +1,7 @@
 use crate::common::stats::mean_all_finite;
 use crate::errors::{MarklabError, Result};
 use crate::registration::landmarks::LandmarkPair;
+use marklab_numerics::dense::gauss_jordan_solve;
 
 #[cfg(test)]
 thread_local! {
@@ -221,8 +222,9 @@ pub fn fit_affine(landmarks: &[LandmarkPair]) -> Result<Transform2D> {
         }
     }
 
-    let mut x_coefficients = solve_3x3(normal, target_x)?;
-    let mut y_coefficients = solve_3x3(normal, target_y)?;
+    let normal = normal.map(Vec::from);
+    let mut x_coefficients = solve_affine_row(&normal, &target_x)?;
+    let mut y_coefficients = solve_affine_row(&normal, &target_y)?;
     for (coefficients, target_mean) in [
         (&mut x_coefficients, target_x_mean),
         (&mut y_coefficients, target_y_mean),
@@ -284,57 +286,12 @@ pub(crate) fn validate_landmarks(landmarks: &[LandmarkPair]) -> Result<()> {
     }
 }
 
-fn solve_3x3(mut matrix: [[f64; 3]; 3], mut rhs: [f64; 3]) -> Result<[f64; 3]> {
-    let matrix_scale = matrix
-        .iter()
-        .flat_map(|row| row.iter())
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
-    let singular_threshold = matrix_scale.max(1.0) * 1.0e-12;
-
-    for pivot_col in 0..3 {
-        let pivot_row = (pivot_col..3)
-            .max_by(|&a, &b| {
-                matrix[a][pivot_col]
-                    .abs()
-                    .total_cmp(&matrix[b][pivot_col].abs())
-            })
-            .expect("non-empty pivot range");
-        if matrix[pivot_row][pivot_col].abs() <= singular_threshold {
-            return Err(MarklabError::Compute(
-                "landmark geometry is singular for affine transform".into(),
-            ));
-        }
-        if pivot_row != pivot_col {
-            matrix.swap(pivot_col, pivot_row);
-            rhs.swap(pivot_col, pivot_row);
-        }
-
-        let pivot = matrix[pivot_col][pivot_col];
-        for value in matrix[pivot_col].iter_mut().skip(pivot_col) {
-            *value /= pivot;
-        }
-        rhs[pivot_col] /= pivot;
-
-        let pivot_row_values = matrix[pivot_col];
-        for (row_index, row_values) in matrix.iter_mut().enumerate() {
-            if row_index == pivot_col {
-                continue;
-            }
-            let factor = row_values[pivot_col];
-            for (value, pivot_value) in row_values
-                .iter_mut()
-                .zip(pivot_row_values.iter())
-                .skip(pivot_col)
-            {
-                *value -= factor * pivot_value;
-            }
-            rhs[row_index] -= factor * rhs[pivot_col];
-        }
-    }
-
-    if rhs.iter().all(|value| value.is_finite()) {
-        Ok(rhs)
+fn solve_affine_row(normal: &[Vec<f64>], target: &[f64; 3]) -> Result<Vec<f64>> {
+    let coefficients = gauss_jordan_solve(normal, target).ok_or_else(|| {
+        MarklabError::Compute("landmark geometry is singular for affine transform".into())
+    })?;
+    if coefficients.iter().all(|value| value.is_finite()) {
+        Ok(coefficients)
     } else {
         Err(MarklabError::Compute(
             "affine solve produced non-finite coefficients".into(),

@@ -8,7 +8,6 @@ use crate::{digest::FramedDigest, expected::BinaryInput, EmbeddingError, Expecte
 const MAGIC: &[u8; 8] = b"ML-CIM\0\x01";
 const DIGEST_DOMAIN: &[u8] = b"marklab-cell-embedding-identity-map-v1";
 
-/// One explicit source-local identifier to canonical `CellId` mapping.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellIdentityMapEntry {
     source_cell_id: String,
@@ -16,7 +15,6 @@ pub struct CellIdentityMapEntry {
 }
 
 impl CellIdentityMapEntry {
-    /// Check the source-local ID against [`marklab_core::IDENTIFIER_RULE`].
     pub fn new(source_cell_id: impl Into<String>, cell_id: CellId) -> Result<Self, EmbeddingError> {
         let source_cell_id = source_cell_id.into();
         if !marklab_core::is_valid_identifier(&source_cell_id) {
@@ -33,13 +31,11 @@ impl CellIdentityMapEntry {
         &self.source_cell_id
     }
 
-    /// Explicit canonical target.
     pub fn cell_id(&self) -> &CellId {
         &self.cell_id
     }
 }
 
-/// Immutable one-to-one mapping from source-local identifiers to expected cells.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellIdentityMap {
     source_cells_artifact_id: ArtifactId,
@@ -50,7 +46,6 @@ pub struct CellIdentityMap {
 }
 
 impl CellIdentityMap {
-    /// Validate source ordering, uniqueness, and exact expected-cell range.
     pub fn new(
         source_cells_artifact_id: ArtifactId,
         expected_cells_artifact_id: ArtifactId,
@@ -87,17 +82,14 @@ impl CellIdentityMap {
         })
     }
 
-    /// Source-cell artifact whose local identifiers form this map's domain.
     pub fn source_cells_artifact_id(&self) -> ArtifactId {
         self.source_cells_artifact_id
     }
 
-    /// Expected-cell artifact whose cells form this map's range.
     pub fn expected_cells_artifact_id(&self) -> ArtifactId {
         self.expected_cells_artifact_id
     }
 
-    /// Logical expected-set identity validated when this map was constructed.
     pub fn expected_cells_logical_digest(&self) -> ContentDigest {
         self.expected_cells_logical_digest
     }
@@ -107,12 +99,10 @@ impl CellIdentityMap {
         &self.entries
     }
 
-    /// Domain-separated digest binding dependencies and ordered pairs.
     pub fn logical_digest(&self) -> ContentDigest {
         self.logical_digest
     }
 
-    /// Encode the exact streamable identity-map artifact bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, EmbeddingError> {
         let required = self.encoded_byte_len()?;
         let count = u64::try_from(self.entries.len()).map_err(|_| EmbeddingError::SizeOverflow)?;
@@ -143,7 +133,6 @@ impl CellIdentityMap {
         Ok(required)
     }
 
-    /// Decode exact bytes and rebind their logical identity to explicit dependencies.
     pub fn from_bytes(
         bytes: &[u8],
         maximum_bytes: usize,

@@ -1,10 +1,11 @@
-use std::io::{Cursor, SeekFrom, Write};
+use std::io::{Cursor, Read, Write};
 
 use marklab_project::{ArtifactReadSeek, ContentDigest};
 
 use super::{
-    enforce_retained, io_error, CellVitCsvField, CsvFailure, SourceBundleBudgets,
-    SourceBundleError, SourceFileKind, SourceIoFailure, SourceIoOperation,
+    bounded_length, enforce_retained, io_error, rewind, CellVitCsvField, CsvFailure,
+    RetryingReader, SourceBundleBudgets, SourceBundleError, SourceFileKind, SourceIoFailure,
+    SourceIoOperation,
 };
 
 const MAX_CSV_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -106,7 +107,6 @@ pub struct CellVitCsvSummary {
 }
 
 impl CellVitCsvSummary {
-    /// Validate one complete borrowed CSV file through the bounded reader path.
     pub fn from_bytes(
         bytes: &[u8],
         budgets: SourceBundleBudgets,
@@ -127,22 +127,18 @@ impl CellVitCsvSummary {
         Ok(parsed.summary)
     }
 
-    /// Exact validated source data-row count.
     pub fn row_count(self) -> u64 {
         self.row_count
     }
 
-    /// Rows whose frozen source QC predicate is exact `True`.
     pub fn qc_pass_count(self) -> u64 {
         self.qc_pass_count
     }
 
-    /// Exact encoded CSV byte length.
     pub fn encoded_byte_len(self) -> u64 {
         self.encoded_byte_len
     }
 
-    /// Digest of the exact encoded CSV bytes.
     pub fn content_digest(self) -> ContentDigest {
         self.content_digest
     }
@@ -165,25 +161,15 @@ pub(crate) fn parse_reader(
     reader: &mut dyn ArtifactReadSeek,
     budgets: SourceBundleBudgets,
 ) -> Result<ParsedCsv, SourceBundleError> {
-    let file_bytes = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|error| io_error(SourceIoOperation::InspectLength, &error))?;
-    let maximum_file_bytes = budgets.maximum_csv_file_bytes().min(MAX_CSV_FILE_BYTES);
-    if file_bytes > maximum_file_bytes {
-        return Err(SourceBundleError::FileByteBudgetExceeded {
-            file: SourceFileKind::Csv,
-            observed: file_bytes,
-            maximum: maximum_file_bytes,
-        });
-    }
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| io_error(SourceIoOperation::Seek, &error))?;
+    let file_bytes = bounded_length(
+        reader,
+        SourceFileKind::Csv,
+        budgets.maximum_csv_file_bytes().min(MAX_CSV_FILE_BYTES),
+    )?;
+    rewind(reader)?;
     enforce_retained(PREFLIGHT_BUFFER_BYTES, budgets)?;
     let preflight = preflight(reader, file_bytes)?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| io_error(SourceIoOperation::Seek, &error))?;
+    rewind(reader)?;
 
     let data_rows = preflight
         .record_count
@@ -211,7 +197,7 @@ pub(crate) fn parse_reader(
         .has_headers(false)
         .flexible(true)
         .buffer_capacity(CSV_READER_BUFFER_BYTES)
-        .from_reader(reader);
+        .from_reader(RetryingReader(reader));
     let mut record = ::csv::ByteRecord::with_capacity(MAX_CSV_RECORD_BYTES as usize, HEADER.len());
     if !csv
         .read_byte_record(&mut record)
@@ -473,6 +459,7 @@ fn preflight(
     let mut digest = ContentDigest::builder();
     let mut remaining = file_bytes;
     let mut buffer = [0_u8; PREFLIGHT_BUFFER_BYTES];
+    let mut reader = RetryingReader(reader);
     while remaining != 0 {
         let requested = usize::try_from(remaining.min(PREFLIGHT_BUFFER_BYTES as u64))
             .map_err(|_| SourceBundleError::SizeOverflow)?;

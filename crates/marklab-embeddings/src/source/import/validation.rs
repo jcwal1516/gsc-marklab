@@ -55,11 +55,10 @@ pub(super) fn validate_request(
 pub(super) fn require_record(
     record: &ArtifactRecord,
     schema_id: &str,
-    content_kind: Option<&str>,
+    content_kind: &str,
 ) -> Result<(), SourceBundleError> {
-    if record.schema().id() != schema_id
-        || record.schema().version() != 1
-        || content_kind.is_some_and(|kind| record.content().kind() != kind)
+    require_schema(record, schema_id)?;
+    if record.content().kind() != content_kind
         || record.table().is_some()
         || !record.semantic_metadata().is_empty()
     {

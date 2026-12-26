@@ -14,8 +14,8 @@ use super::arbitrary_window_ipp::{
 use super::arbitrary_window_ipp_fit;
 use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
 use super::arbitrary_window_ipp_membership;
+use super::call_worker;
 use super::publish_json;
-use super::run_worker;
 use super::worker_identity;
 use super::CliError;
 use super::PosteriorSamplingArgs;
@@ -210,14 +210,11 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
 }
 
 pub(crate) fn execute(prepared: &PreparedSpatialPpc) -> Result<SpatialPpcResult, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let bytes = run_worker(
-        repository,
+    let result: SpatialPpcResult = call_worker(
         "marklab_pymc_arbitrary_window_ipp_spatial_ppc_worker.py",
         &prepared.request_bytes,
         prepared.timeout_seconds,
     )?;
-    let result: SpatialPpcResult = serde_json::from_slice(&bytes)?;
     validate(prepared, &result)?;
     Ok(result)
 }

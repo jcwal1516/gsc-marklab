@@ -164,7 +164,9 @@ pub(super) fn geometry_limits(
     limits.geometry_limits().checked().map_err(dependency)
 }
 
-fn zeroed_vec<T: Default + Clone>(length: usize) -> Result<Vec<T>, InhomogeneousSpatialError> {
+pub(super) fn zeroed_vec<T: Default + Clone>(
+    length: usize,
+) -> Result<Vec<T>, InhomogeneousSpatialError> {
     crate::common::alloc::try_filled(length, T::default())
         .map_err(|_| InhomogeneousSpatialError::AllocationFailed)
 }
@@ -204,11 +206,7 @@ mod tests {
                 ClassicalSpatialLimits::new(4, 2, 12, 1, 1 << 20).unwrap(),
             )
             .unwrap();
-            let mut counters = Counters {
-                intensity_evaluations: 0,
-                pair_visits: 0,
-                null_draws: 0,
-            };
+            let mut counters = Counters::default();
             let result = evaluate_curve(&plan, &intensities, &radii, 12, &mut counters).unwrap();
             let point = result.points.last().unwrap();
             assert_eq!(point.eligible_centers, 2);

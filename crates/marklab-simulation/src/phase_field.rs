@@ -3,7 +3,8 @@ use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::Serialize;
 
 use super::{
-    time_grid::{retained_snapshot_count, TimeGrid},
+    maximum, mean, minimum,
+    time_grid::{admit_work, planned_steps, retained_snapshot_count, TimeGrid},
     SimulationError,
 };
 
@@ -13,7 +14,6 @@ const MAXIMUM_RETAINED_SNAPSHOTS: u64 = 10_001;
 const MAXIMUM_INITIAL_ABSOLUTE_PHASE: f64 = 2.0;
 const MAXIMUM_SOLVER_ABSOLUTE_PHASE: f64 = 4.0;
 
-/// A periodic two-dimensional Cahn-Hilliard phase-field simulation.
 #[derive(Clone, Debug)]
 pub struct PhaseFieldSpec {
     pub grid_x: u32,
@@ -384,21 +384,11 @@ fn validate(spec: &PhaseFieldSpec) -> Result<(usize, u32), SimulationError> {
         ));
     }
     validate_derived_geometry_and_operator(spec, cells)?;
-    let steps = (spec.final_time / spec.time_step).ceil();
-    if !steps.is_finite() || steps > f64::from(u32::MAX) {
-        return Err(SimulationError::Invalid(
-            "phase-field step count is invalid".into(),
-        ));
-    }
-    let planned_steps = steps as u32;
+    let planned_steps = planned_steps(spec.final_time, spec.time_step, "phase-field")?;
     let work = u64::from(planned_steps)
         .checked_mul(cells as u64)
         .ok_or_else(|| SimulationError::Invalid("phase-field work overflowed".into()))?;
-    if work > spec.maximum_cell_steps {
-        return Err(SimulationError::Invalid(format!(
-            "{work} cell-steps exceed the declared resource bound"
-        )));
-    }
+    admit_work(work, spec.maximum_cell_steps, "cell-steps")?;
     let snapshots = retained_snapshot_count(planned_steps, spec.record_every_steps);
     if snapshots > MAXIMUM_RETAINED_SNAPSHOTS {
         return Err(SimulationError::Invalid(format!(
@@ -463,7 +453,7 @@ fn validate_derived_geometry_and_operator(
     Ok(())
 }
 
-fn transform_2d(
+pub(crate) fn transform_2d(
     values: &mut [Complex<f64>],
     nx: usize,
     ny: usize,
@@ -531,8 +521,8 @@ fn snapshot(time: f64, phase: &[f64], spec: &PhaseFieldSpec) -> PhaseFieldSnapsh
             .map(|value| (value - mean_phase).powi(2))
             .sum::<f64>()
             / phase.len() as f64,
-        minimum_phase: phase.iter().copied().fold(f64::INFINITY, f64::min),
-        maximum_phase: phase.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        minimum_phase: minimum(phase),
+        maximum_phase: maximum(phase),
         mass: phase.iter().sum::<f64>() * area_per_cell,
         bulk_free_energy,
         gradient_free_energy,
@@ -607,8 +597,4 @@ fn state(phase: &[f64], spec: &PhaseFieldSpec) -> Vec<PhaseFieldStateCell> {
             }
         })
         .collect()
-}
-
-fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
 }

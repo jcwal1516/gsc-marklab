@@ -11,6 +11,8 @@ from . import pymc_request
 from .protocol import MIB, ContractError, exact, integer, is_identifier, number, obj
 
 SOURCE_WORKER = "marklab_pymc_beta_binomial_group_gender_slide_hierarchy_worker.py"
+INPUT_LIMIT = 5 * MIB
+"""Holds 2,048 slides with four names of 255 bytes, which may double in length as JSON."""
 
 MODEL_KEYS = {
     "format",
@@ -170,6 +172,7 @@ def validate_request(request: Any, lock_sha: str, worker_sha: str) -> dict[str, 
         > integer(resources["maximum_total_iterations"], "resources.iterations", 1, 400_000)
     ):
         raise ContractError("slide hierarchy resources exceeded")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     policy = pymc_request.validate_policy(request["diagnostic_policy"])
     return {
         "reference_group": reference_group,

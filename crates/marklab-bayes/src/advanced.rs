@@ -1,5 +1,3 @@
-//! Contracts for the advanced NumPy/SciPy worker.
-
 use marklab_core::backend::is_worker_timeout;
 use serde::{Deserialize, Serialize};
 

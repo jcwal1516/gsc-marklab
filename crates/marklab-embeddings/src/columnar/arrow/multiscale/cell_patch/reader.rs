@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek};
 
-use arrow::array::Array;
+use arrow::array::{Array, StringArray, UInt64Array};
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
 
 use crate::{
@@ -8,25 +8,24 @@ use crate::{
         admission::validate_identity,
         arrow::columns::{decode_stock_batches, decode_stock_rows, STOCK_RESERVE_BYTES},
         logical::{validate_stock_columns, LogicalRow},
-        multiscale::{cell_patch_dependencies, enforce_file_budget},
+        multiscale::{enforce_file_budget, CellPatchTable},
+        stock::typed_column,
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
-    multiscale::physical::{record_matches_encoding, SpatialPhysicalEncoding},
+    multiscale::physical::SpatialPhysicalEncoding,
     CellPatchAssignmentMode, CellPatchEdge, CellPatchLink, VerifiedCellPatchAssignmentArtifact,
     VerifiedCellPatchEdgeArtifact, VerifiedCellPatchInputArtifactGraph,
 };
 
 use super::{
-    super::{string_column, u64_column},
     preflight::{
         preflight_cell_patch_assignment_table_arrow_bytes,
         preflight_cell_patch_edge_table_arrow_bytes, preflight_reader,
         CellPatchAssignmentArrowPreflight, CellPatchEdgeArrowPreflight, CommonArrowPreflight,
     },
-    profile::{arrow_failure, expected_schema, CellPatchArrowProfile},
+    profile::{arrow_failure, expected_schema},
 };
 
-/// Fully decode and validate borrowed canonical cell-patch assignment Arrow bytes.
 pub fn validate_cell_patch_assignment_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -35,7 +34,12 @@ pub fn validate_cell_patch_assignment_table_arrow_bytes(
 ) -> Result<CellPatchAssignmentArrowPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, CellPatchArrowProfile::Assignment, link)?;
+    CellPatchTable::Assignment.validate_record(
+        record,
+        encoded_len,
+        SpatialPhysicalEncoding::Arrow,
+        link,
+    )?;
     let preflight = preflight_cell_patch_assignment_table_arrow_bytes(bytes, link, budgets)?;
     validate_identity(
         preflight.content_digest(),
@@ -44,7 +48,7 @@ pub fn validate_cell_patch_assignment_table_arrow_bytes(
     )?;
     decode_arrow(
         Cursor::new(bytes),
-        CellPatchArrowProfile::Assignment,
+        CellPatchTable::Assignment,
         link,
         preflight.retained_preflight_bytes,
         preflight.maximum_batch_decoded_bytes,
@@ -53,7 +57,6 @@ pub fn validate_cell_patch_assignment_table_arrow_bytes(
     Ok(preflight)
 }
 
-/// Fully decode and validate borrowed canonical cell-patch edge Arrow bytes.
 pub fn validate_cell_patch_edge_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -62,7 +65,12 @@ pub fn validate_cell_patch_edge_table_arrow_bytes(
 ) -> Result<CellPatchEdgeArrowPreflight, ColumnarError> {
     let encoded_len = u64::try_from(bytes.len()).map_err(|_| ColumnarError::SizeOverflow)?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, CellPatchArrowProfile::Edge, link)?;
+    CellPatchTable::Edge.validate_record(
+        record,
+        encoded_len,
+        SpatialPhysicalEncoding::Arrow,
+        link,
+    )?;
     let preflight = preflight_cell_patch_edge_table_arrow_bytes(bytes, link, budgets)?;
     validate_identity(
         preflight.content_digest(),
@@ -71,7 +79,7 @@ pub fn validate_cell_patch_edge_table_arrow_bytes(
     )?;
     decode_arrow(
         Cursor::new(bytes),
-        CellPatchArrowProfile::Edge,
+        CellPatchTable::Edge,
         link,
         preflight.retained_preflight_bytes,
         preflight.maximum_batch_decoded_bytes,
@@ -80,7 +88,6 @@ pub fn validate_cell_patch_edge_table_arrow_bytes(
     Ok(preflight)
 }
 
-/// Fully decode one managed cell-patch assignment Arrow artifact inside one integrity envelope.
 pub fn validate_cell_patch_assignment_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -88,18 +95,11 @@ pub fn validate_cell_patch_assignment_table_arrow_from_store(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchAssignmentArrowPreflight, VerifiedReaderError<ColumnarError>> {
     store.with_verified_reader(record, |reader| {
-        validate_managed(
-            reader,
-            record,
-            CellPatchArrowProfile::Assignment,
-            link,
-            budgets,
-        )
-        .map(CellPatchAssignmentArrowPreflight::from_common)
+        validate_managed(reader, record, CellPatchTable::Assignment, link, budgets)
+            .map(CellPatchAssignmentArrowPreflight::from_common)
     })
 }
 
-/// Fully decode one managed cell-patch edge Arrow artifact inside one integrity envelope.
 pub fn validate_cell_patch_edge_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -107,12 +107,11 @@ pub fn validate_cell_patch_edge_table_arrow_from_store(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellPatchEdgeArrowPreflight, VerifiedReaderError<ColumnarError>> {
     store.with_verified_reader(record, |reader| {
-        validate_managed(reader, record, CellPatchArrowProfile::Edge, link, budgets)
+        validate_managed(reader, record, CellPatchTable::Edge, link, budgets)
             .map(CellPatchEdgeArrowPreflight::from_common)
     })
 }
 
-/// Verify borrowed assignment Arrow bytes and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_assignment_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -128,7 +127,6 @@ pub fn verify_cell_patch_assignment_table_arrow_bytes(
     )
 }
 
-/// Verify a managed assignment Arrow artifact and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_assignment_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -143,7 +141,6 @@ pub fn verify_cell_patch_assignment_table_arrow_from_store(
     })
 }
 
-/// Verify borrowed edge Arrow bytes and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_edge_table_arrow_bytes(
     bytes: &[u8],
     record: &ArtifactRecord,
@@ -159,7 +156,6 @@ pub fn verify_cell_patch_edge_table_arrow_bytes(
     )
 }
 
-/// Verify a managed edge Arrow artifact and mint a graph-bound runtime receipt.
 pub fn verify_cell_patch_edge_table_arrow_from_store(
     store: &LocalArtifactStore,
     record: &ArtifactRecord,
@@ -177,7 +173,7 @@ pub fn verify_cell_patch_edge_table_arrow_from_store(
 pub(crate) fn validate_managed<R: Read + Seek + ?Sized>(
     reader: &mut R,
     record: &ArtifactRecord,
-    profile: CellPatchArrowProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CommonArrowPreflight, ColumnarError> {
@@ -185,7 +181,7 @@ pub(crate) fn validate_managed<R: Read + Seek + ?Sized>(
         .seek(std::io::SeekFrom::End(0))
         .map_err(|_| arrow_failure(ArrowIpcFailure::ArtifactRead))?;
     enforce_file_budget(encoded_len, budgets)?;
-    validate_record(record, encoded_len, profile, link)?;
+    profile.validate_record(record, encoded_len, SpatialPhysicalEncoding::Arrow, link)?;
     let common = preflight_reader(reader, record.content().digest(), profile, link, budgets)?;
     validate_identity(common.content_digest, common.encoded_byte_len, record)?;
     decode_arrow(
@@ -201,7 +197,7 @@ pub(crate) fn validate_managed<R: Read + Seek + ?Sized>(
 
 fn decode_arrow<R: Read + Seek>(
     source: R,
-    profile: CellPatchArrowProfile,
+    profile: CellPatchTable,
     link: &CellPatchLink,
     retained_preflight_bytes: usize,
     maximum_batch_decoded_bytes: usize,
@@ -209,7 +205,7 @@ fn decode_arrow<R: Read + Seek>(
 ) -> Result<(), ColumnarError> {
     let schema = || expected_schema(profile, link);
     match profile {
-        CellPatchArrowProfile::Assignment => decode_stock_rows(
+        CellPatchTable::Assignment => decode_stock_rows(
             source,
             link.assignments(),
             schema,
@@ -217,7 +213,7 @@ fn decode_arrow<R: Read + Seek>(
             maximum_batch_decoded_bytes,
             budgets,
         ),
-        CellPatchArrowProfile::Edge => decode_stock_batches(
+        CellPatchTable::Edge => decode_stock_batches(
             source,
             schema,
             retained_preflight_bytes,
@@ -242,10 +238,14 @@ fn decode_edge_batch(
     link: &CellPatchLink,
     global_row: &mut usize,
 ) -> Result<(), ColumnarError> {
-    let assignment_rows = u64_column(batch, 0)?;
-    let patches = string_column(batch, 1)?;
-    let numerators = u64_column(batch, 2)?;
-    let denominators = u64_column(batch, 3)?;
+    let assignment_rows =
+        typed_column::<UInt64Array>(batch, 0, arrow_failure(ArrowIpcFailure::StockDecode))?;
+    let patches =
+        typed_column::<StringArray>(batch, 1, arrow_failure(ArrowIpcFailure::StockDecode))?;
+    let numerators =
+        typed_column::<UInt64Array>(batch, 2, arrow_failure(ArrowIpcFailure::StockDecode))?;
+    let denominators =
+        typed_column::<UInt64Array>(batch, 3, arrow_failure(ArrowIpcFailure::StockDecode))?;
     if assignment_rows.null_count() != 0 || patches.null_count() != 0 {
         return Err(arrow_failure(ArrowIpcFailure::StockDecode));
     }
@@ -275,27 +275,6 @@ fn decode_edge_batch(
         *global_row = global_row
             .checked_add(1)
             .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok(())
-}
-
-fn validate_record(
-    record: &ArtifactRecord,
-    encoded_len: u64,
-    profile: CellPatchArrowProfile,
-    link: &CellPatchLink,
-) -> Result<(), ColumnarError> {
-    let row_count =
-        u64::try_from(profile.row_count(link)).map_err(|_| ColumnarError::SizeOverflow)?;
-    if !record_matches_encoding(
-        record,
-        profile.role(),
-        SpatialPhysicalEncoding::Arrow,
-        row_count,
-    ) || record.dependencies() != cell_patch_dependencies(link)
-        || record.content().byte_len() != encoded_len
-    {
-        return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(())
 }

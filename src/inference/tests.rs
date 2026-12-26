@@ -214,6 +214,106 @@ fn erl_identical_curves() {
     assert_abs_diff_eq!(envelope.erl_depth, 0.625, epsilon = 1e-12);
 }
 
+/// Counts and pairwise comparisons only, so it shares no ranking or cutoff step with production.
+fn brute_force_erl(
+    observed: &[f64],
+    permutations: &[Vec<f64>],
+    alpha: f64,
+    eligible: &[bool],
+) -> GlobalEnvelope {
+    let mut curves = vec![observed.to_vec()];
+    curves.extend_from_slice(permutations);
+    let mid_rank = |below: usize, tied: usize| below as f64 + (tied as f64 + 1.0) / 2.0;
+    let extremeness = curves
+        .iter()
+        .map(|curve| {
+            let mut ranks = (0..observed.len())
+                .filter(|point| eligible[*point])
+                .map(|point| {
+                    let count = |keep: fn(&f64, &f64) -> bool| {
+                        let values = curves.iter().map(|other| other[point]);
+                        values.filter(|value| keep(value, &curve[point])).count()
+                    };
+                    let tied = count(f64::eq);
+                    mid_rank(count(f64::lt), tied).min(mid_rank(count(f64::gt), tied))
+                })
+                .collect::<Vec<_>>();
+            ranks.sort_by(f64::total_cmp);
+            ranks
+        })
+        .collect::<Vec<_>>();
+    let fraction = |count: usize| count as f64 / curves.len() as f64;
+    let depths = extremeness
+        .iter()
+        .map(|ranks| {
+            let below = extremeness.iter().filter(|other| *other < ranks).count();
+            let tied = extremeness.iter().filter(|other| *other == ranks).count();
+            mid_rank(below, tied) / curves.len() as f64
+        })
+        .collect::<Vec<_>>();
+    // The deepest cutoff that leaves at most a fraction alpha of the curves strictly outside.
+    let critical_depth = depths
+        .iter()
+        .copied()
+        .filter(|cutoff| fraction(depths.iter().filter(|depth| *depth < cutoff).count()) <= alpha)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bound = |pick: fn(f64, f64) -> f64| {
+        (0..observed.len())
+            .map(|point| {
+                let retained = curves.iter().zip(&depths);
+                retained
+                    .filter(|(_, depth)| **depth >= critical_depth)
+                    .map(|(curve, _)| curve[point])
+                    .reduce(pick)
+                    .expect("the deepest curve is always retained")
+            })
+            .collect::<Vec<_>>()
+    };
+    GlobalEnvelope {
+        lower: bound(f64::min),
+        upper: bound(f64::max),
+        p_global: fraction(depths.iter().filter(|depth| **depth <= depths[0]).count()),
+        erl_depth: depths[0],
+        critical_depth,
+        n_permutations: permutations.len(),
+    }
+}
+
+#[test]
+fn erl_matches_brute_force_with_ties_and_an_ineligible_point() {
+    // The middle point is ineligible: its extremes must not move a depth, only the bounds.
+    let curves = [
+        [0.0, 90.0, 1.0],
+        [-0.0, -80.0, 1.0],
+        [1.0, 5.0, 2.0],
+        [1.0, 4.0, 2.0],
+        [2.0, 0.0, 2.0],
+        [2.0, 1.0, 3.0],
+        [3.0, 70.0, 2.0],
+        [9.0, 3.0, 0.0],
+    ]
+    .map(Vec::from);
+    let mut excluded = 0;
+    let mut masking_matters = false;
+    for alpha in [0.125, 0.25, 0.4, 0.5] {
+        for observed in 0..curves.len() {
+            let mut null = curves.to_vec();
+            let observed = null.remove(observed);
+            let evaluate = |eligible: &[bool]| {
+                let envelope =
+                    GlobalEnvelope::from_curves_with_eligibility(&observed, &null, alpha, eligible)
+                        .expect("ERL envelope");
+                assert_eq!(envelope, brute_force_erl(&observed, &null, alpha, eligible));
+                envelope
+            };
+            let masked = evaluate(&[true, false, true]);
+            excluded += usize::from(masked.erl_depth < masked.critical_depth);
+            masking_matters |= masked != evaluate(&[true; 3]);
+        }
+    }
+    assert!(excluded > 0 && masking_matters);
+}
+
 #[test]
 fn erl_envelope_respects_finite_sample_level() {
     // Treat each member of the exact exchangeable ensemble as observed. With
@@ -231,12 +331,10 @@ fn erl_envelope_respects_finite_sample_level() {
                 .map(|(_, curve)| curve.clone())
                 .collect::<Vec<_>>();
             let envelope = GlobalEnvelope::from_curves(&curves[observed], &null, alpha).unwrap();
-            let native =
-                marklab_numerics::extreme_rank_length_envelope(&curves[observed], &null, alpha)
-                    .unwrap();
-            assert_eq!(envelope.lower, native.lower);
-            assert_eq!(envelope.upper, native.upper);
-            assert_eq!(envelope.p_global, native.p_global);
+            assert_eq!(
+                envelope,
+                brute_force_erl(&curves[observed], &null, alpha, &[true])
+            );
             let outside =
                 curves[observed][0] < envelope.lower[0] || curves[observed][0] > envelope.upper[0];
             assert_eq!(

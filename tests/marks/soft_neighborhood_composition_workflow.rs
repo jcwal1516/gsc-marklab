@@ -1,67 +1,56 @@
 use crate::support::declared_scalar as support;
 
-use std::collections::BTreeMap;
-
+use crate::support::{
+    durable_node::{open, runtime, scheduler},
+    mark_columns::{declared_input, framed_window, mark_table, mmr_loss_column, simplex_column},
+};
 use marklab::{
     marks::{
-        soft_multiscale_neighborhood_composition, soft_neighborhood_composition,
-        BinaryMarkDeclaration, DeclaredScalarPatternInput, MarkTable, MissingnessPolicy,
-        ProbabilitySimplexMarkDeclaration, ScalarMarkColumn, ScalarMarkId, ScalarMarkModality,
-        ScalarMarkUnit, SoftMultiscaleNeighborhoodAnalysisNode, SoftMultiscaleNeighborhoodConfig,
+        soft_multiscale_neighborhood_composition, soft_neighborhood_composition, MarkTable,
+        ScalarMarkId, SoftMultiscaleNeighborhoodAnalysisNode, SoftMultiscaleNeighborhoodConfig,
         SoftMultiscaleNeighborhoodError, SoftMultiscaleNeighborhoodLimits,
         SoftNeighborhoodCompositionAnalysisNode, SoftNeighborhoodCompositionConfig,
         SoftNeighborhoodCompositionError, SoftNeighborhoodCompositionLimits,
         SoftNeighborhoodCompositionResult,
     },
     workflow::{
-        execute_algorithm_with_store, ArtifactRef, ArtifactSchema, CacheStatus, DurableProject,
-        DurableProjectLimits, LocalScheduler, NativeRuntimeProvenance, NodeId, SchedulerLimits,
-        WorkflowGraph, WorkflowNode,
+        execute_algorithm_with_store, ArtifactSchema, CacheStatus, NodeId, WorkflowGraph,
+        WorkflowNode,
     },
-    MeasurementStatus, ObservationWindow2D, ObservationWindowLimits,
 };
-use support::{binary_metadata, fixture, publish_record, MARK_SCHEMA};
+use support::{fixture, Fixture};
 
 const PYTHON_ORACLE: &str = include_str!("../fixtures/soft_neighborhood/python_radius_oracle.json");
-
-fn simplex_metadata() -> BTreeMap<String, String> {
-    let levels = ["neoplastic", "inflammatory"];
-    let digest =
-        marklab::workflow::ContentDigest::from_framed(levels.iter().map(|level| level.as_bytes()));
-    BTreeMap::from([
-        ("levels_count".into(), "2".into()),
-        ("levels_digest".into(), digest.to_string()),
-        ("mark_id".into(), "cellvit_annotation_probabilities".into()),
-        (
-            "mark_label".into(),
-            "CellViT annotation probabilities".into(),
-        ),
-        ("measurement_status".into(), "morphology_prediction".into()),
-        ("modality".into(), "morphology".into()),
-        ("unit".into(), "probability_simplex".into()),
-        ("value_kind".into(), "probability_simplex".into()),
-    ])
-}
 
 fn limits(pair_visits: usize, bytes: usize) -> SoftNeighborhoodCompositionLimits {
     SoftNeighborhoodCompositionLimits::new(4, 2, 8, pair_visits, bytes)
         .expect("neighborhood limits")
 }
 
-fn runtime() -> NativeRuntimeProvenance {
-    NativeRuntimeProvenance::new(
-        "0.0.0-test",
-        None,
-        None,
-        "rustc 1.96.0-test",
-        vec!["test".into()],
-        ArtifactRef::from_bytes(
-            "application/vnd.marklab.executable",
-            b"soft-neighborhood-composition-test",
-        )
-        .expect("executable"),
-    )
-    .expect("runtime")
+/// Cells at x = 0, 1, 3 and 10 um with two class probabilities each.
+fn simplex_fixture() -> (Fixture, MarkTable, ScalarMarkId) {
+    let mut fixture = fixture();
+    fixture.pattern.x_um = vec![0.0, 1.0, 3.0, 10.0].into_boxed_slice();
+    fixture.pattern.y_um = vec![0.0; 4].into_boxed_slice();
+    let mark_id = ScalarMarkId::new("cellvit_annotation_probabilities").expect("mark ID");
+    let columns = vec![
+        mmr_loss_column(&mut fixture, b"soft-neighborhood-binary"),
+        simplex_column(
+            &mut fixture,
+            b"soft-neighborhood-simplex",
+            &mark_id,
+            "CellViT annotation probabilities",
+            &["neoplastic", "inflammatory"],
+            vec![
+                vec![1.0, 0.0],
+                vec![0.0, 1.0],
+                vec![0.5, 0.5],
+                vec![0.25, 0.75],
+            ],
+        ),
+    ];
+    let table = mark_table(&fixture, columns);
+    (fixture, table, mark_id)
 }
 
 fn run_once(
@@ -75,93 +64,12 @@ fn run_once(
     marklab::marks::SoftMultiscaleNeighborhoodResult,
     usize,
 ) {
-    let mut fixture = fixture();
-    fixture.pattern.x_um = vec![0.0, 1.0, 3.0, 10.0].into_boxed_slice();
-    fixture.pattern.y_um = vec![0.0; 4].into_boxed_slice();
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"soft-neighborhood-binary",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let simplex_provenance = publish_record(
-        &mut fixture,
-        b"soft-neighborhood-simplex",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        simplex_metadata(),
-    );
-    let mark_id = ScalarMarkId::new("cellvit_annotation_probabilities").expect("mark ID");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::probability_simplex(
-                ProbabilitySimplexMarkDeclaration::new(
-                    mark_id.clone(),
-                    "CellViT annotation probabilities",
-                    vec!["neoplastic".into(), "inflammatory".into()],
-                    MeasurementStatus::MorphologyPrediction,
-                    simplex_provenance,
-                )
-                .expect("simplex declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::ProbabilitySimplex,
-                MissingnessPolicy::NotPermitted,
-                vec![
-                    vec![1.0, 0.0],
-                    vec![0.0, 1.0],
-                    vec![0.5, 0.5],
-                    vec![0.25, 0.75],
-                ],
-            )
-            .expect("simplex column"),
-        ],
-        4,
-        fixture.cell_ids.iter().map(|id| id.as_str().len()).sum(),
-    )
-    .expect("table");
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("input");
-    let window = ObservationWindow2D::from_geojson_str(
+    let (mut fixture, table, mark_id) = simplex_fixture();
+    let input = declared_input(&fixture, &fixture.pattern, &table);
+    let window = framed_window(
+        &fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[11,-1],[11,1],[-1,1],[-1,-1]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
+    );
     let config =
         SoftNeighborhoodCompositionConfig::new(radius, limits(16, 1 << 20)).expect("config");
     let node = SoftNeighborhoodCompositionAnalysisNode::new(
@@ -189,13 +97,8 @@ fn run_once(
     .expect("multiscale node");
     let graph =
         WorkflowGraph::new([node.spec().clone(), multiscale_node.spec().clone()]).expect("graph");
-    let scheduler = LocalScheduler::new(SchedulerLimits {
-        max_inline_output_bytes: 1 << 20,
-    })
-    .expect("scheduler");
-    let durable_limits = DurableProjectLimits::new(64 * 1024, 1 << 20, 64, 64 * 1024, 1 << 20)
-        .expect("durable limits");
-    let mut durable = DurableProject::open_or_create(path, durable_limits).expect("project");
+    let scheduler = scheduler();
+    let mut durable = open(path);
     let run = execute_algorithm_with_store(
         &mut durable,
         &mut fixture.project,
@@ -230,93 +133,12 @@ fn run_once(
 
 #[test]
 fn complete_simplex_rows_flow_across_one_fixed_physical_radius() {
-    let mut fixture = fixture();
-    fixture.pattern.x_um = vec![0.0, 1.0, 3.0, 10.0].into_boxed_slice();
-    fixture.pattern.y_um = vec![0.0; 4].into_boxed_slice();
-    let binary_provenance = publish_record(
-        &mut fixture,
-        b"soft-neighborhood-binary",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        binary_metadata(
-            "mmr_loss",
-            "MMR loss",
-            MeasurementStatus::Measured,
-            "independent",
-        ),
-    );
-    let simplex_provenance = publish_record(
-        &mut fixture,
-        b"soft-neighborhood-simplex",
-        MARK_SCHEMA,
-        1,
-        None,
-        Vec::new(),
-        simplex_metadata(),
-    );
-    let mark_id = ScalarMarkId::new("cellvit_annotation_probabilities").expect("simplex mark ID");
-    let table = MarkTable::new(
-        fixture.cell_ids.clone(),
-        vec![
-            ScalarMarkColumn::binary(
-                BinaryMarkDeclaration::independent(
-                    ScalarMarkId::new("mmr_loss").expect("binary ID"),
-                    "MMR loss",
-                    MeasurementStatus::Measured,
-                    binary_provenance,
-                )
-                .expect("binary declaration"),
-                ScalarMarkModality::Immunohistochemistry,
-                ScalarMarkUnit::Unitless,
-                MissingnessPolicy::NotPermitted,
-                fixture.pattern.mark.clone(),
-            )
-            .expect("binary column"),
-            ScalarMarkColumn::probability_simplex(
-                ProbabilitySimplexMarkDeclaration::new(
-                    mark_id.clone(),
-                    "CellViT annotation probabilities",
-                    vec!["neoplastic".into(), "inflammatory".into()],
-                    MeasurementStatus::MorphologyPrediction,
-                    simplex_provenance,
-                )
-                .expect("simplex declaration"),
-                ScalarMarkModality::Morphology,
-                ScalarMarkUnit::ProbabilitySimplex,
-                MissingnessPolicy::NotPermitted,
-                vec![
-                    vec![1.0, 0.0],
-                    vec![0.0, 1.0],
-                    vec![0.5, 0.5],
-                    vec![0.25, 0.75],
-                ],
-            )
-            .expect("simplex column"),
-        ],
-        4,
-        fixture.cell_ids.iter().map(|id| id.as_str().len()).sum(),
-    )
-    .expect("mark table");
-    let input = DeclaredScalarPatternInput::from_mark_table(
-        &fixture.project,
-        &fixture.pattern,
-        &table,
-        fixture.slide_id.clone(),
-        fixture.frame_id.clone(),
-    )
-    .expect("declared input");
-    let window = ObservationWindow2D::from_geojson_str(
+    let (mut fixture, table, mark_id) = simplex_fixture();
+    let input = declared_input(&fixture, &fixture.pattern, &table);
+    let window = framed_window(
+        &fixture,
         r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[11,-1],[11,1],[-1,1],[-1,-1]]]]}"#,
-        ObservationWindowLimits::default(),
-    )
-    .expect("window")
-    .with_coordinate_frame(
-        fixture.project.coordinate_registry().expect("registry"),
-        fixture.frame_id.clone(),
-    )
-    .expect("framed window");
+    );
     let config = SoftNeighborhoodCompositionConfig::new(1.5, limits(16, 1 << 20))
         .expect("neighborhood config");
     let result = soft_neighborhood_composition(&input, &window, &mark_id, &config)

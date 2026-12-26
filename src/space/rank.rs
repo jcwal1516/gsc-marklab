@@ -12,14 +12,12 @@ pub const SPACE_RANK_FORMAT: &str = "marklab.space_rank_result";
 
 const MAXIMUM_RESULT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// A cisMI or transMI result to rank.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpaceMiResult {
     Cis(SpaceCisResult),
     Trans(SpaceTransResult),
 }
 
-/// Read a cisMI or transMI result file, recognized by its `format`.
 pub fn load_space_mi_result(path: &Path) -> Result<SpaceMiResult, SpaceError> {
     space_mi_result_from_json(&read_bounded(
         path,
@@ -28,7 +26,6 @@ pub fn load_space_mi_result(path: &Path) -> Result<SpaceMiResult, SpaceError> {
     )?)
 }
 
-/// Decode a cisMI or transMI result, recognized by its `format`.
 pub fn space_mi_result_from_json(bytes: &[u8]) -> Result<SpaceMiResult, SpaceError> {
     #[derive(Deserialize)]
     struct Header {
@@ -127,7 +124,6 @@ pub struct SpaceRankedVariable {
     /// Kept ensembles containing the variable without a Z score. R's score is then
     /// infinite, so these variables rank first.
     pub unbounded_ensembles: usize,
-    /// Kept ensembles containing the variable.
     pub ensembles: usize,
 }
 
@@ -166,7 +162,6 @@ pub struct SpaceRankResult {
     pub format: String,
     pub version: u32,
     pub reference_commit: String,
-    /// Format of the ranked result.
     pub source_format: String,
     pub parameters: SpaceRankParameters,
     pub specimen_id: Option<String>,
@@ -188,7 +183,6 @@ struct Selection<'a> {
     factor: Option<String>,
 }
 
-/// Rank the ensembles of one radius, or follow one ensemble across radii.
 pub fn space_rank(
     result: &SpaceMiResult,
     parameters: &SpaceRankParameters,

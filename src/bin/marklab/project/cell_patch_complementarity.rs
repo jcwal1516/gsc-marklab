@@ -13,9 +13,11 @@ use super::cli_schema::TestCellPatchComplementarityProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
+    result_check::invalid,
     CliError, MAXIMUM_RESULT_BYTES,
 };
 use crate::bayes::complementarity::{self, Output, SPLIT_POLICY, WORKER as WORKER_NAME};
+use crate::cli_error::memory_budget;
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.cell-patch-complementarity-csv;version=1";
 const LOCK_KIND: &str = "application/vnd.marklab.python-lock;version=1";
@@ -36,9 +38,7 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         memory_budget_mib,
         out: output_path,
     } = args;
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if memory_bytes == 0 {
         return Err(CliError::Input("memory budget must be positive".into()));
     }
@@ -77,11 +77,7 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
     let retained = retained_bytes(source_bytes, &request, request_bytes.len())?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "cell-patch complementarity retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("cell-patch complementarity", retained, memory_bytes)?;
     let output_estimate = output_bytes_upper_bound(&request)?;
     if output_estimate > MAXIMUM_RESULT_BYTES {
         return Err(CliError::Input(format!(
@@ -139,17 +135,12 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
         execute,
         |prepared, output| validate(prepared, output).map_err(NodeError::decode),
     )?;
-    let run = durable::execute_python_node(
+    durable::run_python_node(
+        "test-cell-patch-complementarity",
         &project_path,
         &node,
         ("marklab.cell_patch_complementarity", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "test-cell-patch-complementarity",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -246,7 +237,7 @@ fn execute(prepared: &Prepared) -> Result<Output, NodeError> {
         &prepared.request_bytes,
         prepared.request.resources.timeout_seconds,
     )
-    .map_err(|error| NodeError::execution(invalid_owned(error.to_string())))?;
+    .map_err(|error| NodeError::execution(invalid(error.to_string())))?;
     complementarity::output(
         &result_bytes,
         &prepared.request,
@@ -257,9 +248,9 @@ fn execute(prepared: &Prepared) -> Result<Output, NodeError> {
     )
     .map_err(|error| match error {
         CliError::Json(error) => NodeError::execution(error),
-        CliError::Model(error) => NodeError::execution(invalid_owned(error.to_string())),
-        CliError::Backend(message) => NodeError::execution(invalid_owned(message)),
-        error => NodeError::execution(invalid_owned(error.to_string())),
+        CliError::Model(error) => NodeError::execution(invalid(error.to_string())),
+        CliError::Backend(message) => NodeError::execution(invalid(message)),
+        error => NodeError::execution(invalid(error.to_string())),
     })
 }
 
@@ -293,15 +284,15 @@ fn validate(prepared: &Prepared, output: &Output) -> io::Result<()> {
         request_sha256: &output.request_sha256,
         models: &output.models,
     })
-    .map_err(|error| invalid_owned(error.to_string()))?;
+    .map_err(|error| invalid(error.to_string()))?;
     let worker: CellPatchComplementarityWorkerResult =
-        serde_json::from_slice(&worker_bytes).map_err(|error| invalid_owned(error.to_string()))?;
+        serde_json::from_slice(&worker_bytes).map_err(|error| invalid(error.to_string()))?;
     worker
         .validate(request, &prepared.request_sha256)
-        .map_err(|error| invalid_owned(error.to_string()))?;
+        .map_err(|error| invalid(error.to_string()))?;
     let expected =
         complementarity::comparisons(&output.models, prepared.permutations, prepared.seed)
-            .map_err(invalid_owned)?;
+            .map_err(invalid)?;
     for (actual, expected) in output.comparisons.iter().zip(expected) {
         if actual.comparison_id != expected.comparison_id
             || actual.base_model != expected.base_model
@@ -331,12 +322,4 @@ struct WorkerValidationView<'a> {
     backend: &'a WorkerBackend,
     request_sha256: &'a str,
     models: &'a [ComplementarityModelResult],
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn invalid_owned(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

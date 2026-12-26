@@ -1,9 +1,6 @@
 use marklab_project::{ArtifactRecord, TableFormat};
 
-use crate::{
-    CellEmbeddingRowLink, EmbeddingError, EmbeddingStatus, ExpectedCellSet,
-    VerifiedCellEmbeddingArtifactGraph,
-};
+use crate::{CellEmbeddingRowLink, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph};
 
 use super::super::profile::{
     CONTENT_KIND, ENCODING_VERSION, MAXIMUM_DIMENSION, MAXIMUM_ROWS, SCHEMA_ID,
@@ -37,29 +34,6 @@ pub(super) fn validate_embedding_record(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(dimension)
-}
-
-pub(super) fn parse_embedding_status(value: &str) -> Result<EmbeddingStatus, ColumnarError> {
-    match value {
-        "present" => Ok(EmbeddingStatus::Present),
-        "missing_vector" => Ok(EmbeddingStatus::MissingVector),
-        "extraction_failed" => Ok(EmbeddingStatus::ExtractionFailed),
-        "qc_rejected" => Ok(EmbeddingStatus::QcRejected),
-        _ => Err(parquet_failure(ParquetFailure::InvalidStatus)),
-    }
-}
-
-pub(super) fn map_table_construction_error(error: EmbeddingError) -> ColumnarError {
-    match error {
-        EmbeddingError::SizeOverflow => ColumnarError::SizeOverflow,
-        EmbeddingError::RetainedByteBudgetExceeded { required, maximum } => {
-            ColumnarError::RetainedByteBudgetExceeded { required, maximum }
-        }
-        EmbeddingError::AllocationFailed { requested } => {
-            ColumnarError::AllocationFailed { requested }
-        }
-        _ => parquet_failure(ParquetFailure::InvalidComponent),
-    }
 }
 
 pub(super) fn parquet_failure(reason: ParquetFailure) -> ColumnarError {

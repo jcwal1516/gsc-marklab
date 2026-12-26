@@ -7,6 +7,7 @@ use marklab_bayes::{
 use serde::Deserialize;
 
 use super::cli_schema::{Fit, HierarchicalNormalModelArgs, NormalObservations};
+use super::cross_backend::checked_model_args;
 use super::worker_identity;
 use super::Prepared;
 use super::{publish_json, CliError};
@@ -37,6 +38,17 @@ const WORKER: &str = "marklab_pymc_hierarchical_worker.py";
 
 pub(crate) type PreparedGaussianHierarchy =
     Prepared<GaussianHierarchyWorkerRequest, GaussianHierarchyInputIdentity>;
+
+checked_model_args!(
+    NormalObservations,
+    HierarchicalNormal,
+    PreparedGaussianHierarchy,
+    |self| prepare(self.input, self.model),
+    {
+        "between_patient_sd" => model.between_patient_sd_prior,
+        "global_sd" => model.global_prior_sd,
+    }
+);
 
 pub(crate) fn prepare(
     input_path: PathBuf,
@@ -80,6 +92,7 @@ pub(crate) fn prepare(
 pub(crate) fn execute(
     prepared: &PreparedGaussianHierarchy,
 ) -> Result<HierarchicalWorkerResult, CliError> {
+    prepared.request.check_result_size()?;
     prepared.execute_worker(WORKER, HierarchicalWorkerResult::validate)
 }
 

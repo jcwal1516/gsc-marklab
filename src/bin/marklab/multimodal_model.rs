@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use clap::Subcommand;
+use marklab_numerics::canonical_zero;
 
 mod joint_embedding;
 mod matrix;
@@ -12,7 +13,6 @@ mod spatial_latent;
 mod spatial_matrix;
 mod tensor;
 mod validation;
-mod worker_assets;
 
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
 use crate::spec_files::SpecFiles;
@@ -134,17 +134,7 @@ fn run_kernel_fusion(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
     let spec: marklab_prediction::KernelFusionSpec = serde_json::from_slice(&bytes)?;
     let result = marklab_prediction::learn_multimodal_kernels(spec)
         .map_err(|error| CliError::Input(error.to_string()))?;
-    use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
-    publish_pretty_json(&out, &result, "kernel-fusion").map_err(|error| match error {
-        ExclusiveJsonOutputError::OutputExists => {
-            CliError::Input(format!("output already exists: {}", out.display()))
-        }
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    })
+    super::exclusive_json_output::publish_json(&out, &result, "kernel-fusion")
 }
 
 pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
@@ -230,6 +220,5 @@ fn check_feature_matrix<'a>(
 }
 
 fn position_key([x, y]: [f64; 2]) -> (u64, u64) {
-    let canonical = |value: f64| if value == 0.0 { 0.0_f64 } else { value };
-    (canonical(x).to_bits(), canonical(y).to_bits())
+    (canonical_zero(x).to_bits(), canonical_zero(y).to_bits())
 }

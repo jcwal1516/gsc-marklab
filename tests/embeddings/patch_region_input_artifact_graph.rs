@@ -8,22 +8,23 @@ use marklab::{
         validate_patch_region_link_parquet_bytes, validate_patch_region_link_parquet_from_store,
         verify_patch_region_link_arrow_from_store, verify_patch_region_link_parquet_from_store,
         write_patch_region_link_arrow, write_patch_region_link_parquet, ColumnarError,
-        EffectiveReceptiveField, EmbeddingColumnarBudgets, ExpectedPatchSet, ExpectedRegionSet,
-        PatchBoundaryPolicy, PatchEmbeddingContext, PatchFootprint, PatchFootprintSet,
-        PatchRegionAssessment, PatchRegionAssessmentBindings, PatchRegionDeclaration,
-        PatchRegionInputArtifactGraphError, PatchRegionInputArtifactRole, PatchRegionLink,
-        PositiveRational, VerifiedPatchRegionInputArtifactGraph,
+        EmbeddingColumnarBudgets, ExpectedPatchSet, ExpectedRegionSet, PatchBoundaryPolicy,
+        PatchEmbeddingContext, PatchFootprint, PatchFootprintSet, PatchRegionAssessment,
+        PatchRegionAssessmentBindings, PatchRegionDeclaration, PatchRegionInputArtifactGraphError,
+        PatchRegionInputArtifactRole, PatchRegionLink, VerifiedPatchRegionInputArtifactGraph,
     },
     workflow::{
-        ArtifactCatalog, ArtifactDraft, ArtifactKey, ArtifactLocator, ArtifactRecord, ArtifactRef,
-        ArtifactSchema, ArtifactStoreError, LocalArtifactStore, StoreId, TableManifest,
-        VerifiedReaderError,
+        ArtifactCatalog, ArtifactDraft, ArtifactRecord, ArtifactRef, ArtifactSchema,
+        ArtifactStoreError, LocalArtifactStore, StoreId, TableManifest, VerifiedReaderError,
     },
-    CohortHierarchy, CoordinateFrame, CoordinateFrameId, CoordinateRegistry, CoordinateSpace,
-    CoordinateUnit, FrameTransform, HierarchyId, HierarchyNode, ImageCoordinateConvention, PatchId,
-    PatientId, RegionId, ReplicationRole, SlideId, SpatialAxis, TransformId, TransformMatrix,
+    HierarchyId, PatchId, RegionId, SlideId,
 };
 use tempfile::TempDir;
+
+use crate::{
+    slide_domain::{half_micron_registry, patch_context, slide_hierarchy},
+    source_records::publish_source_record,
+};
 
 const DOMAIN_BUDGET: usize = 8 * 1024 * 1024;
 
@@ -71,33 +72,6 @@ fn budgets() -> EmbeddingColumnarBudgets {
         32 * 1024 * 1024,
         32 * 1024 * 1024,
     )
-}
-
-fn publish_record(
-    store: &LocalArtifactStore,
-    schema: &str,
-    kind: &str,
-    bytes: &[u8],
-    dependencies: Vec<marklab::workflow::ArtifactId>,
-) -> ArtifactRecord {
-    let draft = ArtifactRecord::new(
-        ArtifactRef::from_bytes(kind, bytes).expect("artifact content"),
-        ArtifactSchema::new(schema, 1).expect("artifact schema"),
-        None,
-        dependencies,
-        Default::default(),
-        vec![ArtifactLocator::new(
-            StoreId::new("patch-region-source").expect("source store"),
-            ArtifactKey::new(format!("fixtures/{schema}")).expect("source key"),
-            None,
-        )
-        .expect("source locator")],
-    )
-    .expect("artifact draft");
-    store
-        .publish(&draft, |writer| writer.write_all(bytes))
-        .expect("publish artifact")
-        .into_record()
 }
 
 fn rebuild_record(
@@ -174,9 +148,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         StoreId::new("patch-region-inputs").expect("store ID"),
     )
     .expect("store");
-    let patient = HierarchyId::from(PatientId::new("region-patient").expect("patient ID"));
     let slide_id = SlideId::new("region-slide").expect("slide ID");
-    let slide = HierarchyId::from(slide_id.clone());
     let patches = [
         PatchId::new("patch-a").expect("patch ID"),
         PatchId::new("patch-b").expect("patch ID"),
@@ -185,31 +157,12 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         RegionId::new("region-a").expect("region ID"),
         RegionId::new("region-b").expect("region ID"),
     ];
-    let mut nodes = vec![
-        HierarchyNode::new(patient.clone(), None, ReplicationRole::BiologicalUnit),
-        HierarchyNode::new(
-            slide.clone(),
-            None,
-            ReplicationRole::TechnicalReplicate {
-                biological_source: patient,
-            },
-        ),
-    ];
-    nodes.extend(patches.iter().cloned().map(|patch| {
-        HierarchyNode::new(
-            HierarchyId::from(patch),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    nodes.extend(regions.iter().cloned().map(|region| {
-        HierarchyNode::new(
-            HierarchyId::from(region),
-            Some(slide.clone()),
-            ReplicationRole::Structural,
-        )
-    }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    let leaves = patches.iter().cloned().map(HierarchyId::from);
+    let hierarchy = slide_hierarchy(
+        "region-patient",
+        &slide_id,
+        leaves.chain(regions.iter().cloned().map(HierarchyId::from)),
+    );
 
     let expected_patches = ExpectedPatchSet::new(
         &hierarchy,
@@ -226,7 +179,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
     if options.payload_drift == Some(Role::ExpectedPatches) {
         *expected_patch_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let mut expected_patch_record = publish_record(
+    let mut expected_patch_record = publish_source_record(
         &store,
         "marklab.expected_patch_set",
         "application/vnd.marklab.expected-patch-set.v1+json",
@@ -248,7 +201,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
     if options.payload_drift == Some(Role::ExpectedRegions) {
         *expected_region_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let mut expected_region_record = publish_record(
+    let mut expected_region_record = publish_source_record(
         &store,
         "marklab.expected_region_set",
         "application/vnd.marklab.expected-region-set.v1+json",
@@ -256,60 +209,23 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         Vec::new(),
     );
 
-    let image_id = CoordinateFrameId::new("region-image-pixels").expect("image frame");
-    let physical_id = CoordinateFrameId::new("region-slide-micrometers").expect("physical frame");
-    let transform_id = TransformId::new("region-pixel-to-micrometer").expect("transform");
-    let image = CoordinateFrame::new(
-        image_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Pixel,
-        CoordinateSpace::Image(ImageCoordinateConvention::PixelCenterAtInteger),
-    )
-    .expect("image frame");
-    let physical = CoordinateFrame::new(
-        physical_id.clone(),
-        vec![SpatialAxis::X, SpatialAxis::Y],
-        CoordinateUnit::Micrometer,
-        CoordinateSpace::Physical,
-    )
-    .expect("physical frame");
-    let transform = FrameTransform::new(
-        transform_id.clone(),
-        image_id.clone(),
-        physical_id.clone(),
-        TransformMatrix::affine_2d([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]).expect("matrix"),
-        None,
-    );
-    let registry = CoordinateRegistry::new(
-        vec![image, physical],
-        Vec::new(),
-        vec![transform],
-        Vec::new(),
-    )
-    .expect("registry");
-    let context = PatchEmbeddingContext::new(
+    let context = patch_context(
         &hierarchy,
-        &registry,
         slide_id,
-        image_id,
-        physical_id,
-        transform_id,
-        PositiveRational::new(1, 2).expect("x scale"),
-        PositiveRational::new(1, 2).expect("y scale"),
+        half_micron_registry(
+            "region-image-pixels",
+            "region-slide-micrometers",
+            "region-pixel-to-micrometer",
+        ),
         [640, 256],
-        [224, 224],
-        [192, 192],
-        [32, 32],
-        EffectiveReceptiveField::FullInput,
         PatchBoundaryPolicy::FullyContainedOnly,
         DOMAIN_BUDGET,
-    )
-    .expect("context");
+    );
     let mut context_bytes = context.to_canonical_json().expect("context bytes");
     if options.payload_drift == Some(Role::PatchContext) {
         *context_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let mut context_record = publish_record(
+    let mut context_record = publish_source_record(
         &store,
         "marklab.patch_embedding_context",
         "application/vnd.marklab.patch-embedding-context.v1+json",
@@ -372,7 +288,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
         .expect("publish Arrow footprints")
         .into_record()
     };
-    let mut converter_record = publish_record(
+    let mut converter_record = publish_source_record(
         &store,
         "marklab.converter_manifest",
         "application/json",
@@ -447,7 +363,7 @@ fn fixture_with_options(options: FixtureOptions) -> Fixture {
     if options.payload_drift == Some(Role::Assessment) {
         *assessment_bytes.last_mut().expect("JSON is nonempty") = b' ';
     }
-    let mut assessment_record = publish_record(
+    let mut assessment_record = publish_source_record(
         &store,
         "marklab.patch_region_assessment",
         "application/vnd.marklab.patch-region-assessment.v1+json",

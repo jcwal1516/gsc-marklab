@@ -5,6 +5,7 @@ use super::{
     resources::MAX_PATCH_REGION_ROWS,
     types::{valid_relation, PatchRegionAssessmentBindings, PatchRegionDeclaration},
 };
+use crate::digest::sort_distinct;
 use crate::multiscale::{
     context::PatchEmbeddingContext,
     error::MultiscaleEmbeddingError,
@@ -38,29 +39,19 @@ pub(super) fn validate(
 ) -> Result<CommonBindings, MultiscaleEmbeddingError> {
     validate_row_count(declarations.len())?;
     if expected_patches.owning_slide_id() != expected_regions.owning_slide_id()
-        || expected_patches.owning_slide_id() != context.owning_slide_id()
-        || expected_patches.logical_digest() != footprints.expected_patches_logical_digest()
-        || context.logical_digest() != footprints.patch_context_logical_digest()
-        || expected_patches.ids().len() != footprints.footprints().len()
-        || expected_patches
-            .ids()
-            .iter()
-            .zip(footprints.footprints())
-            .any(|(expected, footprint)| expected != footprint.patch_id())
+        || !footprints.describe(expected_patches, context)
     {
         return Err(MultiscaleEmbeddingError::PatchRegionInputMismatch);
     }
     validate_rows(expected_patches, expected_regions, declarations)?;
-    let dependencies = [
+    let mut dependencies = [
         footprints.expected_patches_artifact_id(),
         bindings.expected_regions_artifact_id,
         footprints.patch_context_artifact_id(),
         bindings.patch_footprints_artifact_id,
         bindings.converter_artifact_id,
     ];
-    let mut sorted = dependencies;
-    sorted.sort_unstable();
-    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !sort_distinct(&mut dependencies) {
         return Err(MultiscaleEmbeddingError::DuplicatePatchRegionArtifactDependency);
     }
     let patch_count = u64::try_from(expected_patches.ids().len())

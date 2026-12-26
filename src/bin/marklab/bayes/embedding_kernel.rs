@@ -1,9 +1,9 @@
-use crate::codecs::embedding_kernel::read_rows;
+use crate::codecs::embedding_kernel::{map_error, read_rows};
 
 use marklab_bayes::sha256_hex;
 use marklab_embeddings::analysis::{
-    kernel_mark_correlation, EmbeddingKernelError, EmbeddingKernelKind, EmbeddingKernelSpec,
-    KernelMarkCorrelationResult, KernelMarkCorrelationSpec,
+    kernel_mark_correlation, EmbeddingKernelKind, EmbeddingKernelSpec, KernelMarkCorrelationResult,
+    KernelMarkCorrelationSpec,
 };
 use serde::Serialize;
 
@@ -42,13 +42,6 @@ pub(super) fn run(args: KernelMarkCorrelationArgs) -> Result<(), CliError> {
             result,
         },
     )
-}
-
-fn map_error(error: EmbeddingKernelError) -> CliError {
-    match error {
-        EmbeddingKernelError::Invalid(message) => CliError::Input(message),
-        EmbeddingKernelError::Numeric(message) => CliError::Backend(message),
-    }
 }
 
 #[derive(Serialize)]

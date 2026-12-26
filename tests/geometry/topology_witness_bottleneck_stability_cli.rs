@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::{reject, run};
 
 fn request(maximum_comparisons: u64) -> serde_json::Value {
     serde_json::json!({
@@ -45,26 +43,10 @@ fn request(maximum_comparisons: u64) -> serde_json::Value {
 
 #[test]
 fn witness_bottleneck_stability_has_an_exact_zero_jitter_oracle_and_work_bound() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("bottleneck.json");
-    let output = directory.path().join("result.json");
-    fs::write(&input, serde_json::to_vec(&request(6)).unwrap()).expect("fixture");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "witness-persistence-bottleneck-stability",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(&output).unwrap()).expect("result JSON");
+    let result = run(
+        "topology witness-persistence-bottleneck-stability",
+        request(6).to_string(),
+    );
     assert_eq!(
         result["format"],
         "marklab.witness_persistence_bottleneck_stability"
@@ -83,21 +65,9 @@ fn witness_bottleneck_stability_has_an_exact_zero_jitter_oracle_and_work_bound()
             .unwrap()
             .iter()
             .all(|dimension| dimension["bottleneck_distance_um_squared"] == 0.0)));
-
-    fs::write(&input, serde_json::to_vec(&request(5)).unwrap()).expect("one-short fixture");
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "topology",
-            "witness-persistence-bottleneck-stability",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            output.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "bottleneck comparisons exceed caller maximum",
-        ));
+    reject(
+        "topology witness-persistence-bottleneck-stability",
+        request(5).to_string(),
+        "bottleneck comparisons exceed caller maximum",
+    );
 }

@@ -1,3 +1,5 @@
+pub(crate) use marklab_core::{splitmix64, unit_interval};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(crate) enum SeedEndpoint {
@@ -39,16 +41,7 @@ pub(crate) enum SeedEndpoint {
 
 /// Endpoint tags are part of the reproducibility contract. Never reuse them.
 pub(crate) fn derive_seed(base_seed: u64, endpoint: SeedEndpoint, index: usize) -> u64 {
-    let endpoint_seed = splitmix64(base_seed ^ endpoint as u64);
-    splitmix64(endpoint_seed ^ index as u64)
-}
-
-pub(crate) fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = value;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
+    marklab_core::derive_seed_in_namespace(base_seed, endpoint as u64, index)
 }
 
 #[cfg(test)]

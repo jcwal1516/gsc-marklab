@@ -108,136 +108,60 @@ fn inspect_slide_reports_corrupt_or_unsupported_input() {
         .stderr(predicate::str::contains("Error: slide error: "));
 }
 
+#[track_caller]
+fn assert_full_and_cropped_reads_match_oracle(slide: &std::path::Path) {
+    let name = slide.display();
+    let expected = rgba_oracle();
+    let slide = marklab::SlideReader::open(slide).expect("open fixture");
+    let level = &slide.metadata().scenes[0].series[0].levels[0];
+    assert_eq!((level.width, level.height), (16, 12), "{name}");
+    let read = |x, y, width, height| {
+        slide
+            .read_region_rgba(&marklab::RegionRequest {
+                scene: 0,
+                series: 0,
+                level: 0,
+                plane: marklab::PlaneSelection::default(),
+                x,
+                y,
+                width,
+                height,
+            })
+            .expect("region read")
+            .pixels
+    };
+
+    assert_eq!(read(0, 0, 16, 12), expected, "{name} full read");
+    let expected_crop = (2_usize..6)
+        .flat_map(|y| {
+            let expected = &expected;
+            (3_usize..8).flat_map(move |x| expected[(y * 16 + x) * 4..][..4].to_vec())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(read(3, 2, 5, 4), expected_crop, "{name} cropped read");
+}
+
 #[test]
 fn raw_j2k_j2c_and_htj2k_metadata_full_reads_and_crops_match_oracle_exactly() {
-    let expected = rgba_oracle();
     for extension in ["j2k", "j2c", "htj2k"] {
-        let slide = marklab::SlideReader::open(raw_fixture(extension)).expect("open raw fixture");
-        let level = &slide.metadata().scenes[0].series[0].levels[0];
-        assert_eq!((level.width, level.height), (16, 12));
-
-        let full = slide
-            .read_region_rgba(&marklab::RegionRequest {
-                scene: 0,
-                series: 0,
-                level: 0,
-                plane: marklab::PlaneSelection::default(),
-                x: 0,
-                y: 0,
-                width: 16,
-                height: 12,
-            })
-            .expect("full read");
-        assert_eq!(full.pixels, expected, "{extension} full read");
-
-        let crop = slide
-            .read_region_rgba(&marklab::RegionRequest {
-                scene: 0,
-                series: 0,
-                level: 0,
-                plane: marklab::PlaneSelection::default(),
-                x: 3,
-                y: 2,
-                width: 5,
-                height: 4,
-            })
-            .expect("cropped read");
-        let expected_crop = (2_usize..6)
-            .flat_map(|y| {
-                let expected = &expected;
-                (3_usize..8).flat_map(move |x| expected[(y * 16 + x) * 4..][..4].to_vec())
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(crop.pixels, expected_crop, "{extension} cropped read");
+        assert_full_and_cropped_reads_match_oracle(&raw_fixture(extension));
     }
 }
 
 #[test]
 fn tiled_tiff_jpeg2000_full_read_and_crop_match_oracle_exactly() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/wsi/tiff/rgb_lossless_jp2k.tiff");
-    let expected = rgba_oracle();
-    let slide = marklab::SlideReader::open(fixture).expect("open tiled TIFF fixture");
-    let level = &slide.metadata().scenes[0].series[0].levels[0];
-    assert_eq!((level.width, level.height), (16, 12));
-
-    let full = slide
-        .read_region_rgba(&marklab::RegionRequest {
-            scene: 0,
-            series: 0,
-            level: 0,
-            plane: marklab::PlaneSelection::default(),
-            x: 0,
-            y: 0,
-            width: 16,
-            height: 12,
-        })
-        .expect("full TIFF read");
-    assert_eq!(full.pixels, expected);
-
-    let crop = slide
-        .read_region_rgba(&marklab::RegionRequest {
-            scene: 0,
-            series: 0,
-            level: 0,
-            plane: marklab::PlaneSelection::default(),
-            x: 3,
-            y: 2,
-            width: 5,
-            height: 4,
-        })
-        .expect("cropped TIFF read");
-    let expected_crop = (2_usize..6)
-        .flat_map(|y| {
-            let expected = &expected;
-            (3_usize..8).flat_map(move |x| expected[(y * 16 + x) * 4..][..4].to_vec())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(crop.pixels, expected_crop);
+    assert_full_and_cropped_reads_match_oracle(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wsi/tiff/rgb_lossless_jp2k.tiff"),
+    );
 }
 
 #[test]
 fn synthetic_dicom_vl_wsi_jpeg2000_full_read_and_crop_match_oracle_exactly() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/wsi/dicom/synthetic_vl_wsi_jp2k.dcm");
-    let expected = rgba_oracle();
-    let slide = marklab::SlideReader::open(fixture).expect("open DICOM VL WSI fixture");
-    let level = &slide.metadata().scenes[0].series[0].levels[0];
-    assert_eq!((level.width, level.height), (16, 12));
-
-    let full = slide
-        .read_region_rgba(&marklab::RegionRequest {
-            scene: 0,
-            series: 0,
-            level: 0,
-            plane: marklab::PlaneSelection::default(),
-            x: 0,
-            y: 0,
-            width: 16,
-            height: 12,
-        })
-        .expect("full DICOM read");
-    assert_eq!(full.pixels, expected);
-
-    let crop = slide
-        .read_region_rgba(&marklab::RegionRequest {
-            scene: 0,
-            series: 0,
-            level: 0,
-            plane: marklab::PlaneSelection::default(),
-            x: 3,
-            y: 2,
-            width: 5,
-            height: 4,
-        })
-        .expect("cropped DICOM read");
-    let expected_crop = (2_usize..6)
-        .flat_map(|y| {
-            let expected = &expected;
-            (3_usize..8).flat_map(move |x| expected[(y * 16 + x) * 4..][..4].to_vec())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(crop.pixels, expected_crop);
+    assert_full_and_cropped_reads_match_oracle(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wsi/dicom/synthetic_vl_wsi_jp2k.dcm"),
+    );
 }
 
 #[test]

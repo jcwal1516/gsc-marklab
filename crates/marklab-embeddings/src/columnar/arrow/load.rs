@@ -12,8 +12,10 @@ use super::{
     profile::{arrow_failure, EOS_BYTES, RECORD_BATCH_ROWS},
 };
 use crate::columnar::{
-    driver::*, multiscale::enforce_retained_budget, read_context::*, ArrowIpcFailure,
-    ColumnarError, EmbeddingColumnarBudgets,
+    driver::*,
+    multiscale::{enforce_retained_budget, CellPatchTable},
+    read_context::*,
+    ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
 };
 use crate::*;
 
@@ -334,13 +336,7 @@ pub(crate) fn read_patch_overlap_graph_arrow_reader<R: Read + Seek + ?Sized>(
 }
 
 fn embedding_status(value: &str) -> Result<EmbeddingStatus, ColumnarError> {
-    match value {
-        "present" => Ok(EmbeddingStatus::Present),
-        "missing_vector" => Ok(EmbeddingStatus::MissingVector),
-        "extraction_failed" => Ok(EmbeddingStatus::ExtractionFailed),
-        "qc_rejected" => Ok(EmbeddingStatus::QcRejected),
-        _ => invalid(),
-    }
+    EmbeddingStatus::from_wire_name(value).map_or_else(invalid, Ok)
 }
 
 macro_rules! matrix_read {
@@ -516,7 +512,7 @@ pub(crate) fn read_cell_patch_assignment_table_arrow_reader<R: Read + Seek + ?Si
         multiscale::cell_patch::reader::validate_managed(
             source,
             record,
-            multiscale::cell_patch::profile::CellPatchArrowProfile::Assignment,
+            CellPatchTable::Assignment,
             &link,
             remaining,
         )
@@ -578,7 +574,7 @@ pub(crate) fn read_cell_patch_edge_table_arrow_reader<R: Read + Seek + ?Sized>(
         multiscale::cell_patch::reader::validate_managed(
             source,
             record,
-            multiscale::cell_patch::profile::CellPatchArrowProfile::Edge,
+            CellPatchTable::Edge,
             &link,
             remaining,
         )
@@ -815,7 +811,7 @@ pub(crate) fn verify_cell_patch_assignment_table_arrow_reader<R: Read + Seek + ?
     multiscale::cell_patch::reader::validate_managed(
         source,
         record,
-        multiscale::cell_patch::profile::CellPatchArrowProfile::Assignment,
+        CellPatchTable::Assignment,
         context.link,
         budgets,
     )?;
@@ -831,7 +827,7 @@ pub(crate) fn verify_cell_patch_edge_table_arrow_reader<R: Read + Seek + ?Sized>
     multiscale::cell_patch::reader::validate_managed(
         source,
         record,
-        multiscale::cell_patch::profile::CellPatchArrowProfile::Edge,
+        CellPatchTable::Edge,
         context.link,
         budgets,
     )?;

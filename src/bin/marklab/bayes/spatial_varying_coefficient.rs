@@ -8,7 +8,7 @@ use marklab_bayes::{
 
 use super::cli_schema::SpatialVaryingCoefficientArgs;
 use super::worker_identity;
-use super::{publish_json, run_worker, CliError};
+use super::{call_worker, publish_json, CliError};
 
 const WORKER: &str = "marklab_pymc_spatial_varying_coefficient_worker.py";
 
@@ -200,14 +200,8 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<Prepared, CliError> {
 pub(crate) fn execute(
     prepared: &Prepared,
 ) -> Result<marklab_bayes::SpatialVaryingCoefficientFit, CliError> {
-    let repository = &marklab::backend::python_backend_assets_root()?;
-    let result_bytes = run_worker(
-        repository,
-        WORKER,
-        &prepared.request_bytes,
-        prepared.timeout_seconds,
-    )?;
-    let result: SpatialVaryingCoefficientWorkerResult = serde_json::from_slice(&result_bytes)?;
+    let result: SpatialVaryingCoefficientWorkerResult =
+        call_worker(WORKER, &prepared.request_bytes, prepared.timeout_seconds)?;
     result.validate(&prepared.request, &prepared.request_sha256)?;
     let request = prepared.request.clone();
     let identity = prepared.identity.clone();

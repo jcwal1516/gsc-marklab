@@ -15,15 +15,21 @@ import math
 import shutil
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 
-REPOSITORY = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPOSITORY / "clients/python"))
+DIRECTORY = Path(__file__).resolve().parent
+sys.path[:0] = [str(DIRECTORY), str(DIRECTORY.parents[1] / "clients/python")]
 
 from marklab_client import anndata_slide  # noqa: E402
 from upstream_formats import steinbock_csv_slide  # noqa: E402
+from validation_support import (  # noqa: E402
+    bounded_download,
+    maximum_coordinate_error,
+    new_external_directory,
+    report,
+    reused_raw_data_directory,
+)
 
 
 ARCHIVE_URL = (
@@ -61,30 +67,6 @@ CHANNELS = [
     }
     for channel_id, source_column in CHANNEL_COLUMNS.items()
 ]
-
-
-def new_external_directory(path: Path, label: str) -> Path:
-    path = path.resolve()
-    if path == REPOSITORY or REPOSITORY in path.parents:
-        raise ValueError(f"{label} must remain outside the checkout")
-    if path.exists():
-        raise ValueError(f"{label} must be a new directory")
-    path.mkdir(parents=True)
-    return path
-
-
-def bounded_download(url: str, destination: Path, maximum: int) -> int:
-    request = urllib.request.Request(url, headers={"User-Agent": "Marklab-format-validation"})
-    count = 0
-    with urllib.request.urlopen(request, timeout=60) as response, destination.open("xb") as stream:
-        while chunk := response.read(1024 * 1024):
-            count += len(chunk)
-            if count > maximum:
-                raise ValueError(f"download exceeds the {maximum}-byte bound")
-            stream.write(chunk)
-    if count == 0:
-        raise ValueError("download is empty")
-    return count
 
 
 def download_sources(directory: Path) -> tuple[Path, int]:
@@ -127,11 +109,7 @@ def download_sources(directory: Path) -> tuple[Path, int]:
 
 
 def reuse_sources(directory: Path) -> tuple[Path, int]:
-    directory = directory.resolve()
-    if directory == REPOSITORY or REPOSITORY in directory.parents:
-        raise ValueError("raw-data directory must remain outside the checkout")
-    if not directory.is_dir():
-        raise ValueError("reused raw-data directory must already exist")
+    directory = reused_raw_data_directory(directory)
     bounds = {
         "LICENSE": MAXIMUM_LICENSE_BYTES,
         "source.json": MAXIMUM_LICENSE_BYTES,
@@ -245,17 +223,6 @@ def independent_expected(directory: Path, scale: tuple[float, float]) -> dict:
     }
 
 
-def maximum_coordinate_error(left, right) -> float:
-    return max(
-        (
-            abs(a - b)
-            for point_a, point_b in zip(left, right, strict=True)
-            for a, b in zip(point_a, point_b, strict=True)
-        ),
-        default=0.0,
-    )
-
-
 def validate(data_directory: Path, output: Path, *, reuse_source: bool = False) -> None:
     source_mode = "reused_preserved_download" if reuse_source else "new_download"
     if reuse_source:
@@ -349,10 +316,7 @@ def validate(data_directory: Path, output: Path, *, reuse_source: bool = False) 
             "derived from preserved upstream mock-fixture CSV rows; not an upstream H5AD"
         ),
     }
-    (output / "validation.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps(summary, indent=2))
+    report(output, summary)
 
 
 def main() -> None:

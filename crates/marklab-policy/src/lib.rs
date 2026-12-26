@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-//! Machine-readable execution and maturity policies for Marklab.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

@@ -7,7 +7,7 @@ use std::{
 
 use cap_std::fs::{Dir, OpenOptions};
 
-use crate::{ArtifactSchema, ContentDigest};
+use crate::{artifact::is_identifier, ArtifactSchema, ContentDigest};
 
 use super::{
     api::DurableProjectLimits,
@@ -16,7 +16,7 @@ use super::{
     },
     wire::{
         canonical_compact, canonical_pretty, decode_canonical_compact, decode_canonical_pretty,
-        ensure_size, parse_digest, valid_digest, valid_token, ExecutionWire, LatestExecutionWire,
+        ensure_size, parse_digest, valid_digest, ExecutionWire, LatestExecutionWire,
         LedgerHeadWire, ProjectHeadWire, StoreWire, EXECUTION_FORMAT, FORMAT_VERSION, HEAD_PATH,
         LEDGER_PATH, MAX_EXECUTION_INPUTS, PENDING_PATH, PROJECT_FORMAT, STORE_DIRECTORY, STORE_ID,
         STORE_POLICY,
@@ -163,7 +163,7 @@ fn read_ledger(
             });
         }
         let entry: ExecutionWire = decode_canonical_compact(LEDGER_PATH, line)?;
-        validate_execution(&entry, limits)?;
+        validate_execution(&entry)?;
         let expected_sequence = u64::try_from(index)
             .ok()
             .and_then(|value| value.checked_add(1))
@@ -191,10 +191,7 @@ fn read_ledger(
     ))
 }
 
-pub(super) fn validate_execution(
-    entry: &ExecutionWire,
-    limits: DurableProjectLimits,
-) -> Result<(), DurableProjectError> {
+pub(super) fn validate_execution(entry: &ExecutionWire) -> Result<(), DurableProjectError> {
     if entry.format != EXECUTION_FORMAT {
         return Err(DurableProjectError::UnsupportedFormat {
             path: LEDGER_PATH.to_owned(),
@@ -210,7 +207,7 @@ pub(super) fn validate_execution(
     if entry.sequence == 0
         || entry.recorded_unix_ms == 0
         || entry.terminal_disposition != "success"
-        || !valid_token(&entry.identity.node.id)
+        || !is_identifier(&entry.identity.node.id)
         || entry.identity.inputs.is_empty()
         || entry.identity.inputs.len() > MAX_EXECUTION_INPUTS
         || entry.identity.scheduler_output_limit_bytes == 0
@@ -234,14 +231,6 @@ pub(super) fn validate_execution(
         entry.identity.result_schema.version,
     )?;
     NativeRuntimeProvenance::from_wire(entry.identity.runtime.clone())?;
-    let content = entry.output.content.to_artifact_ref()?;
-    let maximum = u64::try_from(limits.maximum_object_bytes).unwrap_or(u64::MAX);
-    if content.byte_len() > maximum {
-        return Err(DurableProjectError::ObjectTooLarge {
-            observed: usize::try_from(content.byte_len()).unwrap_or(usize::MAX),
-            maximum: limits.maximum_object_bytes,
-        });
-    }
     super::execution::record_from_entry(entry)?;
     Ok(())
 }

@@ -1,8 +1,6 @@
 #![cfg(feature = "cli")]
 
-use std::{fs, path::Path};
-
-use assert_cmd::Command;
+use crate::support::input_files::InputFiles;
 
 fn volume(specimen: &str, timepoint: &str, second_x: f64) -> serde_json::Value {
     serde_json::json!({
@@ -28,29 +26,8 @@ fn volume(specimen: &str, timepoint: &str, second_x: f64) -> serde_json::Value {
     })
 }
 
-fn project_command(project: &Path, input: &Path, output: &Path) -> Command {
-    let mut command = Command::cargo_bin("marklab").expect("binary");
-    command.args([
-        "project",
-        "spatial3d-registered-longitudinal-voxel-k-change",
-        "--project",
-        project.to_str().unwrap(),
-        "--input",
-        input.to_str().unwrap(),
-        "--out",
-        output.to_str().unwrap(),
-    ]);
-    command
-}
-
 #[test]
 fn paired_registered_longitudinal_change_replays_without_reanalysis() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("input.json");
-    let project = directory.path().join("project");
-    let direct = directory.path().join("direct.json");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
     let deformation = (0..32)
         .map(|index| vec![if index % 2 == 0 { -0.25 } else { 0.25 }])
         .collect::<Vec<_>>();
@@ -69,45 +46,14 @@ fn paired_registered_longitudinal_change_replays_without_reanalysis() {
         "maximum_deformation_draws": 64, "maximum_radius_draw_evaluations": 128,
         "memory_budget_mib": 16
     });
-    fs::write(&input, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "spatial3d",
-            "registered-longitudinal-voxel-k-change",
-            "--input",
-            input.to_str().unwrap(),
-            "--out",
-            direct.to_str().unwrap(),
-        ])
-        .assert()
-        .success();
-    project_command(&project, &input, &first)
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=miss"));
-    project_command(&project, &input, &second)
-        .env("MARKLAB_DISABLE_EXTERNAL_BACKEND_EXECUTION", "1")
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("cache_status=hit"));
-
-    let direct_value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&direct).unwrap()).unwrap();
-    let durable_value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
-    assert_eq!(direct_value, durable_value);
-    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let inputs = InputFiles::new(&[("--input", &fixture.to_string())]);
+    let result = inputs.assert_replays("spatial3d-registered-longitudinal-voxel-k-change");
     assert_eq!(
-        durable_value["curve"][0]["change_supported_beyond_registration"],
-        true
+        inputs.run("spatial3d registered-longitudinal-voxel-k-change"),
+        result
     );
     assert_eq!(
-        fs::read_to_string(project.join("executions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
+        result["curve"][0]["change_supported_beyond_registration"],
+        true
     );
 }

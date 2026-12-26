@@ -405,7 +405,7 @@ fn ranks(values: &[f64]) -> Vec<f64> {
     let mut start = 0;
     while start < order.len() {
         let mut end = start + 1;
-        while end < order.len() && values[order[start]].to_bits() == values[order[end]].to_bits() {
+        while end < order.len() && values[order[start]] == values[order[end]] {
             end += 1;
         }
         let rank = (start + end - 1) as f64 / 2.0 + 1.0;
@@ -547,4 +547,60 @@ fn estimate_memory(
 
 fn invalid<T>(message: impl Into<String>) -> Result<T, CohortInferenceError> {
     Err(CohortInferenceError::InvalidInput(message.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stability_with_first_value(first: f64) -> NestedSpecimenStability {
+        let records = [
+            ("a1", "A", [[first, 0.0, 2.0], [0.0, 0.0, 2.2]]),
+            ("a2", "A", [[1.0, 0.5, 3.0], [1.1, 0.6, 3.1]]),
+            ("b1", "B", [[2.0, 1.0, 0.5], [2.1, 1.1, 0.4]]),
+            ("b2", "B", [[3.0, 2.0, 1.0], [3.1, 2.1, 1.1]]),
+        ]
+        .into_iter()
+        .flat_map(|(patient, group, specimens)| {
+            specimens
+                .into_iter()
+                .enumerate()
+                .flat_map(move |(specimen, values)| {
+                    values
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(endpoint, value)| NestedFieldRecord {
+                            patient_id: patient.into(),
+                            specimen_id: format!("s{specimen}"),
+                            group: group.into(),
+                            endpoint: format!("e{endpoint}"),
+                            value,
+                        })
+                })
+        })
+        .collect::<Vec<_>>();
+        let spec = NestedFieldSpec {
+            group_a: "A".into(),
+            group_b: "B".into(),
+            permutations: 9,
+            seed: 7,
+            alpha: 0.05,
+            maximum_patients: 4,
+            maximum_specimens: 8,
+            maximum_endpoints: 3,
+            maximum_permutation_endpoint_evaluations: 1_000,
+            memory_budget_bytes: 1 << 20,
+        };
+        patient_nested_field_inference(&records, &spec)
+            .expect("inference")
+            .stability
+    }
+
+    #[test]
+    fn specimen_stability_ignores_the_sign_of_zero() {
+        assert_eq!(
+            stability_with_first_value(-0.0),
+            stability_with_first_value(0.0)
+        );
+    }
 }

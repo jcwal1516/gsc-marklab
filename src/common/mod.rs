@@ -1,4 +1,7 @@
+use std::io::{self, Write};
+
 pub(crate) mod alloc;
+pub(crate) mod digest;
 pub(crate) mod finite;
 pub(crate) mod matrix;
 pub(crate) mod seeds;
@@ -21,6 +24,32 @@ pub(crate) fn bounded_label_within(value: &str, maximum_bytes: usize) -> bool {
         && value.len() <= maximum_bytes
         && value.trim() == value
         && !value.chars().any(char::is_control)
+}
+
+/// Code of a categorical level: its position in the declared level order.
+pub(crate) fn level_code(levels: &[String], requested: &str) -> Option<u32> {
+    let position = levels.iter().position(|level| level == requested)?;
+    u32::try_from(position).ok()
+}
+
+/// Write one field behind its big-endian `u128` byte length, as `ContentDigest::from_framed` does.
+pub(crate) fn write_framed(writer: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    writer.write_all(&(bytes.len() as u128).to_be_bytes())?;
+    writer.write_all(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn test_pattern_meta(case_id: &str) -> crate::data::PatternMeta {
+    crate::data::PatternMeta {
+        case_id: case_id.into(),
+        timepoint: "post".into(),
+        protein: "MSH6".into(),
+        slide_id: None,
+        section_id: None,
+        stain_batch: None,
+        block_id: None,
+        region_id: None,
+    }
 }
 
 #[cfg(test)]

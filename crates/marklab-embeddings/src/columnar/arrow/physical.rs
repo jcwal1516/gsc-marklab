@@ -191,66 +191,41 @@ pub(crate) fn decode_record_batch_message<'a>(
         .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidMessage))
 }
 
+fn is_plain_field(
+    field: arrow_ipc::Field<'_>,
+    name: &str,
+    nullable: bool,
+    field_type: Type,
+) -> bool {
+    field.name() == Some(name)
+        && field.nullable() == nullable
+        && field.dictionary().is_none()
+        && field
+            .custom_metadata()
+            .is_none_or(|metadata| metadata.is_empty())
+        && field.children().is_none_or(|children| children.is_empty())
+        && field.type_type() == field_type
+}
+
 pub(crate) fn validate_required_utf8_field(
     field: arrow_ipc::Field<'_>,
     name: &str,
 ) -> Result<(), ColumnarError> {
-    if field.name() != Some(name)
-        || field.nullable()
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Utf8
-        || field.type_as_utf_8().is_none()
-    {
+    if !is_plain_field(field, name, false, Type::Utf8) || field.type_as_utf_8().is_none() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }
     Ok(())
 }
 
-pub(super) fn validate_u64_field(
+pub(super) fn validate_int64_field(
     field: arrow_ipc::Field<'_>,
     name: &str,
     nullable: bool,
+    signed: bool,
 ) -> Result<(), ColumnarError> {
     let integer = field.type_as_int();
-    if field.name() != Some(name)
-        || field.nullable() != nullable
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Int
-        || integer.is_none_or(|integer| integer.bitWidth() != 64 || integer.is_signed())
-    {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_i64_field(
-    field: arrow_ipc::Field<'_>,
-    name: &str,
-) -> Result<(), ColumnarError> {
-    let integer = field.type_as_int();
-    if field.name() != Some(name)
-        || field.nullable()
-        || field.dictionary().is_some()
-        || field
-            .custom_metadata()
-            .is_some_and(|metadata| !metadata.is_empty())
-        || field
-            .children()
-            .is_some_and(|children| !children.is_empty())
-        || field.type_type() != Type::Int
-        || integer.is_none_or(|integer| integer.bitWidth() != 64 || !integer.is_signed())
+    if !is_plain_field(field, name, nullable, Type::Int)
+        || integer.is_none_or(|integer| integer.bitWidth() != 64 || integer.is_signed() != signed)
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidSchema));
     }

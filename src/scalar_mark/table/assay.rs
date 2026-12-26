@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::common::bounded_label_within;
 
-/// One named multiplex assay channel with declared, content-bound provenance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssayMarkDeclaration {
     mark_id: ScalarMarkId,
@@ -14,9 +13,6 @@ pub struct AssayMarkDeclaration {
 }
 
 impl AssayMarkDeclaration {
-    /// Declare a bounded channel label and exact assay unit; no conversion is inferred.
-    ///
-    /// Per-cell derived aggregates and empty/untrimmed/control-containing labels are rejected.
     /// The provenance identity binds evidence; construction does not independently verify an assay.
     pub fn new(
         mark_id: ScalarMarkId,
@@ -44,11 +40,9 @@ impl AssayMarkDeclaration {
         })
     }
 
-    /// Stable channel identity.
     pub fn mark_id(&self) -> &ScalarMarkId {
         &self.mark_id
     }
-    /// Display label, distinct from stable identity.
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -56,11 +50,9 @@ impl AssayMarkDeclaration {
     pub fn unit(&self) -> &str {
         &self.unit
     }
-    /// Measured versus imported/morphology-predicted status.
     pub fn measurement_status(&self) -> MeasurementStatus {
         self.measurement_status
     }
-    /// Content-bound provenance reference.
     pub fn provenance_artifact_id(&self) -> ArtifactId {
         self.provenance_artifact_id
     }
@@ -69,15 +61,10 @@ impl AssayMarkDeclaration {
 /// Row-aligned assay observations. `None` is explicitly unavailable, never an observed zero.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AssayMarkValues {
-    /// Finite signed quantitative observations in the declaration's exact units.
     Continuous(Vec<Option<f64>>),
-    /// Independently declared binary observations with unit `unitless`.
     Binary(Vec<Option<bool>>),
-    /// Nominal codes with unit `categorical`; codes have no numeric distance interpretation.
     Categorical {
-        /// Unique ordered codebook, bounded to 256 labels of at most 128 bytes each.
         levels: Vec<String>,
-        /// Nullable zero-based codebook indices.
         values: Vec<Option<u32>>,
     },
 }
@@ -101,11 +88,8 @@ impl AssayMarkValues {
 }
 
 impl ScalarMarkColumn {
-    /// Construct a multiplex protein channel with explicit row availability.
-    ///
-    /// Values must be finite; binary/category units and category indices are checked. Signed
-    /// quantitative values are allowed (e.g. declared background subtraction). Signed zero is
-    /// canonicalized. Row, column and whole-study memory limits are checked by the owning caller.
+    /// Signed quantitative values are allowed (e.g. declared background subtraction). Row,
+    /// column and whole-study memory limits are checked by the owning caller.
     pub fn assay(
         declaration: AssayMarkDeclaration,
         mut values: AssayMarkValues,
@@ -169,7 +153,6 @@ impl ScalarMarkColumn {
 }
 
 impl MarkTable {
-    /// Borrow a channel by its exact identity without selecting an implicit default endpoint.
     pub fn assay_column(
         &self,
         mark_id: &ScalarMarkId,

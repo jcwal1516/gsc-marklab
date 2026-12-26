@@ -1,5 +1,3 @@
-"""Backend-neutral request contract for Dirichlet-multinomial group regression."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -61,14 +59,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         or model["reference_class"] != class_ids[-1]
     ):
         raise ContractError("class identities are invalid")
-    reference_group = model["reference_group"]
-    comparison_group = model["comparison_group"]
-    if (
-        not is_identifier(reference_group)
-        or not is_identifier(comparison_group)
-        or reference_group == comparison_group
-    ):
-        raise ContractError("group identities are invalid")
+    reference_group, comparison_group = pymc_request.two_groups(model)
     logit_sd = number(model["logit_prior_sd"], "model.logit_sd")
     group_sd = number(model["group_effect_prior_sd"], "model.group_sd")
     concentration_sd = number(model["concentration_prior_sd"], "model.concentration_sd")
@@ -117,18 +108,14 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         },
         "resources",
     )
-    if len(patients) > integer(resources["maximum_patients"], "resources.patients", 8, 512):
-        raise ContractError("patient limit exceeded")
+    pymc_request.check_patient_limit(resources, len(patients), 8)
     if len(class_ids) > integer(resources["maximum_classes"], "resources.classes", 3, 16):
         raise ContractError("class limit exceeded")
     total_cells = int(totals.sum())
     if total_cells > integer(resources["maximum_total_cells"], "resources.cells", 1, 10_000_000):
         raise ContractError("cell limit exceeded")
-    iterations = sampling["chains"] * (sampling["tune"] + sampling["draws"])
-    if iterations > integer(
-        resources["maximum_total_iterations"], "resources.iterations", 1, 400_000
-    ):
-        raise ContractError("iteration limit exceeded")
+    pymc_request.check_iteration_limit(resources, sampling)
+    output_limit = pymc_request.check_output_limit(resources)
     policy = pymc_request.validate_policy(request["diagnostic_policy"])
     return {
         "class_ids": class_ids,
@@ -141,6 +128,7 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
         "logit_sd": logit_sd,
         "group_sd": group_sd,
         "concentration_sd": concentration_sd,
+        "output_limit": output_limit,
         **sampling,
         **policy,
     }

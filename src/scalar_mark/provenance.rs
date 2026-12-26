@@ -1,13 +1,15 @@
 use crate::measurement_status_wire::name as measurement_status_name;
 use std::collections::BTreeMap;
 
+use marklab_data::MeasurementStatus;
 use marklab_project::{ArtifactId, ArtifactRecord, ContentDigest, MarklabProject};
 
 use super::{
     declaration::{
         BinaryMarkDeclaration, BinaryMarkOrigin, HistologicCompartmentMarkDeclaration,
         NucleusAreaUm2MarkDeclaration, OrdinalMarkDeclaration, ProbabilityMarkDeclaration,
-        ProbabilitySimplexMarkDeclaration, ProbabilityThresholdComparator, ScalarMarkValueKind,
+        ProbabilitySimplexMarkDeclaration, ProbabilityThresholdComparator, ScalarMarkId,
+        ScalarMarkValueKind,
     },
     DeclaredScalarInputError,
 };
@@ -120,7 +122,14 @@ pub(crate) fn validate_histologic_compartment_provenance(
         project,
         declaration.provenance_artifact_id(),
         MARK_SCHEMA,
-        &histologic_compartment_metadata(declaration),
+        &codebook_metadata(
+            declaration.mark_id(),
+            declaration.label(),
+            declaration.measurement_status(),
+            declaration.levels(),
+            "histology",
+            "categorical",
+        ),
         &[],
     )
 }
@@ -133,7 +142,14 @@ pub(crate) fn validate_probability_simplex_provenance(
         project,
         declaration.provenance_artifact_id(),
         MARK_SCHEMA,
-        &probability_simplex_metadata(declaration),
+        &codebook_metadata(
+            declaration.mark_id(),
+            declaration.label(),
+            declaration.measurement_status(),
+            declaration.levels(),
+            "morphology",
+            "probability_simplex",
+        ),
         &[],
     )
 }
@@ -146,7 +162,14 @@ pub(crate) fn validate_ordinal_provenance(
         project,
         declaration.provenance_artifact_id(),
         MARK_SCHEMA,
-        &ordinal_metadata(declaration),
+        &codebook_metadata(
+            declaration.mark_id(),
+            declaration.label(),
+            declaration.measurement_status(),
+            declaration.levels(),
+            "immunohistochemistry",
+            "ordinal",
+        ),
         &[],
     )
 }
@@ -230,70 +253,27 @@ fn nucleus_area_um2_metadata(
     ])
 }
 
-fn histologic_compartment_metadata(
-    declaration: &HistologicCompartmentMarkDeclaration,
+fn codebook_metadata(
+    mark_id: &ScalarMarkId,
+    label: &str,
+    status: MeasurementStatus,
+    levels: &[String],
+    modality: &str,
+    value_kind: &str,
 ) -> BTreeMap<String, String> {
-    let levels_digest =
-        ContentDigest::from_framed(declaration.levels().iter().map(|level| level.as_bytes()));
+    let levels_digest = ContentDigest::from_framed(levels.iter().map(|level| level.as_bytes()));
     BTreeMap::from([
         ("levels_digest".into(), levels_digest.to_string()),
-        (
-            "levels_count".into(),
-            declaration.levels().len().to_string(),
-        ),
-        ("mark_id".into(), declaration.mark_id().as_str().into()),
-        ("mark_label".into(), declaration.label().into()),
+        ("levels_count".into(), levels.len().to_string()),
+        ("mark_id".into(), mark_id.as_str().into()),
+        ("mark_label".into(), label.into()),
         (
             "measurement_status".into(),
-            measurement_status_name(declaration.measurement_status()).into(),
+            measurement_status_name(status).into(),
         ),
-        ("modality".into(), "histology".into()),
-        ("unit".into(), "categorical".into()),
-        ("value_kind".into(), "categorical".into()),
-    ])
-}
-
-fn probability_simplex_metadata(
-    declaration: &ProbabilitySimplexMarkDeclaration,
-) -> BTreeMap<String, String> {
-    let levels_digest =
-        ContentDigest::from_framed(declaration.levels().iter().map(|level| level.as_bytes()));
-    BTreeMap::from([
-        ("levels_digest".into(), levels_digest.to_string()),
-        (
-            "levels_count".into(),
-            declaration.levels().len().to_string(),
-        ),
-        ("mark_id".into(), declaration.mark_id().as_str().into()),
-        ("mark_label".into(), declaration.label().into()),
-        (
-            "measurement_status".into(),
-            measurement_status_name(declaration.measurement_status()).into(),
-        ),
-        ("modality".into(), "morphology".into()),
-        ("unit".into(), "probability_simplex".into()),
-        ("value_kind".into(), "probability_simplex".into()),
-    ])
-}
-
-fn ordinal_metadata(declaration: &OrdinalMarkDeclaration) -> BTreeMap<String, String> {
-    let levels_digest =
-        ContentDigest::from_framed(declaration.levels().iter().map(|level| level.as_bytes()));
-    BTreeMap::from([
-        ("levels_digest".into(), levels_digest.to_string()),
-        (
-            "levels_count".into(),
-            declaration.levels().len().to_string(),
-        ),
-        ("mark_id".into(), declaration.mark_id().as_str().into()),
-        ("mark_label".into(), declaration.label().into()),
-        (
-            "measurement_status".into(),
-            measurement_status_name(declaration.measurement_status()).into(),
-        ),
-        ("modality".into(), "immunohistochemistry".into()),
-        ("unit".into(), "ordinal".into()),
-        ("value_kind".into(), "ordinal".into()),
+        ("modality".into(), modality.into()),
+        ("unit".into(), value_kind.into()),
+        ("value_kind".into(), value_kind.into()),
     ])
 }
 

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""SciPy worker for split-safe projected embedding variograms with max-t permutation tests."""
 
 from __future__ import annotations
 
-import json
 import os
 import struct
 import subprocess
@@ -18,22 +16,17 @@ from scipy import linalg
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
     integer,
     is_identifier,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # Rust re-serializes a point CSV file (at most 10,000 rows) and a bin file of at most 16 MiB
@@ -44,7 +37,7 @@ SPLITS = ("train", "validation", "test")
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -58,21 +51,10 @@ def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict
             "seed",
             "resources",
         },
-        "request",
-    )
-    exact(
-        request["format"],
         "marklab.scipy_projected_embedding_variograms_request",
-        "request.format",
-    )
-    integer(request["version"], "request.version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
+        integer_version=True,
     )
 
     features = request["feature_names"]
@@ -371,8 +353,7 @@ def split_curve(
     }
 
 
-def run(raw_request: bytes, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = validate_request(json.loads(raw_request), lock_digest, worker_digest)
+def run(request: dict[str, Any]) -> dict[str, Any]:
     centered, center, eigenvalues, components, units = fit_projection(request)
     curves = [
         split_curve(request, centered, components, split)
@@ -380,10 +361,6 @@ def run(raw_request: bytes, lock_digest: str, worker_digest: str) -> dict[str, A
         if any(point["split"] == split for point in request["points"])
     ]
     return {
-        "format": "marklab.scipy_projected_embedding_variograms_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw_request),
         "projection_artifact": {
             "fit_split": "train",
             "training_biological_units": units,
@@ -402,10 +379,13 @@ def run(raw_request: bytes, lock_digest: str, worker_digest: str) -> dict[str, A
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw_request = read_request(MAXIMUM_REQUEST_BYTES)
-    result = run(raw_request, lock_digest, worker_digest)
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate_request,
+        run,
+        "marklab.scipy_projected_embedding_variograms_worker_result",
+    )
 
 
 if __name__ == "__main__":

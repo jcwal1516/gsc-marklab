@@ -4,11 +4,11 @@ use marklab_bayes::advanced::{AdvancedResult, NonstationaryAdaptiveWindowSpdeRes
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::NonstationaryAdaptiveWindowSpdeProjectArgs;
+use super::cli_schema::SpecProjectArgs;
 use super::{
     adaptive_window_spde::advanced_bayes_sources,
     durable::{self, Codec, NodeContract, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::bayes_advanced;
 
@@ -16,8 +16,8 @@ const INPUT_KIND: &str =
     "application/vnd.marklab.source.nonstationary-adaptive-window-spde+json;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-nonstationary-adaptive-window-spde-node-v1";
 
-pub(super) fn run(args: NonstationaryAdaptiveWindowSpdeProjectArgs) -> Result<(), CliError> {
-    let NonstationaryAdaptiveWindowSpdeProjectArgs {
+pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
+    let SpecProjectArgs {
         project: project_path,
         input: input_path,
         out: output_path,
@@ -61,7 +61,6 @@ pub(super) fn run(args: NonstationaryAdaptiveWindowSpdeProjectArgs) -> Result<()
         &project_path,
         &node,
         ("marklab.nonstationary_adaptive_window_spde", 1),
-        MAXIMUM_RESULT_BYTES,
     )?;
     durable::publish(
         "nonstationary-adaptive-window-spde",

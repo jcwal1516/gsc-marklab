@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Pinned SciPy worker for nested patient-held-out cell-patch complementarity."""
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -15,19 +13,15 @@ import numpy as np
 import scipy
 from scipy import linalg
 
-from marklab_worker_support import versions
+from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     envelope,
     is_identifier,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
 )
 from marklab_worker_support.standardization import inactive_mask, inactive_names
 
@@ -224,7 +218,7 @@ def evaluate_model(
     return predictions, selections
 
 
-def run(request: dict[str, Any]) -> list[dict[str, Any]]:
+def run(request: dict[str, Any]) -> dict[str, Any]:
     patients = request["patients"]
     x = np.asarray(
         [[value for group in FEATURE_GROUPS for value in patient[group]] for patient in patients],
@@ -261,22 +255,18 @@ def run(request: dict[str, Any]) -> list[dict[str, Any]]:
                 ],
             }
         )
-    return models
+    return {"models": models}
 
 
 def main() -> None:
     require_versions(scipy=scipy.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    request = validate_request(json.loads(raw), lock_digest, worker_digest)
-    result = {
-        "format": "marklab.scipy_cell_patch_complementarity_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
-        "models": run(request),
-    }
-    write_result(result, sort_keys=False, newline=False)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate_request,
+        run,
+        "marklab.scipy_cell_patch_complementarity_worker_result",
+    )
 
 
 if __name__ == "__main__":

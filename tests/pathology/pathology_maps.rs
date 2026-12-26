@@ -399,3 +399,26 @@ fn cli_publishes_library_results_and_spatial_overlays_atomically() {
     assert!(String::from_utf8_lossy(&rejection.get_output().stderr).contains("64 MiB"));
     assert!(!rejected_out.exists());
 }
+
+#[test]
+fn buffers_that_cover_the_whole_window_are_accepted() {
+    // The overlay engine moves corners to its grid, so a covering buffer clips these windows to
+    // slightly more than their area, by an amount that depends on the buffer.
+    for (corners, area) in [
+        ([[1.2, 1.2], [9.2, 0.3], [8.9, 8.8], [1.4, 10.0]], 66.985),
+        ([[1.0, 0.1], [9.6, 0.5], [8.7, 9.0], [1.2, 9.5]], 72.03),
+    ] {
+        let mut input = recipe();
+        let [a, b, c, d] = corners;
+        input["slides"][0]["window"] =
+            json!({"type":"MultiPolygon","coordinates":[[[a, b, c, d, a]]]});
+        input["slides"][0]["annotations"][0]["geometry"] = polygon(4.0, 4.0, 6.0, 6.0);
+        input["design"]["profile_edges_um"] = json!([0, 20, 40, 90]);
+        let output = analyze(&input);
+        let bands = &output["slides"][0]["profiles"][0]["bands"];
+        for (band, expected) in [area - 4.0, 0.0, 0.0].into_iter().enumerate() {
+            let observed = bands[band]["area_um2"].as_f64().unwrap();
+            assert!((observed - expected).abs() < 1e-6, "{observed} {expected}");
+        }
+    }
+}

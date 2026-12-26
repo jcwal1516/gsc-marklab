@@ -9,6 +9,8 @@ mod locator;
 mod record;
 mod table;
 
+pub use identity::is_identifier;
+
 const MAX_IDENTIFIER_BYTES: usize = 128;
 const MAX_ARTIFACT_KEY_BYTES: usize = 4_096;
 const MAX_KEY_COMPONENT_BYTES: usize = 255;
@@ -17,7 +19,6 @@ const MAX_METADATA_ENTRIES: usize = 256;
 const MAX_METADATA_VALUE_BYTES: usize = 4_096;
 const MAX_TABLE_COLUMNS: usize = 4_096;
 
-/// A versioned semantic schema for an immutable artifact.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ArtifactSchema {
     id: String,
@@ -28,49 +29,33 @@ pub struct ArtifactSchema {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ArtifactId(ContentDigest);
 
-/// Physical container declared for an immutable native table.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TableFormat {
     /// Random-access Arrow IPC file, not an Arrow IPC stream.
     ArrowIpcFile,
-    /// Apache Parquet file.
     ParquetFile,
 }
 
-/// Closed scalar types supported by the first immutable-table manifest.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TableScalarType {
-    /// Boolean value.
     Boolean,
-    /// Signed 64-bit integer.
     I64,
-    /// Unsigned 64-bit integer.
     U64,
-    /// IEEE-754 binary32 value.
     F32,
-    /// IEEE-754 binary64 value.
     F64,
-    /// UTF-8 text.
     Utf8,
-    /// Arbitrary bytes.
     Binary,
 }
 
-/// Type declaration for one native table column.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TableColumnType {
-    /// One scalar value per row.
     Scalar(TableScalarType),
-    /// A fixed-size list of scalar values per row.
     FixedSizeList {
-        /// Scalar element type.
         element: TableScalarType,
-        /// Positive number of elements.
         length: u32,
     },
 }
 
-/// Ordered column declaration for an immutable native table.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TableColumn {
     name: String,
@@ -78,7 +63,6 @@ pub struct TableColumn {
     nullable: bool,
 }
 
-/// Exact semantic declaration of an immutable Arrow IPC or Parquet table.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TableManifest {
     format: TableFormat,
@@ -88,81 +72,33 @@ pub struct TableManifest {
     primary_key: Vec<String>,
 }
 
-/// Invalid immutable table declaration or exact-schema comparison.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum TableManifestError {
-    /// Wire format name is not supported.
     #[error("unsupported table format {value:?}")]
-    InvalidFormat {
-        /// Rejected format name.
-        value: String,
-    },
-    /// Encoding version is empty, too long, or contains non-visible ASCII.
+    InvalidFormat { value: String },
     #[error("table encoding version must be 1-128 visible ASCII bytes")]
-    InvalidEncodingVersion {
-        /// Rejected value.
-        value: String,
-    },
-    /// Table has no columns or exceeds the fixed bound.
+    InvalidEncodingVersion { value: String },
     #[error("table has {observed} columns; expected 1..={maximum}")]
-    InvalidColumnCount {
-        /// Observed number of columns.
-        observed: usize,
-        /// Maximum permitted number of columns.
-        maximum: usize,
-    },
-    /// Column name violates the shared identifier grammar.
+    InvalidColumnCount { observed: usize, maximum: usize },
     #[error("invalid table column name {value:?}")]
-    InvalidColumnName {
-        /// Rejected name.
-        value: String,
-    },
-    /// Fixed-size list length is zero.
+    InvalidColumnName { value: String },
     #[error("fixed-size list column {column:?} must have positive length")]
-    InvalidFixedListLength {
-        /// Affected column.
-        column: String,
-    },
-    /// Wire scalar type name is not supported.
+    InvalidFixedListLength { column: String },
     #[error("unsupported table scalar type {value:?}")]
-    InvalidColumnType {
-        /// Rejected type name.
-        value: String,
-    },
-    /// Two columns share a name.
+    InvalidColumnType { value: String },
     #[error("duplicate table column {column:?}")]
-    DuplicateColumn {
-        /// Duplicated column.
-        column: String,
-    },
-    /// Primary key is empty.
+    DuplicateColumn { column: String },
     #[error("table primary key must not be empty")]
     EmptyPrimaryKey,
-    /// Primary-key column is repeated.
     #[error("duplicate primary-key column {column:?}")]
-    DuplicatePrimaryKey {
-        /// Duplicated key column.
-        column: String,
-    },
-    /// Primary-key column is absent from the table.
+    DuplicatePrimaryKey { column: String },
     #[error("primary-key column {column:?} is missing")]
-    MissingPrimaryKeyColumn {
-        /// Missing key column.
-        column: String,
-    },
-    /// Primary-key column permits null values.
+    MissingPrimaryKeyColumn { column: String },
     #[error("primary-key column {column:?} must be non-nullable")]
-    NullablePrimaryKey {
-        /// Nullable key column.
-        column: String,
-    },
+    NullablePrimaryKey { column: String },
     /// Primary-key type has unstable durable equality semantics.
     #[error("primary-key column {column:?} uses an unstable key type")]
-    UnstablePrimaryKeyType {
-        /// Affected key column.
-        column: String,
-    },
-    /// Observed table declaration differs from the expected declaration.
+    UnstablePrimaryKeyType { column: String },
     #[error("table manifest mismatch in {field}")]
     Mismatch {
         /// First field that differs in deterministic comparison order.
@@ -178,7 +114,6 @@ pub struct StoreId(String);
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ArtifactKey(String);
 
-/// Portable location of one immutable artifact replica.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ArtifactLocator {
     store_id: StoreId,
@@ -202,7 +137,6 @@ pub struct ArtifactDraft {
     semantic_metadata: BTreeMap<String, String>,
 }
 
-/// Immutable schema, semantic identity, dependencies, and replica declarations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArtifactRecord {
     id: ArtifactId,
@@ -215,81 +149,34 @@ pub struct ArtifactRecord {
     locations: Vec<ArtifactLocator>,
 }
 
-/// Invalid artifact schema, locator, dependency, or semantic metadata.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum ArtifactRecordError {
-    /// Schema identifier violates the shared token grammar.
     #[error("invalid artifact schema ID {value:?}")]
-    InvalidSchemaId {
-        /// Rejected value.
-        value: String,
-    },
-    /// Schema version is zero.
+    InvalidSchemaId { value: String },
     #[error("artifact schema version must be positive")]
     InvalidSchemaVersion,
-    /// Store identifier violates the shared token grammar.
     #[error("invalid artifact store ID {value:?}")]
-    InvalidStoreId {
-        /// Rejected value.
-        value: String,
-    },
-    /// Artifact key is not a normalized bounded relative key.
+    InvalidStoreId { value: String },
     #[error("invalid artifact key {value:?}")]
-    InvalidArtifactKey {
-        /// Rejected key.
-        value: String,
-    },
-    /// External locator attempts to enter a managed or recovery namespace.
+    InvalidArtifactKey { value: String },
     #[error("artifact key {key:?} uses a reserved store namespace")]
-    ReservedArtifactKey {
-        /// Rejected key.
-        key: String,
-    },
+    ReservedArtifactKey { key: String },
     /// Object version is not a bounded non-secret token.
     #[error("invalid artifact object version {value:?}")]
-    InvalidObjectVersion {
-        /// Rejected value.
-        value: String,
-    },
-    /// Record has no location or exceeds the fixed replica limit.
+    InvalidObjectVersion { value: String },
     #[error("artifact has {observed} locations; expected 1..=16")]
-    InvalidLocationCount {
-        /// Observed location count.
-        observed: usize,
-    },
-    /// One record declares two locators for the same store.
+    InvalidLocationCount { observed: usize },
     #[error("artifact declares multiple locators for store {store_id:?}")]
-    DuplicateStoreLocator {
-        /// Conflicting store.
-        store_id: String,
-    },
-    /// Replica merge changes the key/version already assigned to a store.
+    DuplicateStoreLocator { store_id: String },
     #[error("artifact replica conflicts with existing store {store_id:?}")]
-    ConflictingStoreLocator {
-        /// Conflicting store.
-        store_id: String,
-    },
-    /// Direct dependency is repeated.
+    ConflictingStoreLocator { store_id: String },
     #[error("artifact declares a dependency more than once")]
     DuplicateDependency,
-    /// Semantic metadata exceeds the fixed pair bound.
     #[error("artifact has {observed} metadata entries; maximum is {maximum}")]
-    TooManyMetadataEntries {
-        /// Observed count.
-        observed: usize,
-        /// Maximum permitted number of entries.
-        maximum: usize,
-    },
-    /// Semantic metadata key violates the shared token grammar.
+    TooManyMetadataEntries { observed: usize, maximum: usize },
     #[error("invalid semantic metadata key {key:?}")]
-    InvalidMetadataKey {
-        /// Rejected key.
-        key: String,
-    },
+    InvalidMetadataKey { key: String },
     /// Semantic metadata value is oversized, control-bearing, or path/URI/query-like.
     #[error("invalid semantic metadata value for key {key:?}")]
-    InvalidMetadataValue {
-        /// Affected key.
-        key: String,
-    },
+    InvalidMetadataValue { key: String },
 }

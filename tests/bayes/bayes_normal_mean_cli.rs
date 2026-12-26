@@ -1,52 +1,13 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::{command::run, input_files::InputFiles};
 
 #[test]
 fn normal_mean_nuts_matches_conjugate_oracle_and_reports_diagnostics() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("observations.csv");
-    fs::write(&input, "observation\n1\n2\n3\n4\n").expect("fixture");
-    let first = directory.path().join("first.json");
-    let second = directory.path().join("second.json");
-
-    for output in [&first, &second] {
-        Command::cargo_bin("marklab")
-            .expect("binary")
-            .args([
-                "bayes",
-                "normal-mean",
-                "--input",
-                input.to_str().expect("input path"),
-                "--prior-mean",
-                "0",
-                "--prior-sd",
-                "1",
-                "--known-sigma",
-                "1",
-                "--chains",
-                "2",
-                "--tune",
-                "500",
-                "--draws",
-                "1000",
-                "--target-accept",
-                "0.9",
-                "--seed",
-                "20260824",
-                "--timeout-seconds",
-                "180",
-                "--out",
-                output.to_str().expect("output path"),
-            ])
-            .assert()
-            .success();
-    }
-
-    let first_bytes = fs::read(first).expect("first result");
-    assert_eq!(first_bytes, fs::read(second).expect("second result"));
+    let inputs = InputFiles::new(&[("--input", OBSERVATIONS)]);
+    let line = normal_mean("--tune 500 --draws 1000 --seed 20260824");
+    let first_bytes = inputs.run_bytes(&line);
+    assert_eq!(first_bytes, inputs.run_bytes(&line));
     let result: serde_json::Value = serde_json::from_slice(&first_bytes).expect("JSON");
     assert_eq!(result["format"], "marklab.bayesian_fit");
     assert_eq!(result["version"], 1);
@@ -97,44 +58,10 @@ fn normal_mean_nuts_matches_conjugate_oracle_and_reports_diagnostics() {
 
 #[test]
 fn normal_mean_nuts_publishes_nonconverged_state_when_ess_policy_cannot_pass() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("observations.csv");
-    fs::write(&input, "observation\n1\n2\n3\n4\n").expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "bayes",
-            "normal-mean",
-            "--input",
-            input.to_str().expect("input path"),
-            "--prior-mean",
-            "0",
-            "--prior-sd",
-            "1",
-            "--known-sigma",
-            "1",
-            "--chains",
-            "2",
-            "--tune",
-            "100",
-            "--draws",
-            "100",
-            "--target-accept",
-            "0.9",
-            "--seed",
-            "7",
-            "--timeout-seconds",
-            "180",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    let result = run(
+        &normal_mean("--tune 100 --draws 100 --seed 7"),
+        OBSERVATIONS,
+    );
     assert_eq!(result["fit_state"], "nonconverged");
     assert_eq!(result["claim_status"], "diagnostic_only_nonconverged");
     assert!(
@@ -143,4 +70,13 @@ fn normal_mean_nuts_publishes_nonconverged_state_when_ess_policy_cannot_pass() {
             .expect("bulk ESS")
             < 400.0
     );
+}
+
+const OBSERVATIONS: &str = "observation\n1\n2\n3\n4\n";
+
+fn normal_mean(sampler: &str) -> String {
+    format!(
+        "bayes normal-mean --prior-mean 0 --prior-sd 1 --known-sigma 1 --chains 2 {sampler} \
+         --target-accept 0.9 --timeout-seconds 180"
+    )
 }

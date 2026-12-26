@@ -1,48 +1,18 @@
 use std::{fmt, marker::PhantomData, mem::size_of};
 
 use serde::{
-    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
     ser::SerializeSeq,
     Deserializer, Serialize, Serializer,
 };
 
-use super::{ExpectedEntitySet, EXPECTED_VERSION, MAX_EXPECTED_ROWS, MAX_RAW_JSON_STRING_BYTES};
+use super::{ExpectedEntitySet, EXPECTED_VERSION, MAX_EXPECTED_ROWS};
 use crate::multiscale::{
-    entity::EntitySpec, error::MultiscaleEmbeddingError, json::deserialize_canonical_json,
+    entity::EntitySpec,
+    error::MultiscaleEmbeddingError,
+    json::deserialize_canonical_json,
+    records::codec::{expect_end, expect_header, expect_key},
 };
-
-pub(super) fn preflight_json_string_lengths(bytes: &[u8]) -> Result<(), MultiscaleEmbeddingError> {
-    let mut index = 0_usize;
-    while index < bytes.len() {
-        if bytes[index] != b'"' {
-            index += 1;
-            continue;
-        }
-        index += 1;
-        let start = index;
-        let mut escaped = false;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if !escaped && byte == b'"' {
-                break;
-            }
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            }
-            index += 1;
-            if index.saturating_sub(start) > MAX_RAW_JSON_STRING_BYTES {
-                return Err(MultiscaleEmbeddingError::InvalidCanonicalJson);
-            }
-        }
-        if index == bytes.len() {
-            return Err(MultiscaleEmbeddingError::InvalidCanonicalJson);
-        }
-        index += 1;
-    }
-    Ok(())
-}
 
 #[derive(Default)]
 pub(super) struct ExpectedPreflight {
@@ -106,25 +76,14 @@ impl<'de, I: EntitySpec> Visitor<'de> for ExpectedPreflightVisitor<I> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        expect_key(&mut map, "format")?;
-        let format: String = map.next_value()?;
-        if format != I::EXPECTED_FORMAT {
-            return Err(A::Error::custom("wrong format"));
-        }
-        expect_key(&mut map, "version")?;
-        let version: u32 = map.next_value()?;
-        if version != EXPECTED_VERSION {
-            return Err(A::Error::custom("wrong version"));
-        }
+        expect_header(&mut map, I::EXPECTED_FORMAT, EXPECTED_VERSION)?;
         expect_key(&mut map, "owning_slide_id")?;
         let owning_slide_id: String = map.next_value()?;
         expect_key(&mut map, "selection_rule")?;
         let selection_rule: String = map.next_value()?;
         expect_key(&mut map, "ids")?;
         let (id_count, id_bytes) = map.next_value_seed(IdPreflightSeed)?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(ExpectedPreflight {
             owning_slide_bytes: owning_slide_id.len(),
             selection_rule_bytes: selection_rule.len(),
@@ -222,16 +181,7 @@ impl<'de, I: EntitySpec> Visitor<'de> for ExpectedCollectVisitor<I> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        expect_key(&mut map, "format")?;
-        let format: String = map.next_value()?;
-        if format != I::EXPECTED_FORMAT {
-            return Err(A::Error::custom("wrong format"));
-        }
-        expect_key(&mut map, "version")?;
-        let version: u32 = map.next_value()?;
-        if version != EXPECTED_VERSION {
-            return Err(A::Error::custom("wrong version"));
-        }
+        expect_header(&mut map, I::EXPECTED_FORMAT, EXPECTED_VERSION)?;
         expect_key(&mut map, "owning_slide_id")?;
         let owning_slide_id = map.next_value()?;
         expect_key(&mut map, "selection_rule")?;
@@ -241,9 +191,7 @@ impl<'de, I: EntitySpec> Visitor<'de> for ExpectedCollectVisitor<I> {
             expected_count: self.expected_count,
             marker: PhantomData,
         })?;
-        if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom("extra field"));
-        }
+        expect_end(&mut map)?;
         Ok(ParsedExpected {
             owning_slide_id,
             selection_rule,
@@ -292,16 +240,6 @@ impl<'de, I: EntitySpec> Visitor<'de> for IdCollectVisitor<I> {
         }
         Ok(ids)
     }
-}
-
-fn expect_key<'de, A: MapAccess<'de>>(map: &mut A, expected: &str) -> Result<(), A::Error> {
-    let observed = map
-        .next_key::<String>()?
-        .ok_or_else(|| A::Error::custom("missing field"))?;
-    if observed != expected {
-        return Err(A::Error::custom("field order mismatch"));
-    }
-    Ok(())
 }
 
 #[derive(Serialize)]

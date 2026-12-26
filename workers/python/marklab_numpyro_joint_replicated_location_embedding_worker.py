@@ -23,6 +23,7 @@ import numpyro.distributions as dist
 sys.path.append(str(Path(__file__).resolve().parent))
 
 from marklab_worker_support.joint_location import (
+    INPUT_LIMIT,
     LOCATION_FIELDS,
     combined_diagnostics,
     diagnostics_complete,
@@ -35,9 +36,9 @@ from marklab_worker_support.joint_location import (
 from marklab_worker_support.posterior import summary as posterior_summary
 from marklab_worker_support.posterior import two_sided_tail
 from marklab_worker_support.protocol import (
-    MIB,
     ContractError,
     backend_identity,
+    integer,
     is_identifier,
     read_request,
     require_versions,
@@ -209,6 +210,7 @@ def validate(request: dict[str, Any], lock_sha: str, worker_sha: str) -> dict[st
     }
     if set(resources) != resource_fields:
         raise ContractError("resource fields differ")
+    integer(resources["timeout_seconds"], "resources.timeout", 1, 3_600)
     patient_group: dict[str, str] = {}
     pattern_patient: dict[str, str] = {}
     pattern_group: dict[str, str] = {}
@@ -711,7 +713,7 @@ def evaluate(
 def main() -> None:
     require_versions(numpyro=numpyro.__version__, jax=jax.__version__)
     lock_sha, worker_sha = worker_digests(__file__)
-    raw = read_request(32 * MIB)
+    raw = read_request(INPUT_LIMIT)
     config = validate(json.loads(raw), lock_sha, worker_sha)
     data = prepare_arrays(config)
     joint, joint_diagnostics = sample_model(

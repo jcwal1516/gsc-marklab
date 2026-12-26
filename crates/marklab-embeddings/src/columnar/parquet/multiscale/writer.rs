@@ -9,7 +9,6 @@ use crate::columnar::{
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
-/// Write the exact deterministic Parquet profile for a patch-footprint set.
 pub fn write_patch_footprint_set_parquet(
     output: &mut (dyn Write + Send),
     expected: &ExpectedPatchSet,
@@ -26,7 +25,6 @@ pub fn write_patch_footprint_set_parquet(
     write_rows(output, schema, properties, rows, budgets)
 }
 
-/// Write the exact deterministic Parquet profile for a patch-overlap graph.
 pub fn write_patch_overlap_graph_parquet(
     output: &mut (dyn Write + Send),
     expected: &ExpectedPatchSet,

@@ -13,7 +13,6 @@ use super::{
 };
 
 impl CohortHierarchy {
-    /// Validate explicit nodes and repeated-measure declarations without inference.
     pub fn new(
         nodes: Vec<HierarchyNode>,
         repeated_measure_sets: Vec<RepeatedMeasureSet>,
@@ -241,8 +240,24 @@ fn resolve_biological_units(
     parent_indices: &[Option<usize>],
     source_indices: &[Option<usize>],
 ) -> Vec<Option<usize>> {
-    let mut resolved = vec![None::<Option<usize>>; nodes.len()];
-    for start in 0..nodes.len() {
+    resolve_by_ancestry(parent_indices, |node| {
+        if matches!(
+            nodes[node].replication_role(),
+            ReplicationRole::BiologicalUnit
+        ) {
+            Some(node)
+        } else {
+            source_indices[node]
+        }
+    })
+}
+
+fn resolve_by_ancestry(
+    parent_indices: &[Option<usize>],
+    resolve: impl Fn(usize) -> Option<usize>,
+) -> Vec<Option<usize>> {
+    let mut resolved = vec![None::<Option<usize>>; parent_indices.len()];
+    for start in 0..parent_indices.len() {
         if resolved[start].is_some() {
             continue;
         }
@@ -253,14 +268,8 @@ fn resolve_biological_units(
                 break result;
             }
             path.push(current);
-            if matches!(
-                nodes[current].replication_role(),
-                ReplicationRole::BiologicalUnit
-            ) {
-                break Some(current);
-            }
-            if let Some(source) = source_indices[current] {
-                break Some(source);
+            if let Some(found) = resolve(current) {
+                break Some(found);
             }
             let Some(parent) = parent_indices[current] else {
                 break None;
@@ -514,34 +523,9 @@ fn resolve_nearest_sites(
     nodes: &[HierarchyNode],
     parent_indices: &[Option<usize>],
 ) -> Vec<Option<usize>> {
-    let mut resolved = vec![None::<Option<usize>>; nodes.len()];
-    for start in 0..nodes.len() {
-        if resolved[start].is_some() {
-            continue;
-        }
-        let mut path = Vec::new();
-        let mut current = start;
-        let result = loop {
-            if let Some(result) = resolved[current] {
-                break result;
-            }
-            path.push(current);
-            if nodes[current].id().kind() == HierarchyKind::Site {
-                break Some(current);
-            }
-            let Some(parent) = parent_indices[current] else {
-                break None;
-            };
-            current = parent;
-        };
-        for index in path {
-            resolved[index] = Some(result);
-        }
-    }
-    resolved
-        .into_iter()
-        .map(|value| value.expect("every node is traversed"))
-        .collect()
+    resolve_by_ancestry(parent_indices, |node| {
+        (nodes[node].id().kind() == HierarchyKind::Site).then_some(node)
+    })
 }
 
 fn requires_parent(kind: HierarchyKind) -> bool {

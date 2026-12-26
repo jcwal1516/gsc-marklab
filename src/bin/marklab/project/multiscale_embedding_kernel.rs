@@ -1,10 +1,11 @@
 use std::{borrow::Cow, io};
 
-use crate::codecs::multiscale_kernel::{read_summaries, read_weights};
+use crate::codecs::multiscale_kernel::{
+    map_error, parse_base_kernel, read_summaries, read_weights,
+};
 
 use marklab_embeddings::analysis::{
-    multiscale_embedding_kernel, MultiscaleBaseKernel, MultiscaleEmbeddingKernelResult,
-    MultiscaleEmbeddingKernelSpec, MultiscaleKernelError,
+    multiscale_embedding_kernel, MultiscaleEmbeddingKernelResult, MultiscaleEmbeddingKernelSpec,
 };
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
@@ -13,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use super::cli_schema::{MultiscaleEmbeddingKernelLimits, MultiscaleEmbeddingKernelProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError, MAXIMUM_RESULT_BYTES,
+    result_check::invalid,
+    CliError,
 };
+use crate::cli_error::memory_budget;
 
 const INPUT_KIND: &str =
     "application/vnd.marklab.source.multiscale-embedding-summaries-csv;version=1";
@@ -41,9 +44,7 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelProjectArgs) -> Result<(), CliE
         memory_budget_mib,
     } = limits;
     const LABEL: &str = "multiscale kernel sources";
-    let memory_bytes = memory_budget_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| CliError::Input("--memory-budget-mib is too large".into()))?;
+    let memory_bytes = memory_budget(memory_budget_mib)?;
     if maximum_summaries == 0
         || maximum_dimension == 0
         || maximum_component_scale_visits == 0
@@ -53,7 +54,7 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelProjectArgs) -> Result<(), CliE
             "multiscale summary, dimension, work, and memory limits must be positive".into(),
         ));
     }
-    let kernel = MultiscaleBaseKernel::parse(&base_kernel).map_err(map_error)?;
+    let kernel = parse_base_kernel(&base_kernel)?;
     let input_bytes = super::read_bounded(&input_path, memory_bytes, "multiscale source")?;
     let weight_bytes = super::read_bounded(&weights_path, memory_bytes, "multiscale source")?;
     let source_bytes = input_bytes
@@ -88,11 +89,7 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelProjectArgs) -> Result<(), CliE
         analysis.feature_names.len(),
         analysis.weights.len(),
     )?;
-    if retained > memory_bytes {
-        return Err(CliError::Input(format!(
-            "multiscale kernel retained-memory estimate {retained} exceeds budget {memory_bytes}"
-        )));
-    }
+    super::require_within_budget("multiscale kernel", retained, memory_bytes)?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     drop(input_bytes);
     drop(weight_bytes);
@@ -115,17 +112,12 @@ pub(super) fn run(args: MultiscaleEmbeddingKernelProjectArgs) -> Result<(), CliE
         |analysis, output| analysis.validate(output).map_err(NodeError::decode),
     )?;
 
-    let run = durable::execute_node(
+    durable::run_node(
+        "multiscale-embedding-kernel",
         &project_path,
         &node,
         ("marklab.multiscale_embedding_kernel", 1),
-        MAXIMUM_RESULT_BYTES,
-    )?;
-    durable::publish(
-        "multiscale-embedding-kernel",
         &output_path,
-        &run.output,
-        run.cache_status,
     )
 }
 
@@ -230,9 +222,9 @@ impl MultiscaleEmbeddingKernel {
 
     fn validate(&self, output: &Output) -> io::Result<()> {
         let expected_bytes = marklab::exact_float_json::encode(&self.expected)
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?;
         let actual_bytes = marklab::exact_float_json::encode(output)
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?;
         (actual_bytes == expected_bytes)
             .then_some(())
             .ok_or_else(|| invalid("decoded multiscale kernel result differs"))
@@ -275,7 +267,7 @@ impl Output {
             sample_a: result.sample_a,
             sample_b: result.sample_b,
             feature_names: result.feature_names,
-            base_kernel: kernel_name(result.base_kernel).into(),
+            base_kernel: result.base_kernel.as_str().into(),
             kernel_scale: result.kernel_scale,
             scale_weight_policy: result.scale_weight_policy.into(),
             total: result.total,
@@ -315,24 +307,4 @@ struct ScaleResult {
 struct ScaleSensitivity {
     dropped_scale_um: f64,
     renormalized_total: f64,
-}
-
-fn kernel_name(value: MultiscaleBaseKernel) -> &'static str {
-    match value {
-        MultiscaleBaseKernel::Linear => "linear",
-        MultiscaleBaseKernel::Cosine => "cosine",
-        MultiscaleBaseKernel::Rbf => "rbf",
-        MultiscaleBaseKernel::Laplacian => "laplacian",
-    }
-}
-
-fn map_error(error: MultiscaleKernelError) -> CliError {
-    match error {
-        MultiscaleKernelError::Invalid(message) => CliError::Input(message),
-        MultiscaleKernelError::Numeric => CliError::Backend(error.to_string()),
-    }
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

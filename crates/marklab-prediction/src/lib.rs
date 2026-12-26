@@ -11,10 +11,7 @@ mod retrieval;
 mod standardization;
 
 fn identifier_error(subject: &str) -> String {
-    format!(
-        "{subject} must be a nonempty identifier of at most 255 bytes without surrounding \
-         whitespace or control characters"
-    )
+    format!("{subject} {}", marklab_core::IDENTIFIER_RULE)
 }
 
 pub use calibration::{brier_score, reliability, PlattScaling, ReliabilityBin};

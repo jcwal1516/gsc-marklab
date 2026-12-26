@@ -4,7 +4,6 @@ use super::{
 };
 
 impl StoreId {
-    /// Validate a restricted portable store identifier.
     pub fn new(value: impl Into<String>) -> Result<Self, ArtifactRecordError> {
         let value = value.into();
         if !is_identifier(&value) {
@@ -13,7 +12,6 @@ impl StoreId {
         Ok(Self(value))
     }
 
-    /// Borrow the validated binding name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -46,7 +44,6 @@ impl ArtifactKey {
         Ok(Self(value))
     }
 
-    /// Borrow the validated relative key.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -121,12 +118,10 @@ impl ArtifactLocator {
         })
     }
 
-    /// Logical store binding.
     pub fn store_id(&self) -> &StoreId {
         &self.store_id
     }
 
-    /// Store-relative key.
     pub fn key(&self) -> &ArtifactKey {
         &self.key
     }

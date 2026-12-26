@@ -1,5 +1,3 @@
-//! Wire contracts for the causal and active-design worker.
-
 use marklab_core::backend::is_worker_timeout;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::{ValidationStatus, ValidationSuiteStatus};

@@ -15,16 +15,15 @@ import numpy as np
 from validate_squidpy_cooccurrence import (
     EXPECTED_DIRECTED_PAIR_COUNTS,
     LEVELS,
-    REPOSITORY,
     ROI,
     SCALE_UM_PER_PIXEL,
     SOURCE_DOI,
     SOURCE_LICENSE,
-    new_external_directory,
     read_fixture,
     squared_distances,
     validate_source,
 )
+from validation_support import REPOSITORY, new_external_directory, report
 
 
 RADIUS_UM = 50.0
@@ -232,7 +231,7 @@ def validate(
     reference_only: bool,
 ) -> None:
     source_file = validate_source(source_directory)
-    output = new_external_directory(output_directory)
+    output = new_external_directory(output_directory, "validation output")
     cells, coordinates, labels = read_fixture(source_file)
     request = request_document(cells)
     request_path = output / "request.json"
@@ -310,10 +309,7 @@ def validate(
         "squidpy": squidpy,
         "native": native_summary,
     }
-    (output / "validation.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps(summary, indent=2))
+    report(output, summary)
 
 
 def main() -> None:

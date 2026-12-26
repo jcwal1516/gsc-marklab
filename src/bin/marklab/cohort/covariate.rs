@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use marklab_cohort::{
     patient_blocked_covariate_freedman_lane, patient_covariate_freedman_lane,
     CovariatePatientRecord, CovariatePermutationResult, CovariatePermutationSpec,
@@ -7,7 +5,11 @@ use marklab_cohort::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{input::open_input_file, publication::publish_json, CliAlternative, CohortError};
+use super::{
+    input::{csv_rows_with_optional_block, open_input_file},
+    publication::publish_json,
+    CliAlternative, CohortError, GroupPermutationArgs,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,51 +59,26 @@ struct Design {
 }
 
 #[derive(Debug, Serialize)]
-struct Patients {
-    total: usize,
+pub(super) struct Patients {
+    pub(super) total: usize,
 }
 
 #[derive(Debug, Serialize)]
-struct Groups {
-    group_a: String,
-    group_b: String,
-    group_a_patients: usize,
-    group_b_patients: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Permutations {
-    requested: usize,
-    seed: u64,
-    alternative: CliAlternative,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct RunArgs {
-    /// CSV with patient_id, group, outcome and covariate columns, plus an optional block column.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Label of the first group in the contrast.
-    #[arg(long)]
+pub(super) struct Groups {
     pub(super) group_a: String,
-    /// Label of the second group in the contrast.
-    #[arg(long)]
     pub(super) group_b: String,
-    /// Number of randomized label or residual assignments.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Direction of the alternative hypothesis.
-    #[arg(long, value_enum)]
-    pub(super) alternative: CliAlternative,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(super) group_a_patients: usize,
+    pub(super) group_b_patients: usize,
 }
 
-pub(super) fn run(args: RunArgs) -> Result<(), CohortError> {
+#[derive(Debug, Serialize)]
+pub(super) struct Permutations {
+    pub(super) requested: usize,
+    pub(super) seed: u64,
+    pub(super) alternative: CliAlternative,
+}
+
+pub(super) fn run(args: GroupPermutationArgs) -> Result<(), CohortError> {
     let input = read_records(&args.input)?;
     let spec = CovariatePermutationSpec {
         group_a: args.group_a,
@@ -179,29 +156,15 @@ struct Input {
 }
 
 fn read_records(path: &std::path::Path) -> Result<Input, CohortError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(open_input_file(path, Some("covariate input"))?);
-    let headers = reader
-        .headers()
-        .map_err(|error| CohortError::Input(error.to_string()))?
-        .clone();
-    let blocked = headers
-        .iter()
-        .eq(["patient_id", "group", "outcome", "covariate", "block"]);
-    if !blocked
-        && !headers
-            .iter()
-            .eq(["patient_id", "group", "outcome", "covariate"])
-    {
-        return Err(CohortError::Input(
-            "CSV header must be exactly patient_id,group,outcome,covariate with optional trailing block".into(),
-        ));
-    }
+    let (blocked, rows) = csv_rows_with_optional_block::<CsvRow>(
+        open_input_file(path, Some("covariate input"))?,
+        &["patient_id", "group", "outcome", "covariate", "block"],
+        "CSV header must be exactly patient_id,group,outcome,covariate with optional trailing block",
+    )?;
     let mut records = Vec::new();
     let mut blocks = blocked.then(Vec::new);
-    for row in reader.deserialize::<CsvRow>() {
-        let row = row.map_err(|error| CohortError::Input(error.to_string()))?;
+    for row in rows {
+        let row = row?;
         if let Some(assignments) = &mut blocks {
             assignments.push(
                 PatientExchangeabilityBlock::new(

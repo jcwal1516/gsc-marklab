@@ -1,6 +1,7 @@
 use crate::result_vocabulary::{EdgeCorrection, InhomogeneousNullModel, SpatialRandomizationUnit};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
-use std::io;
+use crate::workflow_codec::invalid;
+use crate::workflow_node::{adapter_identity, json_artifact, NodeAnalysis, NodeKind, TypedNode};
+use std::{borrow::Cow, io};
 
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
@@ -14,7 +15,7 @@ use crate::{
 
 use super::{
     analyze_inhomogeneous_pair_correlation,
-    codec::{invalid, validate_intensity_summary},
+    codec::{validate_inference, validate_intensity_summary},
     g::g_configuration_digest,
     workflow::window_artifact,
     InhomogeneousPairCorrelationConfig, InhomogeneousPairCorrelationPoint,
@@ -28,7 +29,6 @@ const RESULT_KIND: &str =
     "application/vnd.marklab.inhomogeneous-pair-correlation-result+json;version=1";
 const POLICY: &[u8] = b"serial;gaussian-2d;leave-one-out-n-over-n-minus-one;cell-centred-window-quadrature;epanechnikov;standard-border-radius-plus-pair-bandwidth-inverse-intensity-ratio;fixed-gridded-inhomogeneous-binomial;erl";
 
-/// Cache-addressed inhomogeneous pair-correlation workflow.
 pub struct InhomogeneousPairCorrelationAnalysisNode<'a> {
     node: TypedNode<InhomogeneousPairCorrelationAnalysis<'a>>,
 }
@@ -40,7 +40,6 @@ struct InhomogeneousPairCorrelationAnalysis<'a> {
 }
 
 impl<'a> InhomogeneousPairCorrelationAnalysisNode<'a> {
-    /// Bind the exact pattern, observation window, intensity pilot, pair bandwidth, null, and limits.
     pub fn new(
         project: &mut MarklabProject,
         id: NodeId,
@@ -52,6 +51,10 @@ impl<'a> InhomogeneousPairCorrelationAnalysisNode<'a> {
         let window_ref = window_artifact(window)?;
         let config_ref = config_artifact(config)?;
         let configuration_digest = config_ref.digest();
+        let execution_policy = match config.intensity_config().cross_fit_folds() {
+            Some(folds) => Cow::Owned(format!("serial;gaussian-2d;balanced-cell-id-rank-{folds}-fold;cell-centred-window-quadrature;epanechnikov;standard-border-radius-plus-pair-bandwidth-inverse-intensity-ratio;fixed-gridded-inhomogeneous-binomial;erl").into_bytes()),
+            None => Cow::Borrowed(POLICY),
+        };
         let analysis = InhomogeneousPairCorrelationAnalysis {
             pattern,
             window,
@@ -60,7 +63,11 @@ impl<'a> InhomogeneousPairCorrelationAnalysisNode<'a> {
         let node = TypedNode::register(
             project,
             id,
-            NodeKind::fixed(NODE_KIND, 1, POLICY),
+            NodeKind {
+                kind: NODE_KIND,
+                version: 1,
+                execution_policy,
+            },
             analysis,
             [pattern_ref, window_ref, config_ref],
             configuration_digest,
@@ -130,26 +137,30 @@ struct ConfigArtifact<'a> {
     seed: u64,
     alpha: f64,
     minimum_intensity_per_um2: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cross_fit_folds: Option<usize>,
     limits: InhomogeneousSpatialLimits,
     logical_digest: String,
 }
 
 fn config_artifact(config: &InhomogeneousPairCorrelationConfig) -> Result<ArtifactRef, NodeError> {
     let intensity = config.intensity_config();
-    let bytes = serde_json::to_vec(&ConfigArtifact {
-        radii_um: intensity.radii_um(),
-        intensity_bandwidth_um: intensity.bandwidth_um(),
-        pair_bandwidth_um: config.pair_bandwidth_um(),
-        integration_grid: intensity.integration_grid(),
-        simulations: intensity.simulations(),
-        seed: intensity.seed(),
-        alpha: intensity.alpha(),
-        minimum_intensity_per_um2: intensity.minimum_intensity_per_um2(),
-        limits: intensity.limits(),
-        logical_digest: g_configuration_digest(config).to_string(),
-    })
-    .map_err(NodeError::input)?;
-    ArtifactRef::from_bytes(CONFIG_KIND, &bytes).map_err(NodeError::input)
+    json_artifact(
+        CONFIG_KIND,
+        &ConfigArtifact {
+            radii_um: intensity.radii_um(),
+            intensity_bandwidth_um: intensity.bandwidth_um(),
+            pair_bandwidth_um: config.pair_bandwidth_um(),
+            integration_grid: intensity.integration_grid(),
+            simulations: intensity.simulations(),
+            seed: intensity.seed(),
+            alpha: intensity.alpha(),
+            minimum_intensity_per_um2: intensity.minimum_intensity_per_um2(),
+            cross_fit_folds: intensity.cross_fit_folds(),
+            limits: intensity.limits(),
+            logical_digest: g_configuration_digest(config).to_string(),
+        },
+    )
 }
 
 fn validate(
@@ -237,24 +248,11 @@ pub(super) fn validate_g_curve(
             ));
         }
     }
-    let inference_values = [
-        inference.p_global,
-        inference.erl_depth,
-        inference.critical_depth,
-    ];
-    if inference_values
-        .iter()
-        .flatten()
-        .any(|value| !value.is_finite())
-        || inference_values.iter().any(Option::is_some)
-            != inference_values.iter().all(Option::is_some)
-        || inference.eligible_radius_count
-            != curve
-                .iter()
-                .filter(|point| point.inference_eligible)
-                .count()
-    {
-        return Err(invalid("inference is inconsistent or non-finite"));
-    }
-    Ok(())
+    validate_inference(
+        inference,
+        curve
+            .iter()
+            .filter(|point| point.inference_eligible)
+            .count(),
+    )
 }

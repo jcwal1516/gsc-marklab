@@ -1,135 +1,27 @@
+use crate::edge_corrected::document::{valid_digest, DocumentTexts, StoredAnalysis};
 use crate::result_vocabulary::{EdgeCorrection, NearestNeighborOwner, ProbeSamplingMethod};
-use crate::workflow_codec::unit_interval;
-use marklab_core::backend::is_sha256 as valid_digest;
-use serde::{Deserialize, Serialize};
+use crate::workflow_codec::{nearly_equal, unit_interval};
 
 use crate::{errors::MarklabError, Result};
 
 use super::{analysis::configuration_digest, types::*};
 
-/// Stable standalone nearest/empty-space result format.
 pub const NEAREST_SPACE_FORMAT: &str = "marklab.nearest_space";
-/// Current standalone nearest/empty-space result version.
 pub const NEAREST_SPACE_FORMAT_VERSION: &str = "1";
 
-/// Cache disposition recorded in a project result.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NearestSpaceCacheStatus {
-    /// The node executed and committed canonical output bytes.
-    Miss,
-    /// Verified canonical output bytes were replayed.
-    Hit,
-}
+impl StoredAnalysis for NearestSpaceResult {
+    const FORMAT: &'static str = NEAREST_SPACE_FORMAT;
+    const FORMAT_VERSION: &'static str = NEAREST_SPACE_FORMAT_VERSION;
+    const TEXTS: DocumentTexts = DocumentTexts {
+        decoded: "nearest-space result",
+        encoded: "nearest-space result",
+        normalized: None,
+        format_error: "nearest-space result format is invalid",
+        workflow_error: "nearest-space workflow identity is invalid",
+    };
 
-impl NearestSpaceCacheStatus {
-    /// Stable lowercase wire value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Miss => "miss",
-            Self::Hit => "hit",
-        }
-    }
-}
-
-/// Exact scheduler/cache identity attached to a project result.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct NearestSpaceWorkflowIdentity {
-    /// Deterministic scheduler cache key.
-    pub cache_key: String,
-    /// Hit or miss disposition.
-    pub cache_status: NearestSpaceCacheStatus,
-    /// Canonical typed node-output digest.
-    pub output_artifact_digest: String,
-    /// Canonical typed node-output byte length.
-    pub output_artifact_bytes: u64,
-}
-
-/// Strict standalone document for one F/G/J analysis.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct NearestSpaceResultDocument {
-    format: String,
-    format_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<NearestSpaceWorkflowIdentity>,
-    analysis: NearestSpaceResult,
-}
-
-impl NearestSpaceResultDocument {
-    /// Wrap and validate one typed analysis result.
-    pub fn new(analysis: NearestSpaceResult) -> Result<Self> {
-        let document = Self {
-            format: NEAREST_SPACE_FORMAT.into(),
-            format_version: NEAREST_SPACE_FORMAT_VERSION.into(),
-            workflow: None,
-            analysis,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Parse and semantically validate one strict version-one document.
-    pub fn from_json(text: &str) -> Result<Self> {
-        let document: Self = serde_json::from_str(text).map_err(|error| {
-            MarklabError::Schema(format!("invalid nearest-space result JSON: {error}"))
-        })?;
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Borrow the typed analysis payload.
-    pub fn analysis(&self) -> &NearestSpaceResult {
-        &self.analysis
-    }
-
-    /// Attach exact scheduler/cache identity.
-    pub fn with_workflow_identity(
-        mut self,
-        workflow: NearestSpaceWorkflowIdentity,
-    ) -> Result<Self> {
-        self.workflow = Some(workflow);
-        self.validate()?;
-        Ok(self)
-    }
-
-    /// Borrow scheduler/cache identity when present.
-    pub fn workflow(&self) -> Option<&NearestSpaceWorkflowIdentity> {
-        self.workflow.as_ref()
-    }
-
-    /// Consume the document and return its typed payload.
-    pub fn into_analysis(self) -> NearestSpaceResult {
-        self.analysis
-    }
-
-    /// Serialize deterministic human-readable JSON.
-    pub fn to_json_pretty(&self) -> Result<String> {
-        self.validate()?;
-        serde_json::to_string_pretty(self).map_err(|error| {
-            MarklabError::Compute(format!("nearest-space result encoding failed: {error}"))
-        })
-    }
-
-    fn validate(&self) -> Result<()> {
-        if self.format != NEAREST_SPACE_FORMAT {
-            return schema("nearest-space result format is invalid");
-        }
-        if self.format_version != NEAREST_SPACE_FORMAT_VERSION {
-            return Err(MarklabError::UnsupportedFormatVersion {
-                found: self.format_version.clone(),
-                supported: NEAREST_SPACE_FORMAT_VERSION.into(),
-            });
-        }
-        if self.workflow.as_ref().is_some_and(|identity| {
-            !valid_digest(&identity.cache_key)
-                || !valid_digest(&identity.output_artifact_digest)
-                || identity.output_artifact_bytes == 0
-        }) {
-            return schema("nearest-space workflow identity is invalid");
-        }
-        validate_analysis(&self.analysis)
+    fn validate_document(&self) -> Result<()> {
+        validate_analysis(self)
     }
 }
 
@@ -200,7 +92,7 @@ fn validate_analysis(result: &NearestSpaceResult) -> Result<()> {
                     return schema("available J requires finite F, G, and J");
                 };
                 if 1.0 - f <= result.configuration.j_denominator_epsilon
-                    || !same_calculated_float(j, (1.0 - g) / (1.0 - f))
+                    || !nearly_equal(j, (1.0 - g) / (1.0 - f))
                 {
                     return schema("nearest-space J identity is invalid");
                 }
@@ -287,7 +179,7 @@ fn validate_distribution(
             };
             if denominator == 0
                 || !unit_interval(value)
-                || !same_calculated_float(value, numerator as f64 / denominator as f64)
+                || !nearly_equal(value, numerator as f64 / denominator as f64)
             {
                 return schema("nearest-space distribution identity is invalid");
             }
@@ -351,14 +243,6 @@ fn validate_inference(
 
 fn finite_positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
-}
-
-fn same_calculated_float(actual: f64, expected: f64) -> bool {
-    actual == expected
-        || (actual.is_finite()
-            && expected.is_finite()
-            && (actual - expected).abs()
-                <= 16.0 * f64::EPSILON * actual.abs().max(expected.abs()).max(1.0))
 }
 
 fn schema<T>(message: &str) -> Result<T> {

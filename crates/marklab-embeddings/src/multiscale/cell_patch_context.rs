@@ -10,7 +10,6 @@ use super::{
     table::PatchEmbeddingTable,
 };
 
-/// One overlap-aware weighted patch context for a canonical cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellPatchContextResult {
     context_vector: Vec<f64>,
@@ -25,17 +24,14 @@ pub struct CellPatchContextResult {
 }
 
 impl CellPatchContextResult {
-    /// Weighted patch-context vector in canonical component order.
     pub fn context_vector(&self) -> &[f64] {
         &self.context_vector
     }
 
-    /// Number of exact patch links contributing vectors.
     pub fn linked_patch_count(&self) -> u32 {
         self.linked_patch_count
     }
 
-    /// Number of positive-area overlap components represented by the linked patches.
     pub fn dependency_group_count(&self) -> u32 {
         self.dependency_group_count
     }
@@ -45,59 +41,39 @@ impl CellPatchContextResult {
         self.effective_independent_patch_count
     }
 
-    /// Checked linked-patch × component operation count.
     pub fn component_operations(&self) -> u64 {
         self.component_operations
     }
 
-    /// Format-independent patch-table identity.
     pub fn table_logical_digest(&self) -> ContentDigest {
         self.table_logical_digest
     }
 
-    /// Exact cell-patch link identity.
     pub fn link_logical_digest(&self) -> ContentDigest {
         self.link_logical_digest
     }
 
-    /// Exact patch-overlap graph identity.
     pub fn overlap_logical_digest(&self) -> ContentDigest {
         self.overlap_logical_digest
     }
 
-    /// Exact patch extraction context/scale identity retained by the link.
     pub fn patch_context_logical_digest(&self) -> ContentDigest {
         self.patch_context_logical_digest
     }
 }
 
-/// Invalid artifact binding, missing modality, or bounded-work request.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum CellPatchContextError {
-    /// Table, link, or overlap identities disagree.
     #[error("cell-patch context table, link, and overlap bindings disagree")]
     BindingMismatch,
-    /// The requested cell is not part of the canonical link.
     #[error("cell-patch context requested an unknown canonical cell")]
     UnknownCell,
-    /// The requested cell has no linked patch modality at this context/scale.
     #[error("cell-patch context is unavailable for the requested cell")]
     MissingModality,
-    /// One linked patch row is not present with a usable vector.
     #[error("cell-patch context linked patch {patch_id} has no present vector")]
-    MissingPatchVector {
-        /// Exact linked patch lacking a usable vector.
-        patch_id: PatchId,
-    },
-    /// The checked component work exceeds the caller's bound.
+    MissingPatchVector { patch_id: PatchId },
     #[error("cell-patch context component operations {required} exceed maximum {maximum}")]
-    ComponentOperationBudgetExceeded {
-        /// Checked linked-patch × dimension operations.
-        required: u64,
-        /// Caller-provided maximum.
-        maximum: u64,
-    },
-    /// Count, index, or numeric accumulation overflowed.
+    ComponentOperationBudgetExceeded { required: u64, maximum: u64 },
     #[error("cell-patch context count or numeric accumulation overflowed")]
     NumericOverflow,
 }

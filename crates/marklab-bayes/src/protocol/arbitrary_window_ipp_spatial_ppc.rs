@@ -1,5 +1,4 @@
-//! Posterior predictive checks of node-density variance and mean absolute neighbor differences.
-use super::posterior_validation::diagnostics_pass;
+use super::posterior_validation::{equal, fit_state_valid, spatial_ppc_valid};
 use crate::InhomogeneousPoissonFitWorkerRequest;
 
 use crate::BackendContract;
@@ -94,35 +93,16 @@ pub fn validate(
     quadrature_node_count: usize,
     result: &SpatialPpcResult,
 ) -> Result<(), BayesError> {
-    let draws = u64::from(source_request.sampling.chains)
-        * u64::from(source_request.sampling.draws_per_chain);
+    let draws = source_request.sampling.completed_draws();
     let expected_work = draws * (quadrature_node_count + request.neighbor_pairs.len()) as u64;
     let summary_valid = |summary: &SpatialPpcSummary| {
-        [
+        spatial_ppc_valid([
             summary.observed,
             summary.replicated_mean,
             summary.replicated_sd,
             summary.probability_replicated_at_least_observed,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-            && summary.observed >= 0.0
-            && summary.replicated_mean >= 0.0
-            && summary.replicated_sd >= 0.0
-            && (0.0..=1.0).contains(&summary.probability_replicated_at_least_observed)
+        ])
     };
-    let diagnostics_finite = [
-        result.diagnostics.r_hat,
-        result.diagnostics.ess_bulk,
-        result.diagnostics.ess_tail,
-        result.diagnostics.mcse_mean,
-        result.diagnostics.mcse_sd,
-        result.diagnostics.minimum_ebfmi,
-    ]
-    .into_iter()
-    .all(f64::is_finite);
-    let diagnostics_pass = diagnostics_finite
-        && diagnostics_pass(&result.diagnostics, &source_request.diagnostic_policy);
     if result.format != "marklab.arbitrary_window_ipp_spatial_ppc"
         || result.version != 1
         || !result.backend.matches(&request.backend)
@@ -133,7 +113,11 @@ pub fn validate(
         || result.request_sha256 != request_sha256
         || result.source_request_sha256 != source_request_sha256
         || !result.sampling.matches(&source_request.sampling)
-        || (result.fit_state == FitState::Complete) != diagnostics_pass
+        || !fit_state_valid(
+            result.fit_state,
+            &result.diagnostics,
+            &source_request.diagnostic_policy,
+        )
         || result.observed_event_count != observed_event_count
         || result.quadrature_node_count != quadrature_node_count
         || !equal(result.neighbor_radius_um, request.neighbor_radius_um)
@@ -168,8 +152,4 @@ pub fn validate(
         ));
     }
     Ok(())
-}
-
-fn equal(left: f64, right: f64) -> bool {
-    (left - right).abs() <= 1e-12 * left.abs().max(right.abs()).max(1.0)
 }

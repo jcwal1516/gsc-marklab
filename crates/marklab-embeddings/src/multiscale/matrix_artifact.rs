@@ -8,7 +8,7 @@ use super::PatchRegionLink;
 use super::{digest::LogicalDigest, MultiscaleEmbeddingQcSummary};
 #[cfg(feature = "parquet")]
 use super::{
-    DerivedRegionEmbeddingTableCandidate, DerivedSlideEmbeddingTableCandidate, EmbeddingEntityKind,
+    DerivedRegionEmbeddingTableCandidate, DerivedSlideEmbeddingTableCandidate,
     PatchEmbeddingSourceRowLink, PatchEmbeddingTable, VerifiedDirectPatchEmbeddingArtifactGraph,
     VerifiedPatchFootprintArtifact, VerifiedPatchOverlapArtifact,
 };
@@ -24,8 +24,4 @@ pub use support::{
 pub use table_artifact::{
     VerifiedPatchEmbeddingTableArtifact, VerifiedRegionEmbeddingTableArtifact,
     VerifiedSlideEmbeddingTableArtifact,
-};
-#[cfg(feature = "parquet")]
-pub(in crate::multiscale) use table_artifact::{
-    VerifiedPatchEmbeddingTableBindings, VerifiedRegionEmbeddingTableBindings,
 };

@@ -1,45 +1,18 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
-
-use assert_cmd::Command;
+use crate::support::command::run;
 
 #[test]
 fn region_compatibility_is_descriptive_and_propagates_uncertainty() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let input = directory.path().join("components.csv");
-    fs::write(
-        &input,
+    let result = run(
+        "cohort region-compatibility --left-sample region-a --right-sample region-b \
+         --spec-version v1",
         "sample_id,component,axis,value,uncertainty,weight\n\
 region-a,c1,0,0,0.1,2\n\
 region-a,c1,1,0,0.1,2\n\
 region-b,c1,0,3,0.1,2\n\
 region-b,c1,1,4,0.1,2\n",
-    )
-    .expect("fixture");
-    let output = directory.path().join("result.json");
-
-    Command::cargo_bin("marklab")
-        .expect("binary")
-        .args([
-            "cohort",
-            "region-compatibility",
-            "--input",
-            input.to_str().expect("input path"),
-            "--left-sample",
-            "region-a",
-            "--right-sample",
-            "region-b",
-            "--spec-version",
-            "v1",
-            "--out",
-            output.to_str().expect("output path"),
-        ])
-        .assert()
-        .success();
-
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(output).expect("result")).expect("JSON");
+    );
     assert_eq!(result["format"], "marklab.region_compatibility");
     assert_eq!(result["version"], 1);
     assert_eq!(
