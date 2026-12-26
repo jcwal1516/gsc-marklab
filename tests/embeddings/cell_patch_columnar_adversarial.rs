@@ -138,8 +138,7 @@ fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize) {
 
 fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
     usize::try_from(
-        trusted_parquet_metadata(bytes)
-            .row_group(0)
+        trusted_parquet_metadata(bytes).row_groups()[0]
             .column(column)
             .data_page_offset(),
     )
@@ -200,7 +199,6 @@ fn cell_patch_application_metadata_is_exact_in_both_formats_and_modes() {
                     .expect("edge Parquet");
             }
             let entries = trusted_parquet_metadata(&bytes)
-                .file_metadata()
                 .key_value_metadata()
                 .expect("application metadata")
                 .iter()

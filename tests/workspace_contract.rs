@@ -223,6 +223,7 @@ fn workspace_packages_enforce_layers_features_and_benchmark_harness_policy() {
         ("marklab-cohort", 1_u8),
         ("marklab-causal", 1_u8),
         ("marklab-longitudinal", 1_u8),
+        ("marklab-parquet", 0_u8),
         ("marklab-policy", 0_u8),
         ("marklab-simulation", 2_u8),
         ("marklab-spatial3d", 1_u8),

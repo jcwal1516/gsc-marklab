@@ -90,7 +90,7 @@ pub enum ParquetFailure {
     InvalidComponent,
     /// Decoded rows do not reproduce the declared logical digest.
     LogicalDigestMismatch,
-    /// Stock Parquet/Arrow decoding failed after bounded preflight.
+    /// Parquet decoding failed after bounded preflight.
     StockDecode,
     /// A bounded artifact range read failed.
     ArtifactRead,

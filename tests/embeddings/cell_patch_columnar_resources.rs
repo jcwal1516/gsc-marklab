@@ -27,8 +27,8 @@ use marklab::{
     },
     workflow::{LocalArtifactStore, StoreId},
 };
-use parquet::file::metadata::{
-    ColumnChunkMetaData, ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData,
+use marklab_parquet::{
+    ColumnChunkMetaData, ParquetMetaData, ParquetRecordBatchReaderBuilder, RowGroupMetaData,
 };
 use parquet_format::{
     ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
@@ -158,10 +158,11 @@ fn parquet_reader_requirements(
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes)
         .expect("write trusted Parquet fixture");
-    let metadata = ParquetMetaDataReader::new()
-        .parse_and_finish(&file)
-        .expect("trusted Parquet metadata");
-    assert_eq!(metadata.num_row_groups(), decoded_groups.len());
+    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
+        .expect("trusted Parquet metadata")
+        .metadata()
+        .clone();
+    assert_eq!(metadata.row_groups().len(), decoded_groups.len());
     let footer_length = u32::from_le_bytes(
         bytes[bytes.len() - 8..bytes.len() - 4]
             .try_into()
@@ -182,7 +183,7 @@ fn parquet_reader_requirements(
     .max()
     .expect("nonempty size list");
     let total_elements =
-        metadata.num_row_groups() * (1 + 5 * columns) + 2 * columns + 1 + METADATA_ENTRIES;
+        metadata.row_groups().len() * (1 + 5 * columns) + 2 * columns + 1 + METADATA_ENTRIES;
     let estimate_raw = |footer: usize| {
         let protocol_state = 16 * 64;
         let metadata_tree =
@@ -280,8 +281,7 @@ fn parquet_metadata_writer_bytes(row_groups: usize, columns: usize) -> usize {
     let base = APPLICATION_METADATA
         + FOOTER_BASE
         + size_of::<FileMetaData>()
-        + size_of::<ParquetMetaData>()
-        + size_of::<parquet::file::metadata::FileMetaData>();
+        + size_of::<ParquetMetaData>();
     base + row_groups * per_group
 }
 
@@ -291,7 +291,7 @@ fn parquet_writer_requirements(
     chunks: &[(usize, usize, usize)],
 ) -> WriterRequirements {
     const FIXED_WORKSPACE: usize = 64 * 1024;
-    const LOCKED_BYTES_HANDLE: usize = 4 * size_of::<usize>();
+    const PAGE_OVERHEAD: usize = 1_024 + 128;
     let decoded = chunks
         .iter()
         .map(|(decoded, _, _)| u64::try_from(*decoded).expect("decoded bytes"))
@@ -307,7 +307,7 @@ fn parquet_writer_requirements(
         .max()
         .unwrap_or(0);
     let group_rows = row_count.min(BATCH_ROWS);
-    let page_overhead = group_rows * columns * (1024 + 4 * LOCKED_BYTES_HANDLE);
+    let page_overhead = group_rows * columns * PAGE_OVERHEAD;
     let encoder_workspace = group_rows * 16;
     let retained_chunks = maximum_values * 2 + page_overhead;
     let page_transient = maximum_values * 4;

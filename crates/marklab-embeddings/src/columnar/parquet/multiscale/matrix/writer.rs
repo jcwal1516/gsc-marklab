@@ -6,7 +6,6 @@ use arrow::{
     datatypes::{DataType, Schema},
     record_batch::RecordBatch,
 };
-use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
 
 use crate::{PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingTable};
 
@@ -18,9 +17,10 @@ use crate::columnar::{
         matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable,
     },
     parquet::{
-        profile::{PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
+        columns::write_row_groups,
+        profile::ROW_GROUP_ROWS,
         writer::{
-            estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter,
+            estimate_metadata_retained_bytes_for_columns, PAGE_OVERHEAD_BYTES,
             WRITER_FIXED_RETAINED_BYTES,
         },
     },
@@ -56,41 +56,18 @@ fn write_matrix_parquet(
     enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
     enforce_retained_budget(estimates.retained_bytes, budgets)?;
 
-    let schema = Arc::new(schema(table)?);
-    let options = ArrowWriterOptions::new()
-        .with_properties(writer_properties(table)?)
-        .with_skip_arrow_metadata(true)
-        .with_schema_root(table.profile().parquet_root().to_owned());
-    let mut sink = ParquetDigestingWriter::new(output, budgets.maximum_file_bytes());
-    let result = (|| {
-        let mut writer = ArrowWriter::try_new_with_options(&mut sink, Arc::clone(&schema), options)
-            .map_err(|_| ColumnarError::ParquetWriter)?;
-        let mut start = 0_usize;
-        while start < table.row_count() {
-            let end = start
-                .checked_add(PUBLIC_BATCH_ROWS)
-                .map(|value| value.min(table.row_count()))
-                .ok_or(ColumnarError::SizeOverflow)?;
-            writer
-                .write(&build_batch(&schema, table, start, end)?)
-                .map_err(|_| ColumnarError::ParquetWriter)?;
-            start = end;
-        }
-        let footer = ParquetDigestingWriter::profile_footer(writer)?;
-        sink.write_footer(&footer)
-    })();
-    if let Some(observed) = sink.budget_exceeded() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
-    result?;
-    let (digest, encoded_len) = sink.finish();
+    let written = write_row_groups(
+        output,
+        Arc::new(schema(table)?),
+        writer_properties(table)?,
+        table.row_count(),
+        budgets,
+        |schema, start, end| build_batch(schema, table, start, end),
+    )?;
     Ok(ColumnarWriteSummary::new(
-        digest,
-        encoded_len,
-        u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?,
+        written.content_digest(),
+        written.encoded_byte_len(),
+        written.row_count(),
         table.dimension(),
     ))
 }
@@ -195,7 +172,7 @@ fn writer_estimates(table: &dyn MultiscaleMatrixTable) -> Result<WriterEstimates
         .ok_or(ColumnarError::SizeOverflow)?;
     let page_overhead = group_rows
         .checked_mul(COLUMN_COUNT)
-        .and_then(|value| value.checked_mul(1024 + 4 * size_of::<bytes::Bytes>()))
+        .and_then(|value| value.checked_mul(PAGE_OVERHEAD_BYTES))
         .ok_or(ColumnarError::SizeOverflow)?;
     let level_workspace = group_components
         .checked_mul(16)

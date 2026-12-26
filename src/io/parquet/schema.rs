@@ -5,6 +5,39 @@ use arrow::array::{
 
 use crate::errors::{MarklabError, Result};
 
+/// Every column that [`BatchColumns`] looks up. Others are not decoded.
+pub(super) const COLUMN_NAMES: [&str; 29] = [
+    "cell_id",
+    "x_um",
+    "y_um",
+    "mark",
+    "mark_probability",
+    "tumor_probability",
+    "nucleus_area_um2",
+    "case_id",
+    "timepoint",
+    "protein",
+    "internal_control_local",
+    "slide_id",
+    "section_id",
+    "stain_batch",
+    "block_id",
+    "slide_region",
+    "histologic_compartment",
+    "region_id",
+    "valid_tumor",
+    "valid_ihc",
+    "artifact",
+    "edge_artifact",
+    "fold_artifact",
+    "necrosis",
+    "nonviable_therapy_effect",
+    "qc_bin",
+    "component_id",
+    "local_dab_od",
+    "local_hematoxylin_od",
+];
+
 pub(super) struct BatchColumns<'a> {
     pub cell_id: Option<&'a StringArray>,
     pub x: &'a Float64Array,
@@ -74,6 +107,7 @@ impl<'a> BatchColumns<'a> {
 }
 
 fn required<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
+    debug_assert!(COLUMN_NAMES.contains(&name));
     let index = batch
         .schema()
         .index_of(name)
@@ -86,6 +120,7 @@ fn required<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Resul
 }
 
 fn optional<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a T>> {
+    debug_assert!(COLUMN_NAMES.contains(&name));
     let Ok(index) = batch.schema().index_of(name) else {
         return Ok(None);
     };

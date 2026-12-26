@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
+use marklab_parquet::ParquetMetaData;
 use marklab_project::ContentDigest;
-use parquet::file::metadata::ParquetMetaData;
 
 use crate::ExpectedCellSet;
 
@@ -16,7 +16,6 @@ mod levels;
 mod pages;
 mod schema;
 
-pub(super) use super::physical::read_exact_at;
 pub(super) use footer::{
     declared_table_logical_digest_parquet_reader, estimate_raw_preflight_bytes,
     footer_compact_limits_with_metadata, preflight_cell_embedding_table_parquet_reader,
@@ -66,7 +65,7 @@ impl CellEmbeddingParquetPreflight {
     }
 }
 
-/// Validate hostile borrowed Parquet bytes before any stock Parquet decoder sees them.
+/// Validate hostile borrowed Parquet bytes before any value is decoded.
 pub fn preflight_cell_embedding_table_parquet_bytes(
     bytes: &[u8],
     expected: &ExpectedCellSet,

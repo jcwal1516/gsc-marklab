@@ -22,7 +22,7 @@ fn read_json(path: &Path) -> Value {
 }
 
 fn provenance(table: &Path) -> Value {
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use marklab_parquet::ParquetRecordBatchReaderBuilder;
     let builder = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(table).unwrap()).unwrap();
     let meta = &builder.schema().metadata()["marklab.feature_table"];
     serde_json::from_str::<Value>(meta).unwrap()["provenance"].clone()

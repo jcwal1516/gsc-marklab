@@ -162,8 +162,7 @@ fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize) {
 
 fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
     usize::try_from(
-        trusted_parquet_metadata(bytes)
-            .row_group(0)
+        trusted_parquet_metadata(bytes).row_groups()[0]
             .column(column)
             .data_page_offset(),
     )
@@ -207,7 +206,6 @@ fn patch_region_application_metadata_is_exact_in_both_formats() {
     write_patch_region_link_parquet(&mut parquet, &link, budgets()).expect("Parquet");
     let metadata = trusted_parquet_metadata(&parquet);
     let raw_entries = metadata
-        .file_metadata()
         .key_value_metadata()
         .expect("application metadata")
         .iter()

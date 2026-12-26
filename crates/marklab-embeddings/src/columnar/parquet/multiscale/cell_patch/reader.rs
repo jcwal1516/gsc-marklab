@@ -23,7 +23,7 @@ use crate::{
         logical::{decoded_bytes, validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
         multiscale::{cell_patch_dependencies, enforce_file_budget},
         parquet::columns::{
-            canonical_group, decode_row_groups, decode_stock_groups, row_group_peak, GroupPeak,
+            canonical_group, decode_groups, decode_row_groups, row_group_peak, GroupPeak,
         },
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
@@ -228,7 +228,7 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     match profile {
         CellPatchParquetProfile::Assignment => {
             let canonical = link.assignments();
-            decode_stock_groups(
+            decode_groups(
                 source,
                 canonical,
                 schema,

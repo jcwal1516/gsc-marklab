@@ -1,11 +1,10 @@
-use std::io::{self, Write};
-
-use bytes::Bytes;
-use marklab_project::{ContentDigest, ContentDigestWriter};
-use parquet::{
-    arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions},
-    file::metadata::{ColumnChunkMetaData, ParquetMetaData, RowGroupMetaData},
+use std::{
+    io::{self, Write},
+    sync::Arc,
 };
+
+use marklab_parquet::{ColumnChunkMetaData, ParquetMetaData, RowGroupMetaData};
+use marklab_project::{ContentDigest, ContentDigestWriter};
 
 use crate::columnar::parquet::format::{
     ColumnChunk, ColumnMetaData, Encoding, FileMetaData, PageEncodingStats, RowGroup,
@@ -23,21 +22,23 @@ use super::{
         CellEmbeddingTablePhysicalBindings, ColumnarError, ColumnarWriteSummary,
         EmbeddingColumnarBudgets,
     },
+    columns::write_row_groups,
     profile::{
         embedding_decoded_bytes, embedding_schema, writer_properties,
         MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS,
-        PARQUET_MAGIC, PUBLIC_BATCH_ROWS, ROOT_NAME, ROW_GROUP_ROWS, TRAILER_BYTES,
+        PARQUET_MAGIC, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS, TRAILER_BYTES,
     },
 };
 
 pub(super) const MAXIMUM_ENCODED_FOOTER_BASE_BYTES: usize = 64 * 1024;
 pub(super) const MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP: usize = 2 * 1024;
 pub(super) const WRITER_FIXED_RETAINED_BYTES: usize = 64 * 1024;
+/// Allowance for the header and bookkeeping of one page.
+pub(super) const PAGE_OVERHEAD_BYTES: usize = 1024 + 128;
 
 /// Write the exact deterministic Parquet profile for a canonical embedding table.
 ///
-/// The retained-byte budget covers Marklab and locked Parquet allocations, but not buffering owned
-/// by the caller-provided output sink.
+/// The retained-byte budget excludes buffering owned by the caller-provided output sink.
 pub fn write_cell_embedding_table_parquet(
     output: &mut (dyn Write + Send),
     table: &CellEmbeddingTable,
@@ -60,47 +61,20 @@ pub fn write_cell_embedding_table_parquet(
     enforce_row_group_budget(estimates.row_group_bytes, budgets)?;
     enforce_retained_budget(estimates.retained_bytes, budgets)?;
 
-    let schema = embedding_schema(table.dimension())?;
-    let options = ArrowWriterOptions::new()
-        .with_properties(writer_properties(bindings))
-        .with_skip_arrow_metadata(true)
-        .with_schema_root(ROOT_NAME.to_owned());
-    let mut sink = ParquetDigestingWriter::new(output, budgets.maximum_file_bytes());
-    let write_result = (|| {
-        let mut writer = ArrowWriter::try_new_with_options(
-            &mut sink,
-            std::sync::Arc::new(schema.clone()),
-            options,
-        )
-        .map_err(|_| ColumnarError::ParquetWriter)?;
-        let mut start = 0_usize;
-        while start < table.row_count() {
-            let end = start
-                .checked_add(PUBLIC_BATCH_ROWS)
-                .map(|value| value.min(table.row_count()))
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let batch =
-                build_embedding_record_batch(table, &schema, start, end, table.dimension())?;
-            writer
-                .write(&batch)
-                .map_err(|_| ColumnarError::ParquetWriter)?;
-            start = end;
-        }
-        let footer = ParquetDigestingWriter::profile_footer(writer)?;
-        sink.write_footer(&footer)
-    })();
-    if let Some(observed) = sink.budget_exceeded() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
-    write_result?;
-    let (content_digest, encoded_byte_len) = sink.finish();
+    let written = write_row_groups(
+        output,
+        Arc::new(embedding_schema(table.dimension())?),
+        writer_properties(bindings),
+        table.row_count(),
+        budgets,
+        |schema, start, end| {
+            build_embedding_record_batch(table, schema, start, end, table.dimension())
+        },
+    )?;
     Ok(ColumnarWriteSummary::new(
-        content_digest,
-        encoded_byte_len,
-        u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?,
+        written.content_digest(),
+        written.encoded_byte_len(),
+        written.row_count(),
         table.dimension(),
     ))
 }
@@ -154,18 +128,13 @@ fn estimate_writer_memory(
     let page_count_bound = group_rows
         .checked_mul(3)
         .ok_or(ColumnarError::SizeOverflow)?;
-    let page_header_capacity = page_count_bound
-        .checked_mul(1024)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let page_vector_capacity = page_count_bound
-        .checked_mul(4)
-        .and_then(|value| value.checked_mul(size_of::<Bytes>()))
+    let page_overhead = page_count_bound
+        .checked_mul(PAGE_OVERHEAD_BYTES)
         .ok_or(ColumnarError::SizeOverflow)?;
     let retained_row_group_chunks = uncompressed_value_bytes
         .checked_add(level_bytes)
         .and_then(|value| value.checked_mul(2))
-        .and_then(|value| value.checked_add(page_header_capacity))
-        .and_then(|value| value.checked_add(page_vector_capacity))
+        .and_then(|value| value.checked_add(page_overhead))
         .ok_or(ColumnarError::SizeOverflow)?;
 
     let batch_input_bytes = batch_components
@@ -300,9 +269,6 @@ pub(super) fn estimate_metadata_retained_bytes_for_columns(
         .checked_add(MAXIMUM_ENCODED_FOOTER_BASE_BYTES)
         .and_then(|value| value.checked_add(size_of::<FileMetaData>()))
         .and_then(|value| value.checked_add(size_of::<ParquetMetaData>()))
-        // Parquet 60.2 allocates Arc-backed metadata separately from the handle and raw
-        // Thrift footer.
-        .and_then(|value| value.checked_add(size_of::<parquet::file::metadata::FileMetaData>()))
         .ok_or(ColumnarError::SizeOverflow)?;
     base.checked_add(
         row_group_count
@@ -331,60 +297,6 @@ impl<'a> ParquetDigestingWriter<'a> {
             budget_exceeded: None,
             trailer: [0; TRAILER_BYTES],
         }
-    }
-
-    /// Parquet 60.2 omits RLE for required scalar columns without levels. Profile v1 requires
-    /// PLAIN then RLE in the footer even for those columns.
-    pub(super) fn profile_footer(
-        writer: ArrowWriter<&mut Self>,
-    ) -> Result<ParquetMetaData, ColumnarError> {
-        use parquet::basic::Encoding as PhysicalEncoding;
-        use parquet::file::metadata::FileMetaData as PhysicalFileMetaData;
-
-        let (mut file, _) = writer
-            .into_serialized_writer()
-            .map_err(|_| ColumnarError::ParquetWriter)?;
-        file.flush().map_err(|_| ColumnarError::ParquetWriter)?;
-        let mut groups = file.flushed_row_groups().to_vec();
-        for group in &mut groups {
-            for column in group.columns_mut() {
-                if column.column_descr().max_def_level() == 0
-                    && column.column_descr().max_rep_level() == 0
-                    && column.encodings().eq([PhysicalEncoding::PLAIN])
-                {
-                    *column = column
-                        .clone()
-                        .into_builder()
-                        .set_encodings(vec![PhysicalEncoding::PLAIN, PhysicalEncoding::RLE])
-                        .build()
-                        .map_err(|_| ColumnarError::ParquetWriter)?;
-                }
-            }
-        }
-        let properties = file.properties();
-        let metadata = PhysicalFileMetaData::new(
-            properties.writer_version().as_num(),
-            groups.iter().map(RowGroupMetaData::num_rows).sum(),
-            Some(properties.created_by().to_owned()),
-            properties.key_value_metadata().cloned(),
-            std::sync::Arc::new(file.schema_descr().clone()),
-            None,
-        );
-        Ok(ParquetMetaData::new(metadata, groups))
-    }
-
-    pub(super) fn write_footer(&mut self, metadata: &ParquetMetaData) -> Result<(), ColumnarError> {
-        let mut footer = Vec::new();
-        parquet::file::metadata::ParquetMetaDataWriter::new(&mut footer, metadata)
-            .finish()
-            .map_err(|_| ColumnarError::ParquetWriter)?;
-        if footer.len() > MAXIMUM_FOOTER_BYTES + TRAILER_BYTES {
-            return Err(ColumnarError::ParquetWriter);
-        }
-        self.write_all(&footer)
-            .and_then(|()| self.flush())
-            .map_err(|_| ColumnarError::ParquetWriter)?;
-        self.require_footer_within(MAXIMUM_FOOTER_BYTES)
     }
 
     pub(super) fn budget_exceeded(&self) -> Option<u64> {

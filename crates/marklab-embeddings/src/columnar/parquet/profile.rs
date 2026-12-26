@@ -1,13 +1,7 @@
 use std::sync::Arc;
 
 use ::arrow::datatypes::{DataType, Field, Schema};
-use parquet::{
-    basic::{Compression, Encoding},
-    file::{
-        metadata::KeyValue,
-        properties::{EnabledStatistics, WriterProperties, WriterVersion},
-    },
-};
+use marklab_parquet::{format::KeyValue, WriterProperties};
 
 use super::super::{
     arrow::physical::validity_bytes, CellEmbeddingTablePhysicalBindings, ColumnarError,
@@ -23,7 +17,6 @@ pub(super) const MAXIMUM_ROWS: usize = 100_000_000;
 pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const ROW_GROUP_ROWS: usize = 8_192;
 pub(super) const PUBLIC_BATCH_ROWS: usize = 8_192;
-const PARQUET_WRITE_BATCH_SIZE: usize = 1_024;
 pub(super) const PAGE_ROWS: usize = 1_024;
 const PAGE_BYTES: usize = 1024 * 1024;
 
@@ -32,7 +25,7 @@ const SCHEMA_VERSION: &str = "1";
 pub(super) const ENCODING_VERSION: &str = "marklab.parquet.embedding-table.v1";
 pub(super) const CONTENT_KIND: &str = "application/vnd.marklab.cell-embedding-table.v1+parquet";
 pub(super) const ROOT_NAME: &str = "marklab_cell_embedding_table";
-/// Profile v1 pins the writer identity even when encoded by Parquet 60.
+/// Profile v1 pins the identity of the writer that defined it.
 pub(super) const CREATED_BY: &str = "marklab-embeddings/0.1.0 parquet-56.2.1 profile-v1";
 
 pub(super) const METADATA_KEYS: [&str; 7] = [
@@ -84,33 +77,27 @@ pub(super) fn metadata_entries(
 }
 
 pub(super) fn writer_properties(bindings: CellEmbeddingTablePhysicalBindings) -> WriterProperties {
-    let metadata = metadata_entries(bindings)
-        .into_iter()
-        .map(|(key, value)| KeyValue::new(key, Some(value)))
-        .collect();
-    writer_properties_with_metadata(metadata)
+    profile_properties(ROOT_NAME, metadata_entries(bindings))
 }
 
-pub(super) fn writer_properties_with_metadata(metadata: Vec<KeyValue>) -> WriterProperties {
-    WriterProperties::builder()
-        .set_writer_version(WriterVersion::PARQUET_2_0)
-        .set_data_page_size_limit(PAGE_BYTES)
-        .set_data_page_row_count_limit(PAGE_ROWS)
-        .set_write_batch_size(PARQUET_WRITE_BATCH_SIZE)
-        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
-        .set_created_by(CREATED_BY.to_owned())
-        .set_offset_index_disabled(true)
-        .set_key_value_metadata(Some(metadata))
-        .set_column_index_truncate_length(None)
-        .set_statistics_truncate_length(None)
-        .set_coerce_types(false)
-        .set_encoding(Encoding::PLAIN)
-        .set_compression(Compression::UNCOMPRESSED)
-        .set_dictionary_enabled(false)
-        .set_statistics_enabled(EnabledStatistics::None)
-        .set_write_page_header_statistics(false)
-        .set_bloom_filter_enabled(false)
-        .build()
+pub(super) fn profile_properties(
+    root: &str,
+    metadata: impl IntoIterator<Item = (String, String)>,
+) -> WriterProperties {
+    WriterProperties {
+        schema_root: root.to_owned(),
+        created_by: CREATED_BY.to_owned(),
+        key_value_metadata: metadata
+            .into_iter()
+            .map(|(key, value)| KeyValue::new(key, value))
+            .collect(),
+        arrow_schema: false,
+        data_page_v2: true,
+        dictionary: false,
+        page_rows: PAGE_ROWS,
+        page_bytes: PAGE_BYTES,
+        row_group_rows: ROW_GROUP_ROWS,
+    }
 }
 
 pub(super) fn embedding_decoded_bytes(

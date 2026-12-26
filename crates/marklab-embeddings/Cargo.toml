@@ -16,11 +16,8 @@ csv = ["dep:csv"]
 parquet = [
     "dep:arrow",
     "dep:arrow-ipc",
-    "dep:bytes",
     "dep:flatbuffers",
-    "dep:parquet",
-    "dep:thrift",
-    "dep:uuid",
+    "dep:marklab-parquet",
 ]
 
 [dependencies]
@@ -30,17 +27,15 @@ rand.workspace = true
 rand_chacha.workspace = true
 marklab-data.workspace = true
 marklab-project.workspace = true
+marklab-parquet = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 csv = { workspace = true, optional = true }
 arrow = { version = "60", default-features = false, features = ["ipc"], optional = true }
 arrow-ipc = { version = "60", optional = true }
-bytes = { version = "=1.11.1", optional = true }
 flatbuffers = { version = "25", optional = true }
-parquet = { version = "=60.2.0", default-features = false, features = ["arrow"], optional = true }
-thrift = { version = "=0.23.0", default-features = false, optional = true }
-uuid = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+thrift = { version = "=0.23.0", default-features = false }

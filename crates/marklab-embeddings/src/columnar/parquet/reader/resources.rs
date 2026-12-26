@@ -1,35 +1,10 @@
-use parquet::file::metadata::RowGroupMetaData;
+use marklab_parquet::RowGroupMetaData;
 
-use super::{super::preflight::PreparedCellEmbeddingParquet, record::parquet_failure};
+use super::{
+    super::{physical::validated_group_range, preflight::PreparedCellEmbeddingParquet},
+    record::parquet_failure,
+};
 use crate::columnar::{ColumnarError, ParquetFailure};
-
-pub(super) fn validated_group_range(
-    row_group: &RowGroupMetaData,
-) -> Result<(u64, usize), ColumnarError> {
-    if row_group.num_columns() != 3 {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
-    let start = u64::try_from(row_group.column(0).data_page_offset())
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let mut next = start;
-    for column in row_group.columns() {
-        let offset = u64::try_from(column.data_page_offset())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        let length = u64::try_from(column.compressed_size())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        if offset != next || length == 0 {
-            return Err(parquet_failure(ParquetFailure::StockDecode));
-        }
-        next = next
-            .checked_add(length)
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok((
-        start,
-        usize::try_from(next.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?)
-            .map_err(|_| ColumnarError::SizeOverflow)?,
-    ))
-}
 
 pub(super) fn estimate_maximum_group_peak(
     prepared: &PreparedCellEmbeddingParquet,
@@ -48,7 +23,7 @@ pub(super) fn estimate_group_peak(
     row_group: &RowGroupMetaData,
     dimension: u32,
 ) -> Result<usize, ColumnarError> {
-    let (_, encoded_bytes) = validated_group_range(row_group)?;
+    let (_, encoded_bytes) = validated_group_range(row_group, 3)?;
     let rows = usize::try_from(row_group.num_rows())
         .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
     let components = rows

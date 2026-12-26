@@ -96,7 +96,7 @@ fn filtered_parquet_export_preserves_supported_pattern_fields() {
 fn optional_absence_preserved() {
     use std::fs::File;
 
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use marklab_parquet::ParquetRecordBatchReaderBuilder;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("cells.parquet");
@@ -198,7 +198,7 @@ fn parquet_loader_rejects_partially_populated_dense_optional_metrics() {
         array::{BooleanArray, Float32Array, Float64Array, RecordBatch, StringArray, UInt8Array},
         datatypes::{DataType, Field, Schema},
     };
-    use parquet::arrow::arrow_writer::ArrowWriter;
+    use marklab_parquet::ArrowWriter;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("partial_metric.parquet");
@@ -406,7 +406,7 @@ fn parquet_loader_uses_internal_control_local_as_validity_mask() {
         array::{BooleanArray, Float64Array, RecordBatch, StringArray, UInt8Array},
         datatypes::{DataType, Field, Schema},
     };
-    use parquet::arrow::arrow_writer::ArrowWriter;
+    use marklab_parquet::ArrowWriter;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("cells.parquet");
@@ -502,7 +502,7 @@ fn parquet_loader_excludes_artifact_and_nonviable_rows_from_analysis_window() {
         array::{BooleanArray, Float64Array, RecordBatch, StringArray, UInt8Array},
         datatypes::{DataType, Field, Schema},
     };
-    use parquet::arrow::arrow_writer::ArrowWriter;
+    use marklab_parquet::ArrowWriter;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("cells.parquet");

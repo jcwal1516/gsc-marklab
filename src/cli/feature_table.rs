@@ -86,8 +86,8 @@ mod parquet_table {
         compute::cast,
         datatypes::{DataType, Field, Schema},
     };
+    use marklab_parquet::{ArrowWriter, ParquetError, ParquetRecordBatchReaderBuilder};
     use marklab_prediction::MAXIMUM_LOGISTIC_VALUES;
-    use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
 
     use super::{check_id, FeatureTable, FeatureTableMeta, METADATA_KEY};
     use crate::common::{bounded_label, identifier_error};
@@ -158,7 +158,7 @@ mod parquet_table {
                 return Err(invalid(format!("column `{}` appears twice", field.name())));
             }
         }
-        let rows = usize::try_from(builder.metadata().file_metadata().num_rows())
+        let rows = usize::try_from(builder.metadata().num_rows())
             .map_err(|_| invalid("negative row count".to_owned()))?;
         if rows == 0 || rows.saturating_mul(columns.len()) > MAXIMUM_LOGISTIC_VALUES {
             return Err(invalid(format!(
@@ -245,7 +245,7 @@ mod parquet_table {
         let metadata =
             HashMap::from([(METADATA_KEY.to_owned(), serde_json::to_string(&table.meta)?)]);
         let schema = Arc::new(Schema::new(fields).with_metadata(metadata));
-        let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from(table.ids.clone()))];
+        let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from_iter_values(&table.ids))];
         for column in 0..width {
             let values: Vec<f64> = table
                 .values
@@ -257,8 +257,7 @@ mod parquet_table {
         let schema_error =
             |error: arrow::error::ArrowError| MarklabError::Schema(error.to_string());
         let batch = RecordBatch::try_new(schema.clone(), arrays).map_err(schema_error)?;
-        let parquet_error =
-            |error: parquet::errors::ParquetError| MarklabError::Schema(error.to_string());
+        let parquet_error = |error: ParquetError| MarklabError::Schema(error.to_string());
         publish_exclusive_file(path, "feature-table", true, |file| {
             let mut writer = ArrowWriter::try_new(file, schema, None).map_err(parquet_error)?;
             writer.write(&batch).map_err(parquet_error)?;

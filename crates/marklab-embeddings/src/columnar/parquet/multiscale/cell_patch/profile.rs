@@ -1,11 +1,11 @@
 use arrow::datatypes::Schema;
-use parquet::file::{metadata::KeyValue, properties::WriterProperties};
+use marklab_parquet::WriterProperties;
 
 use crate::{
     columnar::{
         logical::arrow_fields,
         multiscale::{cell_patch_metadata, validate_cell_patch_domain},
-        parquet::profile::writer_properties_with_metadata,
+        parquet::profile::profile_properties,
         ColumnarError,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
@@ -23,6 +23,13 @@ pub(in crate::columnar::parquet) enum CellPatchParquetProfile {
 }
 
 impl CellPatchParquetProfile {
+    fn root(self) -> &'static str {
+        match self {
+            Self::Assignment => ASSIGNMENT_ROOT,
+            Self::Edge => EDGE_ROOT,
+        }
+    }
+
     pub(in crate::columnar::parquet) fn role(self) -> SpatialArtifactRole {
         match self {
             Self::Assignment => SpatialArtifactRole::CellPatchAssignment,
@@ -58,9 +65,6 @@ pub(in crate::columnar::parquet) fn writer_properties(
     link: &CellPatchLink,
 ) -> Result<WriterProperties, ColumnarError> {
     validate_cell_patch_domain(link)?;
-    let metadata = cell_patch_metadata(profile.role(), SpatialPhysicalEncoding::Parquet, link)
-        .into_iter()
-        .map(|(key, value)| KeyValue::new(key, Some(value)))
-        .collect();
-    Ok(writer_properties_with_metadata(metadata))
+    let metadata = cell_patch_metadata(profile.role(), SpatialPhysicalEncoding::Parquet, link);
+    Ok(profile_properties(profile.root(), metadata))
 }

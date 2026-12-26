@@ -24,7 +24,7 @@ use crate::{
             enforce_file_budget, footprint_dependencies, overlap_dependencies,
             validate_spatial_record,
         },
-        parquet::columns::{decode_stock_groups, GroupPeak},
+        parquet::columns::{decode_groups, GroupPeak},
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
@@ -355,7 +355,7 @@ fn decode_rows<R: LogicalRow, S: Read + Seek + ?Sized>(
     prepared: CommonParquetPreflight,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
-    decode_stock_groups(
+    decode_groups(
         source,
         canonical,
         schema,

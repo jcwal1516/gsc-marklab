@@ -503,7 +503,7 @@ fn feature_tables_reject_padded_and_oversized_ids() {
         array::{Float64Array, RecordBatch, StringArray},
         datatypes::{DataType, Field, Schema},
     };
-    use parquet::arrow::ArrowWriter;
+    use marklab_parquet::ArrowWriter;
 
     fn write_table(path: &Path, ids: Vec<&str>) {
         let meta =

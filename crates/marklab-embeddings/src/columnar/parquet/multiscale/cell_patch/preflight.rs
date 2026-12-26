@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read, Seek};
 
+use marklab_parquet::ParquetMetaData;
 use marklab_project::ContentDigest;
-use parquet::file::metadata::ParquetMetaData;
 
 use crate::columnar::parquet::{
     columns::{prepare_profile, FooterLimits},

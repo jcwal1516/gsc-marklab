@@ -1,5 +1,8 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::mem::size_of;
+use std::sync::Arc;
+
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
 
 use crate::columnar::parquet::levels::{check_level_stream, LevelPattern, LevelStreamError};
 
@@ -8,7 +11,7 @@ use crate::columnar::parquet::format::{
     TSerializable,
 };
 use crate::columnar::parquet::schema::has_writer_column_orders;
-use parquet::file::metadata::{ParquetMetaDataReader, RowGroupMetaData};
+use marklab_parquet::{decode_row_group, ParquetMetaData, RowGroupMetaData};
 
 use crate::columnar::{
     enforce_retained_budget, enforce_row_group_budget,
@@ -24,11 +27,11 @@ use crate::columnar::{
 };
 
 pub(super) struct RawFooter {
-    pub(super) footer: Vec<u8>,
     pub(super) raw: FileMetaData,
     pub(super) footer_start: usize,
     pub(super) raw_retained: usize,
-    pub(super) stock_retained: usize,
+    /// Peak while the footer is parsed and reduced.
+    pub(super) retained: usize,
 }
 
 pub(super) fn read_footer<R: Read + Seek + ?Sized>(
@@ -74,23 +77,13 @@ pub(super) fn read_footer<R: Read + Seek + ?Sized>(
     let limits = compact_limits()?;
     let raw_retained = estimate_raw_preflight_bytes(footer_len, limits)
         .map_err(|_| ColumnarError::SizeOverflow)?;
-    let stock_retained = estimate_raw_preflight_bytes(MAXIMUM_FOOTER_BYTES, limits)
+    let retained = estimate_raw_preflight_bytes(MAXIMUM_FOOTER_BYTES, limits)
         .map_err(|_| ColumnarError::SizeOverflow)?
         .checked_mul(2)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    enforce_retained_budget(raw_retained.max(stock_retained), budgets)?;
-    let mut footer = Vec::new();
-    footer
-        .try_reserve_exact(footer_len)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: footer_len,
-        })?;
-    footer.resize(footer_len, 0);
-    read_exact_at(
-        reader,
-        u64::try_from(footer_start).map_err(|_| ColumnarError::SizeOverflow)?,
-        &mut footer,
-    )?;
+        .ok_or(ColumnarError::SizeOverflow)?
+        .max(raw_retained);
+    enforce_retained_budget(retained, budgets)?;
+    let footer = read_bytes_at(reader, footer_start as u64, footer_len)?;
     let mut protocol = BoundedCompactProtocol::new(&footer, limits);
     let raw = FileMetaData::read_from_in_protocol(&mut protocol)
         .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?;
@@ -104,31 +97,37 @@ pub(super) fn read_footer<R: Read + Seek + ?Sized>(
         return Err(parquet_failure(ParquetFailure::InvalidFooter));
     }
     Ok(RawFooter {
-        footer,
         raw,
         footer_start,
         raw_retained,
-        stock_retained,
+        retained,
     })
 }
 
-pub(super) fn decode_stock_metadata(
-    footer: &[u8],
-    row_count: usize,
-    stock_retained: usize,
-) -> Result<parquet::file::metadata::ParquetMetaData, ColumnarError> {
-    let stock = ParquetMetaDataReader::decode_metadata(footer)
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    if stock.memory_size() > stock_retained
-        || stock.file_metadata().version() != 2
-        || usize::try_from(stock.file_metadata().num_rows()).ok() != Some(row_count)
-        || stock.num_row_groups() != row_count.div_ceil(ROW_GROUP_ROWS)
-        || stock.file_metadata().created_by() != Some(CREATED_BY)
-        || stock.page_index().is_some()
-    {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
+pub(super) fn decode_metadata(raw: FileMetaData) -> Result<ParquetMetaData, ColumnarError> {
+    ParquetMetaData::try_from(raw).map_err(|_| parquet_failure(ParquetFailure::StockDecode))
+}
+
+/// Decodes every row group and returns the number of rows that `visit` counted.
+pub(super) fn visit_row_groups<R: Read + Seek + ?Sized>(
+    source: &mut R,
+    metadata: &ParquetMetaData,
+    schema: Schema,
+    group_peak: impl Fn(&RowGroupMetaData, usize) -> Result<usize, ColumnarError>,
+    budgets: EmbeddingColumnarBudgets,
+    mut visit: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
+) -> Result<usize, ColumnarError> {
+    let schema = Arc::new(schema);
+    let mut row = 0;
+    for group in metadata.row_groups() {
+        let (start, length) = validated_group_range(group, schema.fields().len())?;
+        enforce_row_group_budget(group_peak(group, row)?, budgets)?;
+        let bytes = read_bytes_at(source, start, length)?;
+        let batch = decode_row_group(group, &schema, start, bytes)
+            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
+        visit(&batch, &mut row)?;
     }
-    Ok(stock)
+    Ok(row)
 }
 
 pub(in crate::columnar::parquet) fn validate_footer_length(
@@ -175,7 +174,7 @@ pub(in crate::columnar::parquet) fn validate_column_features(
     Ok(())
 }
 
-pub(in crate::columnar::parquet) fn validated_stock_group_range(
+pub(in crate::columnar::parquet) fn validated_group_range(
     group: &RowGroupMetaData,
     expected_columns: usize,
 ) -> Result<(u64, usize), ColumnarError> {
@@ -550,6 +549,20 @@ pub(in crate::columnar::parquet) fn page_limits() -> CompactLimits {
         maximum_string_bytes: MAXIMUM_PAGE_HEADER_BYTES,
         maximum_total_string_bytes: MAXIMUM_PAGE_HEADER_BYTES,
     }
+}
+
+pub(in crate::columnar::parquet) fn read_bytes_at<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    offset: u64,
+    length: usize,
+) -> Result<Vec<u8>, ColumnarError> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
+    bytes.resize(length, 0);
+    read_exact_at(reader, offset, &mut bytes)?;
+    Ok(bytes)
 }
 
 pub(in crate::columnar::parquet) fn read_exact_at<R: Read + Seek + ?Sized>(

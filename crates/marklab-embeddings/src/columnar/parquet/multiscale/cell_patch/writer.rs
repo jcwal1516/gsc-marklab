@@ -3,10 +3,7 @@ use std::io::Write;
 use crate::CellPatchLink;
 
 use super::super::writer_resources::enforce_footer_bound;
-use super::profile::{
-    assignment_schema, edge_schema, writer_properties, CellPatchParquetProfile, ASSIGNMENT_ROOT,
-    EDGE_ROOT,
-};
+use super::profile::{assignment_schema, edge_schema, writer_properties, CellPatchParquetProfile};
 use crate::columnar::{
     multiscale::validate_cell_patch_domain,
     parquet::columns::{write_rows, writer_estimates},
@@ -24,14 +21,7 @@ pub fn write_cell_patch_assignment_table_parquet(
     enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Assignment, link)?;
-    write_rows(
-        output,
-        assignment_schema(),
-        properties,
-        ASSIGNMENT_ROOT,
-        rows,
-        budgets,
-    )
+    write_rows(output, assignment_schema(), properties, rows, budgets)
 }
 
 /// Write the exact deterministic Parquet cell-patch edge-table profile.
@@ -45,5 +35,5 @@ pub fn write_cell_patch_edge_table_parquet(
     enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Edge, link)?;
-    write_rows(output, edge_schema(), properties, EDGE_ROOT, rows, budgets)
+    write_rows(output, edge_schema(), properties, rows, budgets)
 }

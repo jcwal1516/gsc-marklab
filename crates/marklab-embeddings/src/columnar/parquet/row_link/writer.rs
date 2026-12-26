@@ -12,10 +12,11 @@ use super::{
         profile::{MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
         writer::{
             estimate_metadata_retained_bytes_for_columns, MAXIMUM_ENCODED_FOOTER_BASE_BYTES,
-            MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP, WRITER_FIXED_RETAINED_BYTES,
+            MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP, PAGE_OVERHEAD_BYTES,
+            WRITER_FIXED_RETAINED_BYTES,
         },
     },
-    profile::{row_link_schema, writer_properties, ROOT_NAME},
+    profile::{row_link_schema, writer_properties},
 };
 
 /// Write the exact deterministic Parquet profile for a canonical row link.
@@ -39,7 +40,6 @@ pub fn write_cell_embedding_row_link_parquet(
         output,
         row_link_schema(),
         writer_properties(row_link),
-        ROOT_NAME,
         row_link.entries(),
         budgets,
     )?;
@@ -89,7 +89,7 @@ fn estimate_writer_memory(
         .checked_mul(columns)
         .ok_or(ColumnarError::SizeOverflow)?;
     let page_overhead = pages
-        .checked_mul(1024 + 4 * size_of::<bytes::Bytes>())
+        .checked_mul(PAGE_OVERHEAD_BYTES)
         .ok_or(ColumnarError::SizeOverflow)?;
     let row_group_bytes = uncompressed_values
         .checked_add(level_bytes)

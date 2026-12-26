@@ -1,17 +1,8 @@
-use std::{
-    io::{Cursor, Read, Seek, SeekFrom},
-    sync::Arc,
-};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array, RecordBatchReader};
-use bytes::Bytes;
+use arrow::array::{Array, FixedSizeListArray, Float32Array};
+use marklab_parquet::{ParquetMetaData, RowGroupMetaData};
 use marklab_project::{ArtifactRecord, LocalArtifactStore, VerifiedReaderError};
-use parquet::{
-    arrow::arrow_reader::{
-        ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
-    },
-    file::metadata::RowGroupMetaData,
-};
 
 use crate::{
     DerivedRegionEmbeddingTableCandidate, DerivedSlideEmbeddingTableCandidate, EmbeddingStatus,
@@ -22,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    super::super::physical::validated_stock_group_range,
+    super::super::physical::{validated_group_range, visit_row_groups},
     super::string_column,
     preflight::{
         parquet_failure, prepare_reader, MultiscaleMatrixParquetPreflight,
@@ -33,11 +24,9 @@ use super::{
 use crate::columnar::{
     admission::validate_identity,
     multiscale::{
-        enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
-        matrix_decoded_bytes, matrix_dependencies, MatrixPhysicalAccumulator,
-        MultiscaleMatrixTable,
+        enforce_file_budget, enforce_retained_budget, matrix_decoded_bytes, matrix_dependencies,
+        MatrixPhysicalAccumulator, MultiscaleMatrixTable,
     },
-    parquet::{profile::ROW_GROUP_ROWS, reader::RowGroupWindow},
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
@@ -251,56 +240,15 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
         .max(prepared.retained_preflight_bytes);
     enforce_retained_budget(retained, budgets)?;
 
-    let metadata = Arc::new(prepared.metadata);
-    let expected_schema = schema(table)?;
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(expected_schema.clone())),
-    )
-    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
     let mut accumulator = MatrixPhysicalAccumulator::new(table)?;
-    let mut global_row = 0_usize;
-    for (group_index, group) in metadata.row_groups().iter().enumerate() {
-        let rows = usize::try_from(group.num_rows())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        let (start, length) = validated_stock_group_range(group, COLUMN_COUNT)?;
-        let peak = estimate_group_peak(group, table, global_row)?;
-        enforce_row_group_budget(peak, budgets)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-        bytes.resize(length, 0);
-        source
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| source.read_exact(&mut bytes))
-            .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-        let end = start
-            .checked_add(u64::try_from(length).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![group_index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        if reader.schema().as_ref() != &expected_schema {
-            return Err(parquet_failure(ParquetFailure::StockDecode));
-        }
-        let group_start = global_row;
-        for decoded in &mut reader {
-            let batch = decoded.map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-            validate_batch(&batch, table, &mut accumulator, &mut global_row)?;
-        }
-        if global_row
-            .checked_sub(group_start)
-            .ok_or(ColumnarError::SizeOverflow)?
-            != rows
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-        }
-    }
+    let global_row = visit_row_groups(
+        source,
+        &prepared.metadata,
+        schema(table)?,
+        |group, group_start| estimate_group_peak(group, table, group_start),
+        budgets,
+        |batch, global_row| validate_batch(batch, table, &mut accumulator, global_row),
+    )?;
     if global_row != table.row_count()
         || accumulator.finish()? != prepared.qc_summary
         || prepared.qc_summary != table.qc_summary()
@@ -311,7 +259,7 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
 }
 
 fn maximum_group_peak(
-    metadata: &parquet::file::metadata::ParquetMetaData,
+    metadata: &ParquetMetaData,
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<usize, ColumnarError> {
     let mut maximum = 0_usize;
@@ -433,7 +381,7 @@ fn estimate_group_peak(
     table: &dyn MultiscaleMatrixTable,
     group_start: usize,
 ) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_stock_group_range(group, COLUMN_COUNT)?;
+    let (_, encoded) = validated_group_range(group, COLUMN_COUNT)?;
     let rows = usize::try_from(group.num_rows())
         .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
     let group_end = group_start

@@ -1,9 +1,9 @@
 use arrow::datatypes::Schema;
-use parquet::file::{metadata::KeyValue, properties::WriterProperties};
+use marklab_parquet::WriterProperties;
 
 use crate::columnar::{
     multiscale::matrix::{matrix_metadata, validate_matrix_domain, MultiscaleMatrixTable},
-    parquet::profile::writer_properties_with_metadata,
+    parquet::profile::profile_properties,
     ColumnarError,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
@@ -26,9 +26,6 @@ pub(in crate::columnar::parquet) fn writer_properties(
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<WriterProperties, ColumnarError> {
     validate_matrix_domain(table)?;
-    let metadata = matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?
-        .into_iter()
-        .map(|(key, value)| KeyValue::new(key, Some(value)))
-        .collect();
-    Ok(writer_properties_with_metadata(metadata))
+    let metadata = matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?;
+    Ok(profile_properties(table.profile().parquet_root(), metadata))
 }

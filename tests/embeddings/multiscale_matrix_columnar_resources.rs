@@ -18,8 +18,8 @@ use marklab::{
     },
     workflow::{LocalArtifactStore, StoreId},
 };
-use parquet::file::metadata::{
-    ColumnChunkMetaData, ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData,
+use marklab_parquet::{
+    ColumnChunkMetaData, ParquetMetaData, ParquetRecordBatchReaderBuilder, RowGroupMetaData,
 };
 use parquet_format::{
     ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
@@ -123,12 +123,11 @@ fn parquet_metadata_writer_bytes(row_groups: usize) -> usize {
         + FOOTER_BASE
         + size_of::<FileMetaData>()
         + size_of::<ParquetMetaData>()
-        + size_of::<parquet::file::metadata::FileMetaData>()
         + row_groups * 2 * (raw_group + high_group + FOOTER_PER_GROUP)
 }
 
 fn parquet_writer_requirements(table: &PatchEmbeddingTable) -> WriterRequirements {
-    const LOCKED_BYTES_HANDLE: usize = 4 * size_of::<usize>();
+    const PAGE_OVERHEAD: usize = 1_024 + 128;
     let groups = (0..table.row_count())
         .step_by(BATCH_ROWS)
         .map(|start| {
@@ -147,7 +146,7 @@ fn parquet_writer_requirements(table: &PatchEmbeddingTable) -> WriterRequirement
     let group_rows = table.row_count().min(BATCH_ROWS);
     let group_components = group_rows * table.dimension() as usize;
     let level_bytes = 4 * group_components.div_ceil(8);
-    let page_overhead = group_rows * COLUMN_COUNT * (1_024 + 4 * LOCKED_BYTES_HANDLE);
+    let page_overhead = group_rows * COLUMN_COUNT * PAGE_OVERHEAD;
     let level_workspace = group_components * 16;
     let plain_and_levels = maximum_plain + level_bytes;
     let group = maximum_input
@@ -244,18 +243,19 @@ fn parquet_reader_requirements(
 ) -> (usize, usize, u64) {
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes).expect("trusted Parquet fixture");
-    let metadata = ParquetMetaDataReader::new()
-        .parse_and_finish(&file)
-        .expect("trusted Parquet metadata");
-    assert_eq!(metadata.num_row_groups(), expected_decoded_groups.len());
+    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
+        .expect("trusted Parquet metadata")
+        .metadata()
+        .clone();
+    assert_eq!(metadata.row_groups().len(), expected_decoded_groups.len());
     let footer_len = u32::from_le_bytes(
         bytes[bytes.len() - 8..bytes.len() - 4]
             .try_into()
             .expect("footer length"),
     ) as usize;
-    let raw_retained = raw_parquet_preflight_bytes(footer_len, metadata.num_row_groups());
+    let raw_retained = raw_parquet_preflight_bytes(footer_len, metadata.row_groups().len());
     let stock_retained =
-        2 * raw_parquet_preflight_bytes(MAXIMUM_FOOTER_BYTES, metadata.num_row_groups());
+        2 * raw_parquet_preflight_bytes(MAXIMUM_FOOTER_BYTES, metadata.row_groups().len());
     let maximum_chunk = metadata
         .row_groups()
         .iter()

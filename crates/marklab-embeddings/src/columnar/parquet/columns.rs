@@ -1,21 +1,11 @@
 use std::{
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, Write},
     mem::size_of,
     sync::Arc,
 };
 
-use arrow::{array::RecordBatchReader, datatypes::Schema, record_batch::RecordBatch};
-use bytes::Bytes;
-use parquet::{
-    arrow::{
-        arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder},
-        arrow_writer::{ArrowWriter, ArrowWriterOptions},
-    },
-    file::{
-        metadata::{ParquetMetaData, RowGroupMetaData},
-        properties::WriterProperties,
-    },
-};
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
+use marklab_parquet::{ArrowWriter, ParquetMetaData, RowGroupMetaData, WriterProperties};
 
 use super::{
     compact::CompactLimits,
@@ -25,20 +15,18 @@ use super::{
     },
     levels::check_level_stream,
     physical::{
-        decode_stock_metadata, level_error, parquet_failure, read_data_page, read_exact_at,
-        read_footer, validate_fixed_width, validate_plain_strings, validate_plain_u64,
-        validate_row_group_tree, validate_strings, validated_stock_group_range, PhysicalDataPage,
-        RawFooter,
+        decode_metadata, level_error, parquet_failure, read_bytes_at, read_data_page, read_footer,
+        validate_fixed_width, validate_plain_strings, validate_plain_u64, validate_row_group_tree,
+        validate_strings, validated_group_range, visit_row_groups, PhysicalDataPage, RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{
         MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_FOOTER_BYTES, MAXIMUM_PAGE_BYTES, PAGE_ROWS,
         PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS,
     },
-    reader::RowGroupWindow,
     schema::{is_flat_group, is_required_i64, is_required_utf8, is_unsigned_u64},
     writer::{
-        estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter,
+        estimate_metadata_retained_bytes_for_columns, ParquetDigestingWriter, PAGE_OVERHEAD_BYTES,
         WRITER_FIXED_RETAINED_BYTES,
     },
 };
@@ -237,11 +225,10 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
     let row_count = canonical.len();
     let groups = row_count.div_ceil(ROW_GROUP_ROWS);
     let RawFooter {
-        footer,
         raw,
         footer_start,
         raw_retained,
-        stock_retained,
+        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
@@ -255,7 +242,6 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
         },
         budgets,
     )?;
-    let mut retained = raw_retained.max(stock_retained);
     validate_metadata_tree::<R, _>(
         footer_start,
         &raw,
@@ -280,8 +266,7 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
         },
     )?;
     let row_group_count = raw.row_groups.len();
-    drop(raw);
-    let metadata = decode_stock_metadata(&footer, row_count, stock_retained)?;
+    let metadata = decode_metadata(raw)?;
     Ok(PreparedProfile {
         metadata,
         retained_preflight_bytes: retained,
@@ -304,19 +289,7 @@ pub(in crate::columnar::parquet) fn read_column_chunk<S: Read + Seek + ?Sized>(
         .ok_or(ColumnarError::SizeOverflow)?;
     *retained = (*retained).max(peak);
     enforce_retained_budget(peak, budgets)?;
-    let mut chunk = Vec::new();
-    chunk
-        .try_reserve_exact(chunk_len)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: chunk_len,
-        })?;
-    chunk.resize(chunk_len, 0);
-    read_exact_at(
-        reader,
-        u64::try_from(start).map_err(|_| ColumnarError::SizeOverflow)?,
-        &mut chunk,
-    )?;
-    Ok(chunk)
+    read_bytes_at(reader, start as u64, chunk_len)
 }
 
 /// Without canonical rows, validate only PLAIN encoding and the supplied presence pattern.
@@ -546,7 +519,7 @@ pub(in crate::columnar::parquet) enum GroupPeak {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::columnar::parquet) fn decode_stock_groups<R: LogicalRow, S: Read + Seek + ?Sized>(
+pub(in crate::columnar::parquet) fn decode_groups<R: LogicalRow, S: Read + Seek + ?Sized>(
     source: &mut S,
     canonical: &[R],
     expected_schema: Schema,
@@ -588,7 +561,7 @@ pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
     expected_rows: usize,
     group_peak: impl Fn(&RowGroupMetaData, usize) -> Result<usize, ColumnarError>,
     budgets: EmbeddingColumnarBudgets,
-    mut visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
+    visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     let stock_decode = parquet_failure(ParquetFailure::StockDecode);
     let mut maximum_group_peak = 0_usize;
@@ -610,54 +583,14 @@ pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
         .max(retained_preflight);
     enforce_retained_budget(retained, budgets)?;
 
-    let metadata = Arc::new(prepared_metadata);
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(expected_schema.clone())),
-    )
-    .map_err(|_| stock_decode)?;
-    let columns = expected_schema.fields().len();
-    let mut global_row = 0_usize;
-    for (group_index, group) in metadata.row_groups().iter().enumerate() {
-        let rows = usize::try_from(group.num_rows()).map_err(|_| stock_decode)?;
-        let (start, length) = validated_stock_group_range(group, columns)?;
-        let peak = group_peak(group, global_row)?;
-        enforce_row_group_budget(peak, budgets)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-        bytes.resize(length, 0);
-        source
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| source.read_exact(&mut bytes))
-            .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-        let end = start
-            .checked_add(u64::try_from(length).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![group_index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| stock_decode)?;
-        if reader.schema().as_ref() != &expected_schema {
-            return Err(stock_decode);
-        }
-        let group_start = global_row;
-        for decoded in &mut reader {
-            let batch = decoded.map_err(|_| stock_decode)?;
-            visit_batch(&batch, &mut global_row)?;
-        }
-        if global_row
-            .checked_sub(group_start)
-            .ok_or(ColumnarError::SizeOverflow)?
-            != rows
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-        }
-    }
+    let global_row = visit_row_groups(
+        source,
+        &prepared_metadata,
+        expected_schema,
+        group_peak,
+        budgets,
+        visit_batch,
+    )?;
     if global_row != expected_rows {
         return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }
@@ -670,7 +603,7 @@ pub(in crate::columnar::parquet) fn row_group_peak(
     columns: usize,
     decoded: impl FnOnce(usize, usize) -> Result<usize, ColumnarError>,
 ) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_stock_group_range(group, columns)?;
+    let (_, encoded) = validated_group_range(group, columns)?;
     let rows = usize::try_from(group.num_rows())
         .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
     let decoded = decoded(rows, encoded)?;
@@ -797,7 +730,7 @@ pub(in crate::columnar::parquet) fn estimate_writer(
     let group_rows = row_count.min(ROW_GROUP_ROWS);
     let page_overhead = group_rows
         .checked_mul(columns)
-        .and_then(|value| value.checked_mul(1024 + 4 * size_of::<Bytes>()))
+        .and_then(|value| value.checked_mul(PAGE_OVERHEAD_BYTES))
         .ok_or(ColumnarError::SizeOverflow)?;
     // Even required leaves with no encoded levels need encoder workspace.
     let encoder_workspace = group_rows
@@ -838,7 +771,6 @@ pub(in crate::columnar::parquet) fn write_rows<R: LogicalRow>(
     output: &mut (dyn Write + Send),
     schema: Schema,
     properties: WriterProperties,
-    root: &str,
     rows: &[R],
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
@@ -846,7 +778,6 @@ pub(in crate::columnar::parquet) fn write_rows<R: LogicalRow>(
         output,
         Arc::new(schema),
         properties,
-        root,
         rows.len(),
         budgets,
         |schema, start, end| {
@@ -860,7 +791,6 @@ pub(in crate::columnar::parquet) fn write_row_groups<F>(
     output: &mut (dyn Write + Send),
     schema: Arc<Schema>,
     properties: WriterProperties,
-    root: &str,
     row_count: usize,
     budgets: EmbeddingColumnarBudgets,
     mut build_batch: F,
@@ -868,13 +798,9 @@ pub(in crate::columnar::parquet) fn write_row_groups<F>(
 where
     F: FnMut(&Schema, usize, usize) -> Result<RecordBatch, ColumnarError>,
 {
-    let options = ArrowWriterOptions::new()
-        .with_properties(properties)
-        .with_skip_arrow_metadata(true)
-        .with_schema_root(root.to_owned());
     let mut sink = ParquetDigestingWriter::new(output, budgets.maximum_file_bytes());
     let write_result = (|| {
-        let mut writer = ArrowWriter::try_new_with_options(&mut sink, Arc::clone(&schema), options)
+        let mut writer = ArrowWriter::try_new(&mut sink, Arc::clone(&schema), Some(properties))
             .map_err(|_| ColumnarError::ParquetWriter)?;
         let mut start = 0_usize;
         while start < row_count {
@@ -887,8 +813,8 @@ where
                 .map_err(|_| ColumnarError::ParquetWriter)?;
             start = end;
         }
-        let footer = ParquetDigestingWriter::profile_footer(writer)?;
-        sink.write_footer(&footer)
+        writer.close().map_err(|_| ColumnarError::ParquetWriter)?;
+        sink.require_footer_within(MAXIMUM_FOOTER_BYTES)
     })();
     if let Some(observed) = sink.budget_exceeded() {
         return Err(ColumnarError::FileByteBudgetExceeded {

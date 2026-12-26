@@ -2,8 +2,8 @@ use std::io::{Cursor, Read, Seek};
 
 #[cfg(test)]
 use crate::columnar::parquet::format::{PageHeader, TSerializable};
+use marklab_parquet::ParquetMetaData;
 use marklab_project::ContentDigest;
-use parquet::file::metadata::ParquetMetaData;
 
 use crate::columnar::parquet::format::{CompressionCodec, Encoding, FileMetaData, PageType};
 
@@ -23,7 +23,7 @@ use super::{
             column_profile, read_column_chunk, validate_application_metadata, validate_row_counts,
             validate_schema,
         },
-        physical::{decode_stock_metadata, read_footer, RawFooter},
+        physical::{decode_metadata, read_footer, RawFooter},
         preflight::footer_compact_limits_with_metadata,
         profile::{CREATED_BY, MAXIMUM_ROWS, PARQUET_MAGIC, ROW_GROUP_ROWS},
     },

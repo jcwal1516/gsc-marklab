@@ -1,22 +1,13 @@
-use std::{
-    io::{Read, Seek, SeekFrom},
-    sync::Arc,
-};
+use std::io::{Read, Seek};
 
-use arrow::{array::RecordBatchReader, datatypes::Schema, record_batch::RecordBatch};
-use bytes::Bytes;
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
+use marklab_parquet::{ParquetMetaData, RowGroupMetaData};
 use marklab_project::{ArtifactRecord, TableColumnType, TableScalarType};
-use parquet::{
-    arrow::arrow_reader::{
-        ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
-    },
-    file::metadata::{ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData},
-};
 
-use crate::columnar::parquet::format::{FileMetaData, SchemaElement, TSerializable, Type};
+use crate::columnar::parquet::format::{SchemaElement, Type};
 
 use crate::columnar::{
-    enforce_decoded_budget, enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
+    enforce_decoded_budget, enforce_file_budget, enforce_retained_budget,
     logical::LogicalRow,
     multiscale::{
         MatrixPhysicalProfile, CELL_PATCH_METADATA_KEYS, MATRIX_METADATA_KEYS,
@@ -32,15 +23,14 @@ use crate::{
 
 use super::{
     columns,
-    compact::{is_canonical_compact, BoundedCompactProtocol, CompactLimits},
+    compact::CompactLimits,
     multiscale::{self, cell_patch, matrix, patch_region, profile::SpatialParquetProfile},
-    physical::{validate_footer_length, validate_row_group_tree, validated_stock_group_range},
-    preflight::{estimate_raw_preflight_bytes, footer_compact_limits_with_metadata, read_exact_at},
-    profile::{
-        CREATED_BY, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS,
-        PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
+    physical::{
+        decode_metadata, read_bytes_at, read_footer, validate_row_group_tree,
+        validated_group_range, visit_row_groups, RawFooter,
     },
-    reader::RowGroupWindow,
+    preflight::footer_compact_limits_with_metadata,
+    profile::{MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_ROWS, ROW_GROUP_ROWS},
     row_link,
 };
 
@@ -289,7 +279,7 @@ pub(super) fn matrix_dimension(record: &ArtifactRecord) -> Result<u32, ColumnarE
     }
 }
 
-/// Profile validation finishes before metadata or pages enter the stock decoder.
+/// Profile validation finishes before any page is decoded.
 pub(super) fn prepare<R: Read + Seek + ?Sized>(
     reader: &mut R,
     record: &ArtifactRecord,
@@ -303,54 +293,13 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
     if rows > MAXIMUM_ROWS || manifest_rows(record)? != rows {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
-    if encoded < (PARQUET_MAGIC.len() + TRAILER_BYTES) as u64 {
-        return Err(failure(ParquetFailure::InvalidMagic));
-    }
-    if reader
-        .seek(SeekFrom::End(0))
-        .map_err(|_| failure(ParquetFailure::ArtifactRead))?
-        != encoded
-    {
-        return Err(failure(ParquetFailure::ArtifactRead));
-    }
-    let mut leading = [0; 4];
-    read_exact_at(reader, 0, &mut leading)?;
-    let mut trailer = [0; TRAILER_BYTES];
-    read_exact_at(reader, encoded - TRAILER_BYTES as u64, &mut trailer)?;
-    if &leading != PARQUET_MAGIC || trailer.get(4..) != Some(PARQUET_MAGIC) {
-        return Err(failure(ParquetFailure::InvalidMagic));
-    }
-    let footer_len = u32::from_le_bytes(
-        trailer[..4]
-            .try_into()
-            .map_err(|_| failure(ParquetFailure::InvalidFooterLength))?,
-    ) as usize;
-    let footer_start = validate_footer_length(
-        footer_len,
-        usize::try_from(encoded).map_err(|_| ColumnarError::SizeOverflow)? - TRAILER_BYTES,
-    )?;
     let groups = rows.div_ceil(ROW_GROUP_ROWS);
-    let limits = profile.limits(groups)?;
-    let raw_retained = estimate_raw_preflight_bytes(footer_len, limits)?;
-    let stock_retained = estimate_raw_preflight_bytes(MAXIMUM_FOOTER_BYTES, limits)?
-        .checked_mul(2)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut retained = raw_retained.max(stock_retained);
-    enforce_retained_budget(retained, budgets)?;
-    let mut footer = allocate_bytes(footer_len)?;
-    read_exact_at(reader, footer_start as u64, &mut footer)?;
-    let mut protocol = BoundedCompactProtocol::new(&footer, limits);
-    let raw = FileMetaData::read_from_in_protocol(&mut protocol)
-        .map_err(|_| failure(ParquetFailure::InvalidFooter))?;
-    if protocol
-        .consumed_bytes()
-        .map_err(|_| failure(ParquetFailure::InvalidFooter))?
-        != footer.len()
-        || !is_canonical_compact(&raw, &footer)
-            .map_err(|_| failure(ParquetFailure::InvalidFooter))?
-    {
-        return Err(failure(ParquetFailure::InvalidFooter));
-    }
+    let RawFooter {
+        raw,
+        footer_start,
+        raw_retained,
+        mut retained,
+    } = read_footer(reader, encoded, || profile.limits(groups), budgets)?;
     if raw.version != 2
         || usize::try_from(raw.num_rows).ok() != Some(rows)
         || raw.row_groups.len() != groups
@@ -421,23 +370,11 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
                 u64::try_from(decoded).map_err(|_| ColumnarError::SizeOverflow)?,
                 budgets,
             )?;
-            let mut chunk = allocate_bytes(length)?;
-            read_exact_at(reader, start as u64, &mut chunk)?;
+            let chunk = read_bytes_at(reader, start as u64, length)?;
             profile.pages(&chunk, start, end, column, group_start, rows)
         },
     )?;
-    drop(raw);
-    let metadata = ParquetMetaDataReader::decode_metadata(&footer)
-        .map_err(|_| failure(ParquetFailure::StockDecode))?;
-    if metadata.memory_size() > stock_retained
-        || metadata.file_metadata().version() != 2
-        || usize::try_from(metadata.file_metadata().num_rows()).ok() != Some(rows)
-        || metadata.num_row_groups() != groups
-        || metadata.file_metadata().created_by() != Some(CREATED_BY)
-        || metadata.page_index().is_some()
-    {
-        return Err(failure(ParquetFailure::StockDecode));
-    }
+    let metadata = decode_metadata(raw)?;
     let collection_bytes = rows
         .checked_mul(row_storage_bytes)
         .and_then(|n| n.checked_add(footer_start))
@@ -454,7 +391,6 @@ pub(super) fn match_metadata(
     expected: impl IntoIterator<Item = (String, String)>,
 ) -> Result<(), ColumnarError> {
     let actual = metadata
-        .file_metadata()
         .key_value_metadata()
         .ok_or_else(|| failure(ParquetFailure::InvalidMetadata))?;
     let mut expected = expected.into_iter();
@@ -473,7 +409,7 @@ pub(super) fn match_metadata(
 }
 
 pub(super) fn group_peak(group: &RowGroupMetaData) -> Result<usize, ColumnarError> {
-    let (_, encoded) = validated_stock_group_range(group, group.num_columns())?;
+    let (_, encoded) = validated_group_range(group, group.num_columns())?;
     let rows = usize::try_from(group.num_rows()).map_err(|_| ColumnarError::SizeOverflow)?;
     // Retain the encoded window and decoder buffers, plus Arrow values, offsets and validity.
     encoded
@@ -497,7 +433,7 @@ pub(super) fn visit_groups<R: Read + Seek + ?Sized>(
     retained_preflight: usize,
     held: usize,
     budgets: EmbeddingColumnarBudgets,
-    mut visit: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
+    visit: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     let maximum_group = metadata
         .row_groups()
@@ -513,42 +449,14 @@ pub(super) fn visit_groups<R: Read + Seek + ?Sized>(
         .and_then(|n| n.checked_add(64 * 1024))
         .ok_or(ColumnarError::SizeOverflow)?;
     enforce_retained_budget(required.max(retained_preflight), budgets)?;
-    let metadata = Arc::new(metadata.clone());
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(schema.clone())),
-    )
-    .map_err(|_| failure(ParquetFailure::StockDecode))?;
-    let mut global = 0_usize;
-    for (index, group) in metadata.row_groups().iter().enumerate() {
-        let (start, length) = validated_stock_group_range(group, group.num_columns())?;
-        enforce_row_group_budget(group_peak(group)?, budgets)?;
-        let mut bytes = allocate_bytes(length)?;
-        read_exact_at(source, start, &mut bytes)?;
-        let end = start
-            .checked_add(length as u64)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| failure(ParquetFailure::StockDecode))?;
-        if reader.schema().as_ref() != &schema {
-            return Err(failure(ParquetFailure::StockDecode));
-        }
-        let before = global;
-        for batch in &mut reader {
-            visit(
-                &batch.map_err(|_| failure(ParquetFailure::StockDecode))?,
-                &mut global,
-            )?;
-        }
-        if global.checked_sub(before) != usize::try_from(group.num_rows()).ok() {
-            return Err(failure(ParquetFailure::InvalidRowCount));
-        }
-    }
+    let global = visit_row_groups(
+        source,
+        metadata,
+        schema,
+        |group, _| group_peak(group),
+        budgets,
+        visit,
+    )?;
     if global != rows {
         return Err(failure(ParquetFailure::InvalidRowCount));
     }
@@ -602,15 +510,6 @@ fn collection_budget(
         .and_then(|n| n.checked_add(64 * 1024))
         .ok_or(ColumnarError::SizeOverflow)?;
     enforce_retained_budget(required.max(prepared.retained_preflight_bytes), budgets)
-}
-
-fn allocate_bytes(length: usize) -> Result<Vec<u8>, ColumnarError> {
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(length)
-        .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-    bytes.resize(length, 0);
-    Ok(bytes)
 }
 
 pub(super) fn failure(reason: ParquetFailure) -> ColumnarError {

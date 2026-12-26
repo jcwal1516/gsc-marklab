@@ -2,10 +2,6 @@
 
 #[path = "support/multiscale_columnar.rs"]
 mod support;
-#[allow(clippy::all)]
-#[rustfmt::skip]
-#[path = "../crates/marklab-embeddings/src/columnar/parquet/format.rs"]
-mod parquet_format;
 
 use std::{fs, io::Write, mem::size_of, process::Command};
 
@@ -22,10 +18,12 @@ use marklab::{
     },
     workflow::{ContentDigest, LocalArtifactStore, PublicationDisposition, StoreId, TableFormat},
 };
-use parquet::file::metadata::ParquetMetaDataReader;
-use parquet_format::{
-    ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
-    RowGroup, SchemaElement,
+use marklab_parquet::{
+    format::{
+        ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue,
+        PageEncodingStats, RowGroup, SchemaElement,
+    },
+    ParquetRecordBatchReaderBuilder,
 };
 use tempfile::TempDir;
 
@@ -58,10 +56,11 @@ fn parquet_reader_requirements(bytes: &[u8]) -> (usize, usize) {
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes)
         .expect("write trusted Parquet fixture");
-    let metadata = ParquetMetaDataReader::new()
-        .parse_and_finish(&file)
-        .expect("parse trusted Parquet metadata");
-    let groups = metadata.num_row_groups();
+    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
+        .expect("parse trusted Parquet metadata")
+        .metadata()
+        .clone();
+    let groups = metadata.row_groups().len();
     let footer_length = bytes.len() - 8 - parquet_footer_start(bytes);
     let maximum_inline_element = [
         size_of::<SchemaElement>(),
@@ -896,7 +895,7 @@ fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
     .expect("write overlap budget fixture");
     // Writer metadata for two leaf columns in the one row group; the formula's constants are
     // private to the crate.
-    let overlap_retained = 214_058;
+    let overlap_retained = 212_314;
     let overlap_retained_exact = EmbeddingColumnarBudgets::new(
         generous.maximum_file_bytes(),
         overlap_retained,
@@ -928,7 +927,7 @@ fn spatial_parquet_decoded_row_group_and_retained_budgets_have_exact_edges() {
             overlap_retained_short,
         ),
         Err(ColumnarError::RetainedByteBudgetExceeded {
-            required: 214058,
+            required: 212314,
             ..
         })
     ));

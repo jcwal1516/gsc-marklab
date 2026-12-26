@@ -1,13 +1,6 @@
-use std::{
-    io::{Read, Seek, SeekFrom},
-    sync::Arc,
-};
+use std::io::{Read, Seek};
 
-use arrow::array::{Array, FixedSizeListArray, Float32Array, RecordBatchReader, StringArray};
-use bytes::Bytes;
-use parquet::arrow::arrow_reader::{
-    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
-};
+use arrow::array::{Array, FixedSizeListArray, Float32Array, StringArray};
 
 use crate::{
     table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingQcSummary,
@@ -16,16 +9,15 @@ use crate::{
 
 use super::{
     super::{
-        preflight::PreparedCellEmbeddingParquet,
-        profile::{embedding_schema, ROW_GROUP_ROWS},
+        physical::visit_row_groups, preflight::PreparedCellEmbeddingParquet,
+        profile::embedding_schema,
     },
     record::{map_table_construction_error, parquet_failure, parse_embedding_status},
-    resources::{estimate_group_peak, estimate_maximum_group_peak, validated_group_range},
-    window::RowGroupWindow,
+    resources::{estimate_group_peak, estimate_maximum_group_peak},
 };
 use crate::columnar::{
-    enforce_retained_budget, enforce_row_group_budget, estimate_materialized_table_bytes,
-    ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
+    enforce_retained_budget, estimate_materialized_table_bytes, ColumnarError,
+    EmbeddingColumnarBudgets, ParquetFailure,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -179,66 +171,16 @@ where
     R: Read + Seek + ?Sized,
     F: FnMut(&marklab_data::CellId, EmbeddingStatus, &[f32]) -> Result<(), ColumnarError>,
 {
-    let expected_schema = embedding_schema(dimension)?;
-    let PreparedCellEmbeddingParquet {
-        summary: _,
-        metadata,
-    } = prepared;
-    let metadata = Arc::new(metadata);
-    let reader_metadata = ArrowReaderMetadata::try_new(
-        Arc::clone(&metadata),
-        ArrowReaderOptions::new().with_schema(Arc::new(expected_schema.clone())),
-    )
-    .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    let mut global_row = 0_usize;
-    for (group_index, row_group) in metadata.row_groups().iter().enumerate() {
-        let rows = usize::try_from(row_group.num_rows())
-            .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        let (start, length) = validated_group_range(row_group)?;
-        let group_peak = estimate_group_peak(row_group, dimension)?;
-        enforce_row_group_budget(group_peak, budgets)?;
-        let mut group_bytes = Vec::new();
-        group_bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ColumnarError::AllocationFailed { requested: length })?;
-        group_bytes.resize(length, 0);
-        source
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| source.read_exact(&mut group_bytes))
-            .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-        let end = start
-            .checked_add(u64::try_from(length).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let window = RowGroupWindow::new(start, end, Bytes::from(group_bytes));
-        let mut reader =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(window, reader_metadata.clone())
-                .with_row_groups(vec![group_index])
-                .with_batch_size(ROW_GROUP_ROWS)
-                .build()
-                .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-        if reader.schema().as_ref() != &expected_schema {
-            return Err(parquet_failure(ParquetFailure::StockDecode));
-        }
-        let group_start_row = global_row;
-        for decoded in &mut reader {
-            let batch = decoded.map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-            validate_batch(
-                &batch,
-                expected,
-                row_link,
-                dimension,
-                &mut global_row,
-                &mut visit,
-            )?;
-        }
-        if global_row
-            .checked_sub(group_start_row)
-            .ok_or(ColumnarError::SizeOverflow)?
-            != rows
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-        }
-    }
+    let global_row = visit_row_groups(
+        source,
+        &prepared.metadata,
+        embedding_schema(dimension)?,
+        |group, _| estimate_group_peak(group, dimension),
+        budgets,
+        |batch, global_row| {
+            validate_batch(batch, expected, row_link, dimension, global_row, &mut visit)
+        },
+    )?;
     if global_row != expected.cells().len() {
         return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }

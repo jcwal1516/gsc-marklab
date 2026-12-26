@@ -207,7 +207,7 @@ fn write_native_parquet(path: &std::path::Path, rows: &[NativeRow]) {
         ),
     ])
     .unwrap();
-    let mut writer = parquet::arrow::ArrowWriter::try_new(
+    let mut writer = marklab_parquet::ArrowWriter::try_new(
         std::fs::File::create(path).unwrap(),
         batch.schema(),
         None,

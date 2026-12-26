@@ -1,7 +1,7 @@
 use std::{fs::File, io::Write, path::Path, sync::Arc};
 
 use arrow::{array::RecordBatch, datatypes::Schema};
-use parquet::arrow::arrow_writer::ArrowWriter;
+use marklab_parquet::ArrowWriter;
 
 use crate::errors::{MarklabError, Result};
 

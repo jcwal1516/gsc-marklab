@@ -9,13 +9,10 @@ use arrow::{
     },
     record_batch::RecordBatch,
 };
-use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
+use marklab_parquet::{ParquetMetaData, ParquetRecordBatchReaderBuilder};
 use thrift::protocol::{TCompactInputProtocol, TCompactOutputProtocol};
 
-#[allow(clippy::all)]
-#[rustfmt::skip]
-#[path = "../../crates/marklab-embeddings/src/columnar/parquet/format.rs"]
-pub mod parquet_format;
+pub use marklab_parquet::format as parquet_format;
 
 use parquet_format::{FileMetaData, TSerializable};
 
@@ -153,7 +150,8 @@ pub fn rewrite_parquet_footer(bytes: &[u8], mutate: impl FnOnce(&mut FileMetaDat
 pub fn trusted_parquet_metadata(bytes: &[u8]) -> ParquetMetaData {
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes).expect("trusted Parquet bytes");
-    ParquetMetaDataReader::new()
-        .parse_and_finish(&file)
+    ParquetRecordBatchReaderBuilder::try_new(&file)
         .expect("trusted Parquet metadata")
+        .metadata()
+        .clone()
 }

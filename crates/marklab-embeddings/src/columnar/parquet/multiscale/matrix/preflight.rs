@@ -1,12 +1,12 @@
-use crate::columnar::parquet::physical::{decode_stock_metadata, read_footer, RawFooter};
+use crate::columnar::parquet::physical::{decode_metadata, read_footer, RawFooter};
 use crate::columnar::parquet::profile::MAXIMUM_FOOTER_BYTES;
 
 use crate::columnar::parquet::levels::LevelPattern;
 use std::io::{Cursor, Read, Seek};
 use std::mem::size_of;
 
+use marklab_parquet::ParquetMetaData;
 use marklab_project::ContentDigest;
-use parquet::file::metadata::ParquetMetaData;
 
 use crate::columnar::parquet::format::{FileMetaData, SchemaElement, Type};
 
@@ -18,17 +18,17 @@ use crate::{
 
 pub(super) use super::super::super::physical::parquet_failure;
 use super::super::super::{
-    columns::{validate_application_metadata, validate_row_counts},
+    columns::{read_column_chunk, validate_application_metadata, validate_row_counts},
     physical::{
-        read_data_page, read_exact_at, validate_f32, validate_level_stream,
-        validate_row_group_tree, validate_strings,
+        read_data_page, validate_f32, validate_level_stream, validate_row_group_tree,
+        validate_strings,
     },
 };
 use super::profile::COLUMN_COUNT;
 use crate::columnar::{
     multiscale::{
-        enforce_decoded_budget, enforce_file_budget, enforce_retained_budget, matrix_decoded_bytes,
-        matrix_metadata, validate_matrix_domain, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
+        enforce_decoded_budget, enforce_file_budget, matrix_decoded_bytes, matrix_metadata,
+        validate_matrix_domain, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
     },
     parquet::{
         compact::CompactLimits,
@@ -168,48 +168,29 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
     let row_count = table.row_count();
     enforce_decoded_budget(decoded_bytes(table)?, budgets)?;
     let RawFooter {
-        footer,
         raw,
         footer_start,
         raw_retained,
-        stock_retained,
+        mut retained,
     } = read_footer(
         reader,
         encoded_byte_len,
         || footer_compact_limits(row_count.div_ceil(ROW_GROUP_ROWS)),
         budgets,
     )?;
-    let mut retained = raw_retained.max(stock_retained);
     validate_metadata_tree(
         footer_start,
         &raw,
         table,
         budgets,
         |start, end, column, group_start, rows| {
-            let chunk_len = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-            let peak = raw_retained
-                .checked_add(chunk_len)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            retained = retained.max(peak);
-            enforce_retained_budget(peak, budgets)?;
-            let mut chunk = Vec::new();
-            chunk
-                .try_reserve_exact(chunk_len)
-                .map_err(|_| ColumnarError::AllocationFailed {
-                    requested: chunk_len,
-                })?;
-            chunk.resize(chunk_len, 0);
-            read_exact_at(
-                reader,
-                u64::try_from(start).map_err(|_| ColumnarError::SizeOverflow)?,
-                &mut chunk,
-            )?;
+            let chunk =
+                read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
             validate_pages(&chunk, start, start, end, column, group_start, rows, table)
         },
     )?;
     let row_group_count = raw.row_groups.len();
-    drop(raw);
-    let stock = decode_stock_metadata(&footer, row_count, stock_retained)?;
+    let metadata = decode_metadata(raw)?;
     Ok(PreparedMultiscaleMatrixParquet {
         entity_kind: table.entity_kind(),
         qc_summary: table.qc_summary(),
@@ -219,7 +200,7 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
         encoded_byte_len,
         content_digest,
         retained_preflight_bytes: retained,
-        metadata: stock,
+        metadata,
     })
 }
 

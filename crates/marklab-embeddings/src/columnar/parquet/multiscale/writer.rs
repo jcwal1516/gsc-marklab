@@ -26,7 +26,7 @@ pub fn write_patch_footprint_set_parquet(
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, None);
     let schema = footprint_schema();
-    write_rows(output, schema, properties, profile.root(), rows, budgets)
+    write_rows(output, schema, properties, rows, budgets)
 }
 
 /// Write the exact deterministic Parquet profile for a patch-overlap graph.
@@ -46,7 +46,7 @@ pub fn write_patch_overlap_graph_parquet(
     enforce_writer_estimates(rows.len(), estimates, budgets)?;
     let properties = writer_properties(profile, expected, footprints, Some(overlap));
     let schema = overlap_schema();
-    write_rows(output, schema, properties, profile.root(), rows, budgets)
+    write_rows(output, schema, properties, rows, budgets)
 }
 
 fn enforce_writer_estimates(
@@ -62,7 +62,10 @@ mod tests {
     use super::*;
     use crate::columnar::parquet::{
         columns::{estimate_writer, ChunkEstimate},
-        writer::{estimate_metadata_retained_bytes_for_columns, WRITER_FIXED_RETAINED_BYTES},
+        writer::{
+            estimate_metadata_retained_bytes_for_columns, PAGE_OVERHEAD_BYTES,
+            WRITER_FIXED_RETAINED_BYTES,
+        },
     };
 
     #[test]
@@ -107,7 +110,7 @@ mod tests {
         input_batch: usize,
         uncompressed: usize,
     ) -> WriterEstimates {
-        let page_overhead = rows * columns * (1024 + 4 * size_of::<bytes::Bytes>());
+        let page_overhead = rows * columns * PAGE_OVERHEAD_BYTES;
         let encoder_workspace = rows * 16;
         let retained_chunks = uncompressed * 2 + page_overhead;
         let page_transient = uncompressed * 4;

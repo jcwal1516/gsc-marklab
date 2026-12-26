@@ -1,11 +1,11 @@
 use arrow::datatypes::Schema;
-use parquet::file::{metadata::KeyValue, properties::WriterProperties};
+use marklab_parquet::WriterProperties;
 
 use crate::{
     ExpectedPatchSet, PatchFootprint, PatchFootprintSet, PatchOverlapEdge, PatchOverlapGraph,
 };
 
-use super::super::profile::writer_properties_with_metadata;
+use super::super::profile::profile_properties;
 use crate::columnar::{
     logical::arrow_fields,
     multiscale::{footprint_metadata, overlap_metadata},
@@ -44,11 +44,8 @@ pub(in crate::columnar::parquet) fn writer_properties(
     footprints: &PatchFootprintSet,
     overlap: Option<&PatchOverlapGraph>,
 ) -> WriterProperties {
-    let metadata = metadata_entries(profile, expected, footprints, overlap)
-        .into_iter()
-        .map(|(key, value)| KeyValue::new(key, Some(value)))
-        .collect();
-    writer_properties_with_metadata(metadata)
+    let metadata = metadata_entries(profile, expected, footprints, overlap);
+    profile_properties(profile.root(), metadata)
 }
 
 pub(in crate::columnar::parquet) fn metadata_entries(

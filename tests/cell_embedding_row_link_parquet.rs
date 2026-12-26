@@ -23,7 +23,7 @@ use marklab::{
     },
     CellId, CohortHierarchy, HierarchyId, HierarchyNode, PatientId, ReplicationRole, SlideId,
 };
-use parquet::file::metadata::ParquetMetaDataReader;
+use marklab_parquet::ParquetRecordBatchReaderBuilder;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -80,10 +80,13 @@ fn replace_all_same_length(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
 fn column_chunk_range(bytes: &[u8], column_index: usize) -> Range<usize> {
     let mut file = tempfile::tempfile().expect("temporary Parquet file");
     file.write_all(bytes).expect("write temporary Parquet");
-    let metadata = ParquetMetaDataReader::new()
-        .parse_and_finish(&file)
-        .expect("parse trusted fixture metadata");
-    let (start, length) = metadata.row_group(0).column(column_index).byte_range();
+    let metadata = ParquetRecordBatchReaderBuilder::try_new(&file)
+        .expect("parse trusted fixture metadata")
+        .metadata()
+        .clone();
+    let column = metadata.row_groups()[0].column(column_index);
+    let start = u64::try_from(column.data_page_offset()).expect("page offset");
+    let length = u64::try_from(column.compressed_size()).expect("chunk length");
     let start = usize::try_from(start).expect("column start");
     let length = usize::try_from(length).expect("column length");
     start..start.checked_add(length).expect("column end")

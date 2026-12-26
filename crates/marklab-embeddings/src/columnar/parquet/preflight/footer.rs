@@ -1,31 +1,29 @@
 use std::{
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek},
     str::FromStr,
 };
 
 use marklab_project::ContentDigest;
-use parquet::file::metadata::ParquetMetaDataReader;
 
 use crate::columnar::parquet::format::{
     ColumnChunk, ColumnMetaData, ColumnOrder, Encoding, FileMetaData, KeyValue, PageEncodingStats,
-    RowGroup, SchemaElement, TSerializable,
+    RowGroup, SchemaElement,
 };
 
 use crate::{
     columnar::{
-        enforce_retained_budget, CellEmbeddingTablePhysicalBindings, ColumnarError,
-        EmbeddingColumnarBudgets, ParquetFailure,
+        CellEmbeddingTablePhysicalBindings, ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
     ExpectedCellSet,
 };
 
 use super::super::{
-    compact::{is_canonical_compact, BoundedCompactProtocol, CompactLimits},
-    physical::read_exact_at,
+    columns::read_column_chunk,
+    compact::CompactLimits,
+    physical::{decode_metadata, read_footer, RawFooter},
     profile::{
-        CREATED_BY, MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES,
-        MAXIMUM_PAGE_HEADER_BYTES, MAXIMUM_ROWS, METADATA_KEYS, PARQUET_MAGIC, ROW_GROUP_ROWS,
-        TRAILER_BYTES,
+        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES,
+        MAXIMUM_PAGE_HEADER_BYTES, MAXIMUM_ROWS, METADATA_KEYS, ROW_GROUP_ROWS,
     },
 };
 use super::{
@@ -76,128 +74,32 @@ pub(in crate::columnar::parquet) fn prepare_cell_embedding_table_parquet_reader<
     if dimension == 0 || dimension > MAXIMUM_DIMENSION || expected.cells().len() > MAXIMUM_ROWS {
         return Err(parquet_failure(ParquetFailure::InvalidSchema));
     }
-    if encoded_byte_len
-        < u64::try_from(PARQUET_MAGIC.len() + TRAILER_BYTES)
-            .map_err(|_| ColumnarError::SizeOverflow)?
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidMagic));
-    }
-    let actual_length = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-    if actual_length != encoded_byte_len {
-        return Err(parquet_failure(ParquetFailure::ArtifactRead));
-    }
-    let mut leading_magic = [0_u8; 4];
-    read_exact_at(reader, 0, &mut leading_magic)?;
-    let mut trailer = [0_u8; TRAILER_BYTES];
-    read_exact_at(
+    let RawFooter {
+        raw,
+        footer_start,
+        raw_retained,
+        mut retained,
+    } = read_footer(
         reader,
-        encoded_byte_len
-            .checked_sub(u64::try_from(TRAILER_BYTES).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?,
-        &mut trailer,
+        encoded_byte_len,
+        || footer_compact_limits(expected.cells().len()),
+        budgets,
     )?;
-    if &leading_magic != PARQUET_MAGIC || trailer.get(size_of::<u32>()..) != Some(PARQUET_MAGIC) {
-        return Err(parquet_failure(ParquetFailure::InvalidMagic));
-    }
-    let footer_length_offset = usize::try_from(encoded_byte_len)
-        .map_err(|_| ColumnarError::SizeOverflow)?
-        .checked_sub(TRAILER_BYTES)
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?;
-    let footer_length = u32::from_le_bytes(
-        trailer
-            .get(..size_of::<u32>())
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?
-            .try_into()
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidFooterLength))?,
-    );
-    let footer_length = usize::try_from(footer_length).map_err(|_| ColumnarError::SizeOverflow)?;
-    if footer_length == 0 || footer_length > MAXIMUM_FOOTER_BYTES {
-        return Err(parquet_failure(ParquetFailure::InvalidFooterLength));
-    }
-    let footer_start = footer_length_offset
-        .checked_sub(footer_length)
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?;
-    if footer_start < PARQUET_MAGIC.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidFooterLength));
-    }
-    let expected_row_groups = expected.cells().len().div_ceil(ROW_GROUP_ROWS);
-    let limits = footer_compact_limits(expected_row_groups)?;
-    let raw_retained_bytes = estimate_raw_preflight_bytes(footer_length, limits)?;
-    let stock_retained_bytes = estimate_stock_metadata_bytes(expected_row_groups)?;
-    let mut retained_preflight_bytes = raw_retained_bytes.max(stock_retained_bytes);
-    enforce_retained_budget(retained_preflight_bytes, budgets)?;
-    let mut footer_bytes = Vec::new();
-    footer_bytes
-        .try_reserve_exact(footer_length)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: footer_length,
-        })?;
-    footer_bytes.resize(footer_length, 0);
-    read_exact_at(
-        reader,
-        u64::try_from(footer_start).map_err(|_| ColumnarError::SizeOverflow)?,
-        &mut footer_bytes,
-    )?;
-    let mut protocol = BoundedCompactProtocol::new(&footer_bytes, limits);
-    let metadata = FileMetaData::read_from_in_protocol(&mut protocol)
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?;
-    if protocol
-        .consumed_bytes()
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?
-        != footer_bytes.len()
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidFooter));
-    }
-    if !is_canonical_compact(&metadata, &footer_bytes)
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidFooter));
-    }
     validate_file_metadata(
-        &metadata,
+        &raw,
         footer_start,
         expected,
         dimension,
         bindings,
         budgets,
         |start, end, column_index, rows, dimension| {
-            let chunk_bytes = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-            let peak = raw_retained_bytes
-                .checked_add(chunk_bytes)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            retained_preflight_bytes = retained_preflight_bytes.max(peak);
-            enforce_retained_budget(peak, budgets)?;
-            let mut chunk = Vec::new();
-            chunk
-                .try_reserve_exact(chunk_bytes)
-                .map_err(|_| ColumnarError::AllocationFailed {
-                    requested: chunk_bytes,
-                })?;
-            chunk.resize(chunk_bytes, 0);
-            read_exact_at(
-                reader,
-                u64::try_from(start).map_err(|_| ColumnarError::SizeOverflow)?,
-                &mut chunk,
-            )?;
+            let chunk =
+                read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
             validate_pages(&chunk, start, start, end, column_index, rows, dimension)
         },
     )?;
-    let row_group_count = metadata.row_groups.len();
-    drop(metadata);
-    let stock_metadata = ParquetMetaDataReader::decode_metadata(&footer_bytes)
-        .map_err(|_| parquet_failure(ParquetFailure::StockDecode))?;
-    if stock_metadata.memory_size() > stock_retained_bytes
-        || stock_metadata.file_metadata().version() != 2
-        || usize::try_from(stock_metadata.file_metadata().num_rows()).ok()
-            != Some(expected.cells().len())
-        || stock_metadata.num_row_groups() != expected_row_groups
-        || stock_metadata.file_metadata().created_by() != Some(CREATED_BY)
-        || stock_metadata.page_index().is_some()
-    {
-        return Err(parquet_failure(ParquetFailure::StockDecode));
-    }
+    let row_group_count = raw.row_groups.len();
+    let metadata = decode_metadata(raw)?;
     Ok(PreparedCellEmbeddingParquet {
         summary: CellEmbeddingParquetPreflight {
             row_count: u64::try_from(expected.cells().len())
@@ -207,9 +109,9 @@ pub(in crate::columnar::parquet) fn prepare_cell_embedding_table_parquet_reader<
                 .map_err(|_| ColumnarError::SizeOverflow)?,
             encoded_byte_len,
             content_digest,
-            retained_preflight_bytes,
+            retained_preflight_bytes: retained,
         },
-        metadata: stock_metadata,
+        metadata,
     })
 }
 
@@ -227,79 +129,13 @@ pub(in crate::columnar::parquet) fn declared_table_logical_digest_parquet_reader
             maximum: budgets.maximum_file_bytes(),
         });
     }
-    let minimum = u64::try_from(PARQUET_MAGIC.len() + TRAILER_BYTES)
-        .map_err(|_| ColumnarError::SizeOverflow)?;
-    if encoded_byte_len < minimum {
-        return Err(parquet_failure(ParquetFailure::InvalidMagic));
-    }
-    let actual_length = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|_| parquet_failure(ParquetFailure::ArtifactRead))?;
-    if actual_length != encoded_byte_len {
-        return Err(parquet_failure(ParquetFailure::ArtifactRead));
-    }
-    let mut leading_magic = [0_u8; 4];
-    read_exact_at(reader, 0, &mut leading_magic)?;
-    let mut trailer = [0_u8; TRAILER_BYTES];
-    read_exact_at(
+    let RawFooter { raw, .. } = read_footer(
         reader,
-        encoded_byte_len
-            .checked_sub(u64::try_from(TRAILER_BYTES).map_err(|_| ColumnarError::SizeOverflow)?)
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?,
-        &mut trailer,
-    )?;
-    if &leading_magic != PARQUET_MAGIC || trailer.get(size_of::<u32>()..) != Some(PARQUET_MAGIC) {
-        return Err(parquet_failure(ParquetFailure::InvalidMagic));
-    }
-    let footer_length = usize::try_from(u32::from_le_bytes(
-        trailer[..size_of::<u32>()]
-            .try_into()
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidFooterLength))?,
-    ))
-    .map_err(|_| ColumnarError::SizeOverflow)?;
-    if footer_length == 0 || footer_length > MAXIMUM_FOOTER_BYTES {
-        return Err(parquet_failure(ParquetFailure::InvalidFooterLength));
-    }
-    let footer_length_offset = usize::try_from(encoded_byte_len)
-        .map_err(|_| ColumnarError::SizeOverflow)?
-        .checked_sub(TRAILER_BYTES)
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?;
-    let footer_start = footer_length_offset
-        .checked_sub(footer_length)
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidFooterLength))?;
-    if footer_start < PARQUET_MAGIC.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidFooterLength));
-    }
-    let limits = footer_compact_limits(expected.cells().len().div_ceil(ROW_GROUP_ROWS))?;
-    enforce_retained_budget(
-        estimate_raw_preflight_bytes(footer_length, limits)?,
+        encoded_byte_len,
+        || footer_compact_limits(expected.cells().len()),
         budgets,
     )?;
-    let mut footer = Vec::new();
-    footer
-        .try_reserve_exact(footer_length)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: footer_length,
-        })?;
-    footer.resize(footer_length, 0);
-    read_exact_at(
-        reader,
-        u64::try_from(footer_start).map_err(|_| ColumnarError::SizeOverflow)?,
-        &mut footer,
-    )?;
-    let mut protocol = BoundedCompactProtocol::new(&footer, limits);
-    let metadata = FileMetaData::read_from_in_protocol(&mut protocol)
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?;
-    if protocol
-        .consumed_bytes()
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?
-        != footer.len()
-        || !is_canonical_compact(&metadata, &footer)
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidFooter))?
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidFooter));
-    }
-    let entries = metadata
+    let entries = raw
         .key_value_metadata
         .as_ref()
         .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
@@ -318,8 +154,8 @@ pub(in crate::columnar::parquet) fn declared_table_logical_digest_parquet_reader
     ContentDigest::from_str(declared).map_err(|_| parquet_failure(ParquetFailure::InvalidMetadata))
 }
 
-fn footer_compact_limits(expected_row_groups: usize) -> Result<CompactLimits, ColumnarError> {
-    footer_compact_limits_with_metadata(expected_row_groups, METADATA_KEYS.len())
+fn footer_compact_limits(expected_rows: usize) -> Result<CompactLimits, ColumnarError> {
+    footer_compact_limits_with_metadata(expected_rows.div_ceil(ROW_GROUP_ROWS), METADATA_KEYS.len())
 }
 
 pub(in crate::columnar::parquet) fn footer_compact_limits_with_metadata(
@@ -384,15 +220,5 @@ pub(in crate::columnar::parquet) fn estimate_raw_preflight_bytes(
         .checked_add(protocol_state)
         .and_then(|value| value.checked_add(footer_replay))
         .and_then(|value| value.checked_add(page_workspace))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-fn estimate_stock_metadata_bytes(expected_row_groups: usize) -> Result<usize, ColumnarError> {
-    let raw_equivalent = estimate_raw_preflight_bytes(
-        MAXIMUM_FOOTER_BYTES,
-        footer_compact_limits(expected_row_groups)?,
-    )?;
-    raw_equivalent
-        .checked_mul(2)
         .ok_or(ColumnarError::SizeOverflow)
 }

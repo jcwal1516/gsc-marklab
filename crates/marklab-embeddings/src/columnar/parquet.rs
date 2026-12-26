@@ -1,8 +1,4 @@
 mod columns;
-mod compact;
-#[allow(clippy::all)]
-#[rustfmt::skip]
-mod format;
 mod levels;
 mod multiscale;
 pub(in crate::columnar::parquet) mod physical;
@@ -14,6 +10,8 @@ mod reader;
 mod row_link;
 mod schema;
 mod writer;
+
+use marklab_parquet::{compact, format};
 
 pub use multiscale::*;
 pub use preflight::{preflight_cell_embedding_table_parquet_bytes, CellEmbeddingParquetPreflight};

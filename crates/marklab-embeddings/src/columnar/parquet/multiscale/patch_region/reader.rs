@@ -17,7 +17,7 @@ use crate::columnar::{
     admission::validate_identity,
     logical::{visit_stock_batch, StockRow},
     multiscale::{enforce_file_budget, patch_region_dependencies, validate_spatial_record},
-    parquet::columns::{decode_stock_groups, GroupPeak},
+    parquet::columns::{decode_groups, GroupPeak},
     ColumnarError, ParquetFailure,
 };
 use crate::multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding};
@@ -111,7 +111,7 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<(), ColumnarError> {
     let canonical = link.nonzero_relations();
-    decode_stock_groups(
+    decode_groups(
         source,
         canonical,
         schema(),

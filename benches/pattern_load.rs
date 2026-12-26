@@ -78,7 +78,7 @@ fn bench_pattern_csv_load_1m_cells(c: &mut Criterion) {
         use arrow::array::{
             ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt8Array,
         };
-        use parquet::arrow::ArrowWriter;
+        use marklab_parquet::ArrowWriter;
         use std::sync::Arc;
 
         let parquet_path = dir.path().join("cells.parquet");

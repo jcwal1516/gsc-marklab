@@ -147,8 +147,11 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 
 ### Build, dependencies and CI
 
-- Arrow and Parquet 56 to 60 (Arrow 60.1.0, Parquet 60.2.0): newly written embedding tables get new
-  content digests; older tables still read.
+- Arrow 56 to 60 (60.1.0): newly written embedding tables get new content digests; older tables
+  still read.
+- The new crate `marklab-parquet` reads and writes Parquet instead of the `parquet` crate, which is
+  no longer a dependency. Embedding files keep their bytes. Other Parquet outputs hold the same
+  values without column statistics. A `UInt8` or `UInt16` value outside its type is now an error.
 - `wsi-rs` 0.5.0 to 0.9.0 and `libz-sys` 1.1.29 to 1.1.33, resolving RUSTSEC-2026-0391, -0398, -0403
   and -0418; Aperio JPEG 2000 now decodes identically to OpenSlide.
 - Integration tests build as 29 binaries, not 497, grouped under `tests/<group>/`:

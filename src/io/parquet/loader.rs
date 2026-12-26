@@ -1,7 +1,8 @@
 use std::{fs::File, path::Path};
 
-use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
+use marklab_parquet::{ParquetError, ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 
+use super::schema::{BatchColumns, COLUMN_NAMES};
 #[cfg(test)]
 use crate::geom::mask::TumorMask;
 use crate::{
@@ -46,22 +47,25 @@ pub(crate) fn visit_decoded_file(
     visit_batches(batch_reader(file)?, visit)
 }
 
-fn batch_reader(file: File) -> Result<ParquetRecordBatchReader> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|error| MarklabError::Schema(error.to_string()))?;
-    builder
-        .build()
-        .map_err(|error| MarklabError::Schema(error.to_string()))
+fn batch_reader(file: File) -> Result<ParquetRecordBatchReader<File>> {
+    let schema_error = |error: ParquetError| MarklabError::Schema(error.to_string());
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(schema_error)?;
+    let known = (0..)
+        .zip(builder.schema().fields())
+        .filter(|(_, field)| COLUMN_NAMES.contains(&field.name().as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    builder.with_projection(known).build().map_err(schema_error)
 }
 
 fn visit_batches(
-    reader: ParquetRecordBatchReader,
+    reader: ParquetRecordBatchReader<File>,
     mut visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
 ) -> Result<()> {
     let mut source_row = 0;
     for batch in reader {
         let batch = batch.map_err(|error| MarklabError::Schema(error.to_string()))?;
-        let columns = super::schema::BatchColumns::try_new(&batch)?;
+        let columns = BatchColumns::try_new(&batch)?;
         for row_index in 0..batch.num_rows() {
             source_row += 1;
             visit(super::row::decode_cell_row(&columns, row_index), source_row)?;

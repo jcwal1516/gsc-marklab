@@ -199,8 +199,7 @@ fn page_v2_layout(bytes: &[u8], start: usize) -> (usize, usize, usize, usize) {
 
 fn parquet_column_start(bytes: &[u8], column: usize) -> usize {
     usize::try_from(
-        trusted_parquet_metadata(bytes)
-            .row_group(0)
+        trusted_parquet_metadata(bytes).row_groups()[0]
             .column(column)
             .data_page_offset(),
     )
@@ -256,7 +255,6 @@ macro_rules! assert_metadata {
         let mut parquet = Vec::new();
         $parquet_writer(&mut parquet, table, budgets()).expect("Parquet matrix");
         let pairs = trusted_parquet_metadata(&parquet)
-            .file_metadata()
             .key_value_metadata()
             .expect("Parquet metadata")
             .iter()

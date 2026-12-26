@@ -22,9 +22,6 @@ use super::{
 mod decode;
 mod record;
 mod resources;
-mod window;
-
-pub(super) use window::RowGroupWindow;
 
 /// Materialize fully preflighted borrowed Parquet bytes after provenance-graph validation.
 pub fn read_cell_embedding_table_parquet_bytes(

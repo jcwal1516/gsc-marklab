@@ -1,6 +1,5 @@
-use std::io::{self, Cursor, Read, Write};
+use std::io::{Cursor, Read};
 
-use crate::columnar::parquet::format::TSerializable;
 use thrift::{
     protocol::{
         TCompactOutputProtocol, TFieldIdentifier, TInputProtocol, TListIdentifier, TMapIdentifier,
@@ -9,14 +8,26 @@ use thrift::{
     Error, ProtocolError, ProtocolErrorKind,
 };
 
+use crate::{
+    bits::{from_zigzag, mask, read_varint},
+    format::TSerializable,
+};
+
+/// Deepest nesting accepted in files from other writers.
+const MAXIMUM_DEPTH: usize = 64;
+/// Most elements in one collection of a file from another writer. The generated types allocate
+/// a collection before they read it.
+const MAXIMUM_COLLECTION_ELEMENTS: usize = 1 << 20;
+
 #[derive(Clone, Copy)]
-pub(super) struct CompactLimits {
-    pub(super) maximum_depth: usize,
-    pub(super) maximum_fields: usize,
-    pub(super) maximum_collection_elements: usize,
-    pub(super) maximum_total_elements: usize,
-    pub(super) maximum_string_bytes: usize,
-    pub(super) maximum_total_string_bytes: usize,
+pub struct CompactLimits {
+    pub maximum_depth: usize,
+    /// Fields over the whole input.
+    pub maximum_fields: usize,
+    pub maximum_collection_elements: usize,
+    pub maximum_total_elements: usize,
+    pub maximum_string_bytes: usize,
+    pub maximum_total_string_bytes: usize,
 }
 
 struct StructState {
@@ -24,9 +35,10 @@ struct StructState {
 }
 
 /// Compact-Thrift input that rejects untrusted sizes before any generated allocation.
-pub(super) struct BoundedCompactProtocol<'a> {
+pub struct BoundedCompactProtocol<'a> {
     input: Cursor<&'a [u8]>,
     limits: CompactLimits,
+    strict: bool,
     structs: Vec<StructState>,
     pending_bool: Option<bool>,
     observed_fields: usize,
@@ -35,10 +47,31 @@ pub(super) struct BoundedCompactProtocol<'a> {
 }
 
 impl<'a> BoundedCompactProtocol<'a> {
-    pub(super) fn new(bytes: &'a [u8], limits: CompactLimits) -> Self {
+    /// Reads one exact encoding: unknown fields, unordered fields and padded integers are errors.
+    pub fn new(bytes: &'a [u8], limits: CompactLimits) -> Self {
+        Self::with_strictness(bytes, limits, true)
+    }
+
+    /// Reads metadata from any writer, skipping fields this version of the format does not know.
+    ///
+    /// Every element takes at least one byte, so the input length bounds the aggregate sizes.
+    pub(crate) fn permissive(bytes: &'a [u8]) -> Self {
+        let limits = CompactLimits {
+            maximum_depth: MAXIMUM_DEPTH,
+            maximum_fields: bytes.len(),
+            maximum_collection_elements: bytes.len().min(MAXIMUM_COLLECTION_ELEMENTS),
+            maximum_total_elements: bytes.len(),
+            maximum_string_bytes: bytes.len(),
+            maximum_total_string_bytes: bytes.len(),
+        };
+        Self::with_strictness(bytes, limits, false)
+    }
+
+    fn with_strictness(bytes: &'a [u8], limits: CompactLimits, strict: bool) -> Self {
         Self {
             input: Cursor::new(bytes),
             limits,
+            strict,
             structs: Vec::new(),
             pending_bool: None,
             observed_fields: 0,
@@ -47,7 +80,7 @@ impl<'a> BoundedCompactProtocol<'a> {
         }
     }
 
-    pub(super) fn consumed_bytes(&self) -> thrift::Result<usize> {
+    pub fn consumed_bytes(&self) -> thrift::Result<usize> {
         usize::try_from(self.input.position())
             .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))
     }
@@ -58,43 +91,22 @@ impl<'a> BoundedCompactProtocol<'a> {
         Ok(byte[0])
     }
 
-    fn read_unsigned_varint(&mut self, maximum_bytes: usize) -> thrift::Result<u64> {
-        let mut value = 0_u64;
-        for index in 0..maximum_bytes {
-            let byte = self.read_raw_byte()?;
-            let payload = u64::from(byte & 0x7f);
-            let maximum_final_payload = match maximum_bytes {
-                3 => 0x03,
-                5 => 0x0f,
-                10 => 0x01,
-                _ => return Err(protocol_error(ProtocolErrorKind::InvalidData)),
-            };
-            if index + 1 == maximum_bytes && payload > maximum_final_payload {
-                return Err(protocol_error(ProtocolErrorKind::InvalidData));
-            }
-            value |= payload
-                .checked_shl(
-                    u32::try_from(
-                        index
-                            .checked_mul(7)
-                            .ok_or_else(|| protocol_error(ProtocolErrorKind::SizeLimit))?,
-                    )
-                    .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))?,
-                )
-                .ok_or_else(|| protocol_error(ProtocolErrorKind::InvalidData))?;
-            if byte & 0x80 == 0 {
-                if index != 0 && payload == 0 {
-                    return Err(protocol_error(ProtocolErrorKind::InvalidData));
-                }
-                return Ok(value);
-            }
+    fn read_varint(&mut self, width: u32) -> thrift::Result<u64> {
+        let invalid = || protocol_error(ProtocolErrorKind::InvalidData);
+        let bytes = *self.input.get_ref();
+        let start = self.consumed_bytes()?;
+        let mut end = start;
+        let value = read_varint(bytes, &mut end).map_err(|_| invalid())?;
+        let padded = end - start > 1 && bytes[end - 1] == 0;
+        if value > mask(width) || (self.strict && padded) {
+            return Err(invalid());
         }
-        Err(protocol_error(ProtocolErrorKind::InvalidData))
+        self.input.set_position(end as u64);
+        Ok(value)
     }
 
-    fn read_zigzag(&mut self, maximum_bytes: usize) -> thrift::Result<i64> {
-        let encoded = self.read_unsigned_varint(maximum_bytes)?;
-        Ok(((encoded >> 1) as i64) ^ -((encoded & 1) as i64))
+    fn read_zigzag(&mut self, width: u32) -> thrift::Result<i64> {
+        self.read_varint(width).map(from_zigzag)
     }
 
     fn read_collection_header(&mut self) -> thrift::Result<(TType, i32)> {
@@ -102,7 +114,7 @@ impl<'a> BoundedCompactProtocol<'a> {
         let element_type = collection_type(header & 0x0f)?;
         let short_count = usize::from(header >> 4);
         let count = if short_count == 15 {
-            usize::try_from(self.read_unsigned_varint(5)?)
+            usize::try_from(self.read_varint(32)?)
                 .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))?
         } else {
             short_count
@@ -129,53 +141,17 @@ impl<'a> BoundedCompactProtocol<'a> {
     }
 }
 
-pub(super) fn is_canonical_compact<T: TSerializable>(
-    value: &T,
-    bytes: &[u8],
-) -> thrift::Result<bool> {
-    let mut output = BoundedCompactOutput::new(bytes.len())?;
+pub(crate) fn to_compact<T: TSerializable>(value: &T) -> thrift::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
     {
-        let mut protocol = TCompactOutputProtocol::new(&mut output);
+        let mut protocol = TCompactOutputProtocol::new(&mut bytes);
         value.write_to_out_protocol(&mut protocol)?;
     }
-    Ok(output.bytes == bytes)
+    Ok(bytes)
 }
 
-struct BoundedCompactOutput {
-    bytes: Vec<u8>,
-    maximum_bytes: usize,
-}
-
-impl BoundedCompactOutput {
-    fn new(maximum_bytes: usize) -> thrift::Result<Self> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(maximum_bytes)
-            .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))?;
-        Ok(Self {
-            bytes,
-            maximum_bytes,
-        })
-    }
-}
-
-impl Write for BoundedCompactOutput {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let attempted = self
-            .bytes
-            .len()
-            .checked_add(buffer.len())
-            .ok_or_else(|| io::Error::other("bounded compact-Thrift output rejected"))?;
-        if attempted > self.maximum_bytes {
-            return Err(io::Error::other("bounded compact-Thrift output rejected"));
-        }
-        self.bytes.extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+pub fn is_canonical_compact<T: TSerializable>(value: &T, bytes: &[u8]) -> thrift::Result<bool> {
+    Ok(to_compact(value)? == bytes)
 }
 
 impl TInputProtocol for BoundedCompactProtocol<'_> {
@@ -242,7 +218,7 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
                 .checked_add(delta)
                 .ok_or_else(|| protocol_error(ProtocolErrorKind::InvalidData))?
         };
-        if field_id <= previous || field_id <= 0 {
+        if field_id <= 0 || (self.strict && field_id <= previous) {
             return Err(protocol_error(ProtocolErrorKind::InvalidData));
         }
         self.structs
@@ -274,7 +250,7 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
     }
 
     fn read_bytes(&mut self) -> thrift::Result<Vec<u8>> {
-        let length = usize::try_from(self.read_unsigned_varint(5)?)
+        let length = usize::try_from(self.read_varint(32)?)
             .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))?;
         if length > self.limits.maximum_string_bytes {
             return Err(protocol_error(ProtocolErrorKind::SizeLimit));
@@ -300,17 +276,17 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
     }
 
     fn read_i16(&mut self) -> thrift::Result<i16> {
-        i16::try_from(self.read_zigzag(3)?)
+        i16::try_from(self.read_zigzag(16)?)
             .map_err(|_| protocol_error(ProtocolErrorKind::InvalidData))
     }
 
     fn read_i32(&mut self) -> thrift::Result<i32> {
-        i32::try_from(self.read_zigzag(5)?)
+        i32::try_from(self.read_zigzag(32)?)
             .map_err(|_| protocol_error(ProtocolErrorKind::InvalidData))
     }
 
     fn read_i64(&mut self) -> thrift::Result<i64> {
-        self.read_zigzag(10)
+        self.read_zigzag(64)
     }
 
     fn read_double(&mut self) -> thrift::Result<f64> {
@@ -348,7 +324,7 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
     }
 
     fn read_map_begin(&mut self) -> thrift::Result<TMapIdentifier> {
-        let count = usize::try_from(self.read_unsigned_varint(5)?)
+        let count = usize::try_from(self.read_varint(32)?)
             .map_err(|_| protocol_error(ProtocolErrorKind::SizeLimit))?;
         self.charge_elements(count)?;
         let count =
@@ -372,8 +348,11 @@ impl TInputProtocol for BoundedCompactProtocol<'_> {
         self.read_raw_byte()
     }
 
-    fn skip(&mut self, _field_type: TType) -> thrift::Result<()> {
-        Err(protocol_error(ProtocolErrorKind::InvalidData))
+    fn skip(&mut self, field_type: TType) -> thrift::Result<()> {
+        if self.strict {
+            return Err(protocol_error(ProtocolErrorKind::InvalidData));
+        }
+        self.skip_till_depth(field_type, MAXIMUM_DEPTH as i8)
     }
 }
 
@@ -472,5 +451,37 @@ mod tests {
         uuid.read_struct_begin().expect("root struct");
         assert!(uuid.read_field_begin().is_err());
         assert!(uuid.read_uuid().is_err());
+    }
+
+    #[test]
+    fn permissive_input_skips_unknown_fields_but_keeps_size_limits() {
+        // Field 1: i32 7 with a padded varint. Field 2: struct { 1: "ab", 2: [i32 1, i32 2] }.
+        // Field 3: map { "k": true }. Field 4: i32 5.
+        let bytes = [
+            0x15, 0x8e, 0x00, 0x1c, 0x18, 2, b'a', b'b', 0x19, 0x25, 2, 4, 0x00, 0x1b, 1, 0x81, 1,
+            b'k', 1, 0x15, 10, 0x00,
+        ];
+        let mut protocol = BoundedCompactProtocol::permissive(&bytes);
+        protocol.read_struct_begin().expect("root struct");
+        assert_eq!(protocol.read_field_begin().expect("field").id, Some(1));
+        assert_eq!(protocol.read_i32().expect("padded value"), 7);
+        for id in [2, 3] {
+            let field = protocol.read_field_begin().expect("unknown field");
+            assert_eq!(field.id, Some(id));
+            protocol.skip(field.field_type).expect("skipped field");
+        }
+        assert_eq!(protocol.read_field_begin().expect("field").id, Some(4));
+        assert_eq!(protocol.read_i32().expect("value"), 5);
+        assert_eq!(
+            protocol.read_field_begin().expect("stop").field_type,
+            TType::Stop
+        );
+        assert_eq!(protocol.consumed_bytes().expect("position"), bytes.len());
+
+        // A list that declares more elements than there are bytes left to hold them.
+        let mut oversized = BoundedCompactProtocol::permissive(&[0xf5, 0xff, 0x7f]);
+        assert!(oversized.read_list_begin().is_err());
+        let mut long_string = BoundedCompactProtocol::permissive(&[0x7f, b'a']);
+        assert!(long_string.read_bytes().is_err());
     }
 }

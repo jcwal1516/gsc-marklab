@@ -1,0 +1,17 @@
+[package]
+name = "marklab-parquet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Parquet reader and writer for Marklab's Arrow tables"
+
+[lib]
+bench = false
+
+[dependencies]
+arrow = { version = "60", default-features = false, features = ["ipc"] }
+thiserror.workspace = true
+thrift = { version = "=0.23.0", default-features = false }
+uuid = { version = "1", default-features = false }

@@ -7,7 +7,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use marklab::{PatternLoader, TumorMask};
-use parquet::arrow::arrow_writer::ArrowWriter;
+use marklab_parquet::ArrowWriter;
 
 #[test]
 fn cellvit_categorical_labels_and_codes_round_trip_csv_to_parquet() {
