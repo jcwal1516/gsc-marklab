@@ -239,6 +239,15 @@ pub(crate) enum IdentifierViolation {
 }
 
 pub(crate) fn identifier_violation(value: &str) -> Option<IdentifierViolation> {
+    // Printable ASCII, the usual case, holds no control characters and no whitespace but spaces.
+    let bytes = value.as_bytes();
+    if bytes.len() <= MAX_ID_BYTES
+        && bytes.iter().all(|byte| matches!(byte, b' '..=b'~'))
+        && bytes.first().is_some_and(|&first| first != b' ')
+        && bytes.last() != Some(&b' ')
+    {
+        return None;
+    }
     if value.trim().is_empty() {
         Some(IdentifierViolation::Blank)
     } else if value.len() > MAX_ID_BYTES {
@@ -271,6 +280,22 @@ fn validate_id(kind: HierarchyKind, value: &str) -> Result<Arc<str>, IdentityErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifiers_follow_one_rule_for_every_kind_of_character() {
+        let characters = (0..0x500).filter_map(char::from_u32);
+        for character in characters.chain(['\u{2003}', '\u{3000}', '\u{1f52c}']) {
+            for (before, after) in [("", ""), ("a", ""), ("", "a"), ("a", "b"), ("a ", " b")] {
+                let value = format!("{before}{character}{after}");
+                let valid = !character.is_control()
+                    && (!character.is_whitespace() || !before.is_empty() && !after.is_empty());
+                assert_eq!(is_valid_identifier(&value), valid, "{value:?}");
+            }
+        }
+        assert!(!is_valid_identifier(""));
+        assert!(is_valid_identifier(&"a".repeat(MAX_ID_BYTES)));
+        assert!(!is_valid_identifier(&"a".repeat(MAX_ID_BYTES + 1)));
+    }
 
     #[test]
     fn ids_share_text_without_losing_kind() {

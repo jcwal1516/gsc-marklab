@@ -1,5 +1,7 @@
 use std::{fs::File, path::Path};
 
+use ::csv::StringRecord;
+
 use crate::{
     bounded_file::{self, BoundedFileError, BoundedReader},
     errors::{MarklabError, Result},
@@ -14,7 +16,7 @@ use super::schema::CellRow;
 pub(super) fn visit_decoded_rows(
     path: &Path,
     maximum_bytes: u64,
-    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     let file = bounded_file::open(path, maximum_bytes)
         .map_err(|error| bounded_input_error(path, "cell table", error))?;
@@ -25,7 +27,7 @@ pub(crate) fn visit_decoded_file(
     path: &Path,
     file: File,
     maximum_bytes: u64,
-    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     let mut stream = BoundedReader::new(file, maximum_bytes);
     let visited = visit_rows(path, ::csv::Reader::from_reader(&mut stream), visit);
@@ -44,7 +46,7 @@ pub(crate) fn visit_decoded_file(
 fn visit_rows(
     path: &Path,
     mut reader: ::csv::Reader<impl std::io::Read>,
-    mut visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    mut visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     let headers = reader
         .headers()
@@ -57,11 +59,17 @@ fn visit_rows(
     let has_fold_artifact = has_column("fold_artifact");
     let has_necrosis = has_column("necrosis");
     let has_nonviable_therapy_effect = has_column("nonviable_therapy_effect");
-    for (index, row) in reader.deserialize::<CellRow>().enumerate() {
-        let row_number = index + 2;
-        let row = row.map_err(|error| {
+    let mut record = StringRecord::new();
+    let mut row_number = 1;
+    loop {
+        row_number += 1;
+        let row_error = |error: ::csv::Error| {
             MarklabError::Schema(format!("{} row {row_number}: {error}", path.display()))
-        })?;
+        };
+        if !reader.read_record(&mut record).map_err(row_error)? {
+            return Ok(());
+        }
+        let row: CellRow<'_> = record.deserialize(Some(&headers)).map_err(row_error)?;
         visit(
             DecodedCellRow {
                 cell_id: row.cell_id,
@@ -103,7 +111,6 @@ fn visit_rows(
             row_number,
         )?;
     }
-    Ok(())
 }
 
 #[cfg(test)]

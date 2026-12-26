@@ -8,7 +8,7 @@ pub(super) fn block(input: &[u8], output: &mut Output) -> Option<()> {
     loop {
         let token = usize::from(input.byte()?);
         let literals = length(token >> 4, &mut input)?;
-        output.literals(input.take(literals)?)?;
+        output.take_literals(&mut input, literals)?;
         // Only the last sequence has no match.
         if input.0.is_empty() {
             return Some(());
@@ -42,9 +42,9 @@ pub(super) fn hadoop(input: &[u8], output: &mut Output) -> Option<()> {
         };
         let decompressed = size()?;
         let compressed = size()?;
-        let end = output.bytes.len().checked_add(decompressed)?;
+        let end = output.length.checked_add(decompressed)?;
         block(input.take(compressed)?, output)?;
-        if output.bytes.len() != end {
+        if output.length != end {
             return None;
         }
     }
@@ -73,7 +73,7 @@ pub(super) fn frames(input: &[u8], output: &mut Output) -> Option<()> {
         if input.byte()? != (xxh32(descriptor) >> 8) as u8 {
             return None;
         }
-        let start = output.bytes.len();
+        let start = output.length;
         loop {
             let size = input.number(4)?;
             if size == 0 {
@@ -89,7 +89,7 @@ pub(super) fn frames(input: &[u8], output: &mut Output) -> Option<()> {
                 block(data, output)?;
             }
         }
-        if content_checksum && input.number(4)? != xxh32(&output.bytes[start..]) as usize {
+        if content_checksum && input.number(4)? != xxh32(&output.written()[start..]) as usize {
             return None;
         }
     }

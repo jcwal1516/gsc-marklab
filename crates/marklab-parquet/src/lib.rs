@@ -8,6 +8,7 @@
 mod bits;
 mod codec;
 pub mod compact;
+mod copy;
 mod error;
 #[allow(clippy::all)]
 #[rustfmt::skip]

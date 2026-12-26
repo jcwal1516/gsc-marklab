@@ -6,7 +6,7 @@ use crate::{
     errors::{MarklabError, Result},
     geom::{mask::TumorMask, spatial_index::mean_nearest_neighbor_distance},
 };
-use marklab_data::CellId;
+use marklab_data::{CellId, IdentityError};
 
 use super::{
     checked_finite, checked_positive, checked_probability, row::DecodedCellRow,
@@ -16,7 +16,9 @@ use super::{
 #[derive(Debug, Default)]
 struct CategoricalStratumEncoder {
     values: Vec<u32>,
-    ids: BTreeMap<String, u32>,
+    /// Levels in order of appearance, which is the order of their codes.
+    levels: Vec<String>,
+    codes: BTreeMap<String, u32>,
     saw_nonmissing: bool,
 }
 
@@ -28,19 +30,29 @@ impl CategoricalStratumEncoder {
         let normalized = value
             .filter(|value| !value.is_empty())
             .unwrap_or("__missing__");
-        self.saw_nonmissing |= normalized != "__missing__";
-        let next_id = self.ids.len() as u32;
-        let id = *self.ids.entry(normalized.to_owned()).or_insert(next_id);
-        self.values.push(id);
+        // Neighboring rows usually have the same level.
+        if let Some(&last) = self.values.last() {
+            if self.levels[last as usize] == normalized {
+                self.values.push(last);
+                return;
+            }
+        }
+        let code = self.codes.get(normalized).copied().unwrap_or_else(|| {
+            let code = self.levels.len() as u32;
+            self.saw_nonmissing |= normalized != "__missing__";
+            self.codes.insert(normalized.to_owned(), code);
+            self.levels.push(normalized.to_owned());
+            code
+        });
+        self.values.push(code);
     }
 
     fn finish(self) -> Option<EncodedCategoricalStratum> {
         self.saw_nonmissing.then(|| {
-            let mut levels = vec![String::new(); self.ids.len()];
-            for (level, code) in self.ids {
-                levels[code as usize] = level;
-            }
-            (self.values.into_boxed_slice(), levels.into_boxed_slice())
+            (
+                self.values.into_boxed_slice(),
+                self.levels.into_boxed_slice(),
+            )
         })
     }
 }
@@ -169,7 +181,7 @@ impl CellRetention {
     /// analysis.
     pub(crate) fn retains(
         &mut self,
-        row: &DecodedCellRow,
+        row: &DecodedCellRow<'_>,
         contains: impl FnOnce(f64, f64) -> bool,
     ) -> bool {
         if !contains(row.x_um, row.y_um) {
@@ -178,7 +190,7 @@ impl CellRetention {
         self.counters.observe(PatternRowQc {
             valid_tumor: row.valid_tumor,
             valid_ihc: row.valid_ihc,
-            internal_control_valid: row.internal_control.as_ref().map(|state| state.is_valid()),
+            internal_control_valid: row.internal_control.map(|state| state.is_valid()),
             artifact_excluded: row
                 .artifact_flags
                 .is_available()
@@ -192,7 +204,7 @@ impl CellRetention {
 }
 
 pub(crate) fn validate_decoded_row(
-    row: &mut DecodedCellRow,
+    row: &mut DecodedCellRow<'_>,
     source_name: &str,
     row_number: usize,
 ) -> Result<()> {
@@ -207,6 +219,13 @@ pub(crate) fn validate_decoded_row(
         )));
     }
     normalize_row_metadata(row, source_name, row_number)
+}
+
+fn checked_cell_id(value: &str) -> std::result::Result<String, IdentityError> {
+    if !bounded_label(value) {
+        CellId::new(value)?;
+    }
+    Ok(value.to_owned())
 }
 
 pub(crate) fn conflicting_slide_id<'a>(
@@ -225,7 +244,7 @@ pub(crate) struct PatternBuilder<'a> {
     x: Vec<f64>,
     y: Vec<f64>,
     marks: Vec<u8>,
-    cell_ids: DenseOptionalColumn<CellId>,
+    cell_ids: DenseOptionalColumn<String>,
     qc_bins: DenseOptionalColumn<u16>,
     component_ids: DenseOptionalColumn<u32>,
     mark_prob: DenseOptionalColumn<f32>,
@@ -300,11 +319,9 @@ impl<'a> PatternBuilder<'a> {
         }
     }
 
-    pub(crate) fn push(&mut self, mut row: DecodedCellRow, row_number: usize) -> Result<()> {
+    pub(crate) fn push(&mut self, mut row: DecodedCellRow<'_>, row_number: usize) -> Result<()> {
         validate_decoded_row(&mut row, self.source_name, row_number)?;
-        if let Some((first, slide_id)) =
-            conflicting_slide_id(&mut self.slide_id, row.slide_id.as_deref())
-        {
+        if let Some((first, slide_id)) = conflicting_slide_id(&mut self.slide_id, row.slide_id) {
             return Err(MarklabError::Schema(format!(
                 "{} input must contain one slide_id; row {row_number} has {slide_id} after {first}",
                 self.source_name
@@ -331,7 +348,7 @@ impl<'a> PatternBuilder<'a> {
         self.cell_ids.push(
             row.cell_id
                 .map(|value| {
-                    CellId::new(&value).map_err(|error| {
+                    checked_cell_id(value).map_err(|error| {
                         MarklabError::Schema(format!(
                             "{} row {row_number} cell_id is invalid: {error}",
                             self.source_name
@@ -341,18 +358,14 @@ impl<'a> PatternBuilder<'a> {
                 .transpose()?,
             "cell_id",
         )?;
-        self.internal_control_bin.push_optional(
-            row.internal_control
-                .as_ref()
-                .and_then(|state| state.label()),
-        );
-        self.block_id_strata.push_optional(row.block_id.as_deref());
+        self.internal_control_bin
+            .push_optional(row.internal_control.and_then(|state| state.label()));
+        self.block_id_strata.push_optional(row.block_id);
         self.slide_region_strata
-            .push_optional(row.slide_region.as_deref().or(row.region_id.as_deref()));
+            .push_optional(row.slide_region.or(row.region_id));
         self.histologic_compartment_strata
-            .push_optional(row.histologic_compartment.as_deref());
-        self.stain_batch_strata
-            .push_optional(row.stain_batch.as_deref());
+            .push_optional(row.histologic_compartment);
+        self.stain_batch_strata.push_optional(row.stain_batch);
         self.qc_bins.push(row.qc_bin, "qc_bin")?;
         self.component_ids.push(row.component_id, "component_id")?;
         self.mark_prob.push(
@@ -388,7 +401,7 @@ impl<'a> PatternBuilder<'a> {
         Ok(())
     }
 
-    fn observe_meta(&mut self, row: &DecodedCellRow) -> Result<()> {
+    fn observe_meta(&mut self, row: &DecodedCellRow<'_>) -> Result<()> {
         if let Some(existing) = &self.meta {
             if existing.case_id != row.case_id
                 || existing.timepoint != row.timepoint
@@ -401,14 +414,14 @@ impl<'a> PatternBuilder<'a> {
             }
         } else {
             self.meta = Some(PatternMeta {
-                case_id: row.case_id.clone(),
-                timepoint: row.timepoint.clone(),
-                protein: row.protein.clone(),
-                slide_id: row.slide_id.clone(),
-                section_id: row.section_id.clone(),
-                stain_batch: row.stain_batch.clone(),
-                block_id: row.block_id.clone(),
-                region_id: row.region_id.clone(),
+                case_id: row.case_id.to_owned(),
+                timepoint: row.timepoint.to_owned(),
+                protein: row.protein.to_owned(),
+                slide_id: row.slide_id.map(str::to_owned),
+                section_id: row.section_id.map(str::to_owned),
+                stain_batch: row.stain_batch.map(str::to_owned),
+                block_id: row.block_id.map(str::to_owned),
+                region_id: row.region_id.map(str::to_owned),
             });
         }
         Ok(())
@@ -439,13 +452,7 @@ impl<'a> PatternBuilder<'a> {
                     )));
                 }
             }
-            pattern.cell_ids = Some(
-                cell_ids
-                    .iter()
-                    .map(|cell_id| cell_id.as_str().to_owned())
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            );
+            pattern.cell_ids = Some(cell_ids);
         }
         pattern.qc_bin = self.qc_bins.finish();
         pattern.component_id = self.component_ids.finish();
@@ -525,14 +532,14 @@ impl<'a> PatternBuilder<'a> {
 
 /// Only optional metadata may be empty. Never trim identifiers.
 fn normalize_row_metadata(
-    row: &mut DecodedCellRow,
+    row: &mut DecodedCellRow<'_>,
     source_name: &str,
     row_number: usize,
 ) -> Result<()> {
     for (column, value) in [
-        ("case_id", &row.case_id),
-        ("timepoint", &row.timepoint),
-        ("protein", &row.protein),
+        ("case_id", row.case_id),
+        ("timepoint", row.timepoint),
+        ("protein", row.protein),
     ] {
         if !bounded_label(value) {
             return Err(MarklabError::Schema(identifier_error(format_args!(
@@ -549,7 +556,7 @@ fn normalize_row_metadata(
         ("slide_region", &mut row.slide_region),
         ("histologic_compartment", &mut row.histologic_compartment),
     ] {
-        match value.as_deref() {
+        match *value {
             Some("") => *value = None,
             Some(text) if !bounded_label(text) => {
                 return Err(MarklabError::Schema(identifier_error(format_args!(

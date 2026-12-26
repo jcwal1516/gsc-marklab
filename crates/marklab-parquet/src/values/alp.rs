@@ -162,12 +162,13 @@ fn decode_vector<T: AlpFloat>(bytes: &[u8], count: usize) -> Result<Vec<T>> {
         })
         .collect::<Vec<_>>();
     let (positions, _) = bytes[positions_start..values_start].as_chunks::<2>();
-    let exact = bytes[values_start..].chunks_exact(T::WIDTH);
+    let mut exact = Vec::with_capacity(exceptions);
+    T::read_all(&bytes[values_start..], &mut exact);
     for (position, value) in positions.iter().zip(exact) {
         let position = usize::from(u16::from_le_bytes(*position));
         *values
             .get_mut(position)
-            .ok_or_else(|| invalid("an ALP exception is outside its vector"))? = T::read_le(value);
+            .ok_or_else(|| invalid("an ALP exception is outside its vector"))? = value;
     }
     Ok(values)
 }

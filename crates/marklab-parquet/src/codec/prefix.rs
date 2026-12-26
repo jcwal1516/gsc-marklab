@@ -54,12 +54,14 @@ impl<'a> BitReader<'a> {
     }
 
     /// Fails if the input did not hold the bits.
+    #[inline]
     pub(super) fn consume(&mut self, count: u32) -> Option<()> {
         self.filled = self.filled.checked_sub(count)?;
         self.buffer >>= count;
         Some(())
     }
 
+    #[inline]
     pub(super) fn take(&mut self, count: u32) -> Option<usize> {
         let bits = self.peek(count);
         self.consume(count)?;
@@ -138,7 +140,7 @@ impl PrefixCode {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn read(&self, bits: &mut BitReader) -> Option<usize> {
         let entry = self.entries[bits.peek(self.bits)];
         if entry == UNUSED {

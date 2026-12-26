@@ -163,18 +163,13 @@ mod reader {
     }
 
     impl Retained<'_> {
-        fn push(&mut self, mut row: DecodedCellRow, row_number: usize) -> Result<()> {
+        fn push(&mut self, mut row: DecodedCellRow<'_>, row_number: usize) -> Result<()> {
             let source_name = self.source_name;
             validate_decoded_row(&mut row, source_name, row_number)?;
-            let cell_id = row
-                .cell_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| {
-                    MarklabError::Schema(format!("{source_name} row {row_number} has no cell_id"))
-                })?;
-            if let Some((first, slide_id)) =
-                conflicting_slide_id(&mut self.slide_id, row.slide_id.as_deref())
+            let cell_id = row.cell_id.filter(|id| !id.is_empty()).ok_or_else(|| {
+                MarklabError::Schema(format!("{source_name} row {row_number} has no cell_id"))
+            })?;
+            if let Some((first, slide_id)) = conflicting_slide_id(&mut self.slide_id, row.slide_id)
             {
                 return Err(MarklabError::Schema(format!(
                     "{source_name} rows carry more than one slide_id ({first} and {slide_id}); a file-backed slide's table holds one slide"
@@ -184,15 +179,15 @@ mod reader {
             if !self.retention.retains(&row, |x, y| window.contains(x, y)) {
                 return Ok(());
             }
-            let group = [&row.case_id, &row.timepoint, &row.protein];
+            let group = [row.case_id, row.timepoint, row.protein];
             match &self.group {
-                Some(first) if first.iter().ne(group) => {
+                Some(first) if *first != group => {
                     return Err(MarklabError::Schema(format!(
                         "{source_name} input must contain one case_id/timepoint/protein group"
                     )))
                 }
                 Some(_) => {}
-                None => self.group = Some(group.map(String::clone)),
+                None => self.group = Some(group.map(str::to_owned)),
             }
             let qualified = format!("{}{cell_id}", self.prefix);
             self.budget
@@ -267,7 +262,7 @@ mod reader {
     fn observation(
         column: NativeColumn,
         channel: &Channel,
-        row: &DecodedCellRow,
+        row: &DecodedCellRow<'_>,
         source_name: &str,
         row_number: usize,
     ) -> Result<Option<f64>> {
@@ -276,9 +271,8 @@ mod reader {
                 .map(|value| check(value, name).map(f64::from))
                 .transpose()
         };
-        let level = |value: &Option<String>, name: &str| {
+        let level = |value: Option<&str>, name: &str| {
             value
-                .as_deref()
                 .map(|value| {
                     channel
                         .levels
@@ -316,11 +310,11 @@ mod reader {
                 "local_hematoxylin_od",
             ),
             NativeColumn::HistologicCompartment => {
-                level(&row.histologic_compartment, "histologic_compartment")
+                level(row.histologic_compartment, "histologic_compartment")
             }
-            NativeColumn::SlideRegion => level(&row.slide_region, "slide_region"),
-            NativeColumn::BlockId => level(&row.block_id, "block_id"),
-            NativeColumn::StainBatch => level(&row.stain_batch, "stain_batch"),
+            NativeColumn::SlideRegion => level(row.slide_region, "slide_region"),
+            NativeColumn::BlockId => level(row.block_id, "block_id"),
+            NativeColumn::StainBatch => level(row.stain_batch, "stain_batch"),
         }
     }
 }

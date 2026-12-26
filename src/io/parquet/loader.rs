@@ -42,7 +42,7 @@ pub(crate) fn load_pattern_parquet_with_builder(
 
 pub(crate) fn visit_decoded_file(
     file: File,
-    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     visit_batches(batch_reader(file)?, visit)
 }
@@ -60,7 +60,7 @@ fn batch_reader(file: File) -> Result<ParquetRecordBatchReader<File>> {
 
 fn visit_batches(
     reader: ParquetRecordBatchReader<File>,
-    mut visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    mut visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     let mut source_row = 0;
     for batch in reader {

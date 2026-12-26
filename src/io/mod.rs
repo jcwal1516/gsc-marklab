@@ -168,7 +168,7 @@ pub(crate) fn visit_cell_table(
     path: &Path,
     file: std::fs::File,
     maximum_bytes: u64,
-    visit: impl FnMut(DecodedCellRow, usize) -> Result<()>,
+    visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
 ) -> Result<()> {
     let source_name = cell_table_source_name(path)?;
     #[cfg(feature = "csv")]

@@ -12,6 +12,7 @@ mod snappy;
 mod zstd;
 
 use crate::{
+    copy::{copy_start, CHUNK},
     error::{invalid, unsupported, Result},
     format::CompressionCodec,
 };
@@ -42,54 +43,90 @@ type Codec = fn(&[u8], &mut Output) -> Option<()>;
 
 fn exactly(size: usize, input: &[u8], codec: Codec) -> Option<Vec<u8>> {
     let mut output = Output {
-        bytes: Vec::with_capacity(size.min(input.len().saturating_mul(4))),
+        bytes: vec![0; size.min(input.len().saturating_mul(4)) + CHUNK],
+        length: 0,
         limit: size,
     };
     codec(input, &mut output)?;
-    (output.bytes.len() == size).then_some(output.bytes)
+    output.bytes.truncate(output.length);
+    (output.length == size).then_some(output.bytes)
 }
 
 /// Decompressed bytes, which are also the history that matches copy from.
 struct Output {
+    /// At least [`CHUNK`] bytes longer than the decompressed ones, so short copies need no checks.
     bytes: Vec<u8>,
+    length: usize,
     limit: usize,
 }
 
 impl Output {
-    fn reserve(&self, length: usize) -> Option<()> {
-        (length <= self.limit - self.bytes.len()).then_some(())
+    #[inline]
+    fn written(&self) -> &[u8] {
+        &self.bytes[..self.length]
     }
 
-    fn literals(&mut self, bytes: &[u8]) -> Option<()> {
-        self.reserve(bytes.len())?;
-        self.bytes.extend_from_slice(bytes);
+    fn reserve(&mut self, length: usize) -> Option<()> {
+        if length > self.limit - self.length {
+            return None;
+        }
+        let needed = self.length + length + CHUNK;
+        if needed > self.bytes.len() {
+            let doubled = (self.bytes.len() * 2).min(self.limit + CHUNK);
+            self.bytes.resize(needed.max(doubled), 0);
+        }
         Some(())
     }
 
+    fn literals(&mut self, bytes: &[u8]) -> Option<()> {
+        self.take_literals(&mut Input(bytes), bytes.len())
+    }
+
+    fn take_literals(&mut self, input: &mut Input, length: usize) -> Option<()> {
+        let rest = input.0.get(length..)?;
+        self.reserve(length)?;
+        copy_start(input.0, &mut self.bytes[self.length..], length);
+        self.length += length;
+        input.0 = rest;
+        Some(())
+    }
+
+    #[inline(always)]
     fn push(&mut self, byte: u8) -> Option<()> {
-        self.reserve(1)?;
-        self.bytes.push(byte);
+        if self.length + CHUNK >= self.bytes.len() {
+            self.reserve(1)?;
+        }
+        self.bytes[self.length] = byte;
+        self.length += 1;
         Some(())
     }
 
     fn repeat(&mut self, byte: u8, count: usize) -> Option<()> {
         self.reserve(count)?;
-        self.bytes.resize(self.bytes.len() + count, byte);
+        self.bytes[self.length..self.length + count].fill(byte);
+        self.length += count;
         Some(())
     }
 
     /// The source may overlap the bytes that this copy produces.
     fn copy(&mut self, distance: usize, length: usize) -> Option<()> {
-        self.reserve(length)?;
         if distance == 0 {
             return None;
         }
-        let start = self.bytes.len().checked_sub(distance)?;
-        let mut left = length;
-        while left > 0 {
-            let taken = left.min(self.bytes.len() - start);
-            self.bytes.extend_from_within(start..start + taken);
-            left -= taken;
+        self.reserve(length)?;
+        let start = self.length.checked_sub(distance)?;
+        let end = self.length + length;
+        if distance >= CHUNK && length <= 4 * CHUNK {
+            for done in (0..length).step_by(CHUNK) {
+                let chunk: [u8; CHUNK] = *self.bytes[start + done..].first_chunk()?;
+                *self.bytes[self.length + done..].first_chunk_mut()? = chunk;
+            }
+            self.length = end;
+        }
+        while self.length < end {
+            let taken = (end - self.length).min(self.length - start);
+            self.bytes.copy_within(start..start + taken, self.length);
+            self.length += taken;
         }
         Some(())
     }

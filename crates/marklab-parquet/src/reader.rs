@@ -5,8 +5,8 @@ use std::{
 
 use arrow::{
     array::{
-        ArrayRef, BooleanArray, FixedSizeListArray, LargeStringArray, PrimitiveArray, StringArray,
-        StringViewArray,
+        ArrayRef, BooleanArray, BooleanBufferBuilder, FixedSizeListArray, LargeStringArray,
+        PrimitiveArray, StringArray, StringViewArray,
     },
     buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer},
     datatypes::{
@@ -25,7 +25,7 @@ use crate::{
     metadata::{check_chunks, read_footer, ColumnChunkMetaData, ParquetMetaData, RowGroupMetaData},
     schema::{leaf, FileSchema, Leaf, Shape},
     source::{FileSource, Source, Window},
-    values::{decoder, length_prefixed, ByteValues, Decoder, Values},
+    values::{decoder, length_prefixed, ByteValues, Decoder, Flags, Values},
 };
 
 const DEFAULT_BATCH_ROWS: usize = 1_024;
@@ -233,7 +233,7 @@ fn read_batch(
 }
 
 enum Column {
-    Boolean(Chunk<Vec<bool>>),
+    Boolean(Chunk<Flags>),
     Int32(Chunk<Vec<i32>>),
     Int64(Chunk<Vec<i64>>),
     Float(Chunk<Vec<f32>>),
@@ -266,8 +266,10 @@ impl Column {
         match self {
             Self::Boolean(chunk) => {
                 let (values, validity) = chunk.read(source, rows)?;
-                let values = BooleanBuffer::from(spread(values, validity.as_deref()));
-                Ok(Arc::new(BooleanArray::new(values, nulls(validity))))
+                Ok(Arc::new(BooleanArray::new(
+                    flags(values, validity.as_ref()),
+                    validity,
+                )))
             }
             Self::Int32(chunk) => {
                 let (values, validity) = chunk.read(source, rows)?;
@@ -317,41 +319,76 @@ impl Column {
 
 fn primitive<T: ArrowPrimitiveType>(
     values: Vec<T::Native>,
-    validity: Option<Vec<bool>>,
+    validity: Option<NullBuffer>,
 ) -> Result<ArrayRef> {
-    let values = ScalarBuffer::from(spread(values, validity.as_deref()));
-    let array = PrimitiveArray::<T>::try_new(values, nulls(validity))?;
+    let values = match &validity {
+        None => values,
+        Some(validity) => {
+            let mut spread = vec![T::Native::default(); validity.len()];
+            let mut values = values.as_slice();
+            for (start, end) in validity.valid_slices() {
+                let (run, rest) = values.split_at(end - start);
+                spread[start..end].copy_from_slice(run);
+                values = rest;
+            }
+            spread
+        }
+    };
+    let array = PrimitiveArray::<T>::try_new(ScalarBuffer::from(values), validity)?;
     Ok(Arc::new(array))
 }
 
-fn narrow<T: TryFrom<i32>>(values: Vec<i32>) -> Result<Vec<T>> {
-    values
-        .into_iter()
-        .map(|value| {
-            T::try_from(value)
-                .map_err(|_| invalid(format!("value {value} is outside its declared type")))
-        })
-        .collect()
+fn flags(mut values: Flags, validity: Option<&NullBuffer>) -> BooleanBuffer {
+    let values = values.0.finish();
+    let Some(validity) = validity else {
+        return values;
+    };
+    let mut spread = BooleanBufferBuilder::new(validity.len());
+    let mut read = 0;
+    for (start, end) in validity.valid_slices() {
+        spread.append_n(start - spread.len(), false);
+        spread.append_buffer(&values.slice(read, end - start));
+        read += end - start;
+    }
+    spread.append_n(validity.len() - spread.len(), false);
+    spread.finish()
 }
 
-fn text(values: ByteValues, validity: Option<Vec<bool>>, data_type: &DataType) -> Result<ArrayRef> {
+fn narrow<T: TryFrom<i32> + Default>(values: Vec<i32>) -> Result<Vec<T>> {
+    let narrow = |&value: &i32| T::try_from(value);
+    // Checked in a pass of its own, because a loop that can stop early does not vectorize.
+    if !values
+        .iter()
+        .fold(true, |fits, value| fits & narrow(value).is_ok())
+    {
+        let value = values.iter().find(|value| narrow(value).is_err());
+        let value = value.copied().unwrap_or_default();
+        return Err(invalid(format!(
+            "value {value} is outside its declared type"
+        )));
+    }
+    Ok(values
+        .iter()
+        .map(|value| narrow(value).unwrap_or_default())
+        .collect())
+}
+
+fn text(values: ByteValues, nulls: Option<NullBuffer>, data_type: &DataType) -> Result<ArrayRef> {
     let ByteValues { mut offsets, data } = values;
-    if let Some(validity) = validity.as_deref() {
+    if let Some(nulls) = &nulls {
         // A null repeats the offset before it.
-        let mut ends = offsets.iter().copied();
-        let mut end = ends.next().unwrap_or(0);
-        let mut spread = Vec::with_capacity(validity.len() + 1);
-        spread.push(end);
-        for &present in validity {
-            if present {
-                end = ends.next().unwrap_or(end);
-            }
-            spread.push(end);
+        let mut spread = Vec::with_capacity(nulls.len() + 1);
+        let mut read = 0;
+        for (start, end) in nulls.valid_slices() {
+            spread.resize(start + 1, offsets[read]);
+            let next = read + end - start;
+            spread.extend_from_slice(&offsets[read + 1..=next]);
+            read = next;
         }
+        spread.resize(nulls.len() + 1, offsets[read]);
         offsets = spread;
     }
     let data = Buffer::from_vec(data);
-    let nulls = nulls(validity);
     if *data_type == DataType::LargeUtf8 {
         let offsets = offsets.into_iter().map(i64::from).collect::<Vec<_>>();
         let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
@@ -364,24 +401,6 @@ fn text(values: ByteValues, validity: Option<Vec<bool>>, data_type: &DataType) -
         DataType::Utf8View => Ok(Arc::new(StringViewArray::from(&strings))),
         other => Err(unsupported(format!("reading BYTE_ARRAY as {other}"))),
     }
-}
-
-/// Puts a default value wherever a value is missing.
-fn spread<T: Copy + Default>(values: Vec<T>, validity: Option<&[bool]>) -> Vec<T> {
-    let Some(validity) = validity.filter(|validity| validity.len() != values.len()) else {
-        return values;
-    };
-    let mut values = values.into_iter();
-    validity
-        .iter()
-        .map(|&present| present.then(|| values.next()).flatten().unwrap_or_default())
-        .collect()
-}
-
-fn nulls(validity: Option<Vec<bool>>) -> Option<NullBuffer> {
-    validity
-        .map(NullBuffer::from)
-        .filter(|nulls| nulls.null_count() > 0)
 }
 
 struct Chunk<V> {
@@ -415,7 +434,7 @@ impl<V: Values> Chunk<V> {
     }
 
     /// For an optional column, also returns which rows have a value.
-    fn read(&mut self, source: &mut impl Source, rows: usize) -> Result<(V, Option<Vec<bool>>)> {
+    fn read(&mut self, source: &mut impl Source, rows: usize) -> Result<(V, Option<NullBuffer>)> {
         let count = match self.shape {
             Shape::List(length) => rows
                 .checked_mul(length)
@@ -423,7 +442,7 @@ impl<V: Values> Chunk<V> {
             _ => rows,
         };
         let mut values = V::default();
-        let mut validity = (self.shape == Shape::Optional).then(Vec::new);
+        let mut validity = (self.shape == Shape::Optional).then(|| BooleanBufferBuilder::new(0));
         let bytes = usize::try_from(self.end - self.position).unwrap_or(usize::MAX);
         values.reserve(count, bytes);
         let mut levels = Vec::new();
@@ -454,19 +473,23 @@ impl<V: Values> Chunk<V> {
             }
             let mut present = taken;
             if let Some(definition) = &mut page.definition {
-                levels.clear();
-                definition.read_values(taken, &mut levels)?;
-                present = levels.iter().filter(|&&level| level == 1).count();
                 if let Some(validity) = &mut validity {
-                    validity.extend(levels.iter().map(|&level| level == 1));
-                } else if present != taken {
-                    return Err(invalid("a list is empty"));
+                    present = definition.read_flags(taken, validity)?;
+                } else {
+                    levels.clear();
+                    definition.read_values(taken, &mut levels)?;
+                    if levels.contains(&0) {
+                        return Err(invalid("a list is empty"));
+                    }
                 }
             }
             page.values.read(present, &mut values)?;
             page.left -= taken;
             read += taken;
         }
+        let validity = validity
+            .map(|mut validity| NullBuffer::new(validity.finish()))
+            .filter(|validity| validity.null_count() > 0);
         Ok((values, validity))
     }
 
@@ -488,9 +511,8 @@ impl<V: Values> Chunk<V> {
                         let encoding = page.encoding.0;
                         return Err(unsupported(format!("dictionary encoding {encoding}")));
                     }
-                    let mut dictionary = V::default();
-                    V::plain(self.decompress(body, size)?)
-                        .read(page_size(page.num_values)?, &mut dictionary)?;
+                    let body = self.decompress(body, size)?;
+                    let dictionary = V::dictionary(body, page_size(page.num_values)?)?;
                     self.dictionary = Some(Arc::new(dictionary));
                     continue;
                 }

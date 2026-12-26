@@ -14,7 +14,7 @@ pub(super) fn decompress(input: &[u8], output: &mut Output) -> Option<()> {
                     0..=59 => high,
                     _ => input.number(high - 59)?,
                 };
-                output.literals(input.take(length.checked_add(1)?)?)?;
+                output.take_literals(&mut input, length.checked_add(1)?)?;
             }
             1 => {
                 let distance = high >> 3 << 8 | usize::from(input.byte()?);
@@ -24,5 +24,5 @@ pub(super) fn decompress(input: &[u8], output: &mut Output) -> Option<()> {
             _ => output.copy(input.number(4)?, high + 1)?,
         }
     }
-    (declared == output.bytes.len() as u64).then_some(())
+    (declared == output.length as u64).then_some(())
 }

@@ -6,10 +6,12 @@ use arrow::{
     datatypes::{DataType, Field, Metadata, Schema, SchemaRef},
     ipc::{
         convert::try_fb_to_schema,
-        root_as_message,
+        root_as_message_with_opts,
         writer::{DictionaryTracker, IpcDataGenerator, IpcWriteOptions},
     },
 };
+
+use flatbuffers::VerifierOptions;
 
 use crate::{
     error::{invalid, unsupported, Result},
@@ -231,7 +233,14 @@ fn decode_schema(value: &str) -> Result<Schema> {
         Some(rest) => rest.get(4..).ok_or_else(malformed)?,
         None => &bytes,
     };
-    let message = root_as_message(message).map_err(|_| malformed())?;
+    // Parts of a message can be shared, so a small one can expand into any number of fields. A
+    // field takes well over eight bytes if it is not shared.
+    let limits = VerifierOptions {
+        max_tables: message.len() / 8,
+        max_apparent_size: message.len().saturating_mul(16),
+        ..VerifierOptions::default()
+    };
+    let message = root_as_message_with_opts(&limits, message).map_err(|_| malformed())?;
     let schema = message.header_as_schema().ok_or_else(malformed)?;
     Ok(try_fb_to_schema(schema)?)
 }
@@ -410,7 +419,14 @@ pub(crate) fn column_order(physical_type: Type) -> ColumnOrder {
 
 #[cfg(test)]
 mod tests {
-    use arrow::datatypes::TimeUnit;
+    use arrow::{
+        datatypes::TimeUnit,
+        ipc::{
+            FieldBuilder, MessageBuilder, MessageHeader, MetadataVersion, SchemaBuilder,
+            Struct_Builder, Type as IpcType,
+        },
+    };
+    use flatbuffers::FlatBufferBuilder;
 
     use super::*;
 
@@ -473,6 +489,57 @@ mod tests {
         assert!(FileSchema::new(&footer(elements.clone(), vec![other])).is_err());
         let damaged = KeyValue::new(ARROW_SCHEMA_KEY.to_owned(), "////".to_owned());
         assert!(FileSchema::new(&footer(elements, vec![damaged])).is_err());
+    }
+
+    /// Every field has the next field as both of its children, so `depth` fields stand for
+    /// `2^depth` ones.
+    fn shared_fields(depth: usize) -> KeyValue {
+        let mut builder = FlatBufferBuilder::new();
+        let name = builder.create_string("a");
+        let kind = Struct_Builder::new(&mut builder).finish().as_union_value();
+        let mut children = Vec::new();
+        for _ in 0..depth {
+            let below = builder.create_vector(&children);
+            let mut field = FieldBuilder::new(&mut builder);
+            field.add_name(name);
+            field.add_type_type(IpcType::Struct_);
+            field.add_type_(kind);
+            field.add_children(below);
+            children = vec![field.finish(); 2];
+        }
+        let fields = builder.create_vector(&children[..1]);
+        let mut schema = SchemaBuilder::new(&mut builder);
+        schema.add_fields(fields);
+        let schema = schema.finish().as_union_value();
+        let mut message = MessageBuilder::new(&mut builder);
+        message.add_version(MetadataVersion::V5);
+        message.add_header_type(MessageHeader::Schema);
+        message.add_header(schema);
+        let message = message.finish();
+        builder.finish(message, None);
+        let text = encode_base64(builder.finished_data());
+        KeyValue::new(ARROW_SCHEMA_KEY.to_owned(), text)
+    }
+
+    #[test]
+    fn embedded_schemas_cannot_expand_far_beyond_their_size() {
+        let expand = |depth| decode_schema(shared_fields(depth).value.as_deref().expect("text"));
+        assert_eq!(expand(1).expect("one field").fields().len(), 1);
+        assert!(expand(18).is_err());
+
+        // Nested and annotated columns are far from the limits.
+        let item = Arc::new(Field::new("item", DataType::Utf8, true));
+        let list = DataType::List(Arc::new(Field::new("list", DataType::List(item), true)));
+        let metadata = [("role", "the same text for every column")];
+        let fields = (0..2_000).map(|index| {
+            Field::new(format!("c{index}"), list.clone(), true).with_metadata(metadata)
+        });
+        let wide = Schema::new(fields.collect::<Vec<_>>());
+        let entry = arrow_schema_entry(&wide);
+        assert_eq!(
+            decode_schema(entry.value.as_deref().expect("text")).expect("wide"),
+            wide
+        );
     }
 
     #[test]

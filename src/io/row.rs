@@ -1,30 +1,24 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum InternalControlState {
-    Valid(String),
-    Invalid(String),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InternalControlState<'a> {
+    Valid(&'a str),
+    Invalid(&'a str),
     Missing,
 }
 
-impl InternalControlState {
-    pub(crate) fn from_optional(value: Option<String>) -> Self {
-        let Some(value) = value else {
-            return Self::Missing;
-        };
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            Self::Missing
-        } else if trimmed.eq_ignore_ascii_case("valid") {
-            Self::Valid(trimmed.to_owned())
-        } else {
-            Self::Invalid(trimmed.to_owned())
+impl<'a> InternalControlState<'a> {
+    pub(crate) fn from_optional(value: Option<&'a str>) -> Self {
+        match value.map(str::trim) {
+            None | Some("") => Self::Missing,
+            Some(value) if value.eq_ignore_ascii_case("valid") => Self::Valid(value),
+            Some(value) => Self::Invalid(value),
         }
     }
 
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(self) -> bool {
         matches!(self, Self::Valid(_))
     }
 
-    pub(crate) fn label(&self) -> Option<&str> {
+    pub(crate) fn label(self) -> Option<&'a str> {
         match self {
             Self::Valid(label) | Self::Invalid(label) => Some(label),
             Self::Missing => None,
@@ -86,26 +80,27 @@ impl NonviableFlags {
     }
 }
 
+/// Text is borrowed from the decoded batch or record, because most of it repeats in every row.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DecodedCellRow {
-    pub cell_id: Option<String>,
+pub(crate) struct DecodedCellRow<'a> {
+    pub cell_id: Option<&'a str>,
     pub x_um: f64,
     pub y_um: f64,
     pub mark: u8,
     pub mark_probability: Option<f32>,
     pub tumor_probability: Option<f32>,
     pub nucleus_area_um2: Option<f32>,
-    pub case_id: String,
-    pub timepoint: String,
-    pub protein: String,
-    pub internal_control: Option<InternalControlState>,
-    pub slide_id: Option<String>,
-    pub section_id: Option<String>,
-    pub stain_batch: Option<String>,
-    pub block_id: Option<String>,
-    pub region_id: Option<String>,
-    pub slide_region: Option<String>,
-    pub histologic_compartment: Option<String>,
+    pub case_id: &'a str,
+    pub timepoint: &'a str,
+    pub protein: &'a str,
+    pub internal_control: Option<InternalControlState<'a>>,
+    pub slide_id: Option<&'a str>,
+    pub section_id: Option<&'a str>,
+    pub stain_batch: Option<&'a str>,
+    pub block_id: Option<&'a str>,
+    pub region_id: Option<&'a str>,
+    pub slide_region: Option<&'a str>,
+    pub histologic_compartment: Option<&'a str>,
     pub valid_tumor: bool,
     pub valid_ihc: bool,
     pub artifact_flags: ArtifactFlags,

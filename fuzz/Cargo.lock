@@ -1545,6 +1545,7 @@ name = "marklab-parquet"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "flatbuffers",
  "thiserror",
  "thrift",
  "uuid",

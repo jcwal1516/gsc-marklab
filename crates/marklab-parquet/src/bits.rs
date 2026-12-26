@@ -1,7 +1,9 @@
 //! Little-endian bit packing, variable-length integers and Parquet's hybrid of run-length and
 //! bit-packed values, which encodes levels, booleans and dictionary indices.
 
-use arrow::buffer::Buffer;
+use arrow::{
+    array::BooleanBufferBuilder, buffer::Buffer, util::bit_chunk_iterator::UnalignedBitChunk,
+};
 
 use crate::error::{invalid, truncated, Result};
 
@@ -98,26 +100,60 @@ impl HybridDecoder {
         })
     }
 
+    /// The next values of one run, at most `limit`.
+    pub(crate) fn next(&mut self, limit: usize) -> Result<Run<'_>> {
+        while self.left == 0 {
+            self.next_run()?;
+        }
+        let count = limit.min(self.left);
+        self.left -= count;
+        if let Some(value) = self.repeated {
+            return Ok(Run::Repeated { value, count });
+        }
+        let start = self.bit;
+        self.bit += count * self.width as usize;
+        Ok(Run::Packed(Packed {
+            data: &self.data,
+            start,
+            width: self.width,
+            count,
+        }))
+    }
+
     pub(crate) fn read_values(&mut self, count: usize, output: &mut Vec<u32>) -> Result<()> {
-        let mut needed = count;
-        while needed > 0 {
-            if self.left == 0 {
-                self.next_run()?;
-                continue;
+        let end = output.len() + count;
+        while output.len() < end {
+            match self.next(end - output.len())? {
+                Run::Repeated { value, count } => output.resize(output.len() + count, value),
+                Run::Packed(packed) => packed.unpack(output),
             }
-            let taken = needed.min(self.left);
-            if let Some(value) = self.repeated {
-                output.resize(output.len() + taken, value);
-            } else {
-                let (data, first, width) = (self.data.as_slice(), self.bit, self.width);
-                let bit = |index| first + index * width as usize;
-                output.extend((0..taken).map(|index| read_bits(data, bit(index), width) as u32));
-                self.bit = bit(taken);
-            }
-            self.left -= taken;
-            needed -= taken;
         }
         Ok(())
+    }
+
+    /// Reads values of one bit, and returns how many are set.
+    pub(crate) fn read_flags(
+        &mut self,
+        count: usize,
+        output: &mut BooleanBufferBuilder,
+    ) -> Result<usize> {
+        let end = output.len() + count;
+        let mut set = 0;
+        while output.len() < end {
+            match self.next(end - output.len())? {
+                Run::Repeated { value, count } => {
+                    output.append_n(count, value == 1);
+                    set += count * value as usize;
+                }
+                Run::Packed(Packed {
+                    data, start, count, ..
+                }) => {
+                    output.append_packed_range(start..start + count, data);
+                    set += UnalignedBitChunk::new(data, start, count).count_ones();
+                }
+            }
+        }
+        Ok(set)
     }
 
     fn next_run(&mut self) -> Result<()> {
@@ -152,6 +188,61 @@ impl HybridDecoder {
                 .map_or(remaining, |bytes| bytes.min(remaining));
         }
         Ok(())
+    }
+}
+
+pub(crate) enum Run<'a> {
+    Repeated { value: u32, count: usize },
+    Packed(Packed<'a>),
+}
+
+/// Values that start at bit `start` of `data`, which holds all of them.
+pub(crate) struct Packed<'a> {
+    data: &'a [u8],
+    start: usize,
+    width: u32,
+    pub(crate) count: usize,
+}
+
+impl Packed<'_> {
+    pub(crate) fn unpack(&self, output: &mut Vec<u32>) {
+        let width = self.width as usize;
+        let start = |index| self.start + index * width;
+        let one_by_one = |index| read_bits(self.data, start(index), self.width) as u32;
+        // Eight values that start at a byte boundary also end at one.
+        let head = (0..self.count)
+            .find(|&index| start(index) % 8 == 0)
+            .unwrap_or(self.count);
+        output.extend((0..head).map(one_by_one));
+        let groups = (self.count - head) / GROUP;
+        let bytes = &self.data[start(head) / 8..start(head + groups * GROUP) / 8];
+        macro_rules! by_width {
+            ($($width:literal)*) => {
+                match width {
+                    $($width => unpack_groups::<$width>(bytes, output),)*
+                    _ => output.extend((head..head + groups * GROUP).map(one_by_one)),
+                }
+            };
+        }
+        by_width!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20);
+        output.extend((head + groups * GROUP..self.count).map(one_by_one));
+    }
+}
+
+/// With the width known to the compiler, every value is a load, a shift and a mask.
+fn unpack_groups<const WIDTH: usize>(bytes: &[u8], output: &mut Vec<u32>) {
+    let (groups, _) = bytes.as_chunks::<WIDTH>();
+    let start = output.len();
+    output.resize(start + groups.len() * GROUP, 0);
+    let (slots, _) = output[start..].as_chunks_mut::<GROUP>();
+    for (slot, group) in slots.iter_mut().zip(groups) {
+        let mut padded = [0_u8; 32];
+        padded[..WIDTH].copy_from_slice(group);
+        *slot = std::array::from_fn(|index| {
+            let bit = index * WIDTH;
+            let bytes = std::array::from_fn(|byte| padded[bit / 8 + byte]);
+            u32::from_le_bytes(bytes) >> (bit % 8) & mask(WIDTH as u32) as u32
+        });
     }
 }
 
@@ -276,9 +367,12 @@ mod tests {
     fn decoded(width: u32, bytes: Vec<u8>, count: usize) -> Result<Vec<u32>> {
         let mut decoder = HybridDecoder::new(Buffer::from_vec(bytes), width)?;
         let mut output = Vec::new();
-        // Uneven requests cross run boundaries.
-        while output.len() < count {
-            decoder.read_values((count - output.len()).min(5), &mut output)?;
+        // Uneven requests cross run boundaries and start inside groups of eight.
+        for request in [5, 1, 100, 3].into_iter().cycle() {
+            if output.len() == count {
+                break;
+            }
+            decoder.read_values((count - output.len()).min(request), &mut output)?;
         }
         Ok(output)
     }
@@ -308,10 +402,22 @@ mod tests {
                 _ => index / 5 % 511,
             });
         }
-        for width in [9, 17, 32] {
+        for width in 1..=32 {
+            let spread = |value: u32| value.wrapping_mul(0x9e37_79b9) >> (32 - width);
+            let values = values.iter().copied().map(spread).collect::<Vec<_>>();
             let bytes = encoded(width, &values);
             assert_eq!(decoded(width, bytes, values.len()).expect("decode"), values);
         }
+
+        let flags = values.iter().map(|value| value % 3 % 2).collect::<Vec<_>>();
+        let bytes = Buffer::from_vec(encoded(1, &flags));
+        let mut decoder = HybridDecoder::new(bytes, 1).expect("decoder");
+        let mut output = BooleanBufferBuilder::new(0);
+        for expected in flags.chunks(37) {
+            let set = decoder.read_flags(expected.len(), &mut output);
+            assert_eq!(set.expect("flags"), expected.iter().sum::<u32>() as usize);
+        }
+        assert!(output.finish().iter().map(u32::from).eq(flags));
         let mut repeated = HybridEncoder::new(9);
         repeated.put(3);
         repeated.put_repeated(4, 300);

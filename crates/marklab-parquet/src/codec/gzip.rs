@@ -101,11 +101,11 @@ pub(super) fn decompress(input: &[u8], output: &mut Output) -> Option<()> {
         if flags & HEADER_CHECKSUM != 0 {
             input.take(2)?;
         }
-        let start = output.bytes.len();
+        let start = output.length;
         let mut bits = BitReader::new(input.0);
         inflate(&mut bits, output)?;
         input = Input(bits.rest());
-        let member = &output.bytes[start..];
+        let member = &output.written()[start..];
         if input.number(4)? != crc32(member) as usize
             || input.number(4)? != member.len() as u32 as usize
         {

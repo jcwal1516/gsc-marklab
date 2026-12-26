@@ -12,6 +12,7 @@ bench = false
 
 [dependencies]
 arrow = { version = "60", default-features = false, features = ["ipc"] }
+flatbuffers = "25"
 thiserror.workspace = true
 thrift = { version = "=0.23.0", default-features = false }
 uuid = { version = "1", default-features = false }

@@ -8,11 +8,12 @@ mod delta;
 
 use std::sync::Arc;
 
-use arrow::buffer::Buffer;
+use arrow::{array::BooleanBufferBuilder, buffer::Buffer};
 
 use self::{alp::AlpDecoder, delta::DeltaDecoder};
 use crate::{
-    bits::HybridDecoder,
+    bits::{HybridDecoder, Run},
+    copy::{copy_start, CHUNK},
     error::{invalid, truncated, unsupported, Result},
     format::Encoding,
 };
@@ -24,18 +25,23 @@ pub(crate) trait Decoder<V>: Send {
 /// Growable column of one physical type, without nulls.
 pub(crate) trait Values: Default + Send + Sync + 'static {
     fn plain(data: Buffer) -> Box<dyn Decoder<Self>>;
+    fn dictionary(data: Buffer, count: usize) -> Result<Self> {
+        let mut values = Self::default();
+        Self::plain(data).read(count, &mut values)?;
+        Ok(values)
+    }
     /// Decoder for an encoding that depends on the physical type.
     fn specialized(encoding: Encoding, data: Buffer) -> Result<Box<dyn Decoder<Self>>>;
     /// Makes room for `count` values that come from `bytes` bytes of pages. The count is only a
     /// claim, so the allocation must not exceed what so many bytes of plain values need.
     fn reserve(&mut self, count: usize, bytes: usize);
     fn gather(&self, indices: &[u32], output: &mut Self) -> Result<()>;
+    fn repeat(&self, index: usize, count: usize, output: &mut Self) -> Result<()>;
 }
 
 pub(crate) trait Fixed: Copy + Default + Send + Sync + 'static {
     const WIDTH: usize;
-    /// Reads exactly [`Self::WIDTH`] bytes.
-    fn read_le(bytes: &[u8]) -> Self;
+    fn read_all(bytes: &[u8], output: &mut Vec<Self>);
     fn specialized(encoding: Encoding, data: Buffer) -> Result<Box<dyn Decoder<Vec<Self>>>>;
 }
 
@@ -80,9 +86,22 @@ struct DictionaryDecoder<V> {
 
 impl<V: Values> Decoder<V> for DictionaryDecoder<V> {
     fn read(&mut self, count: usize, output: &mut V) -> Result<()> {
-        self.scratch.clear();
-        self.indices.read_values(count, &mut self.scratch)?;
-        self.dictionary.gather(&self.scratch, output)
+        let mut left = count;
+        while left > 0 {
+            match self.indices.next(left)? {
+                Run::Repeated { value, count } => {
+                    self.dictionary.repeat(value as usize, count, output)?;
+                    left -= count;
+                }
+                Run::Packed(packed) => {
+                    self.scratch.clear();
+                    packed.unpack(&mut self.scratch);
+                    self.dictionary.gather(&self.scratch, output)?;
+                    left -= packed.count;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -127,21 +146,25 @@ impl<T: Fixed> Values for Vec<T> {
     }
 
     fn gather(&self, indices: &[u32], output: &mut Self) -> Result<()> {
-        gather(self, indices, output)
+        check_indices(indices, self.len())?;
+        output.extend(indices.iter().map(|&index| self[index as usize]));
+        Ok(())
+    }
+
+    fn repeat(&self, index: usize, count: usize, output: &mut Self) -> Result<()> {
+        let value = *self.get(index).ok_or_else(outside_dictionary)?;
+        output.resize(output.len() + count, value);
+        Ok(())
     }
 }
 
-fn gather<T: Copy>(dictionary: &[T], indices: &[u32], output: &mut Vec<T>) -> Result<()> {
-    check_indices(indices, dictionary.len())?;
-    output.extend(indices.iter().map(|&index| dictionary[index as usize]));
-    Ok(())
+fn outside_dictionary() -> crate::ParquetError {
+    invalid("a dictionary index is outside the dictionary")
 }
 
 fn check_indices(indices: &[u32], entries: usize) -> Result<()> {
     match indices.iter().max() {
-        Some(&last) if last as usize >= entries => {
-            Err(invalid("a dictionary index is outside the dictionary"))
-        }
+        Some(&last) if last as usize >= entries => Err(outside_dictionary()),
         _ => Ok(()),
     }
 }
@@ -151,7 +174,7 @@ impl<T: Fixed> Decoder<Vec<T>> for Plain {
         let length = count
             .checked_mul(T::WIDTH)
             .ok_or_else(|| truncated("a data page"))?;
-        output.extend(self.take(length)?.chunks_exact(T::WIDTH).map(T::read_le));
+        T::read_all(self.take(length)?, output);
         Ok(())
     }
 }
@@ -175,7 +198,7 @@ impl<T: Fixed> Decoder<Vec<T>> for ByteStreamSplit {
                 value[stream] = byte;
             }
         }
-        output.extend(values.chunks_exact(T::WIDTH).map(T::read_le));
+        T::read_all(&values, output);
         self.position += count;
         Ok(())
     }
@@ -186,10 +209,9 @@ macro_rules! fixed {
         impl Fixed for $type {
             const WIDTH: usize = size_of::<$type>();
 
-            fn read_le(bytes: &[u8]) -> Self {
-                let mut value = [0; size_of::<$type>()];
-                value.copy_from_slice(bytes);
-                Self::from_le_bytes(value)
+            fn read_all(bytes: &[u8], output: &mut Vec<Self>) {
+                let (values, _) = bytes.as_chunks();
+                output.extend(values.iter().copied().map(Self::from_le_bytes));
             }
 
             fn specialized(
@@ -235,9 +257,17 @@ impl<T: alp::AlpFloat> Decoder<Vec<T>> for AlpDecoder<T> {
     }
 }
 
-impl Values for Vec<bool> {
+pub(crate) struct Flags(pub(crate) BooleanBufferBuilder);
+
+impl Default for Flags {
+    fn default() -> Self {
+        Self(BooleanBufferBuilder::new(0))
+    }
+}
+
+impl Values for Flags {
     fn plain(data: Buffer) -> Box<dyn Decoder<Self>> {
-        Box::new(PlainBooleans { data, bit: 0 })
+        Box::new(PlainFlags { data, bit: 0 })
     }
 
     fn specialized(encoding: Encoding, data: Buffer) -> Result<Box<dyn Decoder<Self>>> {
@@ -252,11 +282,21 @@ impl Values for Vec<bool> {
     }
 
     fn reserve(&mut self, count: usize, bytes: usize) {
-        self.reserve_exact(count.min(bytes.saturating_mul(8)));
+        self.0.reserve(count.min(bytes.saturating_mul(8)));
     }
 
     fn gather(&self, indices: &[u32], output: &mut Self) -> Result<()> {
-        gather(self, indices, output)
+        indices
+            .iter()
+            .try_for_each(|&index| self.repeat(index as usize, 1, output))
+    }
+
+    fn repeat(&self, index: usize, count: usize, output: &mut Self) -> Result<()> {
+        if index >= self.0.len() {
+            return Err(outside_dictionary());
+        }
+        output.0.append_n(count, self.0.get_bit(index));
+        Ok(())
     }
 }
 
@@ -274,29 +314,26 @@ pub(crate) fn length_prefixed(data: &Buffer, position: &mut usize) -> Result<Buf
     Ok(data.slice_with_length(start, length))
 }
 
-struct PlainBooleans {
+struct PlainFlags {
     data: Buffer,
     bit: usize,
 }
 
-impl Decoder<Vec<bool>> for PlainBooleans {
-    fn read(&mut self, count: usize, output: &mut Vec<bool>) -> Result<()> {
+impl Decoder<Flags> for PlainFlags {
+    fn read(&mut self, count: usize, output: &mut Flags) -> Result<()> {
         if count > self.data.len() * 8 - self.bit {
             return Err(truncated("a boolean page"));
         }
-        let data = &self.data;
-        output.extend((self.bit..self.bit + count).map(|bit| data[bit / 8] >> (bit % 8) & 1 == 1));
-        self.bit += count;
+        let end = self.bit + count;
+        output.0.append_packed_range(self.bit..end, &self.data);
+        self.bit = end;
         Ok(())
     }
 }
 
-impl Decoder<Vec<bool>> for HybridDecoder {
-    fn read(&mut self, count: usize, output: &mut Vec<bool>) -> Result<()> {
-        let mut values = Vec::new();
-        self.read_values(count, &mut values)?;
-        output.extend(values.into_iter().map(|value| value == 1));
-        Ok(())
+impl Decoder<Flags> for HybridDecoder {
+    fn read(&mut self, count: usize, output: &mut Flags) -> Result<()> {
+        self.read_flags(count, &mut output.0).map(drop)
     }
 }
 
@@ -351,20 +388,67 @@ impl Values for ByteValues {
         }
     }
 
+    fn dictionary(data: Buffer, count: usize) -> Result<Self> {
+        let mut values = Self::default();
+        Self::plain(data).read(count, &mut values)?;
+        // Lets `copy_start` read past the last values.
+        values.data.extend([0; CHUNK]);
+        Ok(values)
+    }
+
     fn reserve(&mut self, count: usize, bytes: usize) {
         self.offsets.reserve_exact(count.min(bytes / 4));
     }
 
     fn gather(&self, indices: &[u32], output: &mut Self) -> Result<()> {
         check_indices(indices, self.len())?;
-        let values = indices.iter().map(|&index| self.get(index as usize));
-        let bytes = values.clone().map(<[u8]>::len).sum::<usize>();
-        end_offset(output.data.len() + bytes)?;
-        output.data.reserve(bytes);
+        let range = |index: u32| {
+            let index = index as usize;
+            self.offsets[index] as usize..self.offsets[index + 1] as usize
+        };
+        let mut end = output.data.len();
+        let bytes = indices
+            .iter()
+            .map(|&index| range(index).len())
+            .sum::<usize>();
+        end_offset(end + bytes)?;
+        output.data.resize(end + bytes + CHUNK, 0);
         output.offsets.reserve(indices.len());
-        for value in values {
-            output.data.extend_from_slice(value);
-            output.offsets.push(output.data.len() as i32);
+        for &index in indices {
+            let range = range(index);
+            copy_start(
+                &self.data[range.start..],
+                &mut output.data[end..],
+                range.len(),
+            );
+            end += range.len();
+            output.offsets.push(end as i32);
+        }
+        output.data.truncate(end);
+        Ok(())
+    }
+
+    fn repeat(&self, index: usize, count: usize, output: &mut Self) -> Result<()> {
+        if index >= self.len() {
+            return Err(outside_dictionary());
+        }
+        let value = self.get(index);
+        let start = output.data.len();
+        let end = value
+            .len()
+            .checked_mul(count)
+            .and_then(|bytes| bytes.checked_add(start))
+            .unwrap_or(usize::MAX);
+        end_offset(end)?;
+        let ends = (1..=count).map(|number| (start + number * value.len()) as i32);
+        output.offsets.extend(ends);
+        output.data.reserve(end - start);
+        output.data.extend_from_slice(value);
+        while output.data.len() < end {
+            let copied = output.data.len();
+            output
+                .data
+                .extend_from_within(start..copied.min(start + end - copied));
         }
         Ok(())
     }
@@ -372,11 +456,31 @@ impl Values for ByteValues {
 
 impl Decoder<ByteValues> for Plain {
     fn read(&mut self, count: usize, output: &mut ByteValues) -> Result<()> {
+        let first = output.offsets.len();
+        let start = self.position;
+        let mut end = output.data.len();
+        output.offsets.reserve(count.min(self.data.len() / 4));
         for _ in 0..count {
-            let length = i32::read_le(self.take(4)?);
+            let length = self
+                .take(4)?
+                .first_chunk()
+                .map_or(0, |length| i32::from_le_bytes(*length));
             let length = usize::try_from(length).map_err(|_| invalid("a negative length"))?;
-            output.push(self.take(length)?)?;
+            self.take(length)?;
+            end += length;
+            output.offsets.push(end as i32);
         }
+        end_offset(end)?;
+        let mut target = output.data.len();
+        output.data.resize(end + CHUNK, 0);
+        let mut source = &self.data[start..];
+        for &end in &output.offsets[first..] {
+            let length = end as usize - target;
+            copy_start(&source[4..], &mut output.data[target..], length);
+            source = &source[4 + length..];
+            target += length;
+        }
+        output.data.truncate(end);
         Ok(())
     }
 }
@@ -497,12 +601,16 @@ mod tests {
 
     #[test]
     fn booleans_decode_from_bits_and_runs() {
-        let values = read::<Vec<bool>>(Encoding::PLAIN, &[0b0000_0101], &[2, 2]).expect("plain");
+        let read = |encoding, bytes: &[u8], counts: &[usize]| -> Result<Vec<bool>> {
+            let mut flags = read::<Flags>(encoding, bytes, counts)?;
+            Ok(flags.0.finish().iter().collect())
+        };
+        let values = read(Encoding::PLAIN, &[0b0000_0101], &[1, 3]).expect("plain");
         assert_eq!(values, [true, false, true, false]);
-        assert!(read::<Vec<bool>>(Encoding::PLAIN, &[0b0000_0101], &[9]).is_err());
-        let values = read::<Vec<bool>>(Encoding::RLE, &[2, 0, 0, 0, 6, 1], &[3]).expect("runs");
+        assert!(read(Encoding::PLAIN, &[0b0000_0101], &[9]).is_err());
+        let values = read(Encoding::RLE, &[2, 0, 0, 0, 6, 1], &[3]).expect("runs");
         assert_eq!(values, [true; 3]);
-        assert!(read::<Vec<bool>>(Encoding::RLE, &[3, 0, 0, 0, 6, 1], &[3]).is_err());
+        assert!(read(Encoding::RLE, &[3, 0, 0, 0, 6, 1], &[3]).is_err());
     }
 
     #[test]

@@ -199,7 +199,7 @@ pub(super) fn decompress(input: &[u8], output: &mut Output) -> Option<()> {
                 if !last && bits.flag()? {
                     output.literals(bits.bytes(length)?)?;
                 } else {
-                    let end = output.bytes.len() + length;
+                    let end = output.length + length;
                     meta_block(&mut bits, output, end, window, &mut recent)?;
                 }
             }
@@ -247,22 +247,22 @@ fn meta_block(
     let distances = RECENT_DISTANCES + direct + (48 << postfix_bits);
     let distance_codes = codes(bits, distance_codes, distances)?;
 
-    while output.bytes.len() < end {
+    while output.length < end {
         let command = command_codes[command_blocks.next(bits)?].read(bits)?;
         let (insert, copy) = COMMAND_CELLS[command >> 6];
         let insert = extended(INSERT_LENGTHS[insert + (command >> 3 & 7)], bits)?;
         let copy = extended(COPY_LENGTHS[copy + (command & 7)], bits)?;
-        if insert > end - output.bytes.len() {
+        if insert > end - output.length {
             return None;
         }
         for _ in 0..insert {
             let block = literal_blocks.next(bits)?;
-            let context = block * 64 + literal_context(modes[block], &output.bytes);
+            let context = block * 64 + literal_context(modes[block], output.written());
             let code = &literal_codes[usize::from(literal_map[context])];
             output.push(code.read(bits)? as u8)?;
         }
         // The copy length of the last command has no meaning if literals complete the block.
-        if output.bytes.len() == end {
+        if output.length == end {
             break;
         }
 
@@ -290,7 +290,7 @@ fn meta_block(
             }
         };
         // Distances beyond the available history select words of the static dictionary.
-        let history = window.min(output.bytes.len());
+        let history = window.min(output.length);
         if distance > history {
             dictionary_word(distance - history - 1, copy, output)?;
         } else {
@@ -300,7 +300,7 @@ fn meta_block(
                 recent[0] = distance;
             }
         }
-        if output.bytes.len() > end {
+        if output.length > end {
             return None;
         }
     }

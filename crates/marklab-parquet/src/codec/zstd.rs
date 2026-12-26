@@ -133,7 +133,7 @@ fn frame(input: &mut Input, output: &mut Output) -> Option<()> {
         _ => 8,
     })?;
 
-    let start = output.bytes.len();
+    let start = output.length;
     let mut state = FrameState::default();
     loop {
         let header = input.number(3)?;
@@ -151,7 +151,7 @@ fn frame(input: &mut Input, output: &mut Output) -> Option<()> {
             break;
         }
     }
-    let content = &output.bytes[start..];
+    let content = &output.written()[start..];
     if checksum && input.number(4)? != xxh64(content) as u32 as usize {
         return None;
     }
@@ -285,12 +285,10 @@ impl FrameState {
                     base + bits.take(extra)?
                 }
             };
-            output.literals(literals.take(literal_count)?)?;
-            let recent = &mut self.recent_offsets;
-            output.copy(
-                resolve_offset(recent, offset_value, literal_count == 0)?,
-                length,
-            )?;
+            output.take_literals(literals, literal_count)?;
+            let distance =
+                resolve_offset(&mut self.recent_offsets, offset_value, literal_count == 0)?;
+            output.copy(distance, length)?;
             if index + 1 < count {
                 literal_length = literal_lengths.next(literal_length, &mut bits)?;
                 match_length = match_lengths.next(match_length, &mut bits)?;
@@ -309,7 +307,12 @@ fn resolve_offset(recent: &mut [usize; 3], value: usize, no_literals: bool) -> O
         3 => (recent[0].checked_sub(1).filter(|&offset| offset > 0)?, 2),
         index => (recent[index], index),
     };
-    recent.copy_within(0..replaced, 1);
+    if replaced == 2 {
+        recent[2] = recent[1];
+    }
+    if replaced > 0 {
+        recent[1] = recent[0];
+    }
     recent[0] = offset;
     Some(offset)
 }
@@ -350,6 +353,9 @@ fn select_table<'a>(
 struct ReverseBits<'a> {
     data: &'a [u8],
     left: usize,
+    /// The next `cached` bits, from the highest bit down.
+    cache: u64,
+    cached: u32,
 }
 
 impl<'a> ReverseBits<'a> {
@@ -361,6 +367,8 @@ impl<'a> ReverseBits<'a> {
         Some(Self {
             data,
             left: data.len() * 8 - 1 - last.leading_zeros() as usize,
+            cache: 0,
+            cached: 0,
         })
     }
 
@@ -382,11 +390,20 @@ impl<'a> ReverseBits<'a> {
         bits as usize
     }
 
+    /// Takes at most 32 bits.
     #[inline]
     fn take(&mut self, count: u32) -> Option<usize> {
-        let bits = self.peek(count);
+        if count > self.cached {
+            (self.cache, self.cached) = match self.window() {
+                Some(window) => (window, 57),
+                None => ((self.peek(32) as u64) << 32, 32),
+            };
+        }
         self.left = self.left.checked_sub(count as usize)?;
-        Some(bits)
+        let bits = self.cache >> 1 >> (63 - count);
+        self.cache <<= count;
+        self.cached -= count;
+        Some(bits as usize)
     }
 }
 
@@ -521,11 +538,10 @@ impl StateTable {
     }
 }
 
-/// Prefix code of the literals, indexed by as many bits as its longest code has.
+/// Prefix code of the literals, indexed by the next `MAXIMUM_CODE_BITS` bits.
 struct LiteralCode {
     /// Symbol and code length.
-    entries: Vec<(u8, u8)>,
-    bits: u32,
+    entries: Box<[(u8, u8); 1 << MAXIMUM_CODE_BITS]>,
 }
 
 impl LiteralCode {
@@ -558,14 +574,17 @@ impl LiteralCode {
         }
         weights.push(bits_for(missing) as u8);
 
-        let mut entries = Vec::with_capacity(1 << bits);
+        let mut entries = Box::new([(0, 0); 1 << MAXIMUM_CODE_BITS]);
+        let mut start = 0;
         for weight in 1..=bits as u8 {
             for (symbol, _) in weights.iter().enumerate().filter(|(_, &w)| w == weight) {
                 let entry = (symbol as u8, bits as u8 + 1 - weight);
-                entries.resize(entries.len() + (1 << (weight - 1)), entry);
+                let end = start + (1 << (MAXIMUM_CODE_BITS - bits + u32::from(weight) - 1));
+                entries[start..end].fill(entry);
+                start = end;
             }
         }
-        Some(Self { entries, bits })
+        Some(Self { entries })
     }
 
     /// Fills each output from its stream, which must be used up exactly. The streams do not depend
@@ -580,18 +599,20 @@ impl LiteralCode {
         while decoded + WINDOW_CODES <= shortest && parts.iter().all(|(bits, _)| bits.left >= 64) {
             for (bits, output) in &mut parts {
                 let mut window = bits.window()?;
+                let mut used = 0;
                 for symbol in &mut output[decoded..decoded + WINDOW_CODES] {
-                    let entry = self.entries[(window >> (u64::BITS - self.bits)) as usize];
+                    let entry = self.entries[(window >> (u64::BITS - MAXIMUM_CODE_BITS)) as usize];
                     *symbol = entry.0;
                     window <<= entry.1;
-                    bits.left -= usize::from(entry.1);
+                    used += usize::from(entry.1);
                 }
+                bits.left -= used;
             }
             decoded += WINDOW_CODES;
         }
         for (mut bits, output) in parts {
             for symbol in &mut output[decoded..] {
-                let (value, length) = self.entries[bits.peek(self.bits)];
+                let (value, length) = self.entries[bits.peek(MAXIMUM_CODE_BITS)];
                 *symbol = value;
                 bits.left = bits.left.checked_sub(usize::from(length))?;
             }

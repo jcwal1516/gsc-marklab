@@ -4,28 +4,28 @@ use crate::io::row::{ArtifactFlags, DecodedCellRow, InternalControlState, Nonvia
 
 use super::schema::BatchColumns;
 
-pub(super) fn decode_cell_row(columns: &BatchColumns<'_>, row: usize) -> DecodedCellRow {
+pub(super) fn decode_cell_row<'a>(columns: &BatchColumns<'a>, row: usize) -> DecodedCellRow<'a> {
     DecodedCellRow {
-        cell_id: optional_exact_string(columns.cell_id, row),
+        cell_id: optional_text(columns.cell_id, row),
         x_um: columns.x.value(row),
         y_um: columns.y.value(row),
         mark: columns.mark.value(row),
         mark_probability: optional_f32(columns.mark_probability, row),
         tumor_probability: optional_f32(columns.tumor_probability, row),
         nucleus_area_um2: optional_f32(columns.nucleus_area_um2, row),
-        case_id: columns.case_id.value(row).to_owned(),
-        timepoint: columns.timepoint.value(row).to_owned(),
-        protein: columns.protein.value(row).to_owned(),
+        case_id: columns.case_id.value(row),
+        timepoint: columns.timepoint.value(row),
+        protein: columns.protein.value(row),
         internal_control: columns
             .internal_control
-            .map(|column| InternalControlState::from_optional(optional_string(Some(column), row))),
-        slide_id: optional_string(columns.slide_id, row),
-        section_id: optional_string(columns.section_id, row),
-        stain_batch: optional_string(columns.stain_batch, row),
-        block_id: optional_string(columns.block_id, row),
-        region_id: optional_string(columns.region_id, row),
-        slide_region: optional_string(columns.slide_region, row),
-        histologic_compartment: optional_string(columns.histologic_compartment, row),
+            .map(|column| InternalControlState::from_optional(optional_text(Some(column), row))),
+        slide_id: optional_text(columns.slide_id, row),
+        section_id: optional_text(columns.section_id, row),
+        stain_batch: optional_text(columns.stain_batch, row),
+        block_id: optional_text(columns.block_id, row),
+        region_id: optional_text(columns.region_id, row),
+        slide_region: optional_text(columns.slide_region, row),
+        histologic_compartment: optional_text(columns.histologic_compartment, row),
         valid_tumor: columns.valid_tumor.value(row),
         valid_ihc: columns.valid_ihc.value(row),
         artifact_flags: ArtifactFlags::new(
@@ -46,18 +46,10 @@ pub(super) fn decode_cell_row(columns: &BatchColumns<'_>, row: usize) -> Decoded
     }
 }
 
-fn optional_exact_string(column: Option<&StringArray>, row: usize) -> Option<String> {
-    let column = column?;
-    (!column.is_null(row)).then(|| column.value(row).to_owned())
-}
-
-fn optional_string(column: Option<&StringArray>, row: usize) -> Option<String> {
-    let column = column?;
-    if column.is_null(row) {
-        return None;
-    }
-    let value = column.value(row);
-    (!value.is_empty()).then(|| value.to_owned())
+fn optional_text(column: Option<&StringArray>, row: usize) -> Option<&str> {
+    column
+        .filter(|column| !column.is_null(row))
+        .map(|column| column.value(row))
 }
 
 fn bool_value(column: &BooleanArray, row: usize) -> bool {
