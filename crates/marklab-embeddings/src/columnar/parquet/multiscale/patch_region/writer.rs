@@ -5,10 +5,7 @@ use crate::PatchRegionLink;
 use super::profile::{schema, writer_properties};
 use crate::columnar::{
     multiscale::validate_patch_region_domain,
-    parquet::{
-        columns::{write_rows, writer_estimates},
-        memory::enforce_footer_bound,
-    },
+    parquet::columns::{write_rows, writer_estimates},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
@@ -20,7 +17,6 @@ pub fn write_patch_region_link_parquet(
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_patch_region_domain(link)?;
     let rows = link.nonzero_relations();
-    enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(link)?;
     write_rows(output, schema(), properties, rows, budgets)

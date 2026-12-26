@@ -234,7 +234,7 @@ fn parquet_reader_requirements(bytes: &[u8], decoded_groups: &[usize]) -> (usize
                     encoded
                         + match field.data_type() {
                             DataType::Utf8 => 3 * encoded,
-                            DataType::UInt64 if field.is_nullable() => encoded + 12 * rows,
+                            DataType::UInt64 if field.is_nullable() => encoded + 9 * rows,
                             _ => encoded,
                         }
                 })

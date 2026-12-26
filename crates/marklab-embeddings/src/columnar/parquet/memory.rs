@@ -3,15 +3,15 @@
 
 use std::mem::size_of;
 
-use arrow::datatypes::{DataType, Schema};
+use arrow::datatypes::{DataType, Field, Schema};
 use marklab_parquet::{ParquetMetaData, RowGroupMetaData};
 
 use super::{
     format::{ColumnChunk, ColumnMetaData, Encoding, FileMetaData, PageEncodingStats, RowGroup},
     physical::{parquet_failure, validated_group_range},
     profile::{
-        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES, PAGE_BYTES,
-        PAGE_ROWS, ROW_GROUP_ROWS,
+        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_DIMENSION, MAXIMUM_FOOTER_BYTES, MAXIMUM_ROWS,
+        PAGE_BYTES, PAGE_ROWS, ROW_GROUP_ROWS,
     },
 };
 use crate::columnar::{
@@ -19,8 +19,10 @@ use crate::columnar::{
     EmbeddingColumnarBudgets, ParquetFailure,
 };
 
-const MAXIMUM_ENCODED_FOOTER_BASE_BYTES: usize = 64 * 1024;
-const MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP: usize = 2 * 1024;
+/// Encoded footer without its row groups.
+const MAXIMUM_FOOTER_BASE_BYTES: usize = 64 * 1024;
+/// Allowance for one row group's encoded footer entry and its small allocations.
+const FOOTER_BYTES_PER_ROW_GROUP: usize = 2 * 1024;
 /// Level buffers, page headers and other small allocations.
 const WORKSPACE_BYTES: usize = 64 * 1024;
 /// A page ends with the step that reaches `PAGE_BYTES`. A step is one vector, or as many as hold
@@ -31,8 +33,8 @@ const MAXIMUM_VECTOR_PAGE_BYTES: usize =
 /// Encoded bytes of a row group next to the Arrow arrays decoded from them.
 ///
 /// Numbers are decoded into exact space. A nullable column is copied once more to make room for
-/// its nulls, and tracks them in one byte per row before they become bits. Text grows by
-/// doubling, which briefly takes three times its size.
+/// its nulls, which are tracked in one bit per row. Text and those bits grow by doubling, which
+/// briefly takes three times their size.
 pub(super) fn group_peak(
     group: &RowGroupMetaData,
     schema: &Schema,
@@ -48,7 +50,7 @@ pub(super) fn group_peak(
             let bytes = usize::try_from(column.compressed_size()).ok()?;
             total.checked_add(match field.data_type() {
                 DataType::Utf8 => bytes.checked_mul(3)?,
-                _ if field.is_nullable() => bytes.checked_add(rows.checked_mul(12)?)?,
+                _ if field.is_nullable() => bytes.checked_add(rows.checked_mul(9)?)?,
                 _ => bytes,
             })
         })
@@ -124,10 +126,18 @@ impl GroupInput {
 
 /// One row group is in memory at a time, next to the footer of all of them.
 pub(super) fn estimate_writer(
+    schema: &Schema,
     row_count: usize,
-    columns: usize,
     groups: impl Iterator<Item = Result<GroupInput, ColumnarError>>,
 ) -> Result<WriterEstimates, ColumnarError> {
+    let maximum = maximum_rows(schema);
+    if row_count > maximum {
+        return Err(ColumnarError::RowLimitExceeded {
+            rows: row_count,
+            maximum,
+        });
+    }
+    let columns = schema.fields().len();
     let mut decoded_bytes = 0_u64;
     let mut row_group_bytes = WORKSPACE_BYTES;
     for group in groups {
@@ -159,30 +169,111 @@ fn estimate_footer_bytes(row_groups: usize, columns: usize) -> Option<usize> {
     let group = columns
         .checked_mul(column)?
         .checked_add(size_of::<RowGroup>() + 2 * size_of::<String>() + 128)?
-        .checked_add(MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP)?
+        .checked_add(FOOTER_BYTES_PER_ROW_GROUP)?
         .checked_mul(2)?;
     row_groups.checked_mul(group)?.checked_add(
-        MAXIMUM_APPLICATION_METADATA_BYTES
-            + MAXIMUM_ENCODED_FOOTER_BASE_BYTES
-            + size_of::<FileMetaData>(),
+        MAXIMUM_APPLICATION_METADATA_BYTES + MAXIMUM_FOOTER_BASE_BYTES + size_of::<FileMetaData>(),
     )
 }
 
-pub(super) fn enforce_footer_bound(row_count: usize) -> Result<(), ColumnarError> {
-    let footer_bound = row_count
-        .div_ceil(ROW_GROUP_ROWS)
-        .checked_mul(MAXIMUM_ENCODED_FOOTER_BYTES_PER_ROW_GROUP)
-        .and_then(|value| value.checked_add(MAXIMUM_ENCODED_FOOTER_BASE_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    if footer_bound > MAXIMUM_FOOTER_BYTES {
-        return Err(ColumnarError::ParquetWriter);
-    }
-    Ok(())
+/// Every row group adds an entry to the footer, whose size readers limit.
+fn maximum_rows(schema: &Schema) -> usize {
+    let row_groups =
+        (MAXIMUM_FOOTER_BYTES - MAXIMUM_FOOTER_BASE_BYTES) / maximum_group_entry_bytes(schema);
+    (row_groups * ROW_GROUP_ROWS).min(MAXIMUM_ROWS)
+}
+
+/// Compact Thrift stores numbers in seven bits per byte. In a group of at most `ROW_GROUP_ROWS`
+/// rows, sizes and value counts take at most five bytes, and offsets seven in files below 2^48
+/// bytes. The rest of an entry are the column names and bytes that do not vary.
+fn maximum_group_entry_bytes(schema: &Schema) -> usize {
+    let names = |field: &Field| match field.data_type() {
+        DataType::FixedSizeList(item, _) => {
+            [field.name().as_str(), "list", item.name()].map(|name| name.len() + 1)
+        }
+        _ => [field.name().len() + 1, 0, 0],
+    };
+    let names = schema.fields().iter().flat_map(|field| names(field));
+    31 + 52 * schema.fields().len() + names.sum::<usize>()
 }
 
 #[cfg(test)]
 mod tests {
+    use marklab_parquet::format::{CompressionCodec, PageType, TSerializable, Type};
+    use thrift::protocol::TCompactOutputProtocol;
+
     use super::*;
+    use crate::columnar::parquet::profile::embedding_schema;
+
+    #[test]
+    fn row_limit_follows_from_the_largest_footer_entry() {
+        const SIZE: i64 = (1 << 34) - 1;
+        const OFFSET: i64 = (1 << 48) - 1;
+        let paths: [&[&str]; 3] = [
+            &["cell_id"],
+            &["embedding", "list", "element"],
+            &["embedding_status"],
+        ];
+        let columns = paths.map(|path| ColumnChunk {
+            file_path: None,
+            file_offset: 0,
+            meta_data: Some(ColumnMetaData {
+                type_: Type::BYTE_ARRAY,
+                encodings: vec![Encoding::PLAIN, Encoding::RLE],
+                path_in_schema: path.iter().map(|name| (*name).to_owned()).collect(),
+                codec: CompressionCodec::UNCOMPRESSED,
+                num_values: SIZE,
+                total_uncompressed_size: SIZE,
+                total_compressed_size: SIZE,
+                key_value_metadata: None,
+                data_page_offset: OFFSET,
+                index_page_offset: None,
+                dictionary_page_offset: None,
+                statistics: None,
+                encoding_stats: Some(vec![PageEncodingStats {
+                    page_type: PageType::DATA_PAGE_V2,
+                    encoding: Encoding::PLAIN,
+                    count: ROW_GROUP_ROWS as i32,
+                }]),
+                bloom_filter_offset: None,
+                bloom_filter_length: None,
+                size_statistics: None,
+                geospatial_statistics: None,
+            }),
+            offset_index_offset: None,
+            offset_index_length: None,
+            column_index_offset: None,
+            column_index_length: None,
+            crypto_metadata: None,
+            encrypted_column_metadata: None,
+        });
+        let group = RowGroup {
+            columns: columns.to_vec(),
+            total_byte_size: SIZE,
+            num_rows: ROW_GROUP_ROWS as i64,
+            sorting_columns: None,
+            file_offset: Some(OFFSET),
+            total_compressed_size: Some(SIZE),
+            ordinal: Some(i16::MAX),
+        };
+        let mut encoded = Vec::new();
+        group
+            .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut encoded))
+            .expect("encode");
+        let schema = embedding_schema(65_536).expect("schema");
+        assert_eq!(encoded.len(), maximum_group_entry_bytes(&schema));
+
+        let maximum = 4_183 * 8_192;
+        let estimate = |rows| estimate_writer(&schema, rows, std::iter::empty());
+        assert!(estimate(maximum).is_ok());
+        assert_eq!(
+            estimate(maximum + 1),
+            Err(ColumnarError::RowLimitExceeded {
+                rows: maximum + 1,
+                maximum,
+            })
+        );
+    }
 
     #[test]
     fn writer_estimate_counts_input_finished_pages_and_open_pages() {
@@ -205,7 +296,8 @@ mod tests {
             Some(40_000_000 + (45_000_000 + 3 * 1_024) + 3 * open + 65_536)
         );
 
-        let estimates = estimate_writer(8_193, 3, [Ok(large), Ok(small)].into_iter())
+        let schema = embedding_schema(1).expect("schema");
+        let estimates = estimate_writer(&schema, 8_193, [Ok(large), Ok(small)].into_iter())
             .expect("writer estimates");
         assert_eq!(estimates.decoded_bytes, 40_001_000);
         assert_eq!(Some(estimates.row_group_bytes), large.peak(3));

@@ -131,6 +131,14 @@ pub enum ColumnarError {
         /// Caller-provided maximum.
         maximum: u64,
     },
+    /// The index at the end of a Parquet file has no room for this many rows.
+    #[error("a Parquet embedding file holds at most {maximum} rows of this table, not {rows}")]
+    RowLimitExceeded {
+        /// Rows of the table.
+        rows: usize,
+        /// Largest supported number of rows.
+        maximum: usize,
+    },
     /// A checked physical offset, length, row, or component calculation overflowed.
     #[error("columnar size calculation overflowed")]
     SizeOverflow,

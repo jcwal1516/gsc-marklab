@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use arrow::datatypes::Schema;
 use marklab_project::{ContentDigest, ContentDigestWriter};
 
 use crate::{CellEmbeddingTable, EmbeddingStatus};
@@ -15,10 +16,10 @@ use super::{
         ColumnarWriteSummary, EmbeddingColumnarBudgets,
     },
     columns::write_row_groups,
-    memory::{enforce_footer_bound, estimate_writer, GroupInput, WriterEstimates},
+    memory::{estimate_writer, GroupInput, WriterEstimates},
     profile::{
         embedding_decoded_bytes, embedding_schema, writer_properties, MAXIMUM_DIMENSION,
-        MAXIMUM_ROWS, PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
+        PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
     },
 };
 
@@ -32,7 +33,7 @@ pub fn write_cell_embedding_table_parquet(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<ColumnarWriteSummary, ColumnarError> {
     validate_embedding_table_bindings(table, bindings)?;
-    if table.dimension() > MAXIMUM_DIMENSION || table.row_count() > MAXIMUM_ROWS {
+    if table.dimension() > MAXIMUM_DIMENSION {
         return Err(ColumnarError::ParquetWriter);
     }
     let (identifier_bytes, status_bytes) = text_bytes(table, 0..table.row_count())?;
@@ -43,12 +44,12 @@ pub fn write_cell_embedding_table_parquet(
         status_bytes,
     )?;
     enforce_decoded_budget(decoded_bytes, budgets)?;
-    enforce_footer_bound(table.row_count())?;
-    writer_estimates(table)?.enforce_working_memory(budgets)?;
+    let schema = embedding_schema(table.dimension())?;
+    writer_estimates(&schema, table)?.enforce_working_memory(budgets)?;
 
     let written = write_row_groups(
         output,
-        Arc::new(embedding_schema(table.dimension())?),
+        Arc::new(schema),
         writer_properties(bindings),
         table.row_count(),
         budgets,
@@ -64,12 +65,15 @@ pub fn write_cell_embedding_table_parquet(
     ))
 }
 
-fn writer_estimates(table: &CellEmbeddingTable) -> Result<WriterEstimates, ColumnarError> {
+fn writer_estimates(
+    schema: &Schema,
+    table: &CellEmbeddingTable,
+) -> Result<WriterEstimates, ColumnarError> {
     let dimension = usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
     let row_count = table.row_count();
     estimate_writer(
+        schema,
         row_count,
-        3,
         (0..row_count).step_by(ROW_GROUP_ROWS).map(|start| {
             let rows = start..row_count.min(start + ROW_GROUP_ROWS);
             let (identifier_bytes, _) = text_bytes(table, rows.clone())?;

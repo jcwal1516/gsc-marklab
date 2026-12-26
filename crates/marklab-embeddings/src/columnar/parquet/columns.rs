@@ -30,8 +30,8 @@ use super::{
 use crate::columnar::{
     enforce_retained_budget,
     logical::{
-        build_record_batch, decoded_bytes, validate_metadata_entries, visit_stock_batch,
-        ColumnValues, LogicalColumn, LogicalRow, StockRow,
+        arrow_fields, build_record_batch, decoded_bytes, validate_metadata_entries,
+        visit_stock_batch, ColumnValues, LogicalColumn, LogicalRow, StockRow,
     },
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure, SpatialColumnarWriteSummary,
 };
@@ -560,8 +560,8 @@ pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(
     rows: &[R],
 ) -> Result<WriterEstimates, ColumnarError> {
     estimate_writer(
+        &Schema::new(arrow_fields::<R>()),
         rows.len(),
-        R::COLUMNS.len(),
         rows.chunks(ROW_GROUP_ROWS).map(|group| {
             Ok(GroupInput {
                 bytes: decoded_bytes(group)?,

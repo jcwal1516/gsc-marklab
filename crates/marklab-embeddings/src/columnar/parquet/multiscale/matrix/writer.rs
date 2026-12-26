@@ -8,12 +8,12 @@ use arrow::{
 
 use crate::{PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingTable};
 
-use super::profile::{schema, writer_properties, COLUMN_COUNT};
+use super::profile::{schema, writer_properties};
 use crate::columnar::{
     multiscale::{matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable},
     parquet::{
         columns::write_row_groups,
-        memory::{enforce_footer_bound, estimate_writer, GroupInput, WriterEstimates},
+        memory::{estimate_writer, GroupInput, WriterEstimates},
         profile::ROW_GROUP_ROWS,
     },
     ColumnarError, ColumnarWriteSummary, EmbeddingColumnarBudgets,
@@ -42,12 +42,12 @@ fn write_matrix_parquet(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<ColumnarWriteSummary, ColumnarError> {
     validate_matrix_domain(table)?;
-    enforce_footer_bound(table.row_count())?;
-    writer_estimates(table)?.enforce(budgets)?;
+    let schema = schema(table)?;
+    writer_estimates(&schema, table)?.enforce(budgets)?;
 
     let written = write_row_groups(
         output,
-        Arc::new(schema(table)?),
+        Arc::new(schema),
         writer_properties(table)?,
         table.row_count(),
         budgets,
@@ -115,12 +115,15 @@ fn build_batch(
         .map_err(|_| ColumnarError::ParquetWriter)
 }
 
-fn writer_estimates(table: &dyn MultiscaleMatrixTable) -> Result<WriterEstimates, ColumnarError> {
+fn writer_estimates(
+    schema: &Schema,
+    table: &dyn MultiscaleMatrixTable,
+) -> Result<WriterEstimates, ColumnarError> {
     let dimension = usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
     let row_count = table.row_count();
     estimate_writer(
+        schema,
         row_count,
-        COLUMN_COUNT,
         (0..row_count).step_by(ROW_GROUP_ROWS).map(|start| {
             let end = row_count.min(start + ROW_GROUP_ROWS);
             let vector_bytes = (end - start)

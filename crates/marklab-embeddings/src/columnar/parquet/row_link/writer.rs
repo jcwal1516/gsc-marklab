@@ -7,11 +7,7 @@ use super::super::super::{
     EmbeddingColumnarBudgets, RowLinkColumnarWriteSummary,
 };
 use super::{
-    super::{
-        columns::{write_rows, writer_estimates},
-        memory::enforce_footer_bound,
-        profile::MAXIMUM_ROWS,
-    },
+    super::columns::{write_rows, writer_estimates},
     profile::{row_link_schema, writer_properties},
 };
 
@@ -23,11 +19,7 @@ pub fn write_cell_embedding_row_link_parquet(
     row_link: &CellEmbeddingRowLink,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<RowLinkColumnarWriteSummary, ColumnarError> {
-    if row_link.entries().len() > MAXIMUM_ROWS {
-        return Err(ColumnarError::ParquetWriter);
-    }
     enforce_decoded_budget(estimate_decoded_bytes(row_link)?, budgets)?;
-    enforce_footer_bound(row_link.entries().len())?;
     writer_estimates(row_link.entries())?.enforce_working_memory(budgets)?;
 
     let written = write_rows(

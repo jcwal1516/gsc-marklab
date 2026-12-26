@@ -112,6 +112,8 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - Parquet embedding tables charge the memory they need, for wide tables about a fifth of the earlier
   charge to write and half to read, so more tables fit a budget. Writing wide tables also takes about
   a quarter less memory.
+- Parquet cell embedding tables hold up to 34,267,136 rows instead of 3,932,160. Larger tables fail
+  with the limit in the message.
 - Cell tables load about three times as fast from Parquet and nearly twice as fast from CSV. The
   nearest-neighbor search that follows takes as long as before.
 - A small Parquet file can no longer take hundreds of megabytes through its embedded Arrow schema.

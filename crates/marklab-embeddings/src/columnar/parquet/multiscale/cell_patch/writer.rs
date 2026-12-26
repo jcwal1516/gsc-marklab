@@ -5,10 +5,7 @@ use crate::CellPatchLink;
 use super::profile::{assignment_schema, edge_schema, writer_properties, CellPatchParquetProfile};
 use crate::columnar::{
     multiscale::validate_cell_patch_domain,
-    parquet::{
-        columns::{write_rows, writer_estimates},
-        memory::enforce_footer_bound,
-    },
+    parquet::columns::{write_rows, writer_estimates},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
@@ -20,7 +17,6 @@ pub fn write_cell_patch_assignment_table_parquet(
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_cell_patch_domain(link)?;
     let rows = link.assignments();
-    enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Assignment, link)?;
     write_rows(output, assignment_schema(), properties, rows, budgets)
@@ -34,7 +30,6 @@ pub fn write_cell_patch_edge_table_parquet(
 ) -> Result<SpatialColumnarWriteSummary, ColumnarError> {
     validate_cell_patch_domain(link)?;
     let rows = link.edges();
-    enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(CellPatchParquetProfile::Edge, link)?;
     write_rows(output, edge_schema(), properties, rows, budgets)

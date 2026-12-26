@@ -5,10 +5,7 @@ use crate::{ExpectedPatchSet, PatchEmbeddingContext, PatchFootprintSet, PatchOve
 use super::profile::{footprint_schema, overlap_schema, writer_properties, SpatialParquetProfile};
 use crate::columnar::{
     multiscale::{validate_footprint_domain, validate_overlap_domain},
-    parquet::{
-        columns::{write_rows, writer_estimates},
-        memory::enforce_footer_bound,
-    },
+    parquet::columns::{write_rows, writer_estimates},
     ColumnarError, EmbeddingColumnarBudgets, SpatialColumnarWriteSummary,
 };
 
@@ -23,7 +20,6 @@ pub fn write_patch_footprint_set_parquet(
     validate_footprint_domain(expected, context, footprints)?;
     let profile = SpatialParquetProfile::Footprint;
     let rows = footprints.footprints();
-    enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(profile, expected, footprints, None);
     let schema = footprint_schema();
@@ -42,7 +38,6 @@ pub fn write_patch_overlap_graph_parquet(
     validate_overlap_domain(expected, context, footprints, overlap)?;
     let profile = SpatialParquetProfile::Overlap;
     let rows = overlap.edges();
-    enforce_footer_bound(rows.len())?;
     writer_estimates(rows)?.enforce(budgets)?;
     let properties = writer_properties(profile, expected, footprints, Some(overlap));
     let schema = overlap_schema();
