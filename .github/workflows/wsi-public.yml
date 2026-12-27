@@ -26,9 +26,14 @@ jobs:
 
       - name: Download and verify the public fixture
         run: |
-          curl --fail --location --retry 3 \
-            --output "$RUNNER_TEMP"/JP2K-33003-1.svs \
-            https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/JP2K-33003-1.svs
+          for base in \
+            https://openslide.cs.cmu.edu/download/openslide-testdata \
+            https://huggingface.co/datasets/neurodeskorg/webapps/resolve/ce7356ffa0d4c791811f6edfed1c69a79cbc2321/openslide
+          do
+            curl --fail --location --connect-timeout 20 --retry 3 \
+              --output "$RUNNER_TEMP"/JP2K-33003-1.svs \
+              "$base"/Aperio/JP2K-33003-1.svs && break
+          done
           echo "6205ccf75a8fa6c32df7c5c04b7377398971a490fb6b320d50d91f7ba6a0e6fd  $RUNNER_TEMP/JP2K-33003-1.svs" \
             | sha256sum --check --strict
 
