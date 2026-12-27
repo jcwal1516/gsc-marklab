@@ -21,8 +21,9 @@ Reuse passing checks across reports, docs and commits. Repeat or broaden only fo
 invalidated evidence, failures, unresolved risk or required gates. Justify workspace
 escalation. Report exact failures and unavailable commands without claiming equivalence.
 
-Commit verified milestones locally after diff/status review. No helper commits,
-ledgers, status or handoff files. After 30 active minutes without production progress,
+Review the diff and status at each verified milestone. Commit only when the user
+explicitly requests it, including during stabilization. No helper commits, ledgers,
+status or handoff files. After 30 active minutes without production progress,
 explain and simplify. Give brief updates during expected gates instead.
 
 ## Identity
@@ -45,7 +46,7 @@ routine reports do not qualify.
 
 Refactor without behavior changes. Confirm formatting and affected checks. Run core
 gates once plus affected features. Resume interrupted gates individually. Fix findings,
-review `git diff`, `git diff --check` and `git status --short`, then commit stabilization.
+review `git diff`, `git diff --check` and `git status --short`.
 
 ## Core major-checkpoint gates
 
