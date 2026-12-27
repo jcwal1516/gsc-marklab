@@ -176,6 +176,10 @@ jobs:
 
   benchmark:
     runs-on: ubuntu-latest
+    env:
+      # The optimizing link takes most of the job, which only checks that the program runs.
+      CARGO_PROFILE_BENCH_LTO: "off"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
@@ -203,6 +207,10 @@ jobs:
   synthetic-smoke:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    env:
+      # The optimizing link takes most of the job, which only checks that the program runs.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
