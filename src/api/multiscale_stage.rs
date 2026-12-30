@@ -27,7 +27,7 @@ pub(super) fn scale_energy_with_envelope(
     residual_energy_fraction: f64,
     block_mean_variance_fraction: f64,
 ) -> Result<(Vec<ScaleEnergyPoint>, AnalysisSection<FunctionalSummary>)> {
-    let observed_values = vec![
+    let observed_values = [
         local_difference_energy_fraction,
         residual_energy_fraction,
         block_mean_variance_fraction,
@@ -77,7 +77,7 @@ pub(super) fn scale_energy_with_envelope(
                 &exact_curves,
                 config.inference.family_wise_alpha,
                 &eligibility,
-                &vec![rounding; observed_values.len()],
+                &observed_values.map(|_| rounding),
             )?;
             // Report the bounds as the single-precision raster gives them, like the fractions.
             for bounds in [&mut envelope.lower, &mut envelope.upper] {

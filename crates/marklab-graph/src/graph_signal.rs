@@ -695,7 +695,8 @@ mod tests {
             let inner = products[1..count - 2].iter().sum::<i64>();
             (-inner, -(products[0] + products[count - 2]))
         };
-        let energies: [(_, &dyn Fn(&[usize]) -> (i64, i64)); 2] = [
+        type Energy<'a> = &'a dyn Fn(&[usize]) -> (i64, i64);
+        let energies: [(_, Energy); 2] = [
             (GraphLaplacian::Combinatorial, &combinatorial),
             (GraphLaplacian::SymmetricNormalized, &normalized),
         ];
