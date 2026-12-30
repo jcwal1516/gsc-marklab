@@ -35,6 +35,9 @@ Exact integer oracle match (limit 1e-12), Squidpy 1.8.3 `gr.co_occurrence` withi
 [Download](../examples/public-cohorts/schurch.py) and write results outside checkout.
 
 ```bash
+uv venv --python 3.12 target/spatial-reference-venv
+uv pip install --python target/spatial-reference-venv/bin/python \
+  squidpy==1.8.3 scikit-gstat==1.0.23 tifffile
 target/spatial-reference-venv/bin/python \
   examples/public-cohorts/validate_squidpy_cooccurrence.py \
   ../schurch-source ../cooccurrence-validation

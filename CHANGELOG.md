@@ -89,6 +89,19 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   blocked results change; documents are version 2 with `block_indicator_columns`.
 - Kernel `g` with positive normalization but no pairs is zero, not unavailable. **Recomputes.**
 - The unweighted sample-covariance correction is exactly `(n - 1)/n`, removing a last-digit error.
+- Permutation p-values count relabelings that tie the observed statistic in exact arithmetic. Rounding
+  hid some of them, so p-values rise for small or tied data, and for local Moran on discrete marks at
+  any size. Covers the `cohort` tests, graph smoothness and spectrum null, causal interference, Moran,
+  Geary, local Moran (and `pathology maps` labels), SPACE, cross-modal covariance, the pathology scan,
+  mutual information and `analyze`. Library: `marklab_core::Enclosure`.
+- Global envelopes rank curves that differ only by rounding as tied, which can change `p_global`,
+  depths and bounds. Library: `marklab_numerics::extreme_rank_length_envelope_with_rounding` and
+  `tie_classes`.
+- `simulate evolve-interface` and `mechanistic-tissue`: a positive curvature weight smooths the
+  interface. It roughened it and could diverge, so results with a nonzero weight change.
+- `space trans` reports a grouping factor with one level as `degenerate_null`, not rounding noise.
+- `pathology regional-assay` finds every displaced tile pair at any pixel size, and point-set
+  generators no longer add about 690 nats of held-out likelihood per coordinate on the window edge.
 
 #### Project caches and stored formats
 
@@ -96,6 +109,8 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   recomputes each step once instead of failing on a key conflict.
 - **Recomputes:** editing shared worker code invalidates saved Python-backed results.
 - **Recomputes:** marked-analysis and pre/post project nodes label their result format 0.5, not 0.4.
+- `project` commands without a Python backend also store results up to 128 MiB. They failed after
+  computing when the stored result passed 1 MiB.
 - Cell-embedding provenance version 2 describes any producer; version-1 CellViT files still read.
 
 #### Stricter input validation (breaking)
@@ -107,6 +122,10 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - Repeated IDs are rejected in batch manifests, `multimodal analyze` tables and kriging targets.
 - `marklab space` applies the slide checks of `marklab study` to a `multiplex_study_recipe`.
 - SHA-256 text must be 64 lowercase hexadecimal characters.
+- Parquet cell tables with a missing value in a required column are rejected. It was read as 0 or false.
+- Region retrieval rejects query columns that differ from the training columns in name or order, and
+  invalid query region, patient or site IDs, which could bypass the leakage policy.
+- Active design rejects candidates with zero or negative cost or information.
 - `multimodal hierarchical-factor` rejects an unknown `parent_id`; `mofa` and `dropout-robust` cap
   rows at 10,000 and `cohort repeated-freedman-lane` at 1,000,000.
 - Duplicate-position checks treat -0.0 and +0.0 as the same coordinate.
@@ -135,6 +154,8 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   cell tables read without a memory budget at 1 GiB.
 - No command overwrites an existing output; the last holdouts (simulation, graph, `profile-plan`,
   `inspect-slide`, `smoke`, SPACE tables) now fail with `output already exists`.
+- `analyze`, `multimodal analyze`, `classical`, `nearest-space`, `classifier fit` and direct commands that
+  can start a Python worker refuse a taken or repeated output before the work starts.
 - `cohort` commands read tables up to 512 MiB (was 16 MiB); the executable-hashing limit for project
   provenance is 4 GiB (was 1 GiB).
 - `project scalar-variogram` honors `--memory-budget-mib` while loading cells.
@@ -162,7 +183,12 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - Cell tables load about three times as fast from Parquet and nearly twice as fast from CSV. The
   nearest-neighbor search that follows takes as long as before.
 - A small Parquet file can no longer take hundreds of megabytes through its embedded Arrow schema.
-- Failures print as `Error: <message>`, not the Rust debug form; exit codes are unchanged.
+- Failures print as `Error: <message>`, not the Rust debug form. Exit codes are unchanged, except that
+  an unknown `--curve`, `--mean-policy` or `--field-policy` is now a usage error (2, not 1).
+- Pair-plan, Moran-weight, compartment and variogram digests no longer need several times the memory
+  of the data they cover. Laplace and SMC predictive checks use bounded memory.
+- Point-in-window tests on detailed outlines, the anisotropy permutation test, topology stability,
+  witness landmarks and atlas perturbations are faster. Results are unchanged.
 - Configuration parse errors drop the `.: ` prefix, worker failures name the backend that ran, and
   `project` cohort and cell-patch commands use the direct commands' wording.
 
@@ -176,6 +202,26 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
 - Cell-patch complementarity treats rounding-level differences as ties (statistic 0, p-value 1).
 - `cohort paired-permutation`, `paired-max-t` and `repeated-freedman-lane` no longer fail on a
   zero-spread sign-flip replicate.
+- Durable projects reopen after a crash during a ledger append or before the first head is written.
+- `simulate mechanistic-tissue` no longer fails in the interval after an agent is born.
+- `bayes normal-mean-smc` no longer fails when chains temper in different numbers of stages.
+- `bayes fit-correlated-replicated-arbitrary-window-multitype-lgcp` no longer rejects its own result when
+  the reference type does not sort first.
+- `bayes arbitrary-window-lgcp-quadrature-sensitivity` accepts a total budget above 1,000,000, and event
+  membership files may list events in any order.
+- Gridded Bayesian models count events just below the window maximum in the last cell. They could end
+  the command or land in the next row.
+- `bayes car-density --mode proper` fails on a non-finite density instead of writing `null`, beta-binomial
+  calibration accepts a simulated probability of 1, and extreme Thomas draws no longer end the run.
+- `project test-cell-patch-complementarity` accepts cohorts above about 620 patients, and
+  `project local-multivariate-moran` no longer fails for some permutation counts, such as 48.
+- The territory overlay is drawn correctly for slides whose coordinates do not start at zero, and
+  `pathology scan` figures show the tissue when the window is a FeatureCollection.
+- The Beta posterior diagnostic names the grouping it used, and `OutputManifest` reports a group as
+  written when any of its files was.
+- Isotropic and translation project commands record the hash of the bytes they loaded.
+- `space --table` creates its directory, and zero entropy is reported as 0, not -0.
+- `project fused-gromov-wasserstein --help` described `--alpha` the wrong way round.
 - Component spectra use the configured permutation strata; conflicting source cell IDs and invalid
   probability rows are rejected.
 - `multimodal matrix-factor`, `multiresolution-factor`, `spatial-latent-factor` and
@@ -239,6 +285,6 @@ rejected or renamed. **Recomputes**: saved projects recompute the affected steps
   and -0418; Aperio JPEG 2000 now decodes identically to OpenSlide.
 - Integration tests build as 29 binaries, not 497, grouped under `tests/<group>/`:
   `--test graph_heat_cli` is now `--test graph graph_heat_cli::`.
-- `sha2` is compiled optimized in debug builds; pull-request CI runs backend tests in six shards and
+- `sha2` is compiled optimized in debug builds; pull-request CI shards backend tests and
   calibration tests run weekly; workflow actions and lint tooling are pinned.
 - Code is organized into domain crates with namespaced Rust APIs and one CLI command tree.

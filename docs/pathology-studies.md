@@ -29,7 +29,8 @@ One Max-T family covers available endpoints. Bootstrap patients within groups pe
 ## Spatial curves
 
 `statistic` = `l_minus_r`, `g_minus_one` or `cross_g_minus_one` (distinct source/target).
-Border correction, area-weighted slide means per patient, shared supported radii.
+Border correction, area-weighted slide means per patient. Every slide must support every
+declared radius, otherwise its patient and the group comparison are unavailable.
 
 - Set `intensity.model` to `gaussian` with `bandwidth_um` (L can select
   `bandwidth_candidates_um` by leave-one-out likelihood) or `binary_compartments`
@@ -38,7 +39,9 @@ Border correction, area-weighted slide means per patient, shared supported radii
 - For `intensity.null_mode`, `plugin` fixes intensity. Experimental `refit` re-estimates it each draw
   without guaranteeing correct size. `conditional_compartments` fixes compartment counts.
 - Optional `support_rule` kind `expected_pair_count` requires
-  `centers(r) × partners × A(r)/area ≥ minimum_expected_pairs` everywhere.
+  `centers(r) × partners × A(r)/area ≥ minimum_expected_pairs` everywhere. A(r) is πr² for L
+  and `π((r+h)²−max(0,r−h)²)` for g with bandwidth h. Centers lie at least r (L) or r+h (g)
+  from the boundary.
   Redraw simulations lacking eligible centers at observed radii. `maximum_draws_per_simulation` includes the first draw.
   Exhaustion makes inference unavailable.
 - P-values cover slide envelopes, Bonferroni across slides and functional L2

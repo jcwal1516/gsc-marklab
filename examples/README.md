@@ -5,16 +5,10 @@
 
 ## Predict a binary label from any features
 
-[Feature table and label CSV](../docs/classifier.md#feature-tables) · [Config](maldi-ast-fit.json).
+[Commands, feature table and label CSV](../docs/classifier.md) · [Config](maldi-ast-fit.json).
 Works with spectra or lab values.
 
-```sh
-marklab classifier fit --features features.parquet --labels labels.csv \
-  --config fit.json --model model.json --report report.json
-marklab classifier predict --model model.json --features new.parquet --out predictions.json
-```
-
-Under `evaluation` read `mean_fold_auroc`, `brier_score`, `reliability` and `conformal`.
+In the fit report's `evaluation` read `mean_fold_auroc`, `brier_score`, `reliability` and `conformal`.
 [Prediction fields](../docs/classifier.md#outputs).
 
 ## MALDI-TOF spectra to antimicrobial susceptibility
@@ -28,7 +22,7 @@ done
 marklab spectrum feature-table --spectra spectra --modality maldi_tof --unit isolate --out maldi.parquet
 ```
 
-Fit above with [E. coli/ceftriaxone config](maldi-ast-fit.json).
+[Fit](../docs/classifier.md) with the [E. coli/ceftriaxone config](maldi-ast-fit.json).
 Set `group_column` for repeated patients. Use `--bruker <acquisition directory>` for flex,
 [area bins](../docs/spectrum-preprocessing.md#configuration) for differing spacings.
 [Susceptibility terms](../docs/classifier.md#antimicrobial-susceptibility-terms).

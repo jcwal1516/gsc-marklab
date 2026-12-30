@@ -22,13 +22,12 @@ destinations. Failure publishes nothing. JSON numbers round-trip bit-exactly
 - **Multiscale residual** combines mean squared horizontal/vertical neighbor differences,
   variance of 2×2 block means relative to raster variance, and normalized residual share.
   Greedily suppress overlapping marked-cell territories with binomial standardized
-  residual above `min_territory_z` and `radius_um = √2 × analysis_scale_um`.
-- **Periodogram** uses centered raster marks, one separable Hann taper and a 2-D FFT.
-  Require finite positive energy. Average modes in annuli of width
-  `1/(max(width,height) × cell_size_um)`, then average the lowest
-  `spectrum.low_k_shells` nonempty annuli.
-- **Gridding** compares binary-mark FFT power at bin coordinates with the direct cell
-  Fourier sum using identical Hann weights, bins and normalization.
+  residual at or above `min_territory_z` and `radius_um = √2 × analysis_scale_um`.
+- **Gridding** compares the Hann-tapered raster FFT power of centered binary marks with the
+  direct cell Fourier sum at the same modes and weights. Average modes in annuli of width
+  `1/(max(width,height) × cell_size_um)` from frequency `1/max_interpretable_scale_um`. The
+  statistic is the sum of the lowest `spectrum.low_k_shells` annulus means divided by that
+  sum plus the next annulus mean.
   [Warning threshold](docs/result-format-0.5.md#single-section-result-markedpatternresult).
 - **Graph Fourier** keeps unresolved eigenspaces intact across permutations.
   Assign a single intersected band edge, reject multiple edges.
@@ -49,7 +48,8 @@ C = (n - 1) / (2 S0) * sum(w_ij (x_i - x_j)^2) / D
 - Translation weight is reciprocal overlap area of `W` and `W+h`. For a hole-free
   axis-aligned rectangle use `max(0,width−|h_x|) × max(0,height−|h_y|)`,
   otherwise polygon intersection.
-- Sample covariance divides by `n−1`, reliability-weighted covariance by effective weight.
+- Sample covariance divides by `n−1`, reliability-weighted covariance by `1−Σw²` for weights
+  summing to one.
 - [Co-occurrence](docs/categorical-cooccurrence.md) · [Enrichment](docs/categorical-enrichment.md) ·
   [Centrality](docs/group-centrality.md) · [SPDE convergence](docs/python-backends.md#adaptive-spde-convergence)
 
@@ -57,8 +57,9 @@ C = (n - 1) / (2 S0) * sum(w_ij (x_i - x_j)^2) / D
 
 - ERL ([GET 1.0-7 oracle](src/inference/tests.rs), `type="erl"`) ranks observation and `B` permutations jointly.
   Average pointwise ties, take `min(r,N+1−r)` for two tails and compare rank vectors
-  lexicographically. Require `N = B+1 ≥ 1/alpha`.
-- Scalar tests include ties and add one. Upper tail for low-k excess, anisotropy,
+  lexicographically. Require `N = B+1 ≥ 1/alpha`. `analyze` requires `N ≥ 2/alpha`.
+- Scalar tests include ties and add one. Statistics and curves whose rounding bounds overlap
+  count as tied. Upper tail for low-k excess, anisotropy,
   block-mean variance fraction and territory count. Equal tails for `xi_um` and
   low-k exponent require `N ≥ 2/alpha`.
 - Whiten each spectrum by the shellwise median of all other runs.
@@ -71,11 +72,6 @@ C = (n - 1) / (2 S0) * sum(w_ij (x_i - x_j)^2) / D
 [Sections and defaults](examples/config.toml) · [Multimodal controls](examples/multimodal_config.toml).
 Unknown keys fail with field paths. Multimodal peak must fit `performance.memory_budget_mib`.
 Rigid registration allows rotation and translation only. Affine adds scale and shear.
-
-## Smoke checks
-
-[`marklab smoke`](docs/validation-methodology.md#smoke-suite) checks synthetic outcomes.
-Calibration runs separately.
 
 ## Whole-slide images
 

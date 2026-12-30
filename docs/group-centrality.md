@@ -21,7 +21,7 @@ scores per group S. Let n count outside nodes.
 
 [Schürch reg001_A](categorical-cooccurrence.md#evidence) gives a connected graph
 at 50 µm (21,418 edges). Independent calculation errors ≤3.34e-16
-(Marklab) and ≤1.12e-16 (Squidpy 1.8.3). Limit `512 eps64 (1+abs(reference))`.
+(Marklab) and ≤1.12e-16 (Squidpy 1.8.3). Limit `512 eps64 (1+abs(reference))`. [Reference environment](categorical-cooccurrence.md#evidence).
 
 ```bash
 target/spatial-reference-venv/bin/python \

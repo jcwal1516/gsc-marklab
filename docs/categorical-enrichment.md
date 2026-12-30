@@ -35,7 +35,7 @@ Var[X] = M p + 2 W q + 2 D r - (M p)^2
 
 [Schürch reg001_A](categorical-cooccurrence.md#evidence) at 25 µm. Squidpy matched all 190 counts.
 Analytic mean, variance and Z within 2.85e-16 of rational arithmetic (limit 1e-12).
-Monte Carlo Z untested.
+Monte Carlo Z untested. [Reference environment](categorical-cooccurrence.md#evidence).
 
 ```bash
 target/spatial-reference-venv/bin/python \

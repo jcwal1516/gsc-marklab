@@ -56,8 +56,6 @@ Synthetic checks cover [kernel fusion](multimodal-kernel-fusion.md),
 diversity and Minkowski functionals (Python/scikit-image), and a six-cell Bernoulli
 scan (exact enumeration within 1e-12).
 
-Planned additions include a HoVer-Net adapter, ecological niche models and SPIAT distance comparisons.
-
 ## Out of scope
 
 - Segmentation, upstream image-model training, learned niches (CellCharter, UTAG, BANKSY),

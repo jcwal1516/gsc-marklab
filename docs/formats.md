@@ -9,7 +9,7 @@ and calibrate pixel coordinates (including `obsm['spatial']` in Squidpy’s smal
 - [Steinbock](steinbock-import.md) · [MCMICRO MCQuant](mcmicro-import.md) ·
   [QuPath nuclei](qupath-import.md) · [QuPath architecture](pathology-architecture.md#recipe).
   Convert other outputs, projects and uncalibrated HoVer-Net JSON to cell tables first.
-- GeoJSON Polygon/MultiPolygon in µm. Synthetic boundary and hole checks.
+- GeoJSON MultiPolygon in µm (wrap a single Polygon). Synthetic boundary and hole checks.
 - NPY widths for [Rust](public-api.md#embedding-artifact-files) 1–65,536,
   [CLI](variograms.md#model-output-in-npy-format) 2–4,096. Exact 3- and 2,560-component
   checks. [CellViT](cellvit-import.md) · [Arrow/Parquet profile](public-api.md#embedding-artifact-files).

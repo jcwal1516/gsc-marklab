@@ -10,8 +10,9 @@ marklab smoke --suite synthetic --replicates 100 --out smoke-marked
 ```
 
 On demand or ten replicates on main CI. Production engines and comparisons must finish
-without unexpected errors and meet expectations ≥80% of the time (multimodal random
-labels ≥90%). `smoke.json` gives attempts, failures, rate and Wilson interval.
+without unexpected errors. `multimodal` cases must meet expectations in ≥80% of replicates
+(random labels ≥90%). `synthetic` cases check replicate means, required flags and a loose
+type-I limit (0.15 from 100 replicates). `smoke.json` gives attempts, failures, rate and Wilson interval.
 
 - `synthetic` tests random, clustered, directional and dispersed labeling, density/stain
   artifacts, lost control staining, fragmentation, rare types and pre/post metadata mismatch.
@@ -50,7 +51,9 @@ covers SBC, prior sensitivity and backend agreement. Native normal-mean, SBI and
 sensitivity stay in PRs. Register test modules in `tests/<group>/main.rs` for prefix filtering.
 
 NumPyro SBC checks Gaussian/Student-t patient hierarchies, four beta-binomial models,
-Dirichlet-multinomial groups and gridded LGCP. R-hat, ESS, E-BFMI, divergence or depth
+Dirichlet-multinomial groups, gridded LGCP, arbitrary-window IPP and LGCP, single and
+replicated conditional marks, and replicated arbitrary-window LGCP (fixed, inferred and
+multitype inferred kernels). R-hat, ESS, E-BFMI, divergence or depth
 failure omits ranks and invalidates convergence. Never retry or remove replicates.
 
 ## Published-data reference checks
@@ -61,6 +64,6 @@ failure omits ranks and invalidates convergence. Never retry or remove replicate
 ## Limits
 
 Research only. Marked tests lack calibration on patients, with stratification or at the default 999 permutations.
-Inspect the map for large clones beyond 0.33 window diagonal. Equal cell/mark counts and
+Inspect the map for large clones beyond `spectrum.max_interpretable_scale_um`. Equal cell/mark counts and
 seed share null labels. Size SD ≈`√(α(1−α)/(B+1))` (0.007 at 999, 0.034 at 39).
 Pre/post margins are descriptive.

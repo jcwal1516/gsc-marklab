@@ -86,6 +86,7 @@ On the `b^k` grid exclude single-channel compositions above 100% and split Chao�
 unseen mass among empty cells (R `build_dist`, `smooth_dist`). Average both KL directions
 in bits per specimen pair. `trans_mi` is igraph directed weighted modularity of
 `1−D/max(D)` by grouping factor. Shuffle the `n(n−1)/2` divergences B times.
+A factor with one level is reported as `degenerate_null`.
 
 Report `null_mean`, `null_sd`, `z_score`, `p_value_normal=1−Φ(Z)`,
 `p_adjust_bh` per radius/factor and `p_value_monte_carlo=(1+#{null≥trans_mi})/(1+B)`.

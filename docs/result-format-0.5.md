@@ -52,7 +52,7 @@ to this analysis/mode, or `insufficient_data` (has `reason`).
   has no confidence interpretation.
 - `spectrum_null_sensitivity` reports `unstratified` and `stratified` p-values.
   `conclusion` is `confounded_by_spatial_strata` if only the unstratified low-k test
-  is significant at `family_wise_alpha` and both are evaluable. Alternatives include
+  has p < `family_wise_alpha` and both are evaluable. Alternatives include
   `both_significant`, `no_unstratified_signal`, `degenerate_stratified_null` (all strata
   homogeneous, no spectrum p-value), `not_evaluable`.
 - `mark_pair_covariance_curve[].covariance` averages `(m_i−p_hat)(m_j−p_hat)` per bin.
@@ -81,8 +81,9 @@ to this analysis/mode, or `insufficient_data` (has `reason`).
 - `cross_interaction_curves[].points[].value` counts requested pairs in
   `[r_min_um,r_max_um)`. Retain every bin. No geometric pairs gives null,
   wrong labels only gives zero. ERL supplies bounds and `p_global` over eligible counts.
-- Abnormal-cell DBSCAN territories smaller than the alignment error get
-  `below_registration_resolution` in `territory_profiles[]`.
+- Abnormal-cell DBSCAN territories with `radius_um` below `registration.usable_min_distance_um`
+  (p95 residual × `claim_distance_multiplier`) get `below_registration_resolution` in
+  `territory_profiles[]`.
 
 ## Comparison (`PrePostResult`)
 
@@ -98,4 +99,4 @@ Curves require
 - `pooled_bin_permutation` shuffles bin summaries, not cells, giving `pooled_bin_p_value`.
 - `descriptive_margin` sets `within_margin` when `max_abs_standardized_difference ≤ margin`.
   Both fields are null without a margin. No p-value or equivalence test.
-- `unavailable` means a missing curve.
+- `unavailable` means a missing curve, mismatched axis or failed computation (`unavailable_reason`).

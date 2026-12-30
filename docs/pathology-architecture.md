@@ -39,8 +39,8 @@ Write `result.json` and matching CSVs to a new or empty directory.
 
 - `components.csv` reports area, perimeter, holes, enclosed lumens, `4πA/P²`, distance,
   band and absolute turning/smoothed length (`contour_sample_spacing_um`,
-  `curvature_smoothing_um`). Optional Zhang–Suen `branching` gives length and branch
-  points per mm² at `pixel_size_um`. To remove corner spurs set
+  `curvature_smoothing_um`). Optional Zhang–Suen `branching` gives skeleton length,
+  branch-point and end-point counts at `pixel_size_um`, and per mm² in `bands.csv`. To remove corner spurs set
   `minimum_branch_length_um` near epithelial width.
 - `cells.csv` reports containing class, own distance/band, circularity `4πA/P²`,
   solidity A/convex area, aspect ratio and `cos(2Δθ)` to nearest front
